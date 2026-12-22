@@ -7,7 +7,7 @@
 
 A review of the merged Redis notifications, core admission and minimal control port against [`CODESTYLE.md`](../CODESTYLE.md) found six things the rules decide differently from the code: the control port named what refused a credential in the body it answers an unauthenticated caller; an invalid bearer token left no audit trail; a family of conversions defaulted or saturated without saying so, where the rules ask code to fail loudly; a policy snapshot's zero limits said nothing about what a zero means; the pub/sub reopen delays were written in both the spec and the adapter; and the peer address an audit line names depends on how the composition root serves the router.
 
-The control port's refusals already had a precedent to follow. The token endpoint answers a description only for a malformed request, never for a refused credential, so an answer never reveals which Clients exist ([`oauth/response.rs`](../../crates/ostrel-edge-grpc/src/oauth/response.rs)).
+The control port's refusals already had a precedent to follow. The token endpoint answers a description only for a malformed request, never for a refused credential, so an answer never reveals which Clients exist ([`oauth/response.rs`](../../crates/ostrel-edge-http/src/oauth/response.rs)).
 
 ## Decision
 

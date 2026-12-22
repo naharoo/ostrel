@@ -21,6 +21,10 @@ lint:
 arch:
     cargo xtask arch
 
+# Resolve every intra-repository link of the Markdown files: files, `../` paths and heading anchors
+links:
+    cargo xtask links
+
 # Unit, integration and doc tests, without the end-to-end suite
 test:
     cargo nextest run --workspace --all-features --locked --exclude ostrel-e2e --no-tests=warn
@@ -36,10 +40,26 @@ conformance:
     cargo nextest run --workspace --all-features --locked --no-tests=warn -E 'test(/conformance/)'
 
 # The fixtures every ported SDK plays the cross-language matrix with, built where the matrix looks for them.
-# A run that asks for the matrix (CI, or OSTREL_E2E_POLYGLOT) needs this first; a port adds its line here when
+# A run that asks for the matrix (CI, or OSTREL_E2E_POLYGLOT) needs this first; a port adds its recipe here when
 # its fixtures land, and a cell whose fixture is missing fails by naming the path.
-polyglot-fixtures:
+polyglot-fixtures: polyglot-fixtures-python polyglot-fixtures-ts polyglot-fixtures-java
+
+polyglot-fixtures-python:
     sdks/python/scripts/build-fixtures.sh
+
+polyglot-fixtures-ts:
+    sdks/ts/scripts/build-fixtures.sh
+
+polyglot-fixtures-java:
+    sdks/java/scripts/build-fixtures.sh
+
+# The Java fixtures as one archive, which one job builds and the jobs that run the matrix unpack where they were
+# built: the launchers find their jars beside themselves and the JDK by JAVA_HOME, so nothing else is carried.
+java-fixtures-pack archive:
+    tar -czf {{archive}} -C sdks/java/fixtures caller responder build/matrix-lib
+
+java-fixtures-unpack archive:
+    tar -xzf {{archive}} -C sdks/java/fixtures
 
 # End-to-end tests (needs Docker); arguments go to nextest, for example: just e2e --partition count:1/3
 e2e *args:
@@ -87,9 +107,22 @@ sdk-conformance lang *args:
     cargo build --locked --package ostrel-sdk-conformance --bins
     "$target/debug/ostrel-sdk-conformance" run --driver "$driver" --scenarios sdks/conformance/scenarios --junit "$target/sdk-conformance-{{lang}}.xml" {{args}}
 
-# The example tests of the Python test kit against the image of this commit (the script builds it unless OSTREL_IMAGE or OSTREL_BIN is set)
-example-tests-python:
+# The script that names the image the example tests run against, against stand-ins for docker and just
+example-image-test:
+    scripts/example-image-test.sh
+
+# The example tests of the Python test kit against the image of this commit, or the image OSTREL_IMAGE names (the one
+# image never replaced by another; OSTREL_BIN is ignored)
+example-tests-python: example-image-test
     sdks/python/scripts/example-tests.sh
+
+# The example tests of the TypeScript test kit, against the same image
+example-tests-ts: example-image-test
+    sdks/ts/scripts/example-tests.sh
+
+# The example tests of the Java test kit, against the same image
+example-tests-java: example-image-test
+    sdks/java/scripts/example-tests.sh
 
 # API docs, rustdoc warnings denied
 doc:
@@ -182,8 +215,12 @@ machete:
     command -v cargo-machete >/dev/null || cargo binstall -y cargo-machete@0.10.1 || cargo install cargo-machete --locked --version 0.10.1
     cargo machete
 
+# Every tracked shell script through the pinned shellcheck, the check CI's release-scripts job runs
+shellcheck:
+    scripts/shellcheck.sh
+
 # The done-gate of the Rust workspace: everything a change to it must pass
-ready: fmt-check lint arch test doc deny machete
+ready: fmt-check lint arch links shellcheck test doc deny machete
 
 # The gate of the Java SDK in sdks/java (needs JDK 21): spotless, javac with every lint an error, Error Prone,
 # JUnit 5, JaCoCo, javadoc and the licences of what ships
@@ -219,7 +256,10 @@ release-scripts:
     scripts/release-test.sh
     scripts/release/publish-test.sh
     scripts/release/check-published-test.sh
+    scripts/release/check-released-test.sh
+    scripts/release/install-crates-test.sh
     python3 -I -m unittest discover -s scripts/release -p 'test_*.py'
+    python3 -I -m unittest discover -s scripts/consumers -p 'test_*.py'
 
 # The dry run of the publications that need no Docker, into target/release-dry-run: each package is built as its
 # registry would hold it, what is inside is checked against what the release promises, and each is installed into a
@@ -230,12 +270,96 @@ release-dry-run:
     set -eu
     out="${CARGO_TARGET_DIR:-target}/release-dry-run"
     scripts/release/build-crates.sh "$out/crates"
+    scripts/release/install-crates.sh "$out/crates"
     scripts/release/package-maven.sh "$out/maven"
     scripts/release/install-maven.sh "$out/maven"
     scripts/release/build-npm.sh "$out/npm"
     scripts/release/install-npm.sh "$out/npm"
     scripts/release/build-python.sh "$out/python"
     scripts/release/install-python.sh "$out/python"
+
+# A Rust consumer made only of the packed crates of a release, calling a responder through three nodes on Redis: the
+# crates are packed as the release would hold them, laid out as a local index that replaces the registry, the
+# resolution and the stubs are read back, and the exchange is judged by the harness. The node is OSTREL_BIN (a
+# binary), else OSTREL_IMAGE (an image), else the released image of this version. Needs Docker; sends nothing.
+consume-rust:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/build-crates.sh "$out/crates"
+    scripts/consumers/consume-rust.sh "$out/crates"
+
+# The harness of `consume-rust` shown unable to pass on what the repository built or without a call: each consumer
+# that is wrong in one way must be refused naming it. Needs what `consume-rust` needs.
+consume-rust-test:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/build-crates.sh "$out/crates"
+    scripts/consumers/rust-test.sh "$out/crates"
+
+# A Python consumer made only of the packed wheel of a release, calling a responder through three nodes on Redis: the
+# wheel is installed from the artefact directory into an environment of its own, its stubs are written by the
+# generator of the released image (OSTREL_IMAGE or the released image; a binary named by OSTREL_BIN is refused for the
+# generator), what the interpreter imported is read back, and the exchange is judged by the harness. Needs Docker,
+# protoc and Python 3.11; reads PyPI for the dependencies; sends nothing.
+consume-python:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/build-python.sh "$out/python"
+    scripts/consumers/consume-python.sh "$out/python"
+
+# The harness of `consume-python` shown unable to pass on what the repository built or without a call: each consumer
+# that is wrong in one way must be refused naming it. Needs what `consume-python` needs.
+consume-python-test:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/build-python.sh "$out/python"
+    scripts/consumers/python-test.sh "$out/python"
+
+# A TypeScript consumer made only of the packed tarball of a release, calling a responder through three nodes on Redis:
+# the SDK is installed by npm from the artefact directory into a project of its own, its stubs are written by the
+# generator of the released image (OSTREL_IMAGE or the released image; a binary named by OSTREL_BIN is refused for the
+# generator), what the compiler read and what Node loaded in every command are read back, and the exchange is judged
+# by the harness. Needs Docker, protoc, Node 22 and Python 3.11; reads npm for the dependencies; sends nothing.
+consume-ts:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/build-npm.sh "$out/npm"
+    scripts/consumers/consume-ts.sh "$out/npm"
+
+# The harness of `consume-ts` shown unable to pass on what the repository built or without a call: each consumer
+# that is wrong in one way must be refused naming it. Needs what `consume-ts` needs.
+consume-ts-test:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/build-npm.sh "$out/npm"
+    scripts/consumers/ts-test.sh "$out/npm"
+
+# A Java consumer made only of the staged Maven repository of a release, calling a responder through three nodes on
+# Redis: the SDK is resolved by Gradle from the staged files into a project of its own, its stubs are written by the
+# generator of the released image from a Gradle task (OSTREL_IMAGE or the released image; a binary named by OSTREL_BIN
+# is refused for the generator), what the JVM loaded in every command is read back, and the exchange is judged by the
+# harness. Needs Docker, protoc, JDK 21, Python 3.11 and gpg; reads Maven Central for the dependencies; sends nothing.
+consume-java:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/package-maven.sh "$out/maven"
+    scripts/consumers/consume-java.sh "$out/maven"
+
+# The harness of `consume-java` shown unable to pass on what the repository built or without a call: each consumer
+# that is wrong in one way must be refused naming it. Needs what `consume-java` needs.
+consume-java-test:
+    #!/usr/bin/env sh
+    set -eu
+    out="${CARGO_TARGET_DIR:-target}/consumers"
+    scripts/release/package-maven.sh "$out/maven"
+    scripts/consumers/java-test.sh "$out/maven"
 
 # The dry run of the image publication (run `just dist` first; needs QEMU for arm64 and a buildx builder of the
 # docker-container driver, which the OCI exporter needs and the default `docker` driver is not; CI makes one with

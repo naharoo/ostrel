@@ -334,6 +334,19 @@ fn failure(kind: &str, message: impl std::fmt::Display) -> Value {
     json!({"kind": kind, "message": message.to_string()})
 }
 
+fn serve_failure(error: &ostrel_sdk::ServeError) -> Value {
+    let mut body = failure("serve", error);
+    if let (
+        ostrel_sdk::ServeError::RegistrationRefused { reason, .. }
+        | ostrel_sdk::ServeError::OneRegistrationRefused { reason, .. },
+        Some(fields),
+    ) = (error, body.as_object_mut())
+    {
+        fields.insert("reject_reason".to_owned(), json!(named(reason)));
+    }
+    body
+}
+
 fn upper_snake(camel: &str) -> String {
     let mut name = String::new();
     for (index, letter) in camel.chars().enumerate() {
@@ -929,10 +942,7 @@ impl Driver {
                     .ok_or_else(|| {
                         failure("argument", "no such responder, or ready was asked already")
                     })?;
-                ready
-                    .wait()
-                    .await
-                    .map_err(|error| failure("serve", error))?;
+                ready.wait().await.map_err(|error| serve_failure(&error))?;
                 Ok(json!({"ready": true}))
             }
             "shutdown" => {
@@ -951,7 +961,7 @@ impl Driver {
                 let ended = ended.ok_or_else(|| failure("argument", "shut down already"))?;
                 match ended.await {
                     Ok(Ok(())) => Ok(json!({"ended": true})),
-                    Ok(Err(error)) => Err(failure("serve", error)),
+                    Ok(Err(error)) => Err(serve_failure(&error)),
                     Err(error) => Err(failure("serve", error)),
                 }
             }
@@ -965,7 +975,7 @@ impl Driver {
                     .ok_or_else(|| failure("argument", "no such responder"))?;
                 match ended.await {
                     Ok(Ok(())) => Ok(json!({"ended": true})),
-                    Ok(Err(error)) => Err(failure("serve", error)),
+                    Ok(Err(error)) => Err(serve_failure(&error)),
                     Err(error) => Err(failure("serve", error)),
                 }
             }

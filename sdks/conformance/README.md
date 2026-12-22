@@ -93,6 +93,33 @@ there), or one of these:
 | `{$set: [p, …]}` | an array of exactly that many items in any order, each pattern matching a distinct item (what a protocol calls a set: capabilities) |
 | `{$utf8: text}` | base64 bytes of the text |
 
+A frame the node **sends** (a `send`, a `reply` message, and the client frames of the selftest driver's
+`raw_invoke`) may also say what a conformant node never does, with two forms that stand in place of a field's value
+and are meant to look out of place:
+
+| Form | Writes |
+|---|---|
+| `{$raw_enum: N}` | on an enum field, the whole number `N` (32 bits, negative allowed) that the proto does not name: `code: {$raw_enum: 99}`. It is the only way to write such a number: a bare number on an enum field is refused. It is also written on an element of a repeated field and on a value of a map: `attempts: [{state: {$raw_enum: 9}}]` |
+| `{$unset: true}` | on a field with presence (a message, a member of a oneof, an `optional` scalar), the field left out. It is the same bytes as leaving the key out and exists to state the intent: `outcome: {$unset: true}` leaves a message absent where `outcome: {}` is present, `final: {$unset: true}` leaves the oneof unset, `percent: {$unset: true}` leaves an `optional` scalar absent where `percent: 0` sends zero |
+
+What each changes on the wire: `$raw_enum` writes one varint with the number as given (a negative number is a
+ten-byte varint), which a name cannot. `$unset` writes nothing, as omitting the key does; it changes nothing on the
+wire and says why the key is not there. On a field with no presence (a scalar or an enum that is not `optional`, a
+repeated field) unset, the default and leaving the key out are the same bytes, and the field reads back as its
+default and never as `$absent`.
+
+Everything a scenario writes is checked when it loads, naming the path of the field, and the runner sends what the
+load accepted: a field the message does not have (by its proto name or its JSON name); a bare number on an enum
+field, which names the value to write where the enum has one and `{$raw_enum: N}` where it has none; a string on an
+enum field that is not one of its names (a `$`-capture is filled later and is left alone); `$raw_enum` on a field
+that is no enum, on a whole repeated field, on a number the enum names (write the name; that includes 0 while the
+enum names it), on anything but one whole number of 32 bits, or with another key beside it; `$unset` on a field with
+no presence (write its default or leave the key out), on an element of a list or a value of a map, with anything
+but `true`, or with another key beside it. A map's keys are never forms: a key spelt `$unset` is a key. The body of
+a token `reply` is literal JSON and takes neither form. Neither form is a pattern: a frame the scenario reads is
+matched as before, where an enum number the proto does not name reads back as that number and a field with no
+presence left unset as its default.
+
 Values bound by a capture are used in later steps as templates: `send: {frame: {accepted: {call_id: $id}}}`.
 
 The runner binds three captures before the first step, from the `sdk` of the driver's ready line
@@ -153,12 +180,22 @@ with a manual clock:
 
 `PROTOCOL.md` gives the commands. The runner itself never waits on time and is never moved by it.
 
+## What a port reads of a number it cannot name
+
+The scenarios that write an enum number the proto does not name, or a zero value, assert one reading per enum on all
+four ports, and none is left to a language's habit. The readings are the table in
+[vocabulary.md](vocabulary.md#what-a-port-reads-of-a-number-it-cannot-name); a new port implements them before it is
+asked to pass the scenarios, and a new enum a port decodes gets its scenario with its reading.
+
 ## The scenarios
 
 Every port passes all of them. `name`: what it pins.
 
 ### caller
 
+- `a_branch_whose_executed_is_a_number_the_sdk_does_not_know_is_reported_unspecified_and_never_unknown`: a branch whose executed number this SDK does not know, listed after a readable one, is reported EXECUTED_UNSPECIFIED and never UNKNOWN
+- `a_branch_received_before_the_final_with_an_outcome_code_this_sdk_does_not_know_ends_that_branch_internal_and_no_other`: a branch frame received before the Final whose outcome code is none this SDK knows, between two readable ones, is read as that branch ended INTERNAL with the execution unknown, and the other branches are read as they were sent
+- `a_branch_with_an_outcome_code_this_sdk_does_not_know_ends_that_branch_internal_and_no_other`: a Final that lists a branch whose outcome code is none this SDK knows, between two readable ones, ends that branch INTERNAL with the execution unknown and changes neither the other branches nor the outcome of the call
 - `a_broadcast_attach_lists_the_broadcast_capability_and_collects_every_branch`: attaching to a Broadcast opens an Attach that lists broadcast and ends with every branch of its Final
 - `a_broadcast_lists_the_broadcast_capability_and_yields_each_branch_as_it_ends`: a Broadcast opens an Invoke that also lists broadcast, yields a branch when its frame arrives, and collects every branch the Final lists
 - `a_broadcast_whose_final_was_too_large_ends_responder_failed_payload_too_large_with_every_branch`: the Final of a Broadcast the node could not carry whole is RESPONDER_FAILED with the detail code PAYLOAD_TOO_LARGE and the outcome of every branch, which the caller reads as such
@@ -169,6 +206,11 @@ Every port passes all of them. `name`: what it pins.
 - `a_cancel_reason_over_256_characters_is_refused_before_anything_is_sent`: a reason longer than the node keeps is refused by the SDK and nothing is written on the stream
 - `a_cancel_the_node_refuses_as_an_unsupported_sdk_fails_the_command_and_is_not_sent_again`: a Cancel the node answers FAILED_PRECONDITION, as it refuses an SDK below its window, fails the command with an rpc error and is not sent again
 - `a_channel_numbers_the_items_of_each_direction_from_one`: a channel sends its items from 1 and half-closes one past the last while the items it receives are granted back one by one
+- `a_final_whose_executed_is_a_number_the_sdk_does_not_know_is_reported_unspecified_and_never_unknown`: an executed number this SDK does not know is reported EXECUTED_UNSPECIFIED, the absence of an answer, and never UNKNOWN, which is the node saying the handler may have run
+- `a_final_whose_executed_is_negative_is_reported_unspecified_and_never_unknown`: a negative executed number is reported EXECUTED_UNSPECIFIED and never UNKNOWN
+- `a_final_whose_executed_is_unspecified_is_reported_unspecified_and_never_unknown`: EXECUTED_UNSPECIFIED, the absence of an answer, is reported as such and never as UNKNOWN
+- `a_final_with_a_negative_outcome_code_is_a_protocol_violation`: a Final whose outcome code is a negative number ends the call INTERNAL with the execution unknown
+- `a_final_with_the_unspecified_outcome_code_is_a_protocol_violation`: a Final whose outcome code is OUTCOME_CODE_UNSPECIFIED ends the call INTERNAL with the execution unknown, whatever executed says
 - `a_generated_key_is_the_same_on_every_submission`: a key the SDK generates for a call that needs one is made once and reused on each submission
 - `a_key_the_caller_names_on_an_op_that_requires_a_key_is_kept_and_the_call_is_submitted_again_with_it`: on an op that requires a key in the header, a key the caller names is sent as it is and the call is submitted again with it after a break before Accepted
 - `a_goaway_proves_nothing_so_an_unkeyed_call_is_not_sent_again`: a GOAWAY that ends the connection does not prove the request was not read: an unkeyed call ends UNAVAILABLE, executed UNKNOWN
@@ -221,9 +263,14 @@ Every port passes all of them. `name`: what it pins.
 - `resubmission_of_a_keyed_call_after_a_break_before_accepted`: a call the contract marks as keyed is submitted again with the same key and client request id when its stream breaks before Accepted
 - `resubmission_stops_after_four_submissions`: a keyed call whose stream breaks before Accepted four times ends UNAVAILABLE with the execution UNKNOWN and is not submitted a fifth time
 - `a_keyed_call_reaches_the_node_at_most_twelve_times`: four submissions each refused UNAUTHENTICATED once, then refused REFUSED_STREAM once, then broken, are twelve sendings and four token renewals, and no thirteenth
+- `a_rejection_whose_reason_is_a_number_the_sdk_does_not_know_is_rejected_with_no_reason`: a REJECTED outcome whose reject reason number this SDK does not know ends REJECTED with the reason UNSPECIFIED and keeps the code and the executed the node gave
+- `a_rejection_whose_reason_is_unspecified_is_rejected_with_no_reason`: a REJECTED outcome whose reject reason is REJECT_REASON_UNSPECIFIED ends REJECTED with the reason UNSPECIFIED
 - `resubmission_waits_a_doubling_window_between_submissions`: each submission after a break waits within a window that doubles with every break, and a submission is not made before the wait is over
 - `a_resubmission_is_made_only_within_the_timeout_of_the_call`: a keyed call with a short timeout is submitted again with the time it has left and ends DEADLINE_EXCEEDED when the back-off would pass its timeout
 - `a_resubmission_is_made_only_within_sixty_seconds_of_the_first_submission`: a keyed call whose first submission breaks before Accepted is submitted again when that is 59.999 s after it began, and is not when it is 60 s after
+- `a_status_whose_outcome_code_is_a_number_the_sdk_does_not_know_is_read_as_a_call_that_ended_internal`: a status of a completed call whose outcome code is none this SDK knows is returned with its state, and the call ended INTERNAL with the execution unknown, as for a Final
+- `a_status_with_a_negative_state_is_a_protocol_violation`: a status whose state is a negative number is refused as a protocol violation and never read as a state
+- `a_status_with_the_unspecified_state_is_a_protocol_violation`: a status whose state is CALL_STATE_UNSPECIFIED is refused as a protocol violation and never read as a state
 - `status_asks_for_the_call_and_reads_its_state`: a status read sends the call id and whether the result is wanted and returns the state the node answers
 - `the_first_item_of_the_header_is_item_one_and_spends_credit`: an item carried by the call header is item 1, the next sent is 2, and the half-close is 4 after the third
 - `three_missed_keepalives_break_the_stream_and_the_call_is_re_attached`: a stream that is silent for three keepalive intervals is broken and the call is attached again
@@ -257,6 +304,10 @@ Every port passes all of them. `name`: what it pins.
 - `a_registration_the_node_refuses_ends_the_responder_with_the_refusal`: a RegisterFailed ends the responder: ready and the run fail with the node's refusal
 - `a_request_stream_handler_sends_items_from_one_against_its_credits_and_ends_with_an_empty_result`: a request-stream sends items 1 and 2 against the grant of two, item 3 once the node grants more, writes no half-close and ends with an empty result
 - `a_handlers_item_waits_for_the_bytes_it_needs_and_is_written_when_a_stream_credit_adds_them`: a handler's item of three bytes waits while two bytes of the initial grant are left, and is written once a stream credit of one more byte arrives
+- `a_heartbeat_ack_that_lists_an_attempt_in_a_state_the_sdk_does_not_know_is_a_violation`: a HeartbeatAck whose second attempt is in a state number this SDK does not know ends the session as a violation, whatever the readable first attempt asks for; that no attempt is acted on is not observable and not asserted
+- `a_heartbeat_ack_that_lists_an_attempt_in_the_unspecified_state_is_a_violation`: a HeartbeatAck whose second attempt is in STATE_UNSPECIFIED ends the session as a violation, whatever the readable first attempt asks for; that no attempt is acted on is not observable and not asserted
+- `a_registration_refused_for_a_reason_the_sdk_does_not_know_still_ends_the_responder`: a RegisterFailed whose reason names none ends the responder with the refusal, reported with the reason UNSPECIFIED and no other
+- `a_registration_refused_with_the_unspecified_reason_still_ends_the_responder`: a RegisterFailed whose reason names none ends the responder with the refusal, reported with the reason UNSPECIFIED and no other
 - `an_item_the_byte_grant_of_a_stream_does_not_cover_is_not_written_whatever_the_items_left`: a handler's item of three bytes is not written when two bytes of the initial grant are left, and the handler is stopped by a cancel instead
 - `a_result_is_kept_until_it_is_accepted_and_its_credit_is_granted_again_after`: a result is sent once, the attempt stays listed by the heartbeat until the node accepts it, and then the freed credit is granted
 - `a_result_the_node_asks_for_again_is_sent_after_a_backoff_that_doubles_and_not_at_once`: ResultAck{retry} makes the responder wait for sdk-session-result-retry before it sends the result again, 100 ms and then 200 ms, and a result the node finally accepts is never sent again
@@ -268,6 +319,8 @@ Every port passes all of them. `name`: what it pins.
 - `a_session_the_node_refuses_for_good_ends_the_responder_and_is_not_opened_again`: a status the node ends the Session with that no other attempt would change ends the responder, and no second Session is opened
 - `a_session_whose_first_frame_is_not_a_welcome_ends_the_responder`: anything but a Welcome as the first frame of the node ends the responder
 - `a_shutdown_drains_waits_for_drained_runs_what_arrives_before_it_and_grants_nothing`: shutdown writes Drain, an invocation that arrives before Drained still runs, no credit is granted, and Deregister follows Drained
+- `a_stream_end_whose_code_is_a_number_the_sdk_does_not_know_stops_the_handler_as_a_broken_stream`: a StreamEnd whose outcome code names none stops the handler, which is told the stream broke (STREAM_INTERRUPTED), and the attempt ends with a cancel ack
+- `a_stream_end_whose_code_is_unspecified_stops_the_handler_as_a_broken_stream`: a StreamEnd whose outcome code names none stops the handler, which is told the stream broke (STREAM_INTERRUPTED), and the attempt ends with a cancel ack
 - `a_stream_request_handler_grants_credit_back_for_each_item_it_takes_and_answers_when_the_caller_half_closes`: a stream-request grants one item and its bytes back for each item the handler takes, and answers with its result after the half-close one past the last item
 - `a_stream_the_node_ends_stops_the_streaming_handler_and_is_answered_with_a_cancel_ack`: StreamEnd stops the handler reading the caller's items, with the outcome the node gave, and the attempt ends with a cancel ack
 - `a_streaming_handler_is_stopped_and_forgotten_when_the_session_is_lost`: when the connection drops, a streaming handler is stopped as session lost and its attempt is neither resumed nor reported
@@ -275,10 +328,14 @@ Every port passes all of them. `name`: what it pins.
 - `a_traceparent_that_is_not_valid_starts_a_new_trace_and_the_attempt_still_runs`: an invocation whose traceparent is not a valid version 00 one is served, and the handler is in no trace
 - `a_welcome_that_lists_an_attempt_as_gone_stops_its_handler_and_never_sends_its_result`: an attempt Welcome.gone names is stopped as gone, its result is never sent and its credit is granted again
 - `a_welcome_that_marks_the_sdk_deprecated_still_registers_and_serves`: a Welcome with sdk_status DEPRECATED changes nothing the responder does
+- `a_welcome_whose_sdk_status_is_a_number_the_sdk_does_not_know_still_registers_and_serves`: a Welcome whose sdk_status names no status still registers and serves; that no deprecation warning is logged is not observable and is not asserted
+- `a_welcome_whose_sdk_status_is_unspecified_still_registers_and_serves`: a Welcome whose sdk_status names no status still registers and serves; that no deprecation warning is logged is not observable and is not asserted
 - `an_error_the_op_does_not_declare_is_reported_with_the_fixed_text_and_never_the_handlers`: an undeclared failure and a panic are reported RESPONDER_FAILED with the runtime's own detail, and nothing the handler knew reaches a frame
 - `an_invocation_is_charged_to_the_registration_it_names`: one op served by two registrations: each is registered and granted its own capacity, and an attempt claimed through the second frees the credit of the second
 - `an_invocation_that_names_a_registration_the_responder_does_not_hold_fails_that_attempt_only`: an unknown reg_id fails that attempt RESPONDER_FAILED and the Session goes on serving what the node sends next
 - `an_invocation_the_node_sends_without_a_credit_ends_the_responder_with_a_violation`: an invocation beyond what the responder granted is a violation of the node and ends the responder
+- `an_invocation_whose_exchange_pattern_is_a_number_the_sdk_does_not_know_fails_that_attempt_only`: an invocation whose exchange pattern names none is never run as a unary call: that attempt fails, as every invocation the responder cannot read does, and the next invocation is served
+- `an_invocation_whose_exchange_pattern_is_unspecified_fails_that_attempt_only`: an invocation whose exchange pattern names none is never run as a unary call: that attempt fails, as every invocation the responder cannot read does, and the next invocation is served
 - `an_item_beyond_the_most_items_the_op_allows_is_refused_before_it_is_written`: after max_items items the next one is not written: items 1 and 2 are sent, the third send fails and the attempt ends cancelled
 - `an_item_over_the_largest_the_op_allows_is_refused_before_it_is_written`: an item over max_item_bytes is not written: the handler's send fails and the attempt ends cancelled
 - `progress_is_not_written_to_a_node_that_does_not_list_it`: a node that lists no progress is sent none: the next frame of the attempt is its result

@@ -5,7 +5,7 @@
 
 ## Context
 
-[§4.2](../spec/04-technology-stack.md) names `aes-gcm` for AEAD and allows another with an ADR. The workspace already depends on `ring` (JWT signing, the system random generator, keygen, TLS via `rustls`), which provides AES-256-GCM with a nonce type that cannot be built from anything but a unique 96-bit value and an API that appends the tag.
+[§4.2](../spec/04-repository-crates-build.md) names `aes-gcm` for AEAD and allows another with an ADR. The workspace already depends on `ring` (JWT signing, the system random generator, keygen, TLS via `rustls`), which provides AES-256-GCM with a nonce type that cannot be built from anything but a unique 96-bit value and an API that appends the tag.
 
 ## Decision
 

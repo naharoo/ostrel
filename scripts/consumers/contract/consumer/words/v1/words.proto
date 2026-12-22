@@ -1,0 +1,30 @@
+// The contract every consumer harness serves and calls: one unary op whose request carries a string with
+// characters outside ASCII, a repeated integer and bytes holding every kind of octet, so that a stub that
+// encodes or decodes any of them wrongly changes the answer.
+
+syntax = "proto3";
+
+package consumer.words.v1;
+
+message ReverseRequest {
+  string text = 1;
+  repeated int32 numbers = 2;
+  bytes blob = 3;
+}
+
+message ReverseReply {
+  string reversed = 1;
+  int64 sum = 2;
+  bytes blob_reversed = 3;
+  string answered_by = 4;
+}
+
+// Names the run that built the consumer. The harness writes one value per run in place of the one below, so a stub that
+// was generated for another run, or for none, cannot name this one, and the caller prints the name from the stub.
+enum Run {
+  RUN_UNSET = 0;
+}
+
+service Words {
+  rpc Reverse(ReverseRequest) returns (ReverseReply);
+}

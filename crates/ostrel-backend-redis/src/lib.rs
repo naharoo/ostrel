@@ -33,6 +33,10 @@ mod moved;
 mod nodes;
 mod notifications;
 mod outcomes;
+#[cfg(test)]
+mod published_port;
+#[cfg(test)]
+mod published_port_test;
 mod quotas;
 mod reply;
 mod resolution;

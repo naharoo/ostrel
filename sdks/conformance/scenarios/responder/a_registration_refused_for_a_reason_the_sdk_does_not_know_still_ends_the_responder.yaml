@@ -1,0 +1,20 @@
+name: a_registration_refused_for_a_reason_the_sdk_does_not_know_still_ends_the_responder
+summary: "a RegisterFailed whose reason names none ends the responder with the refusal, reported with the reason UNSPECIFIED and no other"
+covers: [register_failed, unknown_enum]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: serve, with: {as: sv, ops: [acme.orders.v1.Orders/Create], group: g1, capacity: 2}}
+  - accept: {rpc: Session, as: ss}
+  - expect: {from: ss, frame: {hello: {protocol: ostrel.gateway.v1}}}
+  - send: {to: ss, frame: {welcome: {session_id: sess-1, node_id: n1, capabilities: [drain_ack, progress, resume], lease_ttl: 3600s, heartbeat_interval: 5s, sdk_status: SUPPORTED}}}
+  - expect: {from: ss, frame: {register: {reg_ref: $ref}}}
+  - send: {to: ss, frame: {register_failed: {reg_ref: $ref, reason: {$raw_enum: 99}, violations: [the contract differs]}}}
+  - expect: {from: ss, end: reset}
+  - command: {cmd: ready, with: {serve: sv}, error: {kind: serve, reject_reason: UNSPECIFIED}}

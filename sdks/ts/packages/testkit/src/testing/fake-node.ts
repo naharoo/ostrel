@@ -2,6 +2,9 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+/** The line a fake node under `early` prints once its control port has answered a request; it is not a ready line. */
+export const ANSWERED = 'this fake answered a request on its control port';
+
 /** The program a fake `ostrel` is: it reads the ports of its config and serves what a test kit asks of a dev node. */
 const FAKE_OSTREL = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -41,7 +44,9 @@ const heldPort = () => new Promise((resolve) => {
   const server = require('node:net').createServer();
   server.listen(0, '127.0.0.1', () => resolve(server.address().port));
 });
-if (mode === 'silent') {
+if (mode === 'portless') {
+  console.log(JSON.stringify({ msg: 'this node is ready' }));
+} else if (mode === 'silent') {
   heldPort().then((control) => {
     say('control', '127.0.0.1:' + control);
     say('listener', '127.0.0.1:' + control, 'dev');
@@ -54,6 +59,32 @@ if (mode === 'silent') {
     process.exit(5);
   });
 } else if (mode !== 'mute') {
+  // Its ports are served and its ready line is withheld for as long as it runs under 'early', which is the
+  // window a node is in while it still waits for its contracts: the control port answers, the node is not ready.
+  // Under 'chunked' the line is written in two pieces, the second only once the first has been handed over.
+  const READY = JSON.stringify({ msg: 'this node is ready' });
+  let servers = 0;
+  let controlPort = 0;
+  const bound = () => {
+    servers += 1;
+    if (servers < 2) {
+      return;
+    }
+    if (mode === 'early') {
+      // The fake asks its own control port, and says so only once that port has answered: a line that follows
+      // it in the output is the proof, for whoever has read it, that the port answered before it was read.
+      http.get({ host: '127.0.0.1', port: controlPort, path: '/api/v1/contracts' }, (answer) => {
+        answer.resume();
+        answer.on('end', () => console.log(JSON.stringify({ msg: '${ANSWERED}' })));
+      });
+      return;
+    }
+    if (mode === 'chunked') {
+      process.stdout.write(READY.slice(0, 9), () => process.stdout.write(READY.slice(9) + '\\n'));
+    } else {
+      console.log(READY);
+    }
+  };
   const body = (request) => new Promise((resolve) => {
     const chunks = [];
     request.on('data', (chunk) => chunks.push(chunk));
@@ -72,7 +103,9 @@ if (mode === 'silent') {
     }
   }).listen(0, '127.0.0.1', function () {
     say('ops', '127.0.0.1:1');
-    say('control', '127.0.0.1:' + this.address().port);
+    controlPort = this.address().port;
+    say('control', '127.0.0.1:' + controlPort);
+    bound();
   });
   http.createServer(async (request, response) => {
     if (request.method === 'POST' && request.url === '/oauth2/token') {
@@ -85,6 +118,7 @@ if (mode === 'silent') {
     }
   }).listen(0, '127.0.0.1', function () {
     say('listener', '127.0.0.1:' + this.address().port, 'dev');
+    bound();
   });
 }
 process.on('SIGTERM', () => process.exit(0));
@@ -109,6 +143,17 @@ if (args[0] === 'run') {
   const ports = JSON.parse(fs.readFileSync(path.join(directory, 'ports'), 'utf8'));
   console.log('127.0.0.1:' + ports[args[2]]);
   console.log('[::]:' + ports[args[2]]);
+} else if (args[0] === 'logs') {
+  // What a container has said so far is replayed first; the stream then stays open for as long as the
+  // container runs, and is closed at once where the container is said to have ended.
+  const said = path.join(directory, 'container-log');
+  if (fs.existsSync(said)) {
+    process.stdout.write(fs.readFileSync(said, 'utf8'));
+  }
+  if (!fs.existsSync(path.join(directory, 'container-ended'))) {
+    process.on('SIGTERM', () => process.exit(0));
+    setInterval(() => undefined, 1 << 30);
+  }
 }
 `;
 

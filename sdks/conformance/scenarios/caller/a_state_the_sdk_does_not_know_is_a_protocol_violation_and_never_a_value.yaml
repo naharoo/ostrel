@@ -12,5 +12,5 @@ steps:
   - completes: {command: conn, result: {connected: true}}
   - command: {cmd: status, as: g1, wait: false, with: {call_id: c_01950000-0000-7000-8000-000000000001}}
   - accept: {rpc: GetCall, as: r1, request: {call_id: c_01950000-0000-7000-8000-000000000001}}
-  - reply: {to: r1, message: {call_id: c_01950000-0000-7000-8000-000000000001, op: acme.orders.v1.Orders/Create, state: 99}}
+  - reply: {to: r1, message: {call_id: c_01950000-0000-7000-8000-000000000001, op: acme.orders.v1.Orders/Create, state: {$raw_enum: 99}}}
   - completes: {command: g1, error: {kind: rpc}}

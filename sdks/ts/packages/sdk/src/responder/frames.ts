@@ -486,8 +486,11 @@ function identityOf(identity: WireIdentity): Identity {
   );
 }
 
-function streamKindOf(pattern: ExchangePattern): StreamKind | undefined {
+/** The kind of stream a pattern names, `null` for a unary one, and `undefined` for a number that names no pattern. */
+function streamKindOf(pattern: ExchangePattern): StreamKind | null | undefined {
   switch (pattern) {
+    case ExchangePattern.REQUEST_RESPONSE:
+      return null;
     case ExchangePattern.REQUEST_STREAM:
       return 'requestStream';
     case ExchangePattern.STREAM_REQUEST:
@@ -577,8 +580,11 @@ function invokedFrom(invocation: Invocation): Served {
     return unreadable(attempt, 'the invocation names no client identity');
   }
   const kind = streamKindOf(invocation.exchangePattern);
+  if (kind === undefined) {
+    return unreadable(attempt, 'the invocation names no exchange pattern this sdk knows');
+  }
   let stream: StreamStart | undefined;
-  if (kind !== undefined) {
+  if (kind !== null) {
     if (kind === 'requestStream' && invocation.payload === undefined) {
       return unreadable(attempt, 'the invocation of a request-stream carries no request');
     }

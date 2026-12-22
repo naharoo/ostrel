@@ -121,6 +121,7 @@ STANDIN
 cat > "$work/bin/gradlew" <<'STANDIN'
 #!/usr/bin/env sh
 printf 'gradlew %s\n' "$*" >> "$LOG"
+printf 'gradle-home %s\n' "${GRADLE_USER_HOME-unset}" >> "$LOG"
 project=
 while [ $# -gt 0 ]; do
     if [ "$1" = "--project-dir" ]; then
@@ -340,6 +341,19 @@ resolves maven_with_its_dependencies \
 run maven_with_its_dependencies 1
 check_status maven_with_its_dependencies 0
 check_says maven_with_its_dependencies "check-published: maven_artefacts at 0.1.0 installs and loads"
+
+# Gradle resolves a version it has cached without asking the repository, so a machine whose Gradle home already holds
+# the version would pass for a registry that never had it: the resolution runs in a Gradle home of its own, empty,
+# whatever home the machine names.
+fixture maven_in_a_home_of_its_own
+resolves maven_in_a_home_of_its_own ostrel-sdk-0.1.0.jar ostrel-testkit-0.1.0.jar
+GRADLE_USER_HOME="$work/a-warm-home" run maven_in_a_home_of_its_own 1
+check_status maven_in_a_home_of_its_own 0
+cases=$((cases + 1))
+home=$(sed -n 's/^gradle-home //p' "$work/maven_in_a_home_of_its_own/log" | head -n 1)
+if [ -z "$home" ] || [ "$home" = unset ] || [ "$home" = "$work/a-warm-home" ]; then
+    fail "maven_in_a_home_of_its_own: Gradle ran in the home '$home', not one of its own"
+fi
 
 # An Ostrel jar that is not on the classpath fails, and says which one. Resolution is eventual and is retried;
 # what resolved is not, so it is asserted once: Gradle is asked exactly once however many tries are allowed,

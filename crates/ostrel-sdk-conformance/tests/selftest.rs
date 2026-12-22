@@ -89,6 +89,7 @@ selftest!(
     selftest_absence,
     selftest_driver_identity,
     selftest_closed_listener,
+    selftest_forbidden_frames,
 );
 
 #[test]

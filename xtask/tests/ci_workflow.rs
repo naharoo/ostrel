@@ -403,3 +403,158 @@ mod protoc {
         Ok(())
     }
 }
+
+/// The languages whose fixtures the `polyglot-fixtures` recipe builds, read from the recipes it is made of.
+fn fixture_languages() -> Result<BTreeSet<String>, Box<dyn Error>> {
+    let languages: BTreeSet<String> = JUSTFILE
+        .split_once("\npolyglot-fixtures:")
+        .ok_or("the justfile has no `polyglot-fixtures` recipe")?
+        .1
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|recipe| recipe.strip_prefix("polyglot-fixtures-"))
+        .map(ToOwned::to_owned)
+        .collect();
+    assert_eq!(
+        languages,
+        ["java", "python", "ts"]
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect::<BTreeSet<_>>(),
+        "the recipe builds fixtures of other languages than expected, so the rules below ask about the wrong set"
+    );
+    Ok(languages)
+}
+
+/// The recipes the `just` steps of a job run, each as the first word after `just`.
+fn just_recipes_of(job: &Value) -> Vec<String> {
+    steps_of(job)
+        .iter()
+        .filter_map(|step| {
+            text(step, "run")
+                .strip_prefix("just ")
+                .and_then(|rest| rest.split_whitespace().next())
+                .map(ToOwned::to_owned)
+        })
+        .collect()
+}
+
+/// The `polyglot-fixtures` recipe builds the matrix fixtures of each ported SDK, and the `e2e` job runs the
+/// fixtures before the cross-language cells: a runtime the fixtures need and the job does not set up is a cell
+/// that cannot start, whether the job builds the fixtures or only runs what another job built. The runtimes are
+/// read from the same table the conformance job is held to.
+#[test]
+fn the_e2e_job_sets_up_the_runtime_of_every_fixture_the_recipe_builds() -> Result<(), Box<dyn Error>>
+{
+    let steps = steps_of(&job_of("e2e")?);
+    for language in fixture_languages()? {
+        let (_, action) = SETUP
+            .iter()
+            .find(|(name, _)| *name == language)
+            .ok_or_else(|| format!("no runtime action is known for `{language}`"))?;
+        assert!(
+            steps
+                .iter()
+                .any(|step| text(step, "uses").starts_with(&format!("{action}@"))),
+            "the `e2e` job runs the `{language}` fixtures but has no `{action}` step, so they cannot run"
+        );
+    }
+    Ok(())
+}
+
+/// Each language's fixtures reach the `e2e` job once and are built once per event: the scripted languages are
+/// built in each shard, which resolves nothing from a registry that a shared build would save; the Java fixtures
+/// are built by one job that runs Gradle and handed to every shard, so that the three shards do not each resolve
+/// the same artefacts from Maven Central.
+#[test]
+fn the_e2e_job_builds_the_scripted_fixtures_and_takes_the_java_ones_from_the_job_that_built_them()
+-> Result<(), Box<dyn Error>> {
+    let e2e = job_of("e2e")?;
+    let recipes = just_recipes_of(&e2e);
+    for language in fixture_languages()?
+        .iter()
+        .filter(|language| language.as_str() != "java")
+    {
+        assert!(
+            recipes.contains(&format!("polyglot-fixtures-{language}")),
+            "the `e2e` job does not build the `{language}` fixtures: it runs {recipes:?}"
+        );
+    }
+    assert!(
+        !recipes.contains(&"polyglot-fixtures-java".to_owned())
+            && !recipes.contains(&"polyglot-fixtures".to_owned()),
+        "the `e2e` job builds the Java fixtures itself, once per shard: it runs {recipes:?}"
+    );
+    assert!(
+        recipes.contains(&"java-fixtures-unpack".to_owned()),
+        "the `e2e` job does not unpack the Java fixtures another job built: it runs {recipes:?}"
+    );
+
+    let workflow: Value = serde_saphyr::from_str(CI)?;
+    let builders: Vec<String> = workflow
+        .get("jobs")
+        .and_then(Value::as_object)
+        .ok_or("the workflow has no jobs")?
+        .iter()
+        .filter(|(_, job)| just_recipes_of(job).contains(&"polyglot-fixtures-java".to_owned()))
+        .map(|(name, _)| name.clone())
+        .collect();
+    let [builder] = builders.as_slice() else {
+        return Err(format!("the Java fixtures are built by {builders:?}, not by one job").into());
+    };
+    let packer = job_of(builder)?;
+    assert!(
+        just_recipes_of(&packer).contains(&"java-fixtures-pack".to_owned()),
+        "`{builder}` builds the Java fixtures and does not pack them for the shards"
+    );
+    let needs: Vec<String> = match e2e.get("needs") {
+        Some(Value::Array(jobs)) => jobs.iter().map(scalar).collect(),
+        Some(job) => vec![scalar(job)],
+        None => Vec::new(),
+    };
+    assert!(
+        needs.contains(builder),
+        "the `e2e` job does not need `{builder}`, so its shards may start before the Java fixtures exist: {needs:?}"
+    );
+    Ok(())
+}
+
+/// The fixtures are built by the floor each SDK declares, so the jobs that build and run them must not drift from
+/// the gates: the floors are read from the matrices of `ready-java` and `ready-ts`.
+#[test]
+fn the_jobs_that_build_the_fixtures_run_the_floors_of_the_gates() -> Result<(), Box<dyn Error>> {
+    let floor_of = |gate: &str, axis: &str| -> Result<String, Box<dyn Error>> {
+        Ok(job_of(gate)?
+            .get("strategy")
+            .and_then(|strategy| strategy.get("matrix"))
+            .and_then(|matrix| matrix.get(axis))
+            .and_then(Value::as_array)
+            .and_then(|versions| versions.first())
+            .map(scalar)
+            .ok_or_else(|| format!("the `{gate}` job has no `{axis}` matrix"))?)
+    };
+    let java = floor_of("ready-java", "java")?;
+    let node = floor_of("ready-ts", "node")?;
+    let version_of = |job: &str, action: &str, key: &str| -> Result<String, Box<dyn Error>> {
+        Ok(steps_of(&job_of(job)?)
+            .iter()
+            .find(|step| text(step, "uses").starts_with(&format!("{action}@")))
+            .and_then(|step| step.get("with")?.get(key).map(scalar))
+            .ok_or_else(|| format!("the `{job}` job has no `{action}` step pinning `{key}`"))?)
+    };
+    assert_eq!(
+        version_of("e2e", "actions/setup-java", "java-version")?,
+        java
+    );
+    assert_eq!(
+        version_of("e2e", "actions/setup-node", "node-version")?,
+        node
+    );
+    assert_eq!(
+        version_of("java-fixtures", "actions/setup-java", "java-version")?,
+        java
+    );
+    Ok(())
+}

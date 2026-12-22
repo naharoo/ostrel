@@ -9,6 +9,7 @@ pub mod names;
 pub mod node;
 pub mod pattern;
 pub mod raw_client;
+pub mod raw_forms;
 pub mod rpc;
 pub mod runner;
 pub mod scenario;

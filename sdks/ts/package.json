@@ -11,6 +11,8 @@
   ],
   "scripts": {
     "build": "tsc --build && tsc -p packages/sdk && tsc -p packages/testkit && tsc -p conformance/tsconfig.build.json",
+    "fixtures:stubs": "sh scripts/generate-fixture-stubs.sh",
+    "fixtures:typecheck": "tsc -p fixtures/tsconfig.build.json --noEmit",
     "lint": "eslint --max-warnings 0 .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -18,7 +20,7 @@
     "test:conformance": "vitest run --config conformance/vitest.config.ts",
     "coverage": "vitest run --coverage",
     "licenses": "node scripts/check-licenses.mjs",
-    "ready": "npm run format:check && npm run build && npm run lint && npm run coverage && npm run test:conformance && npm run check:golden && npm run licenses",
+    "ready": "npm run format:check && npm run build && npm run fixtures:stubs && npm run fixtures:typecheck && npm run lint && npm run coverage && npm run test:conformance && npm run check:golden && npm run licenses",
     "pretest": "npm run build",
     "precoverage": "npm run build",
     "check:golden": "node checks/run.mjs"

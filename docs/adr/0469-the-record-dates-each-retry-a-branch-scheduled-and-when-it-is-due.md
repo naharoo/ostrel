@@ -5,7 +5,7 @@
 
 ## Context
 
-[0445](0445-the-retryscheduled-and-redelivered-events-wait-for-a-dated-record-of-them.md) left the `retry_scheduled{delay}` span event out: the record counts the retries of a branch but neither dates
+[0445](0445-the-retry-scheduled-and-redelivered-events-wait-for-a-dated-record-of-them.md) left the `retry_scheduled{delay}` span event out: the record counts the retries of a branch but neither dates
 them nor keeps the backoff. The delay is a decision of the core's retry policy, stored today only as a timer.
 
 ## Decision

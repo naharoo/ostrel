@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::node_records::{BranchRecord, branch_field, branch_record};
+use crate::published_port::{Bounds, Unanswering, until_answers_ping};
 use crate::registration_credits::{Registration, parse_number, registration_id, registration_key};
 use crate::replication;
 use crate::wait::{GRACE, Stalled, until};
@@ -22,6 +23,8 @@ pub enum RedisUnavailable {
     Docker(#[from] testcontainers::TestcontainersError),
     #[error("the server's address does not resolve: {0}")]
     Address(String),
+    #[error(transparent)]
+    Unanswering(#[from] Unanswering),
     #[error("the key {key} is of the type {kind}, which a scan of the keyspace does not read")]
     UnreadableType { key: String, kind: String },
 }
@@ -119,6 +122,19 @@ pub struct Limits {
     pub memory_bytes: i64,
 }
 
+/// The URL of the Redis in `container`, which the host reaches through its published port: given once the server
+/// has answered `PING` there, so that a forwarder that opens the port late, or accepts and closes, is not the
+/// server's failure. A failure removes `container`, which the caller holds.
+async fn published_url(
+    container: &ContainerAsync<GenericImage>,
+    name: &str,
+) -> Result<String, RedisUnavailable> {
+    let host = container.get_host().await?;
+    let port = container.get_host_port_ipv4(PORT).await?;
+    until_answers_ping(name, &format!("{host}:{port}"), Bounds::READY).await?;
+    Ok(format!("redis://{host}:{port}"))
+}
+
 /// A running Redis the nodes of one cluster share.
 pub struct Redis {
     url: String,
@@ -143,10 +159,11 @@ impl Redis {
         limits: Option<Limits>,
     ) -> Result<Self, RedisUnavailable> {
         let (image, tag) = server.image();
+        let name = crate::container_name::unique("redis");
         let container = GenericImage::new(image, tag)
             .with_exposed_port(PORT.tcp())
             .with_wait_for(WaitFor::message_on_stdout(READY))
-            .with_container_name(crate::container_name::unique("redis"))
+            .with_container_name(&name)
             .with_cmd(server.serving(""))
             .with_host_config_modifier(move |host| {
                 if let Some(Limits { cpus, memory_bytes }) = limits {
@@ -157,10 +174,9 @@ impl Redis {
             })
             .start()
             .await?;
-        let host = container.get_host().await?;
-        let port = container.get_host_port_ipv4(PORT).await?;
+        let url = published_url(&container, &name).await?;
         Ok(Self {
-            url: format!("redis://{host}:{port}"),
+            url,
             server,
             container,
         })
@@ -168,11 +184,11 @@ impl Redis {
 
     /// A replica of this server, started in Docker and answering once its link to this server is up.
     pub async fn start_replica(&self, within: Duration) -> Result<Self, ReplicaFailure> {
-        let container = self.replica_container().await?;
-        let host = container.get_host().await?;
-        let port = container.get_host_port_ipv4(PORT).await?;
+        let name = crate::container_name::unique("redis-replica");
+        let container = self.replica_container(&name).await?;
+        let url = published_url(&container, &name).await?;
         let replica = Self {
-            url: format!("redis://{host}:{port}"),
+            url,
             server: self.server,
             container,
         };
@@ -186,13 +202,14 @@ impl Redis {
 
     async fn replica_container(
         &self,
+        name: &str,
     ) -> Result<ContainerAsync<GenericImage>, testcontainers::TestcontainersError> {
         let primary = self.container.get_bridge_ip_address().await?.to_string();
         let (image, tag) = self.server.image();
         GenericImage::new(image, tag)
             .with_exposed_port(PORT.tcp())
             .with_wait_for(WaitFor::message_on_stdout(READY))
-            .with_container_name(crate::container_name::unique("redis-replica"))
+            .with_container_name(name)
             .with_cmd(self.server.serving(&format!("--replicaof {primary} 6379")))
             .start()
             .await

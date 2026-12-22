@@ -3,7 +3,16 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['**/dist/**', '**/coverage/**', '**/node_modules/**', '**/wire/gen/**', 'checks/**'],
+    ignores: [
+      '**/dist/**',
+      '**/coverage/**',
+      '**/node_modules/**',
+      '**/wire/gen/**',
+      'checks/**',
+      'examples/**',
+      'fixtures/generated/**',
+      'fixtures/dist/**',
+    ],
   },
   eslint.configs.recommended,
   tseslint.configs.strictTypeChecked,

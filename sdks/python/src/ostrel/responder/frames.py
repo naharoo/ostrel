@@ -253,6 +253,7 @@ class InvocationFault(enum.Enum):
     DEADLINE_NOT_A_TIME = "the deadline of the invocation is no point in time"
     TIME_LEFT_NEGATIVE = "the time the invocation says its attempt has left is negative"
     NO_CLIENT = "the invocation names no client identity"
+    EXCHANGE_PATTERN_UNREADABLE = "the invocation names no exchange pattern this sdk knows"
     NO_REQUEST = "the invocation of a request-stream carries no request"
 
     def __str__(self) -> str:
@@ -538,6 +539,8 @@ def _named(wire: pb.Invocation, registration: str | None) -> str | InvocationFau
 def _content_fault(wire: pb.Invocation) -> InvocationFault | None:
     if not wire.HasField("client"):
         return InvocationFault.NO_CLIENT
+    if wire.exchange_pattern != pb.REQUEST_RESPONSE and wire.exchange_pattern not in _KINDS:
+        return InvocationFault.EXCHANGE_PATTERN_UNREADABLE
     if wire.exchange_pattern == pb.REQUEST_STREAM and not wire.HasField("payload"):
         return InvocationFault.NO_REQUEST
     return None

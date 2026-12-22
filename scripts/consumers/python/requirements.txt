@@ -1,0 +1,1 @@
+# The packages the consumer needs besides ostrel, which the harness installs from the staged artefacts. None.

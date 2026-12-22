@@ -1,12 +1,20 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createSocketServer, type AddressInfo } from 'node:net';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { containerRunArguments } from './launch.js';
-import { NodeStartError, OstrelNode, TestkitSeamError } from './node.js';
-import { fakeDirectory, type FakeDirectory } from './testing/fake-node.js';
+import {
+  NodeStartError,
+  OstrelNode,
+  TestkitSeamError,
+  startOnADeadline,
+  type NodeOptions,
+} from './node.js';
+import { OutputLines } from './output.js';
+import { ANSWERED, fakeDirectory, type FakeDirectory } from './testing/fake-node.js';
+import { ManualDeadline } from './testing/manual-deadline.js';
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -21,6 +29,52 @@ async function started(fake: FakeDirectory, options: { readyWithinMs?: number } 
   return node;
 }
 
+/**
+ * Resolves once the kit has taken in a whole line of what it reads that contains `text`. It is watched from
+ * before the start, because the kit reads what a node said from the moment it spawns it.
+ */
+function untilTheKitHasRead(text: string): Promise<void> {
+  const feed: (this: OutputLines, chunk: string) => void = Reflect.get(
+    OutputLines.prototype,
+    'feed',
+  );
+  return new Promise<void>((resolve) => {
+    const spy = vi.spyOn(OutputLines.prototype, 'feed').mockImplementation(function (
+      this: OutputLines,
+      chunk: string,
+    ) {
+      feed.call(this, chunk);
+      if (this.lines.some((line) => line.includes(text))) {
+        resolve();
+      }
+    });
+    cleanups.push(() => {
+      spy.mockRestore();
+    });
+  });
+}
+
+/**
+ * The start a node is given a bound for, with the bound running out once the kit is waiting on the node and,
+ * where `readFirst` is given, has read what that waits for: the bound is the thing that ends the wait of a kit
+ * that is right, and it must not end it before the node did what a wrong kit would have taken as ready.
+ */
+async function startedUntilTheBoundRunsOut(
+  options: NodeOptions,
+  deadline: ManualDeadline,
+  readFirst: Promise<void> = Promise.resolve(),
+): ReturnType<typeof OstrelNode.start> {
+  const starting = startOnADeadline(deadline, options);
+  const settled = starting.then(
+    () => undefined,
+    () => undefined,
+  );
+  await Promise.race([deadline.armed().then(() => readFirst), settled]);
+  deadline.elapse();
+  await settled;
+  return starting;
+}
+
 const isRunning = (pid: number): boolean => {
   try {
     process.kill(pid, 0);
@@ -31,7 +85,7 @@ const isRunning = (pid: number): boolean => {
 };
 
 describe('a node started from a local binary', () => {
-  it('is the dev node on ports of its own, ready once its control port answers', async () => {
+  it('is the dev node on ports of its own, ready once it says it is ready', async () => {
     const fake = fakeDirectory();
     const node = await started(fake);
     expect(node.source).toEqual({
@@ -91,7 +145,7 @@ describe('a node started from a local binary', () => {
     fake.set('mode', 'exit');
     await expect(OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel } })).rejects.toThrow(
       new NodeStartError(
-        `the node could not be started from OSTREL_BIN=${fake.ostrel}: it exited with code 3 before it answered: boom: the node cannot start`,
+        `the node could not be started from OSTREL_BIN=${fake.ostrel}: it exited with code 3 before it was ready: boom: the node cannot start`,
       ),
     );
   });
@@ -101,7 +155,7 @@ describe('a node started from a local binary', () => {
     fake.set('mode', 'killed');
     await expect(OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel } })).rejects.toThrow(
       new NodeStartError(
-        `the node could not be started from OSTREL_BIN=${fake.ostrel}: it exited with signal SIGKILL before it answered: `,
+        `the node could not be started from OSTREL_BIN=${fake.ostrel}: it exited with signal SIGKILL before it was ready: `,
       ),
     );
   });
@@ -129,38 +183,80 @@ describe('a node started from a local binary', () => {
     );
   });
 
-  it('is not started where the control port does not answer within the time it is given', async () => {
+  it('is not started where the node does not say it is ready within the time it is given', async () => {
     const fake = fakeDirectory();
     fake.set('mode', 'silent');
     await expect(
-      OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel }, readyWithinMs: 400 }),
+      startedUntilTheBoundRunsOut(
+        { environment: { OSTREL_BIN: fake.ostrel }, readyWithinMs: 400 },
+        new ManualDeadline(),
+      ),
     ).rejects.toThrow(
       new NodeStartError(
-        `the node could not be started from OSTREL_BIN=${fake.ostrel}: its control port did not answer GET /api/v1/contracts with 200 within 400 ms`,
+        `the node could not be started from OSTREL_BIN=${fake.ostrel}: it did not say it was ready within 400 ms`,
       ),
     );
   });
 
-  it('is not started where the node ends after it said its ports and before its control port answers', async () => {
+  it('is not started where the node ends after it said its ports and before it is ready', async () => {
     const fake = fakeDirectory();
     fake.set('mode', 'dies');
     await expect(OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel } })).rejects.toThrow(
       new NodeStartError(
-        `the node could not be started from OSTREL_BIN=${fake.ostrel}: it exited with code 5 before it answered: it went away`,
+        `the node could not be started from OSTREL_BIN=${fake.ostrel}: it exited with code 5 before it was ready: it went away`,
       ),
     );
   });
 
-  it('is not started where the node never says which ports it bound within the time it is given', async () => {
+  it('is not started where the node says nothing within the time it is given', async () => {
     const fake = fakeDirectory();
     fake.set('mode', 'mute');
     await expect(
-      OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel }, readyWithinMs: 400 }),
+      startedUntilTheBoundRunsOut(
+        { environment: { OSTREL_BIN: fake.ostrel }, readyWithinMs: 400 },
+        new ManualDeadline(),
+      ),
     ).rejects.toThrow(
       new NodeStartError(
-        `the node could not be started from OSTREL_BIN=${fake.ostrel}: it did not say which ports it bound within 400 ms`,
+        `the node could not be started from OSTREL_BIN=${fake.ostrel}: it did not say it was ready within 400 ms`,
       ),
     );
+  });
+
+  it('is not taken as ready where its control port answers and it has not said it is ready', async () => {
+    const fake = fakeDirectory();
+    fake.set('mode', 'early');
+    const answered = untilTheKitHasRead(ANSWERED);
+    const outcome = await startedUntilTheBoundRunsOut(
+      { environment: { OSTREL_BIN: fake.ostrel }, readyWithinMs: 400 },
+      new ManualDeadline(),
+      answered,
+    ).then(
+      async (node) => {
+        await node.stop();
+        return 'started';
+      },
+      (error: unknown) => (error as Error).message,
+    );
+    expect(outcome).toBe(
+      `the node could not be started from OSTREL_BIN=${fake.ostrel}: it did not say it was ready within 400 ms`,
+    );
+  });
+
+  it('is not started where it says it is ready without saying which ports it bound', async () => {
+    const fake = fakeDirectory();
+    fake.set('mode', 'portless');
+    await expect(OstrelNode.start({ environment: { OSTREL_BIN: fake.ostrel } })).rejects.toThrow(
+      new NodeStartError(
+        `the node could not be started from OSTREL_BIN=${fake.ostrel}: it said it was ready without saying which ports it bound`,
+      ),
+    );
+  });
+
+  it('is ready at a line that reaches the kit in two pieces', async () => {
+    const fake = fakeDirectory();
+    fake.set('mode', 'chunked');
+    await started(fake);
   });
 
   it('refuses to be a responder until the runtime has one, and says so', async () => {
@@ -191,10 +287,11 @@ describe('a node started from an image', () => {
       }
     });
     fake.set('ports', JSON.stringify({ '7700/tcp': ports.data, '7790/tcp': ports.control }));
+    fake.set('container-log', '{"msg":"this node is ready"}\n');
     return ports;
   }
 
-  it('is the container docker was asked to run, found on the ports docker published, and removed when stopped', async () => {
+  it('is the container docker was asked to run, read from the start of its log where it said it was ready before the kit read, found on the ports docker published, and removed when stopped', async () => {
     const fake = fakeDirectory();
     const ports = await published(fake);
     const node = await OstrelNode.start({
@@ -211,14 +308,80 @@ describe('a node started from an image', () => {
     await node.stop();
     await node.stop();
     const calls = fake.record('docker-calls') as string[][];
-    const name = calls[0]?.[4] ?? '';
+    const name = calls[0]?.[3] ?? '';
     expect(name).toMatch(/^ostrel-testkit-[0-9a-f]{12}$/u);
     expect(calls).toEqual([
       containerRunArguments('ostrel:0.1.0', name),
+      ['logs', '--follow', name],
       ['port', name, '7700/tcp'],
       ['port', name, '7790/tcp'],
       ['rm', '--force', name],
     ]);
+  });
+
+  it('is reached on the host docker is on, with its ports published there, where the environment names one', async () => {
+    const fake = fakeDirectory();
+    const ports = await published(fake);
+    const node = await OstrelNode.start({
+      environment: { OSTREL_IMAGE: 'ostrel:0.1.0', TESTCONTAINERS_HOST_OVERRIDE: 'localhost' },
+      docker: fake.docker,
+    });
+    cleanups.push(() => node.stop());
+    expect(node.endpoint).toBe(`http://localhost:${String(ports.data)}`);
+    expect(node.controlUrl).toBe(`http://localhost:${String(ports.control)}`);
+    const run = (fake.record('docker-calls') as string[][])[0] ?? [];
+    expect(run).toEqual(containerRunArguments('ostrel:0.1.0', run[3] ?? '', '0.0.0.0'));
+  });
+
+  it('is not started where DOCKER_HOST is not an address, before docker is asked anything', async () => {
+    const fake = fakeDirectory();
+    await expect(
+      OstrelNode.start({
+        environment: { OSTREL_IMAGE: 'ostrel:0.1.0', DOCKER_HOST: 'not an address' },
+        docker: fake.docker,
+      }),
+    ).rejects.toThrow(
+      'the node could not be started from OSTREL_IMAGE=ostrel:0.1.0: DOCKER_HOST is not an address: `not an address`',
+    );
+    expect(existsSync(`${fake.directory}/docker-calls`)).toBe(false);
+  });
+
+  it('is not taken as reached until each published port answers, though the ports accept a connection from the start', async () => {
+    const fake = fakeDirectory();
+    const forwarded = { data: 0, control: 0 };
+    const unanswered = 3;
+    const servers: ReturnType<typeof createSocketServer>[] = [];
+    const forwarder = async (count: 'data' | 'control'): Promise<number> => {
+      const server = createSocketServer((socket) => {
+        forwarded[count] += 1;
+        socket.on('error', () => undefined);
+        socket.resume();
+        if (forwarded[count] <= unanswered) {
+          socket.end();
+          return;
+        }
+        socket.once('data', () => {
+          socket.end('HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n');
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      servers.push(server);
+      return (server.address() as AddressInfo).port;
+    };
+    const ports = { data: await forwarder('data'), control: await forwarder('control') };
+    cleanups.push(async () => {
+      for (const server of servers) {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+    fake.set('ports', JSON.stringify({ '7700/tcp': ports.data, '7790/tcp': ports.control }));
+    fake.set('container-log', '{"msg":"this node is ready"}\n');
+    const node = await OstrelNode.start({
+      environment: { OSTREL_IMAGE: 'ostrel:0.1.0' },
+      docker: fake.docker,
+    });
+    cleanups.push(() => node.stop());
+    expect(forwarded).toEqual({ data: unanswered + 1, control: unanswered + 1 });
   });
 
   it('runs the docker on the path where none is given', async () => {
@@ -252,19 +415,57 @@ describe('a node started from an image', () => {
     ).rejects.toThrow(/the node could not be started from OSTREL_IMAGE=nope:1: .*ENOENT/u);
   });
 
-  it('is removed again where its ports never answer', async () => {
+  it('is not taken as ready where its control port answers and its log has not said it is ready', async () => {
     const fake = fakeDirectory();
-    fake.set('ports', JSON.stringify({ '7700/tcp': 1, '7790/tcp': 1 }));
-    await expect(
-      OstrelNode.start({
-        environment: { OSTREL_IMAGE: 'ostrel:0.1.0' },
-        docker: fake.docker,
-        readyWithinMs: 300,
-      }),
-    ).rejects.toThrow(
-      /its control port did not answer GET \/api\/v1\/contracts with 200 within 300 ms/u,
+    const ports = await published(fake);
+    for (const port of [ports.data, ports.control]) {
+      expect((await fetch(`http://127.0.0.1:${String(port)}/api/v1/contracts`)).status).toBe(200);
+    }
+    fake.set('container-log', `{"msg":"this node bound a port"}\n{"msg":"${ANSWERED}"}\n`);
+    const answered = untilTheKitHasRead(ANSWERED);
+    const outcome = await startedUntilTheBoundRunsOut(
+      { environment: { OSTREL_IMAGE: 'ostrel:0.1.0' }, docker: fake.docker, readyWithinMs: 400 },
+      new ManualDeadline(),
+      answered,
+    ).then(
+      async (node) => {
+        await node.stop();
+        return 'started';
+      },
+      (error: unknown) => (error as Error).message,
+    );
+    expect(outcome).toBe(
+      'the node could not be started from OSTREL_IMAGE=ostrel:0.1.0: it did not say it was ready within 400 ms',
     );
     const calls = fake.record('docker-calls') as string[][];
-    expect(calls.at(-1)).toEqual(['rm', '--force', calls[0]?.[4]]);
+    expect(calls.at(-1)).toEqual(['rm', '--force', calls[0]?.[3]]);
+  });
+
+  it('is not started where its log ends before it says it is ready, and says what it said', async () => {
+    const fake = fakeDirectory();
+    await published(fake);
+    fake.set('container-log', 'boom: the node cannot start\n');
+    fake.set('container-ended', '');
+    await expect(
+      OstrelNode.start({ environment: { OSTREL_IMAGE: 'ostrel:0.1.0' }, docker: fake.docker }),
+    ).rejects.toThrow(
+      new NodeStartError(
+        'the node could not be started from OSTREL_IMAGE=ostrel:0.1.0: its log ended before it said it was ready: boom: the node cannot start',
+      ),
+    );
+  });
+
+  it('is removed again where it never says it is ready', async () => {
+    const fake = fakeDirectory();
+    fake.set('ports', JSON.stringify({ '7700/tcp': 1, '7790/tcp': 1 }));
+    fake.set('container-log', '');
+    await expect(
+      startedUntilTheBoundRunsOut(
+        { environment: { OSTREL_IMAGE: 'ostrel:0.1.0' }, docker: fake.docker, readyWithinMs: 300 },
+        new ManualDeadline(),
+      ),
+    ).rejects.toThrow(/it did not say it was ready within 300 ms/u);
+    const calls = fake.record('docker-calls') as string[][];
+    expect(calls.at(-1)).toEqual(['rm', '--force', calls[0]?.[3]]);
   });
 });

@@ -24,6 +24,7 @@ use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 
 use crate::keys::KeyPrefix;
+use crate::published_port::{Bounds, Speaks, until_answers};
 use crate::settings::{RedisSettings, RedisTarget};
 
 const REDIS_PORT: u16 = 6379;
@@ -53,6 +54,14 @@ impl TestRedis {
             .expect("Redis tests need Docker: start the Docker daemon or mount its socket");
         let host = container.get_host().await.unwrap();
         let port = container.get_host_port_ipv4(REDIS_PORT).await.unwrap();
+        until_answers(
+            container.id(),
+            &format!("{host}:{port}"),
+            Speaks::Plain,
+            Bounds::READY,
+        )
+        .await
+        .unwrap();
         Self {
             container,
             url: format!("redis://{host}:{port}"),

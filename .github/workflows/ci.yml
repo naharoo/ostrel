@@ -75,7 +75,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: gradle
+      - uses: gradle/actions/setup-gradle@v6
+        if: matrix.lang == 'java'
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
@@ -89,8 +90,31 @@ jobs:
           path: target/sdk-conformance-${{ matrix.lang }}.xml
           if-no-files-found: ignore
 
+  # The Java matrix fixtures, built once for the three e2e shards: a shard that built them itself resolved the same
+  # artefacts from Maven Central at the same time as the others, and as the jobs of the Java gates.
+  java-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just polyglot-fixtures-java
+      - run: just java-fixtures-pack "$RUNNER_TEMP/java-fixtures.tgz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: java-fixtures
+          path: ${{ runner.temp }}/java-fixtures.tgz
+          if-no-files-found: error
+
   e2e:
-    needs: ready
+    needs: [ready, java-fixtures]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -109,6 +133,14 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.13"
+      # The JDK the Java fixtures run on; the job that builds them is `java-fixtures`.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
       - name: Install protoc
         run: |
           curl -fsSLo "$RUNNER_TEMP/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip"
@@ -117,7 +149,13 @@ jobs:
           sudo chmod 0755 /usr/local/bin/protoc
       # `CI` asks for the cross-language matrix, whose cells start the fixtures of each ported SDK: a cell
       # whose fixture is not built fails rather than leaving the matrix short of a language.
-      - run: just polyglot-fixtures
+      - uses: actions/download-artifact@v8
+        with:
+          name: java-fixtures
+          path: ${{ runner.temp }}
+      - run: just java-fixtures-unpack "$RUNNER_TEMP/java-fixtures.tgz"
+      - run: just polyglot-fixtures-python
+      - run: just polyglot-fixtures-ts
       # The runner runs the tests outside a container, so the browser's container joins the host's network.
       - run: just e2e --partition count:${{ matrix.shard }}/3
         env:
@@ -207,6 +245,137 @@ jobs:
       - run: git ls-files -z '*.sh' ':!:.agents/' ':!:.brief/' | xargs -0 shellcheck -x -P SCRIPTDIR
       - run: just release-scripts
 
+  # A Rust consumer made only of the packed crates of this commit, calling a responder through three nodes on Redis
+  # (the nodes are processes of the binary the image of this commit carries, which the image's entrypoint must
+  # report as this release; the image itself is not started as a node), and the consumers that harness must
+  # refuse. Each language's consumer is a job beside this one.
+  consumers-rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-zigbuild@0.25.0
+      - name: Install zig
+        run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - run: just dist
+      - run: just image
+      - name: Make the consumer of the packed crates call through the image of this commit
+        run: |
+          OSTREL_IMAGE="ostrel:$(scripts/workspace-version.sh)" just consume-rust
+          OSTREL_IMAGE="ostrel:$(scripts/workspace-version.sh)" just consume-rust-test
+
+  # A Python consumer made only of the packed wheel of this commit, calling a responder through three nodes on Redis,
+  # with its stubs written by the binary the image of this commit carries, and the consumers that harness must refuse.
+  consumers-python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-zigbuild@0.25.0
+      - name: Install zig
+        run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - name: Install protoc
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip"
+          echo "$PROTOC_SHA256  $RUNNER_TEMP/protoc.zip" | sha256sum --check
+          sudo unzip -q -o "$RUNNER_TEMP/protoc.zip" -d /usr/local 'bin/protoc' 'include/*'
+          sudo chmod 0755 /usr/local/bin/protoc
+      - run: just dist
+      - run: just image
+      - name: Make the consumer of the packed wheel call through the image of this commit
+        run: |
+          OSTREL_IMAGE="ostrel:$(scripts/workspace-version.sh)" just consume-python
+          OSTREL_IMAGE="ostrel:$(scripts/workspace-version.sh)" just consume-python-test
+
+  # A TypeScript consumer made only of the packed tarball of this commit, calling a responder through three nodes on
+  # Redis, with its stubs written by the binary the image of this commit carries, and the consumers that harness must
+  # refuse.
+  consumers-ts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-zigbuild@0.25.0
+      - name: Install zig
+        run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - name: Install protoc
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip"
+          echo "$PROTOC_SHA256  $RUNNER_TEMP/protoc.zip" | sha256sum --check
+          sudo unzip -q -o "$RUNNER_TEMP/protoc.zip" -d /usr/local 'bin/protoc' 'include/*'
+          sudo chmod 0755 /usr/local/bin/protoc
+      - run: just dist
+      - run: just image
+      - name: Make the consumer of the packed tarball call through the image of this commit
+        run: |
+          OSTREL_IMAGE="ostrel:$(scripts/workspace-version.sh)" just consume-ts
+          OSTREL_IMAGE="ostrel:$(scripts/workspace-version.sh)" just consume-ts-test
+
+  consumers-java:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-zigbuild@0.25.0
+      - name: Install zig
+        run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - name: Install protoc
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip"
+          echo "$PROTOC_SHA256  $RUNNER_TEMP/protoc.zip" | sha256sum --check
+          sudo unzip -q -o "$RUNNER_TEMP/protoc.zip" -d /usr/local 'bin/protoc' 'include/*'
+          sudo chmod 0755 /usr/local/bin/protoc
+      - run: just dist
+      - run: just image
+      - name: Make the consumer of the staged Maven repository call through the image of this commit
+        run: |
+          OSTREL_IMAGE="ostrel:$(scripts/workspace-version.sh)" just consume-java
+          OSTREL_IMAGE="ostrel:$(scripts/workspace-version.sh)" just consume-java-test
+
   # The gate of each SDK language, at the floor its runtime declares.
   ready-java:
     name: ready-java (JDK ${{ matrix.java }})
@@ -222,7 +391,7 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
-          cache: gradle
+      - uses: gradle/actions/setup-gradle@v6
       - uses: taiki-e/install-action@v2
         with:
           tool: just
@@ -329,15 +498,58 @@ jobs:
         run: cd sdks/python && python3 -m venv .venv && .venv/bin/python -m pip install --quiet -e '.[dev]'
       - run: just example-tests-python
 
+  # The example tests of the TypeScript test kit against the node image built from this commit.
+  example-tests-ts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.13"
+          cache: npm
+          cache-dependency-path: sdks/ts/package-lock.json
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-zigbuild@0.25.0
+      - name: Install zig
+        run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      # The same pinned protoc every other job installs: the messages of the example contract are generated with it.
+      - name: Install protoc
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v$PROTOC_VERSION/protoc-$PROTOC_VERSION-linux-x86_64.zip"
+          echo "$PROTOC_SHA256  $RUNNER_TEMP/protoc.zip" | sha256sum --check
+          sudo unzip -q -o "$RUNNER_TEMP/protoc.zip" -d /usr/local 'bin/protoc' 'include/*'
+          sudo chmod 0755 /usr/local/bin/protoc
+      - run: just example-tests-ts
+
+  # The example tests of the Java test kit against the node image built from this commit.
+  example-tests-java:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-zigbuild@0.25.0
+      - name: Install zig
+        run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - run: just example-tests-java
+
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # This job reports and gates nothing: `just coverage` writes lcov.info and prints a summary, and asserts no
-    # threshold, while the tests it runs are a gate in `test`. Its failure is therefore allowed not to fail the
-    # build. Two things follow for anyone changing it: an assertion added to `just coverage` is inert until this
-    # flag is removed, and a `just coverage` that fails skips the upload below, so coverage can stop being
-    # produced while the workflow still passes.
-    continue-on-error: true
+    # `just coverage` asserts no threshold, but it runs the suite again under instrumentation, and its failure
+    # fails the build: a test that fails there and passes in `test` is a defect to find.
     steps:
       - uses: actions/checkout@v7
       - name: Free runner disk

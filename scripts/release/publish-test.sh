@@ -58,6 +58,20 @@ case "$1" in
         for crate; do :; done
         printf '%s %s\n' "$crate" "${PUBLISHED_AS:-same}" >> "$STATES"
         ;;
+    package)
+        # What `cargo package` writes: the crate each `-p` names, with the content of the crate the release
+        # built, except for the crates of $REPACKED_DIFFERENTLY.
+        mkdir -p "${CARGO_TARGET_DIR:-target}/package"
+        while [ "$#" -gt 0 ]; do
+            if [ "$1" = -p ]; then
+                case " ${REPACKED_DIFFERENTLY:-} " in
+                    *" $2 "*) printf 'repacked %s' "$2" > "${CARGO_TARGET_DIR:-target}/package/$2-0.1.0.crate" ;;
+                    *) printf 'packed %s' "$2" > "${CARGO_TARGET_DIR:-target}/package/$2-0.1.0.crate" ;;
+                esac
+            fi
+            shift
+        done
+        ;;
 esac
 STANDIN
 chmod +x "$work/bin/cargo"
@@ -277,14 +291,23 @@ check_log maven_validate_no_password maven_validate_no_password ""
 
 # --- crates
 
+# The crates the release built, which are what the registry is asked to hold: a file per crate in dist.
+built_crates() {
+    for built in ostrel-gateway-proto ostrel-codegen ostrel-sdk; do
+        printf 'packed %s' "$built" > "$work/$1/dist/$built-0.1.0.crate"
+    done
+}
+
 no_tag_env
 as_the_tag
 fixture crates_free
+built_crates crates_free
 run crates_free publish-crates.sh publish dist
 check_status crates_free 0
 check_log crates_free crates_free "state crates ostrel-gateway-proto
 state crates ostrel-codegen
 state crates ostrel-sdk
+cargo package --locked --no-verify -p ostrel-gateway-proto -p ostrel-codegen -p ostrel-sdk
 cargo publish --locked --no-verify -p ostrel-gateway-proto
 cargo publish --locked --no-verify -p ostrel-codegen
 cargo publish --locked --no-verify -p ostrel-sdk
@@ -298,12 +321,14 @@ plan: crates ostrel-sdk 0.1.0 is free: it would be published"
 no_tag_env
 as_the_tag
 fixture crates_half_done
+built_crates crates_half_done
 printf 'ostrel-gateway-proto same\n' > "$work/crates_half_done/states"
 run crates_half_done publish-crates.sh publish dist
 check_status crates_half_done 0
 check_log crates_half_done crates_half_done "state crates ostrel-gateway-proto
 state crates ostrel-codegen
 state crates ostrel-sdk
+cargo package --locked --no-verify -p ostrel-codegen -p ostrel-sdk
 cargo publish --locked --no-verify -p ostrel-codegen
 cargo publish --locked --no-verify -p ostrel-sdk
 state crates ostrel-codegen
@@ -312,6 +337,7 @@ state crates ostrel-sdk"
 no_tag_env
 as_the_tag
 fixture crates_differ_after
+built_crates crates_differ_after
 PUBLISHED_AS=different
 export PUBLISHED_AS
 run crates_differ_after publish-crates.sh publish dist
@@ -323,9 +349,36 @@ case "$output" in
     *) fail "crates_differ_after: the output was $output" ;;
 esac
 
+# The crates are packed again to be published, and what cargo would send is checked before anything is: a crate
+# that packs to other bytes than the one the release built and installed stops the publication with both digests,
+# whichever of the three it is, and nothing is sent.
+sha256_of() {
+    printf '%s' "$1" | python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+}
+for crate in ostrel-gateway-proto ostrel-codegen ostrel-sdk; do
+    no_tag_env
+    as_the_tag
+    fixture "crates_repacked_$crate"
+    built_crates "crates_repacked_$crate"
+    REPACKED_DIFFERENTLY=$crate
+    export REPACKED_DIFFERENTLY
+    run "crates_repacked_$crate" publish-crates.sh publish dist
+    unset REPACKED_DIFFERENTLY
+    check_status "crates_repacked_$crate" 1
+    check_output "crates_repacked_$crate" "plan: crates ostrel-gateway-proto 0.1.0 is free: it would be published
+plan: crates ostrel-codegen 0.1.0 is free: it would be published
+plan: crates ostrel-sdk 0.1.0 is free: it would be published
+publish-crates: $crate 0.1.0 packs again to sha256:$(sha256_of "repacked $crate"), not sha256:$(sha256_of "packed $crate") of the crate the release checked; nothing was sent"
+    check_log "crates_repacked_$crate" "crates_repacked_$crate" "state crates ostrel-gateway-proto
+state crates ostrel-codegen
+state crates ostrel-sdk
+cargo package --locked --no-verify -p ostrel-gateway-proto -p ostrel-codegen -p ostrel-sdk"
+done
+
 no_tag_env
 as_the_tag
 fixture crates_all_done
+built_crates crates_all_done
 printf 'ostrel-gateway-proto same\nostrel-codegen same\nostrel-sdk same\n' > "$work/crates_all_done/states"
 run crates_all_done publish-crates.sh publish dist
 check_status crates_all_done 0
@@ -336,6 +389,7 @@ state crates ostrel-sdk"
 no_tag_env
 as_the_tag
 fixture crates_changed
+built_crates crates_changed
 printf 'ostrel-sdk different\n' > "$work/crates_changed/states"
 run crates_changed publish-crates.sh publish dist
 check_status crates_changed 1

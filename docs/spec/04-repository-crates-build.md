@@ -41,7 +41,7 @@ ostrel/
 │   ├── ostrel-testkit/         # [SD] shared test utilities, chaos helpers, in-process node
 │   ├── ostrel-bench/           # [SD] `just bench`: real nodes over the SDK, tables of latencies and costs (not published)
 │   └── ostrel-e2e/             # end-to-end, multi-node, chaos and milestone acceptance tests (not published)
-├── xtask/                      # repository tooling (`cargo xtask arch`: crate dependency rule check)
+├── xtask/                      # repository tooling (`cargo xtask arch`: crate dependency rule check; `cargo xtask links`: every intra-repository link of the Markdown files resolves)
 ├── scripts/                    # [SD] release, image and `kind` acceptance scripts the justfile and the workflows call
 ├── .github/workflows/          # [SD] `ci.yml` (the gate, the end-to-end shards, `kind`) and `release.yml` (binaries and image)
 ├── .config/nextest.toml        # [SD] test groups and the CI profile

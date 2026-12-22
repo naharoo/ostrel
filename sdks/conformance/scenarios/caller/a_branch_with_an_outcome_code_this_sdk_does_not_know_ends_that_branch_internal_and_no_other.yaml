@@ -1,0 +1,21 @@
+name: a_branch_with_an_outcome_code_this_sdk_does_not_know_ends_that_branch_internal_and_no_other
+summary: "a Final that lists a branch whose outcome code is none this SDK knows, between two readable ones, ends that branch INTERNAL with the execution unknown and changes neither the other branches nor the outcome of the call"
+covers: [broadcast, outcome_code, violation]
+driver_env:
+  OSTREL_AUTH: client_secret
+  OSTREL_CLIENT_ID: c1
+  OSTREL_CLIENT_SECRET: s3cret
+steps:
+  - command: {cmd: connect, as: conn, wait: false}
+  - accept: {rpc: Token, as: t1, request: {form: {grant_type: client_credentials, client_id: c1, client_secret: s3cret}}}
+  - reply: {to: t1, http_status: 200, body: {access_token: tok-1, token_type: Bearer, expires_in: 300}}
+  - completes: {command: conn, result: {connected: true}}
+  - command: {cmd: start_broadcast, as: sb, wait: false, with: {op: acme.orders.v1.Notices/Announce, payload: hello, handle: b1}}
+  - accept: {rpc: Invoke, as: s1}
+  - expect: {from: s1, frame: {header: {op: acme.orders.v1.Notices/Announce}}}
+  - send: {to: s1, frame: {accepted: {call_id: c_01950000-0000-7000-8000-000000000001, deadline: '2030-01-01T00:00:30Z', keepalive_interval: 5s}}}
+  - completes: {command: sb, result: {started: {call_id: c_01950000-0000-7000-8000-000000000001}}}
+  - command: {cmd: collect_broadcast, as: col, wait: false, with: {handle: b1}}
+  - send: {to: s1, frame: {final: {outcome: {code: OK, executed: 'YES'}, branches: [{group: east, outcome: {code: OK, executed: 'YES'}}, {group: west, outcome: {code: {$raw_enum: 99}, executed: 'YES'}}, {group: north, outcome: {code: RESPONDER_FAILED, executed: 'YES', detail_code: BOOM}}]}}}
+  - finish: {stream: s1}
+  - completes: {command: col, result: {collected: {outcome: {response: ''}, branches: [{group: east, completion: {response: ''}}, {group: west, completion: {failed: {code: INTERNAL, executed: UNKNOWN}}}, {group: north, completion: {failed: {code: RESPONDER_FAILED, executed: 'YES', detail_code: BOOM}}}]}}}

@@ -324,6 +324,14 @@ impl Cluster {
         self.until_every_node_read_clock(reached).await
     }
 
+    /// Moves the clock file by `by` and tells no node, so that no node reads the move until something nudges it:
+    /// the state every node is in between the nudge of [`Cluster::move_clock`] and the moment its probe thread
+    /// has adopted the move, held open for as long as the scenario needs.
+    pub fn move_clock_without_telling_the_nodes(&self, by: Duration) -> Result<(), ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        Ok(clock.advance(by)?)
+    }
+
     /// The time the Backend and every node read now: the time the clock started at, plus every advance since.
     pub fn clock_now(&self) -> Result<Ts, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
@@ -1832,17 +1840,43 @@ impl Cluster {
         self.admin_token_valid_for(Duration::from_secs(3600))
     }
 
-    /// A control token of the cluster's admin, issued at the time the nodes read, so that a node on a manual
-    /// clock never finds it issued in its future, and valid for `lifetime` of that clock.
+    /// A control token of the cluster's admin, issued at the time every running node has read, so that no node
+    /// finds it issued in its future even while a move of the clock has not reached it yet, and valid for
+    /// `lifetime` from the time the clock was moved to.
     pub fn admin_token_valid_for(&self, lifetime: Duration) -> Result<String, ClusterError> {
-        let issued_at = match self.clock {
-            Some(_) => u64::try_from(self.clock_now()?.unix_micros() / 1_000_000)
-                .map_err(|_before| ClusterError::Clock(ClockFileError::Overflow))?,
-            None => now_seconds()?,
+        let (issued_at, lifetime) = match self.clock {
+            Some(_) => {
+                let moved_to = seconds_of(self.clock_now()?)?;
+                let read_by_every_node = seconds_of(self.clock_every_node_has_read()?)?;
+                let unread = Duration::from_secs(moved_to.saturating_sub(read_by_every_node));
+                (read_by_every_node, lifetime + unread)
+            }
+            None => (now_seconds()?, lifetime),
         };
         Ok(self
             .issuer
             .token_issued_at(ADMIN_SUBJECT, issued_at, lifetime)?)
+    }
+
+    /// The time of the clock that every running node has read: the start plus the least offset a node has
+    /// acknowledged, none counting as no move. A node reads a move before it acknowledges it, so no node is
+    /// behind this time.
+    fn clock_every_node_has_read(&self) -> Result<Ts, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let moved_to = clock.offset()?;
+        let read = self
+            .nodes
+            .iter()
+            .filter(|node| node.pid().is_some())
+            .map(|node| clock.acknowledged(node.launch_token()).unwrap_or_default())
+            .fold(moved_to, Duration::min);
+        let started = clock
+            .started_at()
+            .ok_or_else(|| ClockFileError::Io("the clock file records no start".to_owned()))?;
+        let offset =
+            i64::try_from(read.as_micros()).map_err(|_overflow| ClockFileError::Overflow)?;
+        Ts::try_from(started.unix_micros() + offset)
+            .map_err(|_before| ClusterError::Clock(ClockFileError::Overflow))
     }
 
     /// Pushes a contract through the control port of `node`, as `token` says, and answers what the port said.
@@ -2011,6 +2045,11 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn seconds_of(time: Ts) -> Result<u64, ClusterError> {
+    u64::try_from(time.unix_micros() / 1_000_000)
+        .map_err(|_before| ClusterError::Clock(ClockFileError::Overflow))
 }
 
 fn io_error(error: impl std::fmt::Display) -> ClusterError {

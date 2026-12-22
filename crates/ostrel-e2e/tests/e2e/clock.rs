@@ -45,6 +45,18 @@ fn manual_clock(nodes: usize) -> ClusterOptions {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_admin_token_is_issued_no_later_than_the_time_every_node_has_read_while_a_move_of_the_clock_is_unread()
+-> Test {
+    let cluster = cluster_with(manual_clock(1)).await?;
+    cluster.move_clock_without_telling_the_nodes(Duration::from_hours(1))?;
+
+    let nodes = cluster.admin_get(0, "/nodes").await?;
+
+    assert_eq!(nodes.status, 200, "{:?}", nodes.body);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_call_with_a_long_deadline_ends_deadline_exceeded_once_the_clock_is_advanced_and_not_before()
 -> Test {
     let cluster = cluster_with(manual_clock(3)).await?;

@@ -56,6 +56,10 @@ opentelemetry_sdk = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [[bin]]
+name = "ostrel-e2e-consumer-exchange"
+path = "src/bin/consumer_exchange.rs"
+
+[[bin]]
 name = "ostrel-e2e-node"
 path = "src/bin/node.rs"
 

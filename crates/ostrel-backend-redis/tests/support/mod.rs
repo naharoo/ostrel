@@ -21,6 +21,11 @@ use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 
 #[path = "../../src/container_name.rs"]
 mod container_name;
+#[path = "../../src/published_port.rs"]
+mod published_port;
+
+pub(crate) use published_port::Speaks;
+use published_port::{Bounds, until_answers};
 
 const PORT: u16 = 6379;
 const READY: &str = "Ready to accept connections";
@@ -60,8 +65,7 @@ impl Server {
             .start()
             .await
             .map_err(|error| docker_needed(&error))?;
-        let host = container.get_host().await?;
-        let port = container.get_host_port_ipv4(PORT).await?;
+        let (host, port) = published_at(&container, PORT, Speaks::Plain).await?;
         Ok(RunningServer {
             url: format!("redis://{host}:{port}"),
             tls: None,
@@ -98,14 +102,33 @@ impl Server {
             READY,
         )
         .await?;
-        let host = container.get_host().await?;
-        let port = container.get_host_port_ipv4(PORT).await?;
+        let (host, port) = published_at(&container, PORT, Speaks::Tls).await?;
         Ok(RunningServer {
             url: format!("rediss://{host}:{port}"),
             tls: Some(trusting(ca)?),
             _container: container,
         })
     }
+}
+
+/// The host and the published port of `container`'s `port`, given once the service behind it has answered there:
+/// the ready line says the service listens inside the container, and the host reaches it through a forwarder
+/// that can open the port later. A failure drops `container`, which removes it.
+pub(crate) async fn published_at(
+    container: &ContainerAsync<GenericImage>,
+    port: u16,
+    speaks: Speaks,
+) -> Result<(String, u16), BoxError> {
+    let host = container.get_host().await?.to_string();
+    let published = container.get_host_port_ipv4(port).await?;
+    until_answers(
+        container.id(),
+        &format!("{host}:{published}"),
+        speaks,
+        Bounds::READY,
+    )
+    .await?;
+    Ok((host, published))
 }
 
 fn docker_needed(error: &testcontainers::TestcontainersError) -> BoxError {

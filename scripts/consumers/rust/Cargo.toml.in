@@ -1,0 +1,18 @@
+[package]
+name = "consumer"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+@DEPENDENCIES@
+prost = "0.14.6"
+prost-types = "0.14.6"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "signal"] }
+
+[build-dependencies]
+@BUILD_DEPENDENCIES@
+prost-build = "0.14.6"
+protox = "0.10.0"
+
+[workspace]

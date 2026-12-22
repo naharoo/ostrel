@@ -76,8 +76,10 @@ python_package() {
     "$work/python/bin/python" -I -c "import ostrel, ostrel.testkit" || return 1
 }
 
+# Gradle answers a version its home has cached without asking Maven Central, so the home is a new one.
 maven_artefacts() {
-    sh "$here/maven-consumer.sh" "Maven Central" || return $?
+    rm -rf "$work/gradle-home"
+    GRADLE_USER_HOME="$work/gradle-home" sh "$here/maven-consumer.sh" "Maven Central" || return $?
 }
 
 for registry in crates npm_packages python_package maven_artefacts; do

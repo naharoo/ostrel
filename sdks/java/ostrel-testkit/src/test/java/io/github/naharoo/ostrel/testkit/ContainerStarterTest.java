@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
@@ -179,5 +180,89 @@ class ContainerStarterTest {
 
     assertEquals(
         "a container starter runs an image, not OSTREL_BIN=/opt/ostrel", error.getMessage());
+  }
+
+  private static final class Probes implements PortProbe {
+    final List<String> attempts = new ArrayList<>();
+    final int refusals;
+    final int neverAnswered;
+
+    Probes(int refusals, int neverAnswered) {
+      this.refusals = refusals;
+      this.neverAnswered = neverAnswered;
+    }
+
+    @Override
+    public Optional<String> unanswered(String host, int port) {
+      String address = host + ":" + port;
+      long before = attempts.stream().filter(address::equals).count();
+      attempts.add(address);
+      return port != neverAnswered && before >= refusals
+          ? Optional.empty()
+          : Optional.of("refused " + (before + 1));
+    }
+  }
+
+  private static final class ManualClock implements PollClock {
+    long now;
+    int pauses;
+
+    @Override
+    public long nanoTime() {
+      return now;
+    }
+
+    @Override
+    public void pause() {
+      pauses++;
+      now += Duration.ofMillis(25).toNanos();
+    }
+  }
+
+  @Test
+  void theNodeIsNotTakenAsReadyUntilBothPublishedPortsAnswer() {
+    FakeContainers containers = new FakeContainers();
+    Probes probes = new Probes(3, -1);
+    ManualClock clock = new ManualClock();
+
+    RunningNode running =
+        new ContainerStarter(containers, new Strategies(), Duration.ofSeconds(7), probes, clock)
+            .start(IMAGE);
+
+    assertEquals(new Endpoints("172.17.0.1", 55000, 55001), running.endpoints());
+    assertEquals(4, probes.attempts.stream().filter("172.17.0.1:55000"::equals).count());
+    assertEquals(4, probes.attempts.stream().filter("172.17.0.1:55001"::equals).count());
+    assertEquals(6, clock.pauses);
+  }
+
+  @Test
+  void
+      aPublishedPortThatNeverAnswersFailsNamingItAndWhatItLastFoundWithTheLogsAndTheContainerIsRemoved() {
+    FakeContainers containers = new FakeContainers();
+    Probes probes = new Probes(0, 55001);
+    ManualClock clock = new ManualClock();
+    ContainerStarter starter =
+        new ContainerStarter(containers, new Strategies(), Duration.ofSeconds(7), probes, clock);
+
+    NodeLaunchError error = assertThrows(NodeLaunchError.class, () -> starter.start(IMAGE));
+
+    assertEquals(
+        "the published port 172.17.0.1:55001 gave no reply within PT7S; the last attempt found: refused 281; its output:\nout\nerr",
+        error.getMessage());
+    assertEquals(1, containers.made.get(0).stopped);
+  }
+
+  @Test
+  void bothPortsShareOneBoundSoASlowFirstPortLeavesTheSecondLessTime() {
+    ManualClock clock = new ManualClock();
+    Probes probes = new Probes(100, 55001);
+    ContainerStarter starter =
+        new ContainerStarter(
+            new FakeContainers(), new Strategies(), Duration.ofSeconds(7), probes, clock);
+
+    assertThrows(NodeLaunchError.class, () -> starter.start(IMAGE));
+
+    assertEquals(280, clock.pauses);
+    assertEquals(Duration.ofSeconds(7).toNanos(), clock.now);
   }
 }
