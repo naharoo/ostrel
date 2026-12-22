@@ -27,14 +27,43 @@ impl Signals for KillProgram {
             Signal::Check => "-0",
             Signal::Kill => "-KILL",
         };
-        std::process::Command::new("kill")
+        let reached = std::process::Command::new("kill")
             .args([option, "--", &format!("-{group}")])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .map(|status| status.success())
+            .map(|status| status.success())?;
+        if signal == Signal::Check && reached {
+            return Ok(has_a_process_that_runs(group));
+        }
+        Ok(reached)
     }
+}
+
+/// Whether some member of the group is not a zombie. A process that has ended and that nobody reaped (an orphan
+/// whose new parent does not wait, as in a container whose first process does not) still answers a signal, holds
+/// nothing, and is not a leak. Where `/proc` cannot be read every member counts as running.
+fn has_a_process_that_runs(group: u32) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return true;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
+        .any(|stat| runs_in_group(&stat, group))
+}
+
+/// Whether the `/proc/<pid>/stat` text is of a process of `group` that has not ended.
+fn runs_in_group(stat: &str, group: u32) -> bool {
+    let Some((_name, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    let mut fields = rest.split_whitespace();
+    let state = fields.next();
+    let _parent = fields.next();
+    let member = fields.next().and_then(|pgrp| pgrp.parse::<u32>().ok());
+    member == Some(group) && state != Some("Z")
 }
 
 /// The process group of a child started with `process_group(0)`. Dropping it ends whatever of the group is left,
@@ -91,7 +120,16 @@ mod tests {
     use ostrel_e2e::wait::{GRACE, until};
     use tokio::process::Command;
 
-    use super::{Group, Signal, Signals};
+    use super::{Group, Signal, Signals, runs_in_group};
+
+    #[test]
+    fn only_a_member_of_the_group_that_has_not_ended_runs_in_it() {
+        assert!(runs_in_group("42 (sleep) S 1 7 7 0", 7));
+        assert!(runs_in_group("42 (a (b) c) R 1 7 7 0", 7));
+        assert!(!runs_in_group("42 (sleep) Z 1 7 7 0", 7));
+        assert!(!runs_in_group("42 (sleep) S 1 8 8 0", 7));
+        assert!(!runs_in_group("garbage", 7));
+    }
 
     /// Answers each check from a script and records every signal sent.
     struct Scripted<'a> {
