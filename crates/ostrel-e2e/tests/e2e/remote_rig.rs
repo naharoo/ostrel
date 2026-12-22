@@ -41,6 +41,9 @@ const RETRY_BACKOFF: Duration = Duration::from_millis(500);
 
 const NODES: usize = 3;
 
+/// The calls of each of the benchmarks that time them.
+const CALLS: usize = 100;
+
 /// What one run of the harness printed and what its reset command wrote.
 struct Ran {
     stdout: String,
@@ -172,7 +175,7 @@ async fn run_harness(names: &[&str], runs: usize) -> Result<Ran, Box<dyn Error>>
         ])
         .args(["--responder-binary", RESPONDER_BINARY])
         .args(["--runs", &runs.to_string()])
-        .args(["--calls", "100"])
+        .args(["--calls", &CALLS.to_string()])
         .args(["--responders", &NODES.to_string()])
         .args(["--watch-connections", "4"])
         .args(["--connections", "30"])
@@ -222,14 +225,37 @@ fn table_lines_of<'a>(text: &'a str, row: &str) -> Vec<&'a str> {
     text.lines().filter(|line| line.starts_with(row)).collect()
 }
 
+/// The first number of a table cell such as `4.641 [3.031-6.252]`.
+fn first_number(cell: &str) -> Option<f64> {
+    cell.split_whitespace().next()?.parse().ok()
+}
+
+/// A line of the table holds figures: samples, a positive median, and for the rows that time a rate (the calls of
+/// `unary` and `http`) a rate above zero and as many samples as calls were made.
+fn assert_figures(line: &str, row: &str) {
+    let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+    assert_eq!(cells.len(), 7, "{line}");
+    let samples: usize = cells.get(2).and_then(|n| n.parse().ok()).unwrap_or(0);
+    assert!(samples > 0, "{line}");
+    let median = cells.get(3).and_then(|cell| first_number(cell));
+    assert!(median.is_some_and(|median| median > 0.0), "{line}");
+    let rate = cells.get(6).and_then(|cell| first_number(cell));
+    if row.contains("unary call") || row.contains("http call") {
+        assert_eq!(samples, CALLS, "{line}");
+        assert!(rate.is_some_and(|rate| rate > 0.0), "{line}");
+    } else {
+        assert_eq!(cells.get(6), Some(&"-"), "{line}");
+    }
+}
+
+/// A row of the table that appears once, and holds figures.
 fn rows_once(ran: &Ran, rows: &[&str]) {
     for row in rows {
-        assert_eq!(
-            table_lines_of(&ran.stdout, row).len(),
-            1,
-            "{row}\n{}",
-            ran.stdout
-        );
+        let lines = table_lines_of(&ran.stdout, row);
+        assert_eq!(lines.len(), 1, "{row}\n{}", ran.stdout);
+        for line in lines {
+            assert_figures(line, row);
+        }
     }
 }
 
@@ -349,12 +375,17 @@ async fn the_remote_rig_measures_the_benchmarks_served_by_the_nodes_on_a_cluster
             "[redis] channel: one item sent and answered, 1 in flight",
         ],
     );
+    let in_flight = "[redis] unary call, 64 in flight";
+    let told = table_lines_of(&ran.stdout, in_flight);
     assert_eq!(
-        table_lines_of(&ran.stdout, "[redis] unary call, 64 in flight").len(),
+        told.len(),
         2,
         "the `unary` and the `storm` benchmarks each tell it\n{}",
         ran.stdout
     );
+    for line in told {
+        assert_figures(line, in_flight);
+    }
     // Only the calls that go through every node are divided among them.
     let per_node = lines_containing(&ran.stdout, "per node, over 3 nodes: [redis] ");
     assert_eq!(per_node.len(), 2, "{per_node:?}");
