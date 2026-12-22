@@ -79,7 +79,7 @@ fi
 [ "$("$tofu" version | sed -n '1s/^OpenTofu v//p')" = "$version" ] || fail "$tofu is not OpenTofu $version"
 
 # No account: nothing may find a credential, a profile or an instance metadata service to call.
-for variable in $(env | sed -n 's/^\(AWS_[A-Z_]*\|TF_VAR_[A-Za-z0-9_]*\|TF_CLI_ARGS[A-Za-z_]*\)=.*/\1/p'); do
+for variable in $(env | sed -n -E 's/^(AWS_[A-Z_]*|TF_VAR_[A-Za-z0-9_]*|TF_CLI_ARGS[A-Za-z_]*)=.*/\1/p'); do
     unset "$variable"
 done
 export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
