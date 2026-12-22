@@ -161,6 +161,10 @@ fixture ts_check_names_another_range 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0
 printf 'export type AdmittedRanges = "^0.1.0";\n' > "$work/ts_check_names_another_range/crates/ostrel-codegen/tests/ts-check/surface/index.d.ts"
 check ts_check_names_another_range 1 'sdk-versions: crates/ostrel-codegen/tests/ts-check/surface/index.d.ts does not hold export type AdmittedRanges = "^0.2.0";'
 
+fixture example_runs_another_image 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0
+printf '          image: ghcr.io/naharoo/ostrel:0.1.0\n' > "$work/example_runs_another_image/deploy/examples/40-node.yaml"
+check example_runs_another_image 1 'sdk-versions: deploy/examples/40-node.yaml does not hold image: ghcr.io/naharoo/ostrel:0.2.0'
+
 fixture version_file_missing 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
 rm "$work/version_file_missing/sdks/python/src/ostrel/_version.py"
 check version_file_missing 1 "sdk-versions: sdks/python/src/ostrel/_version.py does not exist"
