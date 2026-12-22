@@ -19,6 +19,7 @@ mod decompose;
 mod held_connections;
 mod herd;
 mod keyspace;
+mod local_connections;
 use keyspace::Keyspace;
 mod remote_connections;
 mod remote_rig;
@@ -302,7 +303,7 @@ async fn measure(
             stream_benches::slow_consumer(&rig, backend.name()).await?,
         ]),
         "connections" => Measured::Held(
-            held_connections::connections(&rig, &mut responder, options.connections).await?,
+            local_connections::connections(&rig, &mut responder, options.connections).await?,
         ),
         "watch" => {
             let mut rows = Vec::new();

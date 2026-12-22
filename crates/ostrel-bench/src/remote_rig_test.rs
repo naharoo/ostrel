@@ -13,30 +13,66 @@ fn a_rig_of_no_node_sends_everything_to_the_first() {
     assert_eq!(node_of(5, 0), 0);
 }
 
-/// The modules of the remote run: the rig, the run path, the connections body and the reset.
-const REMOTE_MODULES: [(&str, &str); 4] = [
-    ("remote_rig.rs", include_str!("remote_rig.rs")),
-    ("remote_run.rs", include_str!("remote_run.rs")),
-    (
-        "remote_connections.rs",
-        include_str!("remote_connections.rs"),
-    ),
-    ("remote_reset.rs", include_str!("remote_reset.rs")),
-];
+/// The modules of the binary that the remote run can reach, read from the `mod` lines of `main.rs`: every one but the
+/// local rig and the decomposition that reads a node's `/proc`, which the remote run refuses and cannot reach.
+fn reachable_modules() -> Vec<(String, String)> {
+    let source_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let main = std::fs::read_to_string(source_dir.join("main.rs")).expect("main.rs is readable");
+    let mut modules: Vec<(String, String)> = main
+        .lines()
+        .filter_map(|line| line.strip_prefix("mod ")?.strip_suffix(';'))
+        .filter(|name| !LOCAL_ONLY.contains(name))
+        .map(|name| {
+            let file = format!("{name}.rs");
+            let text =
+                std::fs::read_to_string(source_dir.join(&file)).expect("a module is readable");
+            (file, text)
+        })
+        .collect();
+    modules.push((
+        "remote_reset.rs".to_owned(),
+        std::fs::read_to_string(source_dir.join("remote_reset.rs")).expect("the reset is readable"),
+    ));
+    modules
+}
+
+/// The local rig, which starts nodes and a Redis, and the decomposition of a node's `/proc`.
+const LOCAL_ONLY: [&str; 3] = ["rig", "decompose", "local_connections"];
 
 fn production(source: &str) -> &str {
     source.split("#[cfg(test)]").next().unwrap_or(source)
 }
 
-/// The remote rig starts no node, no Redis and no container and reads no `/proc`: no module of the remote run names
-/// what starts one, or the local rig that does. It does start Responder processes, on the bench host, through
-/// `ResponderProcess`, and runs the reset command the environment gives it; neither is a node. This holds that
-/// nobody edits these modules to start a node without the test noticing; that no other module of the binary is
-/// made to start one for them is the constructor of `NodeProcess` being private to the local rig's module.
 #[test]
-fn the_modules_of_the_remote_run_name_nothing_that_starts_a_node_a_redis_or_a_container_or_reads_proc()
- {
-    for (module, source) in REMOTE_MODULES {
+fn the_modules_the_remote_run_can_reach_are_the_ones_the_binary_declares_without_the_local_rig() {
+    let names: Vec<String> = reachable_modules()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    for expected in [
+        "benches.rs",
+        "cloud.rs",
+        "remote_rig.rs",
+        "remote_run.rs",
+        "stream_benches.rs",
+        "held_connections.rs",
+    ] {
+        assert!(
+            names.iter().any(|name| name == expected),
+            "{expected} is not scanned: {names:?}"
+        );
+    }
+    assert!(!names.iter().any(|name| name == "rig.rs"), "{names:?}");
+}
+
+/// The remote rig starts no node, no Redis and no container and reads no `/proc`: no module the remote run reaches
+/// names what starts one, or the local rig that does. This holds that nobody edits one of them to start a node
+/// without the test noticing; that none is made to start one for them is the constructor of `NodeProcess` being
+/// private to the local rig's module.
+#[test]
+fn no_module_the_remote_run_reaches_names_what_starts_a_node_a_redis_or_a_container_or_reads_proc()
+{
+    for (module, source) in reachable_modules() {
         for forbidden in [
             "/proc",
             "NodeProcess::of",
@@ -51,18 +87,25 @@ fn the_modules_of_the_remote_run_name_nothing_that_starts_a_node_a_redis_or_a_co
             "docker",
         ] {
             assert!(
-                !production(source).contains(forbidden),
+                !production(&source).contains(forbidden),
                 "{module} names `{forbidden}`"
             );
         }
     }
 }
 
-/// Only the reset names a command to run, and it runs the one the environment gave.
+/// Only the reset names a program to run, whatever it calls it: any path to a process type is out of every other
+/// module, so renaming the type on import does not get past this.
 #[test]
-fn only_the_reset_starts_a_process_of_its_own_and_the_responders_go_through_their_type() {
-    for (module, source) in REMOTE_MODULES {
-        let starts = production(source).contains("Command::new");
-        assert_eq!(starts, module == "remote_reset.rs", "{module}");
+fn only_the_reset_reaches_a_process_type_and_the_responders_go_through_their_own() {
+    for (module, source) in reachable_modules() {
+        let production = production(&source);
+        let reaches = ["tokio::process", "std::process"]
+            .iter()
+            .any(|spelling| production.contains(spelling))
+            || production
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| word == "Command");
+        assert_eq!(reaches, module == "remote_reset.rs", "{module}");
     }
 }
