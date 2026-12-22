@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use anyhow::anyhow;
@@ -440,6 +441,7 @@ fn guarded_tree(name: &str, files: &[(&str, &str)]) -> PathBuf {
         "*.tfvars.json",
         "*.tfplan",
         "tfplan",
+        "mutants.out/",
     ]
     .join("\n");
     with_gitignore.push((".gitignore", &ignores));
@@ -450,15 +452,25 @@ fn git_lists(listing: &'static [u8]) -> impl FnOnce(&Path) -> io::Result<Vec<u8>
     move |_| Ok(listing.to_vec())
 }
 
+fn no_index(_: &Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
+    Ok(BTreeMap::new())
+}
+
 fn git_fails(_: &Path) -> io::Result<Vec<u8>> {
     Err(io::Error::other("git ls-files failed: boom"))
 }
 
 #[test]
 fn account_guard_task_reports_what_git_lists_as_clean_and_says_so() {
-    let root = guarded_tree("clean", &[("README.md", "nothing")]);
+    let root = Scratch(guarded_tree("clean", &[("README.md", "nothing")]));
 
-    let report = account_guard_task(&root, git_lists(b".gitignore\0README.md\0"), false).unwrap();
+    let report = account_guard_task(
+        &root,
+        git_lists(b".gitignore\0README.md\0"),
+        no_index,
+        false,
+    )
+    .unwrap();
 
     assert!(report.is_ok(), "{report}");
     assert_eq!(
@@ -470,9 +482,15 @@ fn account_guard_task_reports_what_git_lists_as_clean_and_says_so() {
 #[test]
 fn account_guard_task_reports_a_violation_of_a_listed_file() {
     let text = format!("account {}", "4".repeat(12));
-    let root = guarded_tree("bad", &[("README.md", &text)]);
+    let root = Scratch(guarded_tree("bad", &[("README.md", &text)]));
 
-    let report = account_guard_task(&root, git_lists(b".gitignore\0README.md\0"), false).unwrap();
+    let report = account_guard_task(
+        &root,
+        git_lists(b".gitignore\0README.md\0"),
+        no_index,
+        false,
+    )
+    .unwrap();
 
     assert!(!report.is_ok());
     assert!(
@@ -484,9 +502,9 @@ fn account_guard_task_reports_a_violation_of_a_listed_file() {
 
 #[test]
 fn account_guard_task_walks_the_tree_where_git_cannot_be_asked() {
-    let root = guarded_tree("walk", &[("README.md", "nothing")]);
+    let root = Scratch(guarded_tree("walk", &[("README.md", "nothing")]));
 
-    let report = account_guard_task(&root, git_fails, false).unwrap();
+    let report = account_guard_task(&root, git_fails, no_index, false).unwrap();
 
     assert!(report.is_ok(), "{report}");
     assert_eq!(
@@ -499,9 +517,9 @@ fn account_guard_task_walks_the_tree_where_git_cannot_be_asked() {
 
 #[test]
 fn account_guard_task_fails_in_ci_where_git_cannot_be_asked() {
-    let root = guarded_tree("ci", &[("README.md", "nothing")]);
+    let root = Scratch(guarded_tree("ci", &[("README.md", "nothing")]));
 
-    let error = account_guard_task(&root, git_fails, true).unwrap_err();
+    let error = account_guard_task(&root, git_fails, no_index, true).unwrap_err();
 
     assert_eq!(
         format!("{error:#}"),
@@ -519,13 +537,31 @@ fn git_ls_files_of_a_directory_that_is_not_there_fails() {
     assert!(git_ls_files(&root).is_err());
 }
 
+/// A directory that is removed when the test ends, however it ends.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
 fn git(root: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .status()
-        .unwrap();
+    let status = git_command(root).args(args).status().unwrap();
     assert!(
         status.success(),
         "git {args:?} failed in {}",
@@ -543,9 +579,15 @@ fn listed(listing: &[u8]) -> Vec<String> {
     paths
 }
 
+fn repository(name: &str, files: &[(&str, &str)]) -> Scratch {
+    let root = Scratch(guarded_tree(name, files));
+    git(&root, &["init", "--quiet"]);
+    root
+}
+
 #[test]
 fn git_ls_files_lists_what_is_staged_and_what_is_not_yet_but_never_what_is_ignored() {
-    let root = tree(
+    let root = Scratch(tree(
         "guard-git-listing",
         &[
             (".gitignore", "ignored.txt\n"),
@@ -553,7 +595,7 @@ fn git_ls_files_lists_what_is_staged_and_what_is_not_yet_but_never_what_is_ignor
             ("deep/new.txt", "n"),
             ("ignored.txt", "i"),
         ],
-    );
+    ));
     git(&root, &["init", "--quiet"]);
     git(&root, &["add", ".gitignore", "staged.txt"]);
 
@@ -568,17 +610,128 @@ fn git_ls_files_lists_what_is_staged_and_what_is_not_yet_but_never_what_is_ignor
 #[test]
 fn account_guard_task_reports_a_file_that_is_not_yet_staged_and_not_an_ignored_one_through_git() {
     let held = format!("role_arn = \"arn:aws:iam::{}:role/x\"", "4".repeat(12));
-    let root = guarded_tree(
+    let root = repository(
         "git-unstaged",
         &[("unstaged.tf", &held), ("backend.hcl", &held)],
     );
-    git(&root, &["init", "--quiet"]);
     git(&root, &["add", ".gitignore"]);
 
-    let report = account_guard_task(&root, git_ls_files, true).unwrap();
+    let report = account_guard_task(&root, git_ls_files, git_index_edits, true).unwrap();
 
     assert_eq!(
         report.to_string(),
         "unstaged.tf:1: an ARN with an account id\n1 violation in 2 files scanned"
+    );
+}
+
+#[test]
+fn an_id_that_is_staged_and_then_edited_out_of_the_working_copy_is_still_reported() {
+    let held = format!("account = \"{}\"\n", "4".repeat(12));
+    let root = repository("git-staged-then-edited", &[("a.tf", &held)]);
+    git(&root, &["add", ".gitignore", "a.tf"]);
+    fs::write(root.join("a.tf"), "account = var.account\n").unwrap();
+
+    let report = account_guard_task(&root, git_ls_files, git_index_edits, true).unwrap();
+
+    assert_eq!(
+        report.to_string(),
+        "a.tf (as staged):1: a 12-digit number beside an AWS account marker\n1 violation in 2 files scanned"
+    );
+}
+
+#[test]
+fn a_file_staged_and_then_deleted_from_the_working_copy_is_scanned_as_staged() {
+    let held = format!("account = \"{}\"\n", "4".repeat(12));
+    let root = repository("git-staged-then-deleted", &[("gone.tf", &held)]);
+    git(&root, &["add", ".gitignore", "gone.tf"]);
+    fs::remove_file(root.join("gone.tf")).unwrap();
+
+    let report = account_guard_task(&root, git_ls_files, git_index_edits, true).unwrap();
+
+    assert_eq!(
+        report.to_string(),
+        "gone.tf (as staged):1: a 12-digit number beside an AWS account marker\n1 violation in 1 file scanned"
+    );
+}
+
+#[test]
+fn a_file_whose_working_copy_still_matches_the_index_is_not_read_twice() {
+    let held = format!("account = \"{}\"\n", "4".repeat(12));
+    let root = repository("git-unchanged", &[("a.tf", &held)]);
+    git(&root, &["add", ".gitignore", "a.tf"]);
+
+    let edits = git_index_edits(&root).unwrap();
+    let report = account_guard_task(&root, git_ls_files, git_index_edits, true).unwrap();
+
+    assert_eq!(edits, BTreeMap::new());
+    assert_eq!(
+        report.to_string(),
+        "a.tf:1: a 12-digit number beside an AWS account marker\n1 violation in 2 files scanned"
+    );
+}
+
+#[test]
+fn git_index_edits_of_a_directory_that_is_not_a_repository_fails() {
+    let root = Scratch(tree("guard-index-no-git", &[("a.txt", "a")]));
+
+    let error = git_index_edits(&root).unwrap_err();
+
+    assert!(
+        error.to_string().starts_with("git diff failed: "),
+        "{error}"
+    );
+}
+
+#[test]
+fn git_is_run_without_the_configuration_of_the_machine_it_runs_on() {
+    let root = Path::new("/the/repository");
+
+    let command = git_command(root);
+
+    let args: Vec<_> = command.get_args().collect();
+    assert_eq!(
+        args,
+        [
+            "-C",
+            "/the/repository",
+            "-c",
+            "safe.directory=/the/repository",
+            "-c",
+            "core.excludesFile=/dev/null",
+        ]
+    );
+    let envs: BTreeMap<_, _> = command
+        .get_envs()
+        .map(|(key, value)| (key.to_owned(), value.map(ToOwned::to_owned)))
+        .collect();
+    assert_eq!(
+        envs,
+        BTreeMap::from([
+            (
+                OsString::from("GIT_CONFIG_GLOBAL"),
+                Some(OsString::from("/dev/null"))
+            ),
+            (
+                OsString::from("GIT_CONFIG_SYSTEM"),
+                Some(OsString::from("/dev/null"))
+            ),
+        ])
+    );
+}
+
+#[test]
+fn a_users_own_ignore_file_does_not_hide_a_file_from_the_listing() {
+    let root = repository("git-user-excludes", &[("hidden.tf", "x"), ("seen.tf", "x")]);
+    let xdg = Scratch(tree("guard-user-config", &[("git/ignore", "hidden.tf\n")]));
+
+    let output = ls_files_command(&root)
+        .env("XDG_CONFIG_HOME", &*xdg)
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    assert_eq!(
+        listed(&output.stdout),
+        [".gitignore", "hidden.tf", "seen.tf"]
     );
 }

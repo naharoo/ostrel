@@ -144,6 +144,7 @@ pub(crate) enum Finding {
 pub(crate) struct Violation {
     pub(crate) file: PathBuf,
     pub(crate) finding: Finding,
+    pub(crate) staged: bool,
 }
 
 impl fmt::Display for Violation {
@@ -231,10 +232,14 @@ impl fmt::Display for Report {
 #[derive(Debug)]
 pub(crate) struct Scanned {
     pub(crate) files: BTreeMap<PathBuf, String>,
+    pub(crate) staged: BTreeMap<PathBuf, String>,
     pub(crate) source: Source,
 }
 
-pub(crate) fn check(files: &BTreeMap<PathBuf, String>) -> Report {
+pub(crate) fn check(
+    files: &BTreeMap<PathBuf, String>,
+    _staged: &BTreeMap<PathBuf, String>,
+) -> Report {
     let mut violations = Vec::new();
     for (path, text) in files {
         let name = path.file_name().map(|name| name.to_string_lossy());
@@ -246,12 +251,14 @@ pub(crate) fn check(files: &BTreeMap<PathBuf, String>) -> Report {
             violations.push(Violation {
                 file: path.clone(),
                 finding: Finding::ForbiddenFile(kind),
+                staged: false,
             });
             continue;
         }
         violations.extend(scan_text(text).into_iter().map(|finding| Violation {
             file: path.clone(),
             finding,
+            staged: false,
         }));
     }
     violations.extend(missing_ignores(files.get(Path::new(GITIGNORE))));
@@ -272,6 +279,7 @@ fn missing_ignores(gitignore: Option<&String>) -> impl Iterator<Item = Violation
         .map(|entry| Violation {
             file: PathBuf::from(GITIGNORE),
             finding: Finding::IgnoreEntryMissing(entry.to_owned()),
+            staged: false,
         })
 }
 
@@ -521,11 +529,13 @@ fn has_access_key_id(line: &[u8]) -> bool {
 pub(crate) fn collect(
     root: &Path,
     ls_files: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
+    _index_edits: impl FnOnce(&Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>>,
     require_git: bool,
 ) -> io::Result<Scanned> {
     match ls_files(root) {
         Ok(listing) => Ok(Scanned {
             files: read_listed(root, &listing)?,
+            staged: BTreeMap::new(),
             source: Source::Git,
         }),
         Err(error) if require_git => Err(io::Error::other(format!(
@@ -536,6 +546,7 @@ pub(crate) fn collect(
             walk(root, Path::new(""), &mut files)?;
             Ok(Scanned {
                 files,
+                staged: BTreeMap::new(),
                 source: Source::Tree {
                     why: error.to_string(),
                 },

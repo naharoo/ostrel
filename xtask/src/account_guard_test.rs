@@ -3,7 +3,7 @@ use std::fs;
 use super::*;
 
 /// What the repository's `.gitignore` must carry, spelled out here so that dropping one from the check fails a test.
-const REQUIRED_IGNORES: [&str; 14] = [
+const REQUIRED_IGNORES: [&str; 15] = [
     "*.tfvars",
     "*.auto.tfvars",
     "backend.hcl",
@@ -18,7 +18,22 @@ const REQUIRED_IGNORES: [&str; 14] = [
     "*.tfvars.json",
     "*.tfplan",
     "tfplan",
+    "mutants.out/",
 ];
+
+fn check_files(files: &BTreeMap<PathBuf, String>) -> Report {
+    check(files, &BTreeMap::new())
+}
+
+/// What the files say, leaving out that the test's tree has no `.gitignore` of its own.
+fn content_findings(files: &BTreeMap<PathBuf, String>) -> Vec<Finding> {
+    check_files(files)
+        .violations
+        .into_iter()
+        .map(|violation| violation.finding)
+        .filter(|finding| !matches!(finding, Finding::IgnoreEntryMissing(_)))
+        .collect()
+}
 
 fn full_gitignore() -> String {
     REQUIRED_IGNORES.join("\n")
@@ -49,7 +64,7 @@ fn tree(files: &[(&str, &str)]) -> BTreeMap<PathBuf, String> {
 }
 
 fn found(files: &[(&str, &str)]) -> Vec<(String, Finding)> {
-    check(&tree(files))
+    check_files(&tree(files))
         .violations
         .into_iter()
         .map(|violation| (violation.file.display().to_string(), violation.finding))
@@ -379,18 +394,204 @@ mod account_numbers {
     }
 
     #[test]
-    fn a_principal_that_names_no_number_does_not_trip_the_guard() {
+    fn the_attribute_markers_reach_forty_bytes_in_both_directions_and_no_further() {
         let id = twelve('4');
-        let far = "x".repeat(41);
+        for marker in ["principal", "owners", "owner-id", "expected_bucket_owner"] {
+            let after_at_40 = format!("{marker}{}{id}", " ".repeat(40));
+            let after_at_41 = format!("{marker}{}{id}", " ".repeat(41));
+            let before_at_40 = format!("{id}{}{marker}", " ".repeat(40));
+            let before_at_41 = format!("{id}{}{marker}", " ".repeat(41));
+
+            assert_eq!(
+                found(&[("a.tf", &after_at_40)]),
+                on_line("a.tf", 1, account_number),
+                "{marker} then 40"
+            );
+            assert_eq!(found(&[("a.tf", &after_at_41)]), vec![], "{marker} then 41");
+            assert_eq!(
+                found(&[("a.tf", &before_at_40)]),
+                on_line("a.tf", 1, account_number),
+                "40 then {marker}"
+            );
+            assert_eq!(
+                found(&[("a.tf", &before_at_41)]),
+                vec![],
+                "41 then {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_principal_whose_account_is_a_variable_or_a_placeholder_does_not_trip_the_guard() {
         let text = [
-            "identifiers = [\"ecs-tasks.amazonaws.com\"]".to_owned(),
             "\"AWS\": \"${var.maintainer_role_arn}\"".to_owned(),
-            "provider \"aws\" { region = \"us-east-1\" }".to_owned(),
-            format!("owner_id = \"{far}\" {id}"),
+            "principal = \"123456789012\"".to_owned(),
+            "principal = \"111122223333\"".to_owned(),
+            "\"Principal\": {\"AWS\": \"444455556666\"}".to_owned(),
+            "identifiers = [\"000000000000\"]".to_owned(),
         ]
         .join("\n");
 
         assert_eq!(found(&[("a.tf", &text)]), vec![]);
+    }
+
+    #[test]
+    fn a_group_of_a_hyphenated_uuid_beside_a_marker_is_not_an_account_number() {
+        let text = [
+            "principal d_018f6b2a-0000-7000-8000-000000000001",
+            "ControlPrincipal(d_018f6b2a-0000-7000-8000-444444444444)",
+            "account 018f6b2a-0000-7000-8000-444444444444",
+            "\"principal\": \"c_018F6B2A-0000-7000-8000-123456789012\"",
+        ]
+        .join("\n");
+
+        assert_eq!(found(&[("a.rs", &text)]), vec![]);
+    }
+
+    #[test]
+    fn a_twelve_digit_run_after_a_hyphen_that_is_not_a_uuid_group_still_trips() {
+        let id = twelve('4');
+        let text = format!("account x-{id}\naccount 7000-{id}\naccount 8000_{id}\n");
+
+        assert_eq!(
+            found(&[("a.md", &text)]),
+            vec![
+                ("a.md".to_owned(), account_number(1)),
+                ("a.md".to_owned(), account_number(2)),
+                ("a.md".to_owned(), account_number(3)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_marker_on_a_line_just_before_the_number_beside_a_value_marks_it() {
+        let id = twelve('4');
+        let shapes = [
+            format!("variable = \"aws:SourceAccount\"\nvalues   = [\"{id}\"]"),
+            format!("Principal = {{\n  AWS = \"{id}\"\n}}"),
+            format!("principal:\n  AWS: {id}"),
+            format!("data \"aws_ami\" \"x\" {{\n  owners = [\"{id}\"]\n}}"),
+            format!("filter {{\n  name   = \"owner-id\"\n  values = [\"{id}\"]\n}}"),
+            format!(
+                "policy = jsonencode({{\n  Principal = {{\n    AWS = [\n      \"{id}\",\n    ]\n  }}\n}})"
+            ),
+        ];
+        for text in shapes {
+            let at = text.lines().position(|line| line.contains(&id)).unwrap() + 1;
+            assert_eq!(
+                found(&[("a.tf", &text)]),
+                on_line("a.tf", at, account_number),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_marker_four_lines_before_the_number_marks_it_and_five_lines_before_does_not() {
+        let id = twelve('4');
+        let at_four = format!("account\n\n\n\n\"{id}\"\n");
+        let at_five = format!("account\n\n\n\n\n\"{id}\"\n");
+
+        assert_eq!(
+            found(&[("a.md", &at_four)]),
+            on_line("a.md", 5, account_number)
+        );
+        assert_eq!(found(&[("a.md", &at_five)]), vec![]);
+    }
+
+    #[test]
+    fn a_marker_on_an_earlier_line_does_not_mark_a_number_that_is_not_written_as_a_value() {
+        let id = twelve('4');
+        let text = format!(
+            "// the account\nlet started = {id};\nlet delta = {id} + 1;\nfoo({id})\nx == {id}\n"
+        );
+
+        assert_eq!(found(&[("a.rs", &text)]), vec![]);
+    }
+
+    #[test]
+    fn a_marker_on_a_later_line_does_not_mark_a_number_before_it() {
+        let id = twelve('4');
+        let text = format!("values = [\"{id}\"]\naccount\n");
+
+        assert_eq!(found(&[("a.tf", &text)]), vec![]);
+    }
+
+    #[test]
+    fn an_owners_attribute_and_an_owner_id_filter_name_an_account_on_one_line() {
+        let id = twelve('4');
+        let text = format!("owners = [\"{id}\"]\nname = \"owner-id\" values = [\"{id}\"]\n");
+
+        assert_eq!(
+            found(&[("a.tf", &text)]),
+            vec![
+                ("a.tf".to_owned(), account_number(1)),
+                ("a.tf".to_owned(), account_number(2)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dashed_number_after_a_marker_is_beside_it_by_the_same_reach() {
+        let at_forty = format!("account{}{}\n", " ".repeat(40), grouped('-'));
+        let at_forty_one = format!("account{}{}\n", " ".repeat(41), grouped('-'));
+
+        assert_eq!(
+            found(&[("a.md", &at_forty)]),
+            on_line("a.md", 1, account_number)
+        );
+        assert_eq!(found(&[("a.md", &at_forty_one)]), vec![]);
+    }
+
+    #[test]
+    fn an_escaped_boundary_before_an_arn_does_not_hide_it() {
+        let id = twelve('4');
+        let text = [
+            format!("%22arn%3Aaws%3Aiam%3A%3A{id}%3Arole%2Fx"),
+            format!("a%20arn%3Aaws%3Aiam%3A%3A{id}%3Aroot"),
+            format!("q%27arn%3aaws%3aiam%3a%3a{id}%3aroot"),
+            format!("k%3Darn%3Aaws%3Aiam%3A%3A{id}%3Aroot"),
+            format!("l%5Barn%3Aaws%3Aiam%3A%3A{id}%3Aroot"),
+            format!("{{\"a\":\"x\\narn:aws:iam::{id}:root\"}}"),
+            format!("\\u0022arn\\u003aaws\\u003aiam\\u003a\\u003a{id}\\u003aroot"),
+            format!("%2522arn%253Aaws%253Aiam%253A%253A{id}%253Aroot"),
+        ]
+        .join("\n");
+
+        assert_eq!(
+            found(&[("a.md", &text)]),
+            (1..=8)
+                .map(|line| ("a.md".to_owned(), arn(line)))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_bare_id_inside_encoded_quotes_is_a_twelve_digit_number() {
+        let id = twelve('4');
+        let text = format!("principal=%22{id}%22\naccount%3D%27{id}%27\n");
+
+        assert_eq!(
+            found(&[("a.md", &text)]),
+            vec![
+                ("a.md".to_owned(), account_number(1)),
+                ("a.md".to_owned(), account_number(2)),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_escape_that_hides_no_arn_does_not_make_one() {
+        let id = twelve('4');
+        let text = [
+            format!("%22warn%3A {id}"),
+            format!("100%25 {id} %zz %3 %"),
+            format!("\\u00zz \\u12 \\n{id}"),
+            "%41%42 and \\u0041".to_owned(),
+        ]
+        .join("\n");
+
+        assert_eq!(found(&[("a.log", &text)]), vec![]);
     }
 
     #[test]
@@ -849,7 +1050,7 @@ mod the_gitignore {
         let mut files = tree(&[]);
         files.remove(Path::new(".gitignore"));
 
-        let missing: Vec<_> = check(&files)
+        let missing: Vec<_> = check_files(&files)
             .violations
             .into_iter()
             .map(|violation| violation.finding)
@@ -871,7 +1072,7 @@ mod reporting {
     #[test]
     fn violations_come_in_path_then_line_order_with_the_files_counted() {
         let text = format!("account {}\n\naccount {}\n", twelve('4'), twelve('5'));
-        let report = check(&tree(&[("b.md", &text), ("a.md", &text)]));
+        let report = check_files(&tree(&[("b.md", &text), ("a.md", &text)]));
 
         assert_eq!(report.files, 3);
         assert_eq!(
@@ -894,7 +1095,7 @@ mod reporting {
         let number = twelve('4');
         let access_key = key("AKIA");
         let text = format!("account {number}\narn:aws:iam::{number}:root\n{access_key}\n");
-        let report = check(&tree(&[
+        let report = check_files(&tree(&[
             ("a.md", &text),
             ("x.tfvars", ""),
             ("x.tfstate", ""),
@@ -918,7 +1119,7 @@ mod reporting {
 
     #[test]
     fn a_missing_gitignore_entry_is_printed_with_its_name() {
-        let report = check(&tree(&[(".gitignore", "")]));
+        let report = check_files(&tree(&[(".gitignore", "")]));
 
         assert_eq!(
             report.to_string().lines().next(),
@@ -928,7 +1129,7 @@ mod reporting {
 
     #[test]
     fn one_violation_reads_in_the_singular() {
-        let report = check(&tree(&[("x.tfvars", "")]));
+        let report = check_files(&tree(&[("x.tfvars", "")]));
 
         assert!(
             report
@@ -939,7 +1140,7 @@ mod reporting {
 
     #[test]
     fn a_clean_report_says_where_the_file_list_came_from() {
-        let mut report = check(&tree(&[("a.md", "# a")]));
+        let mut report = check_files(&tree(&[("a.md", "# a")]));
         assert!(report.is_ok());
         assert_eq!(
             report.to_string(),
@@ -968,14 +1169,14 @@ mod reporting {
         files.insert(PathBuf::from(".gitignore"), full_gitignore());
 
         assert_eq!(
-            check(&files).to_string(),
+            check_files(&files).to_string(),
             "1 file scanned: none identifies an AWS account"
         );
     }
 
     #[test]
     fn each_forbidden_kind_is_printed_with_what_it_is_and_why() {
-        let report = check(&tree(&[
+        let report = check_files(&tree(&[
             ("a.tfvars.json", ""),
             ("b.tfplan", ""),
             ("c.tfvars", ""),
@@ -998,11 +1199,39 @@ mod collecting {
         Err(io::Error::other("git ls-files failed: not a repository"))
     }
 
-    fn root_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    fn no_index(_: &Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
+        Ok(BTreeMap::new())
+    }
+
+    /// A directory that is removed when the test ends, however it ends.
+    struct Root(PathBuf);
+
+    impl std::ops::Deref for Root {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for Root {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Root {
+        fn drop(&mut self) {
+            drop(fs::remove_dir_all(&self.0));
+        }
+    }
+
+    fn root_with(name: &str, files: &[(&str, &str)]) -> Root {
         let root =
             std::env::temp_dir().join(format!("xtask-account-guard-{}-{name}", std::process::id()));
         drop(fs::remove_dir_all(&root));
-        fs::create_dir_all(&root).unwrap();
+        let root = Root(root);
+        fs::create_dir_all(&*root).unwrap();
         for (path, text) in files {
             let path = root.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1033,9 +1262,10 @@ mod collecting {
         let scanned = collect(
             &root,
             |given| {
-                assert_eq!(given, root);
+                assert_eq!(given, &*root);
                 Ok(b"a/one.md\0two.txt\0".to_vec())
             },
+            no_index,
             false,
         )
         .unwrap();
@@ -1043,7 +1273,6 @@ mod collecting {
         assert_eq!(scanned.source, Source::Git);
         assert_eq!(paths(&scanned), ["a/one.md", "two.txt"]);
         assert_eq!(scanned.files[Path::new("a/one.md")], "one");
-        drop(fs::remove_dir_all(&root));
     }
 
     #[test]
@@ -1055,12 +1284,12 @@ mod collecting {
         let scanned = collect(
             &root,
             |_| Ok(b"kept.txt\0gone.txt\0dir\0link\0alias.txt\0".to_vec()),
+            no_index,
             true,
         )
         .unwrap();
 
         assert_eq!(paths(&scanned), ["kept.txt"]);
-        drop(fs::remove_dir_all(&root));
     }
 
     #[test]
@@ -1070,17 +1299,16 @@ mod collecting {
         bytes.extend_from_slice(b"account 4");
         fs::write(root.join("blob.bin"), bytes).unwrap();
 
-        let scanned = collect(&root, |_| Ok(b"blob.bin\0".to_vec()), true).unwrap();
+        let scanned = collect(&root, |_| Ok(b"blob.bin\0".to_vec()), no_index, true).unwrap();
 
         assert!(scanned.files[Path::new("blob.bin")].ends_with("account 4"));
-        drop(fs::remove_dir_all(&root));
     }
 
     #[test]
     fn where_git_cannot_be_asked_the_tree_is_walked_and_the_reason_is_kept() {
         let root = root_with("walked", &[("a/one.md", "one"), ("two.txt", "two")]);
 
-        let scanned = collect(&root, unreachable_git, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
 
         assert_eq!(
             scanned.source,
@@ -1089,42 +1317,124 @@ mod collecting {
             }
         );
         assert_eq!(paths(&scanned), ["a/one.md", "two.txt"]);
-        drop(fs::remove_dir_all(&root));
+    }
+
+    /// The repository's own `.gitignore` files, at the paths they have in it.
+    const REAL_GITIGNORES: [(&str, &str); 7] = [
+        (".gitignore", include_str!("../../.gitignore")),
+        (
+            "sdks/python/.gitignore",
+            include_str!("../../sdks/python/.gitignore"),
+        ),
+        (
+            "sdks/python/fixtures/.gitignore",
+            include_str!("../../sdks/python/fixtures/.gitignore"),
+        ),
+        (
+            "sdks/java/.gitignore",
+            include_str!("../../sdks/java/.gitignore"),
+        ),
+        (
+            "sdks/java/fixtures/.gitignore",
+            include_str!("../../sdks/java/fixtures/.gitignore"),
+        ),
+        (
+            "sdks/ts/.gitignore",
+            include_str!("../../sdks/ts/.gitignore"),
+        ),
+        (
+            "sdks/ts/fixtures/.gitignore",
+            include_str!("../../sdks/ts/fixtures/.gitignore"),
+        ),
+    ];
+
+    fn root_with_real_gitignores(name: &str, files: &[(&str, &str)]) -> Root {
+        let mut all: Vec<(&str, &str)> = REAL_GITIGNORES.to_vec();
+        all.extend_from_slice(files);
+        root_with(name, &all)
+    }
+
+    fn without_gitignores(scanned: &Scanned) -> Vec<String> {
+        paths(scanned)
+            .into_iter()
+            .filter(|path| !path.ends_with(".gitignore"))
+            .collect()
     }
 
     #[test]
-    fn the_walk_leaves_out_what_builds_tools_and_the_repository_ignore() {
-        let root = root_with(
-            "pruned",
-            &[
-                ("kept.txt", "k"),
-                ("deep/kept.txt", "k"),
-                ("target/x.txt", "x"),
-                ("sdks/ts/node_modules/x.txt", "x"),
-                ("sdks/java/build/x.txt", "x"),
-                ("sdks/java/.gradle/x.txt", "x"),
-                ("sdks/python/.venv/x.txt", "x"),
-                ("a/__pycache__/x.txt", "x"),
-                (".brief/x.txt", "x"),
-                (".git/x.txt", "x"),
-                ("dist/x.txt", "x"),
-                ("coverage/x.txt", "x"),
-                ("capture/x.txt", "x"),
-                ("deploy/bench/aws/.terraform/x.txt", "x"),
-                ("bench-results/x.txt", "x"),
-                ("lcov.info", "x"),
-                ("deep/.DS_Store", "x"),
-                ("deploy/bench/aws/secrets.auto.tfvars", "x"),
-                ("deploy/bench/aws/terraform.tfstate", "x"),
-                ("deploy/bench/aws/.terraform.lock.hcl", "x"),
-                ("deploy/bench/aws/crash.log", "x"),
-            ],
-        );
+    fn the_walk_leaves_out_what_the_repositorys_own_gitignores_name() {
+        let ignored = [
+            "target/x.txt",
+            "sdks/ts/node_modules/x.txt",
+            "sdks/ts/dist/x.txt",
+            "sdks/ts/coverage/x.txt",
+            "sdks/ts/checks/.gen/x.txt",
+            "sdks/ts/tsconfig.tsbuildinfo",
+            "sdks/ts/fixtures/caller",
+            "sdks/ts/fixtures/generated/x.txt",
+            "sdks/java/build/x.txt",
+            "sdks/java/.gradle/x.txt",
+            "sdks/java/.kotlin/x.txt",
+            "sdks/java/src/A.class",
+            "sdks/java/fixtures/responder",
+            "sdks/python/.venv/x.txt",
+            "sdks/python/.mypy_cache/x.txt",
+            "sdks/python/pkg.egg-info/x.txt",
+            "sdks/python/htmlcov/x.txt",
+            "sdks/python/src/build/x.txt",
+            "sdks/python/fixtures/generated/x.txt",
+            "a/__pycache__/x.txt",
+            ".brief/x.txt",
+            ".git/x.txt",
+            ".idea/x.txt",
+            ".vscode/x.txt",
+            "dist/x.txt",
+            "coverage/x.txt",
+            "capture/x.txt",
+            "mutants.out/log.txt",
+            "deploy/bench/aws/.terraform/x.txt",
+            "bench-results/x.txt",
+            "lcov.info",
+            "deep/.DS_Store",
+            "deep/x.swp",
+            "deep/x~",
+            "deploy/bench/aws/secrets.auto.tfvars",
+            "deploy/bench/aws/terraform.tfvars.json",
+            "deploy/bench/aws/terraform.tfstate",
+            "deploy/bench/aws/.terraform.lock.hcl",
+            "deploy/bench/aws/crash.log",
+            "deploy/bench/aws/backend.hcl",
+        ];
+        let kept = [
+            "kept.txt",
+            "deep/kept.txt",
+            "deploy/bench/aws/build/x.tf",
+            "deploy/bench/aws/node_modules/x.tf",
+            "deploy/bench/aws/.gradle/x.tf",
+            "deploy/bench/aws/.venv/x.tf",
+            "sdks/ts/build/x.txt",
+            "sdks/java/dist/x.txt",
+            "sdks/python/node_modules/x.txt",
+            "sdks/ts/fixtures/other.txt",
+            "docs/dist/a.txt",
+            "docs/coverage/a.txt",
+            "docs/bench-results/b.txt",
+            "docs/target/c.txt",
+            "sdks/ts/src/target/d.txt",
+            "sdks/java/fixtures/deeper/caller",
+        ];
+        let files: Vec<(&str, &str)> = ignored
+            .iter()
+            .chain(&kept)
+            .map(|path| (*path, "x"))
+            .collect();
+        let root = root_with_real_gitignores("pruned", &files);
 
-        let scanned = collect(&root, unreachable_git, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
 
-        assert_eq!(paths(&scanned), ["deep/kept.txt", "kept.txt"]);
-        drop(fs::remove_dir_all(&root));
+        let mut expected: Vec<String> = kept.iter().map(|path| (*path).to_owned()).collect();
+        expected.sort();
+        assert_eq!(without_gitignores(&scanned), expected);
     }
 
     #[test]
@@ -1134,26 +1444,282 @@ mod collecting {
             &[("docs/dist/a.txt", "a"), ("docs/bench-results/b.txt", "b")],
         );
 
-        let scanned = collect(&root, unreachable_git, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
 
         assert_eq!(
             paths(&scanned),
             ["docs/bench-results/b.txt", "docs/dist/a.txt"]
         );
-        drop(fs::remove_dir_all(&root));
+    }
+
+    #[test]
+    fn every_sample_is_a_path_the_real_gitignore_names_by_its_entry() {
+        let gitignore: Vec<&str> = REAL_GITIGNORES[0].1.lines().map(str::trim).collect();
+
+        for (entry, _) in IGNORED_SAMPLES {
+            assert!(
+                gitignore.contains(&entry),
+                "{entry} is not a line of .gitignore"
+            );
+        }
+        for entry in REQUIRED_IGNORES {
+            assert!(
+                gitignore.contains(&entry),
+                "{entry} is not a line of .gitignore"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gitignore_of_the_tree_walked_is_what_decides_what_is_left_out() {
+        let root = root_with(
+            "own-rules",
+            &[
+                (
+                    ".gitignore",
+                    "# a comment\n\n/rooted\nanywhere\n*.out\nonly-dirs/\n",
+                ),
+                ("sub/.gitignore", "local.txt\n/here\n!local.txt\n"),
+                ("rooted", "r"),
+                ("sub/rooted", "r"),
+                ("anywhere/x", "a"),
+                ("deep/anywhere/x", "a"),
+                ("deep/anywhere", "a file of that name"),
+                ("a.out", "o"),
+                ("deep/b.out", "o"),
+                ("only-dirs", "a file"),
+                ("deep/only-dirs/x", "d"),
+                ("sub/local.txt", "l"),
+                ("sub/here", "h"),
+                ("sub/inner/here", "h"),
+                ("other/local.txt", "l"),
+            ],
+        );
+
+        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+
+        assert_eq!(
+            without_gitignores(&scanned),
+            [
+                "other/local.txt",
+                "sub/inner/here",
+                "sub/local.txt",
+                "sub/rooted",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pattern_the_walk_cannot_read_leaves_out_nothing() {
+        let root = root_with(
+            "unread",
+            &[
+                (".gitignore", "a*b\n*.tf.*\n?x\n[ab]c\n**/deep\n"),
+                ("axb", "x"),
+                ("m.tf.bak", "x"),
+                ("zx", "x"),
+                ("ac", "x"),
+                ("deep", "x"),
+            ],
+        );
+
+        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+
+        assert_eq!(
+            without_gitignores(&scanned),
+            ["ac", "axb", "deep", "m.tf.bak", "zx"]
+        );
+    }
+
+    const MAX_READ: usize = 4 * 1024 * 1024;
+
+    #[test]
+    fn a_file_larger_than_the_cap_is_read_up_to_the_cap_and_no_further() {
+        let id = twelve('4');
+        let big = format!("{}account {id}\n", "x".repeat(MAX_READ));
+        let root = root_with("big", &[("big.log", &big)]);
+
+        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+
+        assert_eq!(scanned.files[Path::new("big.log")].len(), MAX_READ);
+        assert_eq!(content_findings(&scanned.files), vec![]);
+    }
+
+    #[test]
+    fn a_file_of_exactly_the_cap_is_read_whole() {
+        let text = "x".repeat(MAX_READ);
+        let root = root_with("exact", &[("exact.log", &text)]);
+
+        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+
+        assert_eq!(scanned.files[Path::new("exact.log")].len(), MAX_READ);
+    }
+
+    #[test]
+    fn a_binary_file_is_not_read_but_a_zip_is() {
+        let id = twelve('4');
+        let root = root_with("binary-kinds", &[]);
+        let mut binary = b"\x7fELF\0\0account ".to_vec();
+        binary.extend_from_slice(id.as_bytes());
+        fs::write(root.join("a.bin"), &binary).unwrap();
+        fs::write(root.join("plan.zip"), b"PK\x03\x04\0\0tfplan\0").unwrap();
+        fs::write(root.join("text.txt"), "text").unwrap();
+
+        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+
+        assert_eq!(paths(&scanned), ["plan.zip", "text.txt"]);
+        assert_eq!(
+            content_findings(&scanned.files),
+            [Finding::ForbiddenFile(ForbiddenFile::Plan)]
+        );
+    }
+
+    fn index_of(
+        edits: &[(&str, &[u8])],
+    ) -> impl FnOnce(&Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
+        let edits: BTreeMap<PathBuf, Vec<u8>> = edits
+            .iter()
+            .map(|(path, bytes)| (PathBuf::from(path), bytes.to_vec()))
+            .collect();
+        move |_| Ok(edits)
+    }
+
+    #[test]
+    fn what_the_index_holds_that_the_working_copy_no_longer_does_is_scanned_with_its_own_text() {
+        let id = twelve('4');
+        let staged = format!("\n\naccount {id}\n");
+        let root = root_with("staged", &[("a.tf", "clean now\n")]);
+
+        let scanned = collect(
+            &root,
+            |_| Ok(b"a.tf\0".to_vec()),
+            index_of(&[("a.tf", staged.as_bytes())]),
+            true,
+        )
+        .unwrap();
+        let report = check(&scanned.files, &scanned.staged);
+
+        assert_eq!(scanned.files[Path::new("a.tf")], "clean now\n");
+        assert_eq!(scanned.staged[Path::new("a.tf")], staged);
+        assert_eq!(
+            report
+                .violations
+                .iter()
+                .map(|v| (v.file.display().to_string(), v.finding.clone(), v.staged))
+                .filter(|(_, finding, _)| matches!(finding, Finding::AccountNumber { .. }))
+                .collect::<Vec<_>>(),
+            [("a.tf".to_owned(), account_number(3), true)]
+        );
+        assert!(
+            report.to_string().starts_with(
+                "a.tf (as staged):3: a 12-digit number beside an AWS account marker\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_staged_copy_and_a_working_copy_that_both_hold_an_id_are_both_reported() {
+        let id = twelve('4');
+        let text = format!("account {id}\n");
+        let root = root_with("both", &[("a.tf", &text)]);
+
+        let scanned = collect(
+            &root,
+            |_| Ok(b"a.tf\0".to_vec()),
+            index_of(&[("a.tf", text.as_bytes())]),
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(
+            check(&scanned.files, &scanned.staged)
+                .violations
+                .iter()
+                .filter(|v| matches!(v.finding, Finding::AccountNumber { .. }))
+                .map(|v| (v.file.display().to_string(), v.staged))
+                .collect::<Vec<_>>(),
+            [("a.tf".to_owned(), false), ("a.tf".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn a_file_staged_and_then_deleted_is_reported_by_its_name_once_and_never_twice() {
+        let root = root_with("deleted", &[("kept.tfvars", "")]);
+
+        let scanned = collect(
+            &root,
+            |_| Ok(b"gone.tfvars\0kept.tfvars\0".to_vec()),
+            index_of(&[("gone.tfvars", b"x"), ("kept.tfvars", b"y")]),
+            true,
+        )
+        .unwrap();
+        let forbidden: Vec<_> = check(&scanned.files, &scanned.staged)
+            .violations
+            .into_iter()
+            .filter(|v| matches!(v.finding, Finding::ForbiddenFile(_)))
+            .map(|v| (v.file.display().to_string(), v.staged))
+            .collect();
+
+        assert_eq!(
+            forbidden,
+            [
+                ("gone.tfvars".to_owned(), true),
+                ("kept.tfvars".to_owned(), false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_staged_binary_is_not_read_and_a_staged_blob_over_the_cap_is_cut() {
+        let id = twelve('4');
+        let big = format!("{}account {id}", "x".repeat(MAX_READ));
+        let root = root_with("staged-kinds", &[]);
+
+        let scanned = collect(
+            &root,
+            |_| Ok(Vec::new()),
+            index_of(&[("a.bin", b"\0\0account"), ("big.txt", big.as_bytes())]),
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(scanned.staged.len(), 1);
+        assert_eq!(scanned.staged[Path::new("big.txt")].len(), MAX_READ);
+    }
+
+    #[test]
+    fn the_index_is_not_asked_where_git_cannot_be_asked_and_its_failure_fails_the_scan() {
+        let root = root_with("index-asked", &[("a.txt", "a")]);
+
+        let walked = collect(
+            &root,
+            unreachable_git,
+            |_| Err(io::Error::other("the index must not be asked")),
+            false,
+        )
+        .unwrap();
+        let error = collect(
+            &root,
+            |_| Ok(b"a.txt\0".to_vec()),
+            |_| Err(io::Error::other("git diff failed: boom")),
+            true,
+        )
+        .unwrap_err();
+
+        assert!(walked.staged.is_empty());
+        assert_eq!(error.to_string(), "git diff failed: boom");
     }
 
     #[test]
     fn where_git_is_required_and_cannot_be_asked_the_task_fails_with_the_reason() {
         let root = root_with("required", &[("a.txt", "a")]);
 
-        let error = collect(&root, unreachable_git, true).unwrap_err();
+        let error = collect(&root, unreachable_git, no_index, true).unwrap_err();
 
         assert_eq!(
             error.to_string(),
             "git is required here (CI) and cannot be asked: git ls-files failed: not a repository"
         );
-        drop(fs::remove_dir_all(&root));
     }
 
     #[test]
@@ -1162,7 +1728,7 @@ mod collecting {
             std::env::temp_dir().join(format!("xtask-account-guard-{}-absent", std::process::id()));
         drop(fs::remove_dir_all(&root));
 
-        let error = collect(&root, unreachable_git, false).unwrap_err();
+        let error = collect(&root, unreachable_git, no_index, false).unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
@@ -1178,8 +1744,8 @@ mod collecting {
             ],
         );
 
-        let scanned = collect(&root, unreachable_git, false).unwrap();
-        let report = check(&scanned.files);
+        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+        let report = check_files(&scanned.files);
 
         assert_eq!(
             report
@@ -1189,11 +1755,10 @@ mod collecting {
                 .collect::<Vec<_>>(),
             vec![("bad.md".to_owned(), account_number(1))]
         );
-        drop(fs::remove_dir_all(&root));
     }
 
     /// One path for each entry `.gitignore` must carry, each holding what the guard would report.
-    const IGNORED_SAMPLES: [(&str, &str); 14] = [
+    const IGNORED_SAMPLES: [(&str, &str); 15] = [
         ("*.tfvars", "deploy/bench/aws/prod.tfvars"),
         ("*.auto.tfvars", "deploy/bench/aws/secrets.auto.tfvars"),
         ("backend.hcl", "deploy/bench/aws/backend.hcl"),
@@ -1211,6 +1776,7 @@ mod collecting {
         ("*.tfvars.json", "deploy/bench/aws/terraform.tfvars.json"),
         ("*.tfplan", "deploy/bench/aws/bench.tfplan"),
         ("tfplan", "deploy/bench/aws/tfplan"),
+        ("mutants.out/", "mutants.out/outcomes.json"),
     ];
 
     #[test]
@@ -1229,7 +1795,7 @@ mod collecting {
                 &[(path, &held)],
             );
 
-            let scanned = collect(&root, unreachable_git, false).unwrap();
+            let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
 
             assert_eq!(paths(&scanned), Vec::<String>::new(), "{entry}: {path}");
             drop(fs::remove_dir_all(&root));
@@ -1250,7 +1816,7 @@ mod collecting {
             ],
         );
 
-        let scanned = collect(&root, unreachable_git, false).unwrap();
+        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
 
         assert_eq!(
             paths(&scanned),
@@ -1263,7 +1829,6 @@ mod collecting {
                 "docs/ssh_config",
             ]
         );
-        drop(fs::remove_dir_all(&root));
     }
 
     #[test]
@@ -1283,11 +1848,10 @@ mod collecting {
             ],
         );
 
-        let scanned = collect(&root, unreachable_git, false).unwrap();
-        let report = check(&scanned.files);
+        let scanned = collect(&root, unreachable_git, no_index, false).unwrap();
+        let report = check_files(&scanned.files);
 
         assert_eq!(report.violations, vec![]);
         assert_eq!(paths(&scanned), [".gitignore", "deploy/bench/aws/main.tf"]);
-        drop(fs::remove_dir_all(&root));
     }
 }

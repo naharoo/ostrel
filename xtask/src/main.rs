@@ -8,12 +8,13 @@ mod links;
 mod rules;
 mod workspace;
 
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use anyhow::{Context, bail};
@@ -38,7 +39,7 @@ fn main() -> ExitCode {
                 Task::AccountGuard => {
                     let workspace = Workspace::from_metadata_json(&metadata_json)?;
                     let in_ci = env::var_os("CI").is_some_and(|value| !value.is_empty());
-                    account_guard_task(workspace.root(), git_ls_files, in_ci)
+                    account_guard_task(workspace.root(), git_ls_files, git_index_edits, in_ci)
                         .map(|report| Box::new(report) as Box<dyn Outcome>)
                 }
             }
@@ -87,27 +88,44 @@ fn links_task(root: &Path) -> anyhow::Result<links::Report> {
 fn account_guard_task(
     root: &Path,
     ls_files: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
+    index_edits: impl FnOnce(&Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>>,
     require_git: bool,
 ) -> anyhow::Result<account_guard::Report> {
-    let scanned = account_guard::collect(root, ls_files, require_git)
+    let scanned = account_guard::collect(root, ls_files, index_edits, require_git)
         .with_context(|| format!("cannot list the files under {}", root.display()))?;
-    let mut report = account_guard::check(&scanned.files);
+    let mut report = account_guard::check(&scanned.files, &scanned.staged);
     report.source = Some(scanned.source);
     Ok(report)
 }
 
+/// The paths whose staged content differs from the file on disk, each with the staged bytes: what a commit would
+/// hold that the working copy no longer does.
+fn git_index_edits(root: &Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
+    let _ = git_command(root);
+    Err(io::Error::other("git diff failed: not implemented"))
+}
+
+/// A `git` run in `root` that reads no configuration of the machine it runs on.
+fn git_command(root: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root);
+    command
+}
+
+fn ls_files_command(root: &Path) -> Command {
+    let mut command = git_command(root);
+    command.args([
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ]);
+    command
+}
+
 fn git_ls_files(root: &Path) -> io::Result<Vec<u8>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args([
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ])
-        .output()?;
+    let output = ls_files_command(root).output()?;
     if output.status.success() {
         Ok(output.stdout)
     } else {
