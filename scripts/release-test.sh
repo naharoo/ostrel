@@ -12,6 +12,8 @@ trap 'rm -rf "$work"' EXIT INT TERM
 failures=0
 cases=0
 
+. "$here/version-lines-fixture.sh"
+
 fail() {
     echo "FAIL: $1" >&2
     failures=$((failures + 1))
@@ -24,6 +26,7 @@ fixture() {
     mkdir -p "$root/scripts" "$root/sdks/java" "$root/sdks/ts/packages/sdk" "$root/sdks/ts/packages/testkit" "$root/sdks/python" \
         "$root/crates/ostrel-sdk" "$root/crates/ostrel-codegen" "$root/crates/ostrel-gateway-proto" "$root/bin"
     cp "$here/workspace-version.sh" "$here/sdk-versions.sh" "$here/release.sh" "$root/scripts/"
+    write_version_lines "$root" "$2"
     printf '[workspace.package]\nversion = "%s"\nedition = "2024"\n' "$2" > "$root/Cargo.toml"
     printf '# a lockfile stand-in\n' > "$root/Cargo.lock"
     printf 'group=io.github.naharoo\nversion=%s\n' "$2" > "$root/sdks/java/gradle.properties"
@@ -103,6 +106,19 @@ expect "moves: the tree is clean after the release" equals "$(git -C "$root" sta
 # The ts test kit's dependency on the sdk moves with the version, or npm publishes a dependency on a version that
 # does not exist.
 expect "moves: the test kit depends on the sdk at 0.2.0" grep -q "\"@naharoo/ostrel-sdk\": \"0.2.0\"" "$root/sdks/ts/packages/testkit/package.json"
+
+# The version a runtime announces and the range it admits are source, not manifest: they move with the version, or a
+# released runtime would announce the old one and refuse the stubs generated for the new one.
+expect "moves: the TypeScript runtime announces 0.2.0" grep -qxF "export const SDK_VERSION = '0.2.0';" "$root/sdks/ts/packages/sdk/src/runtime.ts"
+expect "moves: the TypeScript runtime admits ^0.2.0" grep -qxF "export type AdmittedRanges = '^0.2.0';" "$root/sdks/ts/packages/sdk/src/runtime.ts"
+expect "moves: the Python runtime announces 0.2.0" grep -qxF 'SDK_VERSION = "0.2.0"' "$root/sdks/python/src/ostrel/_version.py"
+expect "moves: the golden Rust stub declares ^0.2.0" grep -qxF 'pub const REQUIRED_RUNTIME: &str = "^0.2.0";' "$root/crates/ostrel-codegen/tests/golden/acme.orders.v1.ostrel.rs"
+expect "moves: the golden Java stub declares ^0.2.0" grep -qxF '    public static final String REQUIRED_RUNTIME = "^0.2.0";' "$root/crates/ostrel-codegen/tests/golden/java/io/acme/orders/AcmeOrdersV1Descriptor.java"
+expect "moves: the golden TypeScript stub declares ^0.2.0" grep -qxF 'export const REQUIRED_RUNTIME = "^0.2.0";' "$root/crates/ostrel-codegen/tests/golden/ts/acme/orders/v1/orders_ostrel.ts"
+expect "moves: the golden TypeScript keys stub declares ^0.2.0" grep -qxF 'export const REQUIRED_RUNTIME = "^0.2.0";' "$root/crates/ostrel-codegen/tests/golden/ts-keys/acme/keys/v1/keys_ostrel.ts"
+expect "moves: the golden Python stub declares ^0.2.0" grep -qxF 'REQUIRED_RUNTIME: _Final = "^0.2.0"' "$root/crates/ostrel-codegen/tests/golden/python/acme/orders/v1/orders_ostrel.py"
+expect "moves: the TypeScript surface check admits ^0.2.0" grep -qxF 'export type AdmittedRanges = "^0.2.0";' "$root/crates/ostrel-codegen/tests/ts-check/surface/index.d.ts"
+expect "moves: the TypeScript usage check matches ^0.2.0" grep -qxF 'export const matched: sdk.RuntimeAdmits<"^0.2.0"> = true;' "$root/crates/ostrel-codegen/tests/ts-check/usage_check.ts"
 
 # A leading v is the tag's spelling of the same version.
 fixture v_prefixed 0.1.0

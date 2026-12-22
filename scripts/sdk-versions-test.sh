@@ -11,6 +11,8 @@ trap 'rm -rf "$work"' EXIT INT TERM
 failures=0
 cases=0
 
+. "$here/version-lines-fixture.sh"
+
 fail() {
     echo "FAIL: $1" >&2
     failures=$((failures + 1))
@@ -35,6 +37,7 @@ fixture() {
     done
     printf '[package]\nname = "ostrel-gateway-proto"\nversion.workspace = true\n' > "$root/crates/ostrel-gateway-proto/Cargo.toml"
     printf '[project]\nname = "ostrel"\nversion = "%s"\n' "$7" > "$root/sdks/python/pyproject.toml"
+    write_version_lines "$root" "$2"
 }
 
 # Runs the script on the fixture $1 and checks its exit status ($2) and its whole output ($3, one line per
@@ -139,6 +142,37 @@ check missing_gateway_proto 1 "sdk-versions: crates/ostrel-gateway-proto/Cargo.t
 fixture crate_with_a_caret_on_gateway_proto 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
 printf 'version.workspace = true\n\n[dependencies]\nostrel-gateway-proto = { version = "0.1.0", path = "../ostrel-gateway-proto" }\n' > "$work/crate_with_a_caret_on_gateway_proto/crates/ostrel-sdk/Cargo.toml"
 check crate_with_a_caret_on_gateway_proto 1 "sdk-versions: crates/ostrel-sdk/Cargo.toml depends on ostrel-gateway-proto 0.1.0, which is not the exact requirement =0.1.0"
+
+# The constants no manifest holds: what a runtime announces and the range it admits, and the range of every golden stub.
+fixture ts_runtime_announces_another_version 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0
+write_version_lines "$work/ts_runtime_announces_another_version" 0.1.0
+sed "s/^export type AdmittedRanges = .*/export type AdmittedRanges = '^0.2.0';/" "$work/ts_runtime_announces_another_version/sdks/ts/packages/sdk/src/runtime.ts" > "$work/runtime.ts" \
+    && mv "$work/runtime.ts" "$work/ts_runtime_announces_another_version/sdks/ts/packages/sdk/src/runtime.ts"
+check ts_runtime_announces_another_version 1 "sdk-versions: sdks/ts/packages/sdk/src/runtime.ts does not hold export const SDK_VERSION = '0.2.0';"
+
+fixture ts_runtime_admits_another_range 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0
+sed "s/^export type AdmittedRanges = .*/export type AdmittedRanges = '^0.1.0';/" "$work/ts_runtime_admits_another_range/sdks/ts/packages/sdk/src/runtime.ts" > "$work/runtime.ts" \
+    && mv "$work/runtime.ts" "$work/ts_runtime_admits_another_range/sdks/ts/packages/sdk/src/runtime.ts"
+check ts_runtime_admits_another_range 1 "sdk-versions: sdks/ts/packages/sdk/src/runtime.ts does not hold export type AdmittedRanges = '^0.2.0';"
+
+fixture python_announces_another_version 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0
+printf 'SDK_VERSION = "0.1.0"\n' > "$work/python_announces_another_version/sdks/python/src/ostrel/_version.py"
+check python_announces_another_version 1 'sdk-versions: sdks/python/src/ostrel/_version.py does not hold SDK_VERSION = "0.2.0"'
+
+fixture golden_declares_another_range 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0
+printf 'export const REQUIRED_RUNTIME = "^0.1.0";\n' > "$work/golden_declares_another_range/crates/ostrel-codegen/tests/golden/ts/acme/orders/v1/orders_ostrel.ts"
+check golden_declares_another_range 1 'sdk-versions: crates/ostrel-codegen/tests/golden/ts/acme/orders/v1/orders_ostrel.ts does not hold export const REQUIRED_RUNTIME = "^0.2.0";'
+
+fixture ts_check_names_another_range 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0
+printf 'export type AdmittedRanges = "^0.1.0";\n' > "$work/ts_check_names_another_range/crates/ostrel-codegen/tests/ts-check/surface/index.d.ts"
+check ts_check_names_another_range 1 'sdk-versions: crates/ostrel-codegen/tests/ts-check/surface/index.d.ts does not hold export type AdmittedRanges = "^0.2.0";'
+
+fixture version_file_missing 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0 0.1.0
+rm "$work/version_file_missing/sdks/python/src/ostrel/_version.py"
+check version_file_missing 1 "sdk-versions: sdks/python/src/ostrel/_version.py does not exist"
+
+fixture prerelease_constants 0.2.0-rc.1 0.2.0-rc.1 0.2.0-rc.1 0.2.0-rc.1 0.2.0-rc.1 0.2.0-rc.1
+check prerelease_constants 0 "sdk-versions: every SDK manifest is at 0.2.0-rc.1"
 
 if [ "$failures" != 0 ]; then
     echo "sdk-versions-test: $failures of $cases cases failed" >&2
