@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ReconnectBackoff } from '../backoff.js';
 import { Bounds } from '../bounds.js';
+import { SDK_VERSION } from '../runtime.js';
 import { bounded } from '../testing/bounded.js';
 import { FakeSession } from '../testing/fake-session.js';
 import { FakeTokens } from '../testing/gateway-rig.js';
@@ -395,7 +396,7 @@ describe('a responder that lost its session', () => {
       case: 'hello',
       value: create(HelloSchema, {
         sdk: 'ostrel-ts',
-        sdkVersion: '0.1.0',
+        sdkVersion: SDK_VERSION,
         protocol: 'ostrel.gateway.v1',
         capabilities: ['drain_ack', 'progress', 'resume', 'streams'],
         resume: create(ResumeSchema, {

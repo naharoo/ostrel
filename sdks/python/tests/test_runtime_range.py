@@ -80,7 +80,7 @@ def golden_check(required: str) -> str:
 
 
 def test_the_check_the_golden_stub_makes_admits_the_runtime_it_was_generated_for() -> None:
-    exec(compile(golden_check("^0.1.0"), "golden", "exec"), {})  # noqa: S102
+    exec(compile(golden_check(f"^{ostrel.SDK_VERSION}"), "golden", "exec"), {})  # noqa: S102
 
 
 def test_a_golden_stub_edited_to_need_ninety_nine_fails_at_its_import() -> None:

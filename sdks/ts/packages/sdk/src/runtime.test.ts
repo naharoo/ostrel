@@ -49,16 +49,16 @@ describe('the runtime the sdk is', () => {
 
   it('admits the range a stub of its own version names', () => {
     expect(() => {
-      requireRuntime('^0.1.0');
+      requireRuntime(`^${SDK_VERSION}`);
     }).not.toThrow();
   });
 
   it('refuses a stub generated for another runtime', () => {
     expect(() => {
-      requireRuntime('^0.2.0');
+      requireRuntime('^99.0.0');
     }).toThrow(
       new Error(
-        `the generated code needs another version of @naharoo/ostrel-sdk than the ${SDK_VERSION} linked: it names ^0.2.0`,
+        `the generated code needs another version of @naharoo/ostrel-sdk than the ${SDK_VERSION} linked: it names ^99.0.0`,
       ),
     );
   });
@@ -80,9 +80,9 @@ describe('the runtime the sdk is', () => {
   });
 
   it('is told at the type level whether a range is admitted', () => {
-    const admitted: RuntimeAdmits<'^0.1.0'> = true;
+    const admitted: RuntimeAdmits<`^${typeof SDK_VERSION}`> = true;
     // @ts-expect-error a range of another runtime admits nothing
-    const refused: RuntimeAdmits<'^0.2.0'> = true;
+    const refused: RuntimeAdmits<'^99.0.0'> = true;
     expect([admitted, refused]).toEqual([true, true]);
   });
 });

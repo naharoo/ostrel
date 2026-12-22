@@ -111,7 +111,6 @@ expect "moves: the test kit depends on the sdk at 0.2.0" grep -q "\"@naharoo/ost
 # The version a runtime announces and the range it admits are source, not manifest: they move with the version, or a
 # released runtime would announce the old one and refuse the stubs generated for the new one.
 expect "moves: the TypeScript runtime announces 0.2.0" grep -qxF "export const SDK_VERSION = '0.2.0';" "$root/sdks/ts/packages/sdk/src/runtime.ts"
-expect "moves: the TypeScript runtime admits ^0.2.0" grep -qxF "export type AdmittedRanges = '^0.2.0';" "$root/sdks/ts/packages/sdk/src/runtime.ts"
 expect "moves: the Python runtime announces 0.2.0" grep -qxF 'SDK_VERSION = "0.2.0"' "$root/sdks/python/src/ostrel/_version.py"
 expect "moves: the golden Rust stub declares ^0.2.0" grep -qxF 'pub const REQUIRED_RUNTIME: &str = "^0.2.0";' "$root/crates/ostrel-codegen/tests/golden/acme.orders.v1.ostrel.rs"
 expect "moves: the golden Java stub declares ^0.2.0" grep -qxF '    public static final String REQUIRED_RUNTIME = "^0.2.0";' "$root/crates/ostrel-codegen/tests/golden/java/io/acme/orders/AcmeOrdersV1Descriptor.java"

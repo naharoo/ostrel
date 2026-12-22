@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { RawClient, rawHandlers, type RawServing } from './raw.js';
 import { handlerSetOf } from './responder/handlers.js';
+import { SDK_VERSION } from './runtime.js';
 import { bounded } from './testing/bounded.js';
 import { cleanAfterEach, rig } from './testing/gateway-rig.js';
 import { CREATE, HASH, QUOTE, registered, welcome } from './testing/session-rig.js';
@@ -66,7 +67,7 @@ describe('the responder of a raw client', () => {
       case: 'hello',
       value: create(HelloSchema, {
         sdk: 'ostrel-ts',
-        sdkVersion: '0.1.0',
+        sdkVersion: SDK_VERSION,
         protocol: 'ostrel.gateway.v1',
         capabilities: ['drain_ack', 'progress', 'resume', 'streams'],
       }),

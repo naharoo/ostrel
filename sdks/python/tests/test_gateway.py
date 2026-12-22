@@ -8,6 +8,7 @@ from pathlib import Path
 import h2.errors
 import pytest
 
+import ostrel
 from ostrel import waits
 from ostrel.bounds import Bounds
 from ostrel.gateway.v1 import gateway_pb2 as pb
@@ -32,7 +33,7 @@ async def test_an_invoke_says_who_calls_and_what_it_can_read_and_opens_with_the_
         assert invocation.header == HEADER
         assert invocation.metadata[":path"] == INVOKE
         assert invocation.metadata["authorization"] == "Bearer tok-1"
-        assert invocation.metadata["ostrel-sdk"] == "ostrel-python/0.1.0"
+        assert invocation.metadata["ostrel-sdk"] == f"ostrel-python/{ostrel.SDK_VERSION}"
         assert invocation.metadata["ostrel-capabilities"] == "attach,cancel_by_key,moved,progress"
         invocation.respond()
         conversation = await bounded("the conversation", invoking)

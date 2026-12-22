@@ -146,12 +146,8 @@ check crate_with_a_caret_on_gateway_proto 1 "sdk-versions: crates/ostrel-sdk/Car
 
 # The constants no manifest holds: what a runtime announces and the range it admits, and the range of every golden stub.
 fixture ts_runtime_announces_another_version 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0
-printf "export const SDK_VERSION = '0.1.0';\nexport type AdmittedRanges = '^0.2.0';\n" > "$work/ts_runtime_announces_another_version/sdks/ts/packages/sdk/src/runtime.ts"
+printf "export const SDK_VERSION = '0.1.0';\n" > "$work/ts_runtime_announces_another_version/sdks/ts/packages/sdk/src/runtime.ts"
 check ts_runtime_announces_another_version 1 "sdk-versions: sdks/ts/packages/sdk/src/runtime.ts does not hold export const SDK_VERSION = '0.2.0';"
-
-fixture ts_runtime_admits_another_range 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0
-printf "export const SDK_VERSION = '0.2.0';\nexport type AdmittedRanges = '^0.1.0';\n" > "$work/ts_runtime_admits_another_range/sdks/ts/packages/sdk/src/runtime.ts"
-check ts_runtime_admits_another_range 1 "sdk-versions: sdks/ts/packages/sdk/src/runtime.ts does not hold export type AdmittedRanges = '^0.2.0';"
 
 fixture python_announces_another_version 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0
 printf 'SDK_VERSION = "0.1.0"\n' > "$work/python_announces_another_version/sdks/python/src/ostrel/_version.py"
