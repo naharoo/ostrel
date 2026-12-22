@@ -71,7 +71,11 @@ pub struct RemoteInput {
     pub client_id: String,
     pub client_secret: Secret,
     pub control: ControlAuth,
+    /// The url of the Backend the rig reads `INFO` from and the in-process benchmarks run on: the user it names must
+    /// be allowed the keys under `key_prefix` and the commands those benchmarks use.
     pub backend_url: Secret,
+    /// The keyspace the in-process benchmarks write under, which is not the nodes' own: the reset the rig is given
+    /// reclaims what they leave, and the rig itself never unlinks.
     pub key_prefix: String,
     /// The name the data listener of a node carries in `ostrel_connections`.
     pub data_listener: String,
@@ -154,7 +158,7 @@ pub enum RemoteRefusal {
     #[error("the remote rig has no key prefix: give `--key-prefix`")]
     NoKeyPrefix,
     #[error(
-        "`--key-prefix` is `{0}`, which does not end in `:`: the reset would also unlink the keys of every prefix that begins with it"
+        "`--key-prefix` is `{0}`, which does not end in `:`: the keys of each benchmark follow it at once, and a rule over `{0}*` would also cover every other keyspace that begins with it"
     )]
     KeyPrefixNotDelimited(String),
     #[error("`--expected-nodes` is `{0}`, which is not a count of one or more nodes")]

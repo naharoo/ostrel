@@ -111,7 +111,7 @@ impl RemoteRig {
         self.nodes.iter().map(|node| node.ops.clone()).collect()
     }
 
-    /// The Backend url the in-process benchmarks and the unlink are given.
+    /// The Backend url the rig reads `INFO` with and the in-process benchmarks are given: the bench-runner user's.
     pub(crate) fn backend_url(&self) -> &str {
         &self.backend_url
     }

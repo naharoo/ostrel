@@ -18,6 +18,7 @@ locals {
     BENCH_ADMIN_CLIENT_SECRET_SECRET = aws_secretsmanager_secret.bench["admin_client_secret"].name
     BENCH_NODES_NAME                 = "${aws_service_discovery_service.nodes.name}.${aws_service_discovery_private_dns_namespace.bench.name}"
     BENCH_KEY_PREFIX                 = var.key_prefix
+    BENCH_HARNESS_KEY_PREFIX         = local.harness_keyspace_prefix
     BENCH_HARNESS                    = "/home/ec2-user/ostrel/target/release/ostrel-bench"
   }
 }

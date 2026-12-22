@@ -7,6 +7,11 @@ locals {
   # The harness's own keys begin with this: the in-process benchmarks make a prefix of it for each run.
   harness_key_prefix = "bench-"
 
+  # The keyspace the harness's in-process benchmarks are given on the shared Backend (`--key-prefix`): inside the
+  # harness's own prefix, so that the bench-runner user may write it and the reset reclaims it, and delimited by the
+  # colon the remote rig requires.
+  harness_keyspace_prefix = "${local.harness_key_prefix}remote:"
+
   node_ports = {
     data    = 7700
     http    = 7710
