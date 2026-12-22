@@ -572,8 +572,31 @@ run "cloud_init_is_valid_and_writes_the_scripts_that_are_in_the_repository_and_t
     error_message = "the scripts on the host are the scripts of the repository, byte for byte"
   }
   assert {
-    condition     = { for line in split("\n", trimspace(one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/etc/ostrel-bench/bench.env"]))) : split("=", line)[0] => trimsuffix(trimprefix(join("=", slice(split("=", line), 1, length(split("=", line)))), "\""), "\"") } == { BENCH_REGION = "us-east-1", BENCH_CLUSTER = "ostrel-bench", BENCH_SERVICE = "ostrel-bench-nodes", BENCH_MIGRATE_FAMILY = "ostrel-bench-migrate", BENCH_SUBNET_ID = "subnet-private", BENCH_SECURITY_GROUP_ID = "sg-node", BENCH_NODE_DESIRED_COUNT = "3", BENCH_UNLINK_PREFIXES = "ostrel: bench-", BENCH_ADMIN_URL_SECRET = "ostrel-bench/bench_admin_url", BENCH_RUNNER_URL_SECRET = "ostrel-bench/bench_runner_url", BENCH_CLIENT_SECRET_SECRET = "ostrel-bench/client_secret", BENCH_ADMIN_CLIENT_SECRET_SECRET = "ostrel-bench/admin_client_secret", BENCH_NODES_NAME = "nodes.ostrel-bench.internal", BENCH_KEY_PREFIX = "ostrel:", BENCH_HARNESS = "/home/ec2-user/ostrel/target/release/ostrel-bench" }
+    condition     = { for line in split("\n", trimspace(one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/etc/ostrel-bench/bench.env"]))) : split("=", line)[0] => trimsuffix(trimprefix(join("=", slice(split("=", line), 1, length(split("=", line)))), "\""), "\"") } == { BENCH_REGION = "us-east-1", BENCH_CLUSTER = "ostrel-bench", BENCH_SERVICE = "ostrel-bench-nodes", BENCH_MIGRATE_FAMILY = "ostrel-bench-migrate", BENCH_SUBNET_ID = "subnet-private", BENCH_SECURITY_GROUP_ID = "sg-node", BENCH_NODE_DESIRED_COUNT = "3", BENCH_UNLINK_PREFIXES = "ostrel: bench-", BENCH_ADMIN_URL_SECRET = "ostrel-bench/bench_admin_url", BENCH_RUNNER_URL_SECRET = "ostrel-bench/bench_runner_url", BENCH_CLIENT_SECRET_SECRET = "ostrel-bench/client_secret", BENCH_ADMIN_CLIENT_SECRET_SECRET = "ostrel-bench/admin_client_secret", BENCH_NODES_NAME = "nodes.ostrel-bench.internal", BENCH_KEY_PREFIX = "ostrel:", BENCH_HARNESS_KEY_PREFIX = "bench-remote:", BENCH_HARNESS = "/home/ec2-user/ostrel/target/release/ostrel-bench" }
     error_message = "the host's environment is exactly the names the scripts read, by secret name and not by ARN"
+  }
+}
+
+run "the_in_process_benchmarks_keyspace_is_the_runners_to_write_the_resets_to_unlink_and_not_the_nodes" {
+  command = apply
+
+  assert {
+    condition = alltrue([for env in [{ for line in split("\n", trimspace(one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/etc/ostrel-bench/bench.env"]))) : split("=", line)[0] => trimsuffix(trimprefix(join("=", slice(split("=", line), 1, length(split("=", line)))), "\""), "\"") }] :
+      startswith(env.BENCH_HARNESS_KEY_PREFIX, "bench-") && endswith(env.BENCH_HARNESS_KEY_PREFIX, ":")
+      && length(regexall("~([^ *]+)\\*", aws_elasticache_user.bench_runner.access_string)) == 1
+      && alltrue([for pattern in regexall("~([^ *]+)\\*", aws_elasticache_user.bench_runner.access_string) : startswith(env.BENCH_HARNESS_KEY_PREFIX, pattern[0])])
+      && alltrue([for channel in regexall("&([^ *]+)\\*", aws_elasticache_user.bench_runner.access_string) : startswith(env.BENCH_HARNESS_KEY_PREFIX, channel[0])])
+    ])
+    error_message = "the prefix the runbook gives the harness's in-process benchmarks must begin with bench-, end in a colon, and lie under the one key pattern and the one channel pattern of the bench-runner user, which is the user whose url the harness holds"
+  }
+  assert {
+    condition = alltrue([for env in [{ for line in split("\n", trimspace(one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/etc/ostrel-bench/bench.env"]))) : split("=", line)[0] => trimsuffix(trimprefix(join("=", slice(split("=", line), 1, length(split("=", line)))), "\""), "\"") }] :
+      anytrue([for unlinked in split(" ", env.BENCH_UNLINK_PREFIXES) : startswith(env.BENCH_HARNESS_KEY_PREFIX, unlinked)])
+      && anytrue([for pattern in regexall("~([^ *]+)\\*", aws_elasticache_user.bench_admin.access_string) : startswith(env.BENCH_HARNESS_KEY_PREFIX, pattern[0])])
+      && !startswith(env.BENCH_HARNESS_KEY_PREFIX, env.BENCH_KEY_PREFIX)
+      && !startswith(env.BENCH_KEY_PREFIX, env.BENCH_HARNESS_KEY_PREFIX)
+    ])
+    error_message = "what the in-process benchmarks leave under their prefix is reclaimed by an unlink the reset runs and the bench-admin user may run, and it is never the nodes' keys"
   }
 }
 

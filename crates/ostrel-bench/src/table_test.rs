@@ -133,7 +133,7 @@ fn a_row_with_a_rate_is_told_in_all_and_for_each_node() {
     assert_eq!(
         per_node_lines(&rows, 3),
         [
-            "per node, over 3 nodes: [redis] unary call, 64 in flight: 9000.0 /s in all [6000.0-12000.0], 3000.0 /s for each [2000.0-4000.0]"
+            "per node, over 3 nodes: [redis] unary call, 64 in flight: 9000.0 /s entered in all [6000.0-12000.0], 3000.0 /s entered at each [2000.0-4000.0]"
         ]
     );
 }
@@ -166,7 +166,7 @@ fn only_a_row_whose_load_is_spread_over_the_nodes_is_divided_among_them() {
     assert_eq!(
         per_node_lines(&rows, 3),
         [
-            "per node, over 3 nodes: [redis] a row whatever its name: 600.0 /s in all [600.0-600.0], 200.0 /s for each [200.0-200.0]"
+            "per node, over 3 nodes: [redis] a row whatever its name: 600.0 /s entered in all [600.0-600.0], 200.0 /s entered at each [200.0-200.0]"
         ]
     );
 }

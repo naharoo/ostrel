@@ -687,7 +687,7 @@ fn a_key_prefix_that_does_not_end_in_a_colon_is_refused() {
     );
     assert_eq!(
         refused.to_string(),
-        "`--key-prefix` is `bench`, which does not end in `:`: the reset would also unlink the keys of every prefix that begins with it"
+        "`--key-prefix` is `bench`, which does not end in `:`: the keys of each benchmark follow it at once, and a rule over `bench*` would also cover every other keyspace that begins with it"
     );
 }
 
