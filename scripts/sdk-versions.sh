@@ -100,6 +100,23 @@ if [ -f "$testkit" ] && ! grep -q '"@naharoo/ostrel-sdk":' "$testkit"; then
     failed=1
 fi
 
+# The lines of source that carry the version, named in version-lines.tsv: what a runtime announces in its Hello, the
+# range it admits and the range each generated stub declares.
+tab=$(printf '\t')
+while IFS=$tab read -r file template; do
+    case $file in '' | '#'*) continue ;; esac
+    if [ ! -f "$file" ]; then
+        echo "sdk-versions: $file does not exist" >&2
+        failed=1
+        continue
+    fi
+    expected=$(printf '%s' "$template" | awk -v version="$workspace" '{ i = index($0, "@"); print substr($0, 1, i - 1) version substr($0, i + 1) }')
+    if ! grep -qF -e "$expected" "$file"; then
+        echo "sdk-versions: $file does not hold $expected" >&2
+        failed=1
+    fi
+done < "$here/version-lines.tsv"
+
 if [ "$failed" != 0 ]; then
     exit 1
 fi
