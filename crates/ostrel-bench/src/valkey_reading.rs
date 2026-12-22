@@ -22,6 +22,7 @@ pub enum ReadingError {
 /// The `INFO` report of `section` (`everything` for all of them), read over a connection of its own. A report that is
 /// empty is a Backend that does not know the section, and fails.
 pub async fn info_of(url: &str, section: &'static str) -> Result<String, ReadingError> {
+    ostrel_backend_redis::name_ring_as_process_default_provider();
     let client = redis::Client::open(url).map_err(|error| ReadingError::Url(error.to_string()))?;
     let mut connection = client
         .get_multiplexed_async_connection()

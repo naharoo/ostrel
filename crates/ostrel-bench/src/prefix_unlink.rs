@@ -39,6 +39,7 @@ pub async fn unlink_prefix(url: &str, prefix: &str) -> Result<u64, UnlinkError> 
     if !prefix.ends_with([':', '-']) {
         return Err(UnlinkError::UndelimitedPrefix(prefix.to_owned()));
     }
+    ostrel_backend_redis::name_ring_as_process_default_provider();
     let client = redis::Client::open(url).map_err(|error| UnlinkError::Url(error.to_string()))?;
     let mut connection = client
         .get_multiplexed_async_connection()

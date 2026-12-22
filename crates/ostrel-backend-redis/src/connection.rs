@@ -44,7 +44,7 @@ impl Slot {
 /// redis-rs builds its TLS client configuration from rustls's process default provider and offers no way to pass
 /// one, and the process default is undecidable once another crate in the build brings `aws-lc-rs` beside `ring`.
 /// Naming `ring` keeps a default another part of the process installed first.
-fn name_ring_as_process_default_provider() {
+pub fn name_ring_as_process_default_provider() {
     drop(rustls::crypto::ring::default_provider().install_default());
 }
 

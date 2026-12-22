@@ -55,6 +55,7 @@ mod turns;
 mod waiting;
 
 pub use backend::RedisBackend;
+pub use connection::name_ring_as_process_default_provider;
 
 /// Whether this build of the crate has `test-clock` on, which a shipped binary never has.
 pub const COMPILED_WITH_TEST_CLOCK: bool = cfg!(feature = "test-clock");
