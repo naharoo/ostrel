@@ -97,8 +97,10 @@ class Registry:
                 data = f"maven {name}".encode()
                 self.routes[base + name] = data
                 self.routes[base + name + ".sha1"] = (sha("sha1", data) + "  " + name).encode()
+                self.routes[base + name + ".md5"] = sha("md5", data).encode()
                 self.routes[base + name + ".asc"] = b"signature"
                 links += [f'<a href="{name}">{name}</a>', f'<a href="{name}.sha1">{name}.sha1</a>']
+                links += [f'<a href="{name}.md5">{name}.md5</a>']
                 links += [f'<a href="{name}.asc">{name}.asc</a>']
             self.routes[base] = "\n".join(links).encode()
 
@@ -277,7 +279,7 @@ class FetchPublished(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(list(self.out.rglob("stale")))
 
-    def test_a_file_is_written_only_once_its_digest_matched_and_only_the_compared_files_are_written(self):
+    def test_a_file_is_written_only_once_its_digest_matched_and_with_the_signature_and_digests_it_was_compared_with(self):
         self.registry.publish_all()
         jar = f"ostrel-testkit-{VERSION}.jar"
         base = f"/maven/io/github/naharoo/ostrel-testkit/{VERSION}/"
@@ -287,9 +289,29 @@ class FetchPublished(unittest.TestCase):
         written = self.out / "maven/io/github/naharoo/ostrel-testkit" / VERSION
         self.assertFalse((written / jar).exists())
         sdk = self.out / "maven/io/github/naharoo/ostrel-sdk" / VERSION
+        names = [f"ostrel-sdk-{VERSION}.jar", f"ostrel-sdk-{VERSION}.pom"]
         self.assertEqual(
-            sorted(path.name for path in sdk.iterdir()), [f"ostrel-sdk-{VERSION}.jar", f"ostrel-sdk-{VERSION}.pom"]
+            sorted(path.name for path in sdk.iterdir()),
+            sorted(names + [f"{name}.{suffix}" for name in names for suffix in ("asc", "md5", "sha1")]),
         )
+        self.assertEqual((sdk / f"{names[0]}.asc").read_bytes(), b"signature")
+
+    def test_an_artefact_listed_without_its_signature_is_refused_as_not_yet_published(self):
+        self.registry.publish_all()
+        base = f"/maven/io/github/naharoo/ostrel-testkit/{VERSION}/"
+        del self.registry.routes[base + f"ostrel-testkit-{VERSION}.jar.asc"]
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"ostrel-testkit-{VERSION}.jar.asc: HTTP 404", result.stderr)
+
+    def test_a_listed_md5_that_is_not_the_md5_of_the_file_is_refused(self):
+        self.registry.publish_all()
+        base = f"/maven/io/github/naharoo/ostrel-testkit/{VERSION}/"
+        self.registry.routes[base + f"ostrel-testkit-{VERSION}.pom.md5"] = b"0" * 32
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Maven Central served", result.stderr)
+        self.assertIn("md5", result.stderr)
 
     def test_a_listed_file_without_a_digest_beside_it_is_refused(self):
         self.registry.publish_all()
