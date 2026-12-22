@@ -28,6 +28,7 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             connections: 20_000,
             responders: 1,
             profile: None,
+            remote: None,
         }
     );
 }
@@ -82,6 +83,7 @@ fn every_flag_sets_its_option() {
             connections: 400,
             responders: 4,
             profile: Some("/a/profiles".into()),
+            remote: None,
         }
     );
 }

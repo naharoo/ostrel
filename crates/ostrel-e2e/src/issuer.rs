@@ -38,13 +38,19 @@ pub struct Issuer {
 
 impl Issuer {
     pub async fn start() -> Result<Self, IssuerError> {
+        Self::start_serving(Vec::new()).await
+    }
+
+    /// As [`Issuer::start`], with `also` entries in the key set beside the issuer's own: the keys of another signer
+    /// whose tokens the control port is to verify with this key set.
+    pub async fn start_serving(also: Vec<Value>) -> Result<Self, IssuerError> {
         let random = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random)
             .map_err(|error| IssuerError::Key(error.to_string()))?;
         let key =
             EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &random)
                 .map_err(|error| IssuerError::Key(error.to_string()))?;
-        let jwks = key_set(key.public_key().as_ref())?;
+        let jwks = key_set(key.public_key().as_ref(), also)?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let app = Router::new().route("/jwks", get(move || std::future::ready(Json(jwks.clone()))));
@@ -154,14 +160,16 @@ impl Drop for Issuer {
     }
 }
 
-fn key_set(public_key: &[u8]) -> Result<Value, IssuerError> {
+fn key_set(public_key: &[u8], also: Vec<Value>) -> Result<Value, IssuerError> {
     match public_key {
         [UNCOMPRESSED_POINT, coordinates @ ..] if coordinates.len() == 2 * COORDINATE_BYTES => {
             let (x, y) = coordinates.split_at(COORDINATE_BYTES);
-            Ok(json!({"keys": [{
+            let mut keys = vec![json!({
                 "kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig", "kid": KEY_ID,
                 "x": BASE64URL.encode(x), "y": BASE64URL.encode(y),
-            }]}))
+            })];
+            keys.extend(also);
+            Ok(json!({ "keys": keys }))
         }
         _other => Err(IssuerError::Key(
             "the public key is not an uncompressed P-256 point".to_owned(),

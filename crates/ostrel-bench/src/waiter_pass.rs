@@ -22,6 +22,7 @@ use ostrel_values::NodeId;
 use tokio::task::JoinSet;
 
 use crate::costs::{CALL_LIFETIME, SETUP_CONCURRENCY, backend_on, call_of, finish_one, parsed};
+use crate::keyspace::Keyspace;
 use crate::rig::BenchError;
 use ostrel_bench::samples::{Row, summarize};
 
@@ -32,11 +33,11 @@ pub(crate) const WAITING_CALLS: [usize; 3] = [100, 1_000, WAITER_CAP];
 
 /// A pass over `WAITING_CALLS` waiting calls of one op that has no group, `PASSES` passes each, with the node's
 /// default housekeeping: the lease a pass renews is two recheck intervals.
-pub(crate) async fn waiter_passes(url: &str) -> Result<Vec<Row>, BenchError> {
+pub(crate) async fn waiter_passes(keys: Keyspace<'_>) -> Result<Vec<Row>, BenchError> {
     let housekeeping = HousekeepingConfig::default();
     let mut rows = Vec::new();
     for waiting in WAITING_CALLS {
-        let backend = backend_on(url, "waiters").await?;
+        let backend = backend_on(keys, "waiters").await?;
         let op: OpId = parsed("acme.orders.v1.Orders/Patient")?;
         let clock = Arc::new(NodeClock::sync(Arc::new(SystemClock), backend.as_ref()).await?);
         let waiters = Arc::new(Waiters::new(WAITER_CAP));

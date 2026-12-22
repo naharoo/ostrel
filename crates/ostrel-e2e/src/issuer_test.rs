@@ -1,6 +1,7 @@
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 
 use super::*;
+use crate::config_options::{KeyStatus, SigningKey};
 
 async fn served_key(issuer: &Issuer) -> Vec<u8> {
     let key_set: Value = reqwest::get(issuer.jwks_uri())
@@ -71,7 +72,7 @@ async fn a_token_expires_after_the_lifetime_it_was_given() {
 
 #[test]
 fn a_public_key_that_is_not_an_uncompressed_point_is_refused() {
-    let refused = key_set(&[0x02; 33]);
+    let refused = key_set(&[0x02; 33], Vec::new());
 
     assert!(
         matches!(refused, Err(IssuerError::Key(ref why)) if why == "the public key is not an uncompressed P-256 point"),
@@ -139,4 +140,28 @@ async fn a_token_issued_at_a_time_carries_that_time_and_expires_a_lifetime_after
     assert_eq!(claims["sub"], "e2e-admin");
     assert_eq!(claims["iat"], 1_000_000);
     assert_eq!(claims["exp"], 1_000_090);
+}
+
+#[tokio::test]
+async fn the_entries_it_is_asked_to_serve_are_in_the_key_set_beside_its_own() {
+    let own = SigningKey::first(KeyStatus::Active);
+    let issuer = Issuer::start_serving(vec![own.public_jwk()])
+        .await
+        .expect("the issuer starts");
+
+    let served: Value = reqwest::get(issuer.jwks_uri())
+        .await
+        .expect("the key set is served")
+        .json()
+        .await
+        .expect("the key set is JSON");
+
+    let kids: Vec<&str> = served["keys"]
+        .as_array()
+        .expect("keys")
+        .iter()
+        .filter_map(|key| key["kid"].as_str())
+        .collect();
+    assert_eq!(kids, ["e2e-issuer", own.kid.as_str()]);
+    assert!(served["keys"][1].get("d").is_none(), "{served}");
 }

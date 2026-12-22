@@ -25,6 +25,11 @@ arch:
 links:
     cargo xtask links
 
+# Fail when a tracked file identifies an AWS account: an account number beside a marker, an ARN with an account id,
+# an access key id, or a variables, state or provider lock file; and when .gitignore stops keeping those out
+account-guard:
+    cargo xtask account-guard
+
 # Unit, integration and doc tests, without the end-to-end suite
 test:
     cargo nextest run --workspace --all-features --locked --exclude ostrel-e2e --no-tests=warn
@@ -219,8 +224,42 @@ machete:
 shellcheck:
     scripts/shellcheck.sh
 
+# The OpenTofu project of the bench environment, checked without an account: fmt, validate, `tofu test` over mocked
+# providers, the inputs a plan asks for, and the reset script's test; installs the pinned OpenTofu
+bench-aws-check:
+    scripts/bench-aws-check.sh
+
+# The maintainer's: draws the bench environment's client secrets and signing keys here and writes the gitignored
+# secrets.auto.tfvars; takes the released image's tag. Changes nothing in AWS.
+bench-aws-secrets tag="0.1.0":
+    deploy/bench/aws/scripts/bench-aws.sh secrets {{tag}}
+
+# The maintainer's: tofu apply, then the migrate task, then the service's three tasks
+bench-aws-up:
+    deploy/bench/aws/scripts/bench-aws.sh up
+
+# The migrate task of the bench environment, run once and waited for
+bench-aws-migrate:
+    deploy/bench/aws/scripts/bench-aws.sh migrate
+
+# The maintainer's: tofu destroy of the bench environment
+bench-aws-down:
+    deploy/bench/aws/scripts/bench-aws.sh down
+
+# Writes the gitignored SSH config for the bench host over Session Manager, with a key made for the session
+bench-aws-ssh:
+    deploy/bench/aws/scripts/bench-aws.sh ssh
+
+# The working tree and a revision file to the bench host, over the tunnel `bench-aws-ssh` set up
+bench-aws-sync:
+    deploy/bench/aws/scripts/bench-aws.sh sync
+
+# The bench host's results into bench-results/, over the same tunnel
+bench-aws-pull:
+    deploy/bench/aws/scripts/bench-aws.sh pull
+
 # The done-gate of the Rust workspace: everything a change to it must pass
-ready: fmt-check lint arch links shellcheck test doc deny machete
+ready: fmt-check lint arch links account-guard shellcheck bench-aws-check test doc deny machete
 
 # The gate of the Java SDK in sdks/java (needs JDK 21): spotless, javac with every lint an error, Error Prone,
 # JUnit 5, JaCoCo, javadoc and the licences of what ships

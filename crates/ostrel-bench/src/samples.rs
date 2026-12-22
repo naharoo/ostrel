@@ -40,6 +40,8 @@ pub struct Aggregate {
     pub p99: Spread<Duration>,
     pub max: Spread<Duration>,
     pub rate: Option<Spread<f64>>,
+    /// Whether the calls of the row entered the nodes in turn, in every run.
+    pub spread_over_nodes: bool,
 }
 
 /// The median (the mean of the two middle values for an even count) and the extremes of `values`.
@@ -117,6 +119,7 @@ pub fn aggregate(rows: &[Row]) -> Result<Aggregate, SummaryError> {
         } else {
             None
         },
+        spread_over_nodes: rows.iter().all(|row| row.spread_over_nodes),
     })
 }
 
@@ -151,6 +154,19 @@ pub struct Row {
     pub max: Duration,
     /// Samples per second over the time the run took, for a benchmark that has one.
     pub rate: Option<f64>,
+    /// Whether the calls this row timed entered the nodes in turn, so that a node saw a share of its rate.
+    pub spread_over_nodes: bool,
+}
+
+impl Row {
+    /// This row, whose calls entered the nodes in turn.
+    #[must_use]
+    pub fn spread_over_nodes(self) -> Self {
+        Self {
+            spread_over_nodes: true,
+            ..self
+        }
+    }
 }
 
 /// The row of `samples`, with a rate when `over` says how long the run took.
@@ -177,6 +193,7 @@ pub fn summarize(
         p99: percentile(&sorted, 99),
         max,
         rate,
+        spread_over_nodes: false,
     })
 }
 

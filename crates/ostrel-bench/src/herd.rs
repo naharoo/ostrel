@@ -17,13 +17,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::costs::{backend_on, claim_of, parsed, queue_for, registration_of, unassigned_for};
+use crate::keyspace::Keyspace;
 use crate::rig::BenchError;
 use ostrel_backend_redis::RedisBackend;
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::{CpuMicros, parse_redis_cpu, section_of};
 use ostrel_bench::samples::{Row, summarize};
 use ostrel_bench::wake_round::WakeRound;
-use ostrel_e2e::redis::Redis;
 
 pub(crate) const REGISTRATIONS: [usize; 3] = [10, 100, 1_000];
 /// Invocations queued ahead that no registration of the group may take, which every claim passes over, and the
@@ -84,8 +84,12 @@ impl Herd {
     /// `registrations` registrations of one group behind `backlog` invocations that only another group may take.
     /// The first begins a chain of claims when [`kick`](Self::kick) says so, as a Session does when it is first
     /// credited, and no registration waits for an enqueue to.
-    async fn start(url: &str, registrations: usize, backlog: usize) -> Result<Self, BenchError> {
-        let backend = backend_on(url, "herd").await?;
+    async fn start(
+        keys: Keyspace<'_>,
+        registrations: usize,
+        backlog: usize,
+    ) -> Result<Self, BenchError> {
+        let backend = backend_on(keys, "herd").await?;
         let op: OpId = parsed("acme.orders.v1.Orders/Create")?;
         let group: GroupName = parsed("herd")?;
         let elsewhere: GroupName = parsed("elsewhere")?;
@@ -300,8 +304,7 @@ async fn settle(reports: &mut mpsc::UnboundedReceiver<Report>) -> Result<Round, 
 /// the one before had gone as far as it goes: the time from the enqueue until some claim took the invocation, the
 /// claim scripts the wake ran for it and the time they took in all. A wake that does not settle within the bound
 /// is said so with what it ran, and its configuration measures no more.
-pub(crate) async fn queue_wake_herd(redis: &Redis) -> Result<Vec<Row>, BenchError> {
-    let url = redis.url();
+pub(crate) async fn queue_wake_herd(keys: Keyspace<'_>) -> Result<Vec<Row>, BenchError> {
     let mut rows = Vec::new();
     let runs = REGISTRATIONS
         .into_iter()
@@ -317,7 +320,7 @@ pub(crate) async fn queue_wake_herd(redis: &Redis) -> Result<Vec<Row>, BenchErro
         } else {
             format!(" behind {backlog} passed-over invocations")
         };
-        let mut herd = Herd::start(url, registrations, backlog).await?;
+        let mut herd = Herd::start(keys, registrations, backlog).await?;
         let mut until_claimed = Vec::new();
         let mut script_time = Vec::new();
         let mut claims = Vec::new();
@@ -372,7 +375,7 @@ pub(crate) async fn queue_wake_herd(redis: &Redis) -> Result<Vec<Row>, BenchErro
             None,
         )?);
     }
-    queue_wake_without_enqueues(redis).await?;
+    queue_wake_without_enqueues(keys).await?;
     Ok(rows)
 }
 
@@ -398,15 +401,15 @@ impl Start {
 /// enqueued: after one start, the claim scripts of each interval are counted, and the chains still running at the
 /// end.
 async fn watched(
-    redis: &Redis,
+    keys: Keyspace<'_>,
     registrations: usize,
     backlog: usize,
     start: Start,
     intervals: usize,
     interval: Duration,
 ) -> Result<(), BenchError> {
-    let mut herd = Herd::start(redis.url(), registrations, backlog).await?;
-    let before = scripts_of(redis).await?;
+    let mut herd = Herd::start(keys, registrations, backlog).await?;
+    let before = scripts_of(keys.url).await?;
     match start {
         Start::FirstClaim => herd.kick()?,
         Start::EnqueueForAnotherGroup => herd.enqueue_for_another_group().await?,
@@ -425,7 +428,7 @@ async fn watched(
         }
         per_interval.push(round.claims() - before);
     }
-    let ran = scripts_of(redis).await?.since(&before)?;
+    let ran = scripts_of(keys.url).await?.since(&before)?;
     herd.stop();
     writeln!(
         std::io::stdout(),
@@ -471,8 +474,8 @@ impl Scripts {
     }
 }
 
-async fn scripts_of(redis: &Redis) -> Result<Scripts, BenchError> {
-    let report = redis.info("everything").await?;
+async fn scripts_of(url: &str) -> Result<Scripts, BenchError> {
+    let report = ostrel_bench::valkey_reading::info_of(url, "everything").await?;
     let section = |name: &str| {
         section_of(&report, name)
             .ok_or_else(|| format!("the INFO report of Redis has no {name} section"))
@@ -483,12 +486,12 @@ async fn scripts_of(redis: &Redis) -> Result<Scripts, BenchError> {
     })
 }
 
-async fn queue_wake_without_enqueues(redis: &Redis) -> Result<(), BenchError> {
+async fn queue_wake_without_enqueues(keys: Keyspace<'_>) -> Result<(), BenchError> {
     for backlog in BACKLOGS_WITHOUT_ENQUEUES {
         for registrations in REGISTRATIONS_WITHOUT_ENQUEUES {
             for start in [Start::FirstClaim, Start::EnqueueForAnotherGroup] {
                 watched(
-                    redis,
+                    keys,
                     registrations,
                     backlog,
                     start,
@@ -500,7 +503,7 @@ async fn queue_wake_without_enqueues(redis: &Redis) -> Result<(), BenchError> {
         }
     }
     watched(
-        redis,
+        keys,
         LONG_WATCH.registrations,
         LONG_WATCH.backlog,
         Start::FirstClaim,

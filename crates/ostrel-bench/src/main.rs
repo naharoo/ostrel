@@ -11,17 +11,25 @@ use ostrel_bench::profile;
 use ostrel_bench::samples::{Aggregate, Row, aggregate, by_name};
 use ostrel_bench::selection::{runs_once, to_run};
 use ostrel_bench::table::{progress_line, render_runs, run_notes};
+use ostrel_bench::unlink_command;
 
 mod benches;
+mod cloud;
 mod costs;
 mod decompose;
 mod held_connections;
 mod herd;
+mod keyspace;
+mod local_connections;
+use keyspace::Keyspace;
+mod remote_connections;
+mod remote_rig;
+mod remote_run;
 mod rig;
 mod stream_benches;
 mod waiter_pass;
 
-use rig::{Backend, BenchError, NODE_CPUS, Rig, Settings};
+use rig::{Backend, BenchError, LocalRig, NODE_CPUS, Rig as _, Settings};
 
 const WATCH_PARTIES: [usize; 3] = [1, 100, 1_000];
 
@@ -34,7 +42,7 @@ enum Measured {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run().await {
+    match Box::pin(run()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             drop(writeln!(std::io::stderr(), "bench failed: {error}"));
@@ -154,11 +162,22 @@ fn aggregates(backend: Backend, runs: &[Vec<Row>]) -> Result<Vec<Aggregate>, Ben
 }
 
 async fn run() -> Result<(), BenchError> {
+    let mut arguments = std::env::args().skip(1).peekable();
+    if arguments.next_if(|first| first == "unlink").is_some() {
+        let line = unlink_command::run(arguments, &|name| std::env::var(name).ok()).await?;
+        writeln!(std::io::stdout(), "{line}")?;
+        return Ok(());
+    }
     let binaries = std::env::current_exe()?
         .parent()
         .map(std::path::Path::to_path_buf)
         .ok_or("the harness has no directory")?;
-    let options = Options::parse(std::env::args().skip(1), &binaries)?;
+    let options = Options::parse_with_env(std::env::args().skip(1), &binaries, &|name| {
+        std::env::var(name).ok()
+    })?;
+    if let Some(input) = &options.remote {
+        return Box::pin(remote_run::run(&options, input)).await;
+    }
     if let Some(directory) = &options.profile {
         std::fs::create_dir_all(directory)?;
     }
@@ -210,19 +229,24 @@ async fn in_process_costs(name: &str) -> Result<Vec<Row>, BenchError> {
         Some(rig::REDIS_LIMITS),
     )
     .await?;
+    in_process_costs_on(Keyspace::local(redis.url()), name).await
+}
+
+/// The benchmarks that call the Backend port in process, against the Backend at `url`.
+async fn in_process_costs_on(keys: Keyspace<'_>, name: &str) -> Result<Vec<Row>, BenchError> {
     let rows = match name {
-        "claim" => costs::claim_under_a_queue(redis.url()).await,
-        "revision-sweep" => costs::revision_sweeps(redis.url()).await,
-        "branches" => costs::branch_reads(redis.url()).await,
+        "claim" => costs::claim_under_a_queue(keys).await,
+        "revision-sweep" => costs::revision_sweeps(keys).await,
+        "branches" => costs::branch_reads(keys).await,
         "waiters" => {
             writeln!(
                 std::io::stdout(),
                 "lease a waiter pass renews: {:?}",
                 waiter_pass::lease()
             )?;
-            waiter_pass::waiter_passes(redis.url()).await
+            waiter_pass::waiter_passes(keys).await
         }
-        _herd => herd::queue_wake_herd(&redis).await,
+        _herd => herd::queue_wake_herd(keys).await,
     }?;
     Ok(rows)
 }
@@ -257,7 +281,7 @@ async fn measure(
             .map(|directory| profile::file_of(directory, backend.name(), name, run)),
     };
     let profiled = settings.profile.is_some();
-    let mut rig = Rig::start(backend, options, settings, node_cpus).await?;
+    let mut rig = LocalRig::start(backend, options, settings, node_cpus).await?;
     if let (true, Some(limits)) = (first_run, rig.redis_limits().await?) {
         writeln!(
             std::io::stdout(),
@@ -286,13 +310,13 @@ async fn measure(
             stream_benches::slow_consumer(&rig, backend.name()).await?,
         ]),
         "connections" => Measured::Held(
-            held_connections::connections(&rig, &mut responder, options.connections).await?,
+            local_connections::connections(&rig, &mut responder, options.connections).await?,
         ),
         "watch" => {
             let mut rows = Vec::new();
             let callers = rig.callers(options.watch_connections).await?;
             let measured = benches::watches(
-                &rig.client,
+                rig.client(),
                 &callers,
                 &mut responder,
                 &WATCH_PARTIES,
@@ -309,7 +333,7 @@ async fn measure(
             }
             Measured::Rows(rows)
         }
-        _retry => Measured::Rows(benches::retry(&rig.client).await?),
+        _retry => Measured::Rows(benches::retry(rig.client()).await?),
     };
     rig.confirm_limit()?;
     if profiled {

@@ -18,7 +18,7 @@ Rules:
 | shape, mode (of a call's message flow) | **Exchange Pattern** |
 | broker, store, storage, database (for the shared-state adapter) | **Backend** |
 
-The one allowed use of "provider" is **Key provider**, the implementation of the `KeyProvider` port that wraps and unwraps DEKs (`static`, `aws-kms`); it never names a party that serves calls.
+The allowed uses of "provider" are **Key provider**, the implementation of the `KeyProvider` port that wraps and unwraps DEKs (`static`, `aws-kms`), and **Provider (OpenTofu)**, the plugin of a platform in OpenTofu; it never names a party that serves calls.
 
 ## Topology
 
@@ -323,7 +323,8 @@ The one allowed use of "provider" is **Key provider**, the implementation of the
 | **Rig** | What one run of a benchmark of `ostrel-bench` measures: the nodes, their Backend, a caller of them, and a way to start Responders. |
 | **Local rig** | A rig the harness starts itself: nodes as child processes it pins to CPUs and reads through `/proc`, on a Redis container or the memory Backend. |
 | **Remote rig** | A rig the harness only reaches: an already-running cluster, measured through its data, control and ops endpoints, its credentials and the Backend's address. The harness starts no node and reads no process of one. |
-| **Bench environment** | The deployment in `deploy/bench/aws/`, built by OpenTofu in an AWS account, that a remote rig measures: three nodes as ECS services, ElastiCache for Valkey, and the bench host the harness runs on. |
+| **Bench environment** | The deployment in `deploy/bench/aws/`, built by OpenTofu in an AWS account, that a remote rig measures: one ECS service of three tasks, one on each of three dedicated hosts, ElastiCache for Valkey, and the bench host the harness runs on. |
+| **Provider (OpenTofu)** | (Not a **Responder**, nor a **Key provider**.) The plugin that gives OpenTofu the resource types of a platform (`hashicorp/aws`, `hashicorp/random`), and what `mock_provider` replaces in a `tofu test`. The word is OpenTofu's, in `deploy/bench/aws/` and the documents about it, and means nothing else there. |
 | **Fence** | In a test harness, a line a test sends a Responder process that the process answers with the same line once it has handled every line before it, so the test knows the process has seen them. |
 | **Owning client** | The client that owns a registration, recorded when it is made: only that client re-binds the registration to a new Session. |
 | **Replay** | A request the Backend finds already made, as a transition sent again after its answer was lost: it moves nothing and its answer says so. |

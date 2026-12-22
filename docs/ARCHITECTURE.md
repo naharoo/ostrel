@@ -31,7 +31,7 @@ The allowed crate-to-crate edges and the frameworks each layer may not use are d
 | Composition root | `ostrel` | CLI subcommands, startup and shutdown, choosing and constructing adapters from config. |
 | Clients | `ostrel-sdk`, `ostrel-codegen` | The Rust SDK runtime and the stub generator. They depend only on `ostrel-gateway-proto`, never on server crates; both are published, and the gateway crate with them. |
 | Test support | `ostrel-contract-fixtures`, `ostrel-testkit`, `ostrel-e2e` | The example contracts with their generated stubs; an in-process node and the other shared test doubles; end-to-end and acceptance tests. |
-| Tooling | `xtask` | Repository automation (`cargo xtask arch`, `cargo xtask links`). |
+| Tooling | `xtask` | Repository automation (`cargo xtask arch`, `cargo xtask links`, `cargo xtask account-guard`). |
 
 ## What lives outside the crates
 

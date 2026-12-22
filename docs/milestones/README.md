@@ -15,7 +15,7 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 | M8 — Same-node locality | [M8.md](M8.md) | Delivered |
 | M9 — Polyglot SDKs | [M9.md](M9.md) | Delivered: four SDKs, the conformance suite played 125 scenarios against all four ports with no failure, in one pull request; the TypeScript port's 6 failures on CI were fixed and re-measured on the runtime CI pins, and the confirming CI run (`50750068203` on `294b8a5a1`) is green on all four `sdk-conformance` legs |
 | M10 — What the roadmap deferred | [M10.md](M10.md) | Delivered, on the maintainer's ruling of 2026-12-22: ten of eleven packages delivered and M10f struck with no work; acceptance clause 12 (`DEFERRED.md` holds no row M10 inherited) and the Maven Central clause of M10e were **waived by the maintainer**, not met, and the rows of [`DEFERRED.md`](../DEFERRED.md) stay |
-| M11 — Measured on AWS | [M11.md](M11.md) | Planned and approved: the harness's remote rig, an OpenTofu bench environment of three ECS nodes on ElastiCache for Valkey, and the matrix measured on it |
+| M11 — Measured on AWS | [M11.md](M11.md) | M11a delivered: the harness's remote rig, an OpenTofu bench environment of three ECS nodes on ElastiCache for Valkey, and its runbook; M11b, the matrix measured on it, waits for the maintainer's apply |
 
 A milestone starts only after the previous milestone's acceptance criteria pass. M2-5 is not a milestone of §31: it is the step that closes what M1 and M2 deferred, and M3 waits for it. A milestone's plan is approved by the maintainer before its first work package starts.
 

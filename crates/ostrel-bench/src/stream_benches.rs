@@ -15,7 +15,7 @@ use ostrel_sdk::{Client, Stream};
 use tokio::task::JoinHandle;
 
 use crate::benches::{issue_call, timed};
-use crate::rig::{BenchError, Rig};
+use crate::rig::{BenchError, NodeProcess, Rig};
 
 /// The items of each pattern of the throughput rows.
 const ITEMS: usize = 2_000;
@@ -62,8 +62,8 @@ async fn next<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
 
 /// The items a second of the three patterns, each with the time between two items the receiving side read (or the
 /// sending side wrote), and the time of one item through a channel with none other in flight.
-pub(crate) async fn streams(rig: &Rig) -> Result<Vec<Row>, BenchError> {
-    let feed = FeedClient::new(&rig.client);
+pub(crate) async fn streams(rig: &impl Rig) -> Result<Vec<Row>, BenchError> {
+    let feed = FeedClient::new(rig.client());
     let mut warm = feed.watch(watch(10)).await?;
     while let Some(item) = next(&mut warm).await {
         item?;
@@ -156,9 +156,10 @@ pub(crate) async fn streams(rig: &Rig) -> Result<Vec<Row>, BenchError> {
 /// A stream whose consumer takes [`SLOW_PACE`] for each of [`SLOW_ITEMS`] items against a Responder that writes as
 /// fast as it is granted: what the Backend held of the stream at most, how far ahead of the reader the Responder
 /// wrote at most, and what the node's resident memory did.
-pub(crate) async fn slow_consumer(rig: &Rig, backend: &str) -> Result<String, BenchError> {
-    let feed = FeedClient::new(&rig.client);
-    let before = rig.node_resident_bytes()?;
+pub(crate) async fn slow_consumer(rig: &impl Rig, backend: &str) -> Result<String, BenchError> {
+    let feed = FeedClient::new(rig.client());
+    let process = rig.process()?;
+    let before = process.map(NodeProcess::resident_bytes).transpose()?;
     let mut events = feed.watch(watch(SLOW_ITEMS)).await?;
     let call_id = events.call_id().to_string();
     let mut received = 0_usize;
@@ -175,7 +176,7 @@ pub(crate) async fn slow_consumer(rig: &Rig, backend: &str) -> Result<String, Be
         }
         tokio::time::sleep(SLOW_PACE).await;
     }
-    let after = rig.node_resident_bytes()?;
+    let after = process.map(NodeProcess::resident_bytes).transpose()?;
     if received != SLOW_ITEMS {
         return Err(format!("the consumer read {received} of {SLOW_ITEMS} items").into());
     }
@@ -187,8 +188,12 @@ pub(crate) async fn slow_consumer(rig: &Rig, backend: &str) -> Result<String, Be
         || "not counted".to_owned(),
         |ahead| format!("at most {ahead} items"),
     );
+    let resident = match (before, after) {
+        (Some(before), Some(after)) => format!("{before} bytes before, {after} after"),
+        _not_read => "not read (the rig has no process of the node to read)".to_owned(),
+    };
     Ok(format!(
-        "[{backend}] slow consumer, {SLOW_ITEMS} items one every {SLOW_PACE:?}: the Backend held {held}; the Responder's lead over the reader {ahead} (window {WINDOW_ITEMS}); node resident memory {before} bytes before, {after} after"
+        "[{backend}] slow consumer, {SLOW_ITEMS} items one every {SLOW_PACE:?}: the Backend held {held}; the Responder's lead over the reader {ahead} (window {WINDOW_ITEMS}); node resident memory {resident}"
     ))
 }
 
@@ -285,29 +290,29 @@ async fn round_trips(client: &Client) -> Result<Vec<Duration>, BenchError> {
 /// granted, on the Session the call's result and the channel's frames share. The rows differ from the first of each
 /// kind by what the saturated streams cost the frames behind them, which a slow Backend (`--backend-latency-ms`)
 /// stretches.
-pub(crate) async fn behind_saturated_streams(rig: &Rig) -> Result<Vec<Row>, BenchError> {
+pub(crate) async fn behind_saturated_streams(rig: &impl Rig) -> Result<Vec<Row>, BenchError> {
     for call in 0..BEHIND_SAMPLES / 4 {
         let order = Behaviour::Answer.order_id(&format!("warm-{call}"));
-        timed(&rig.client, issue_call(&order)?).await?;
+        timed(rig.client(), issue_call(&order)?).await?;
     }
     let mut rows = vec![
         summarize(
             "unary call, no stream beside it",
-            &unary_calls(&rig.client, "quiet").await?,
+            &unary_calls(rig.client(), "quiet").await?,
             None,
         )?,
         summarize(
             "channel round trip, no stream beside it",
-            &round_trips(&rig.client).await?,
+            &round_trips(rig.client()).await?,
             None,
         )?,
     ];
     for streams in SATURATED_STREAMS {
-        let flood = Flood::start(&rig.client, streams).await?;
+        let flood = Flood::start(rig.client(), streams).await?;
         let items_before = flood.items();
         let began = Instant::now();
-        let calls = unary_calls(&rig.client, "busy").await?;
-        let trips = round_trips(&rig.client).await?;
+        let calls = unary_calls(rig.client(), "busy").await?;
+        let trips = round_trips(rig.client()).await?;
         let delivered = flood.items() - items_before;
         let flooding_for = began.elapsed();
         flood.end();

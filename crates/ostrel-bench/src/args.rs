@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::remote::{RemoteFlags, refused_flag};
+
 const NODE_BINARY: &str = "ostrel";
 const RESPONDER_BINARY: &str = "ostrel-e2e-responder";
 const DEFAULT_CALLS: usize = 2_000;
@@ -43,6 +45,8 @@ pub enum ArgsError {
     UnknownBenchmark(#[from] crate::selection::UnknownBenchmark),
     #[error("`{0}` is not a Backend the harness runs on: redis, memory or both")]
     UnknownBackend(String),
+    #[error(transparent)]
+    Remote(#[from] crate::remote::RemoteRefusal),
 }
 
 /// The Backends the benchmarks run on.
@@ -81,6 +85,8 @@ pub struct Options {
     pub responders: usize,
     /// The directory a profile of each benchmark's node is written to; unset takes none.
     pub profile: Option<PathBuf>,
+    /// What the remote rig is given, for a run that asks for it by its first argument.
+    pub remote: Option<crate::remote::RemoteInput>,
 }
 
 impl Options {
@@ -88,6 +94,15 @@ impl Options {
     pub fn parse(
         args: impl IntoIterator<Item = String>,
         binaries: &Path,
+    ) -> Result<Self, ArgsError> {
+        Self::parse_with_env(args, binaries, &|_name| None)
+    }
+
+    /// As [`Options::parse`], reading the secrets the remote rig names from `env`.
+    pub fn parse_with_env(
+        args: impl IntoIterator<Item = String>,
+        binaries: &Path,
+        env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, ArgsError> {
         let mut options = Self {
             node_binary: binaries.join(NODE_BINARY),
@@ -103,12 +118,34 @@ impl Options {
             connections: DEFAULT_CONNECTIONS,
             responders: DEFAULT_RESPONDERS,
             profile: None,
+            remote: None,
         };
-        let mut args = args.into_iter();
+        let args: Vec<String> = args.into_iter().collect();
+        if args.first().is_some_and(|first| first == "remote") {
+            for pair in args.get(1..).unwrap_or_default().chunks(2) {
+                if let [flag, value] = pair
+                    && let Some(refused) = refused_flag(flag, value)
+                {
+                    return Err(refused.into());
+                }
+            }
+        }
+        let mut args = args.into_iter().peekable();
+        let mut remote = args
+            .next_if(|first| first == "remote")
+            .map(|_remote| RemoteFlags::default());
         while let Some(flag) = args.next() {
             let value = args
                 .next()
                 .ok_or_else(|| ArgsError::NoValue(flag.clone()))?;
+            if let Some(flags) = remote.as_mut() {
+                if let Some(refused) = refused_flag(&flag, &value) {
+                    return Err(refused.into());
+                }
+                if flags.accept(&flag, &value, env)? {
+                    continue;
+                }
+            }
             match flag.as_str() {
                 "--node-binary" => options.node_binary = value.into(),
                 "--responder-binary" => options.responder_binary = value.into(),
@@ -129,6 +166,10 @@ impl Options {
             }
         }
         crate::selection::check(&options.only)?;
+        options.remote = remote.map(RemoteFlags::finish).transpose()?;
+        if options.remote.is_some() {
+            options.backends = Backends::Redis;
+        }
         Ok(options)
     }
 }

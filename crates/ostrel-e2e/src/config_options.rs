@@ -270,6 +270,18 @@ impl SigningKey {
         }
     }
 
+    /// The public half of the key as an entry of a JWKS: what a verifier of the tokens it signs is given.
+    pub fn public_jwk(&self) -> Value {
+        let mut jwk = self.jwk.clone();
+        if let Some(members) = jwk.as_object_mut() {
+            members.remove("d");
+            members.insert("kid".to_owned(), json!(self.kid));
+            members.insert("alg".to_owned(), json!("ES256"));
+            members.insert("use".to_owned(), json!("sig"));
+        }
+        jwk
+    }
+
     /// The entry of the document: a key that only verifies carries its public part alone.
     fn entry(&self) -> Value {
         let mut jwk = self.jwk.clone();

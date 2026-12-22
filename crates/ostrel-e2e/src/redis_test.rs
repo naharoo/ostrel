@@ -45,3 +45,20 @@ fn a_line_is_an_entry_id_when_it_is_milliseconds_a_dash_and_a_sequence() {
         assert!(!is_entry_id(no), "{no:?}");
     }
 }
+
+#[test]
+fn the_url_of_a_user_puts_its_name_and_password_before_the_address() {
+    assert_eq!(
+        url_of_user("redis://127.0.0.1:6379", "runner", "pw"),
+        "redis://runner:pw@127.0.0.1:6379"
+    );
+}
+
+#[test]
+fn only_ok_is_the_acceptance_of_a_user() {
+    assert!(user_accepted("OK\n"));
+    assert!(!user_accepted(
+        "ERR Error in ACL SETUSER modifier '-script|nothing': Unknown command or category name in ACL\n"
+    ));
+    assert!(!user_accepted(""));
+}

@@ -38,7 +38,7 @@ fn without_a_task_prints_the_usage_and_fails() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "error: usage: cargo xtask <arch|links>\n"
+        "error: usage: cargo xtask <arch|links|account-guard>\n"
     );
 }
 

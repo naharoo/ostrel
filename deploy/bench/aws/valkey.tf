@@ -1,0 +1,141 @@
+# The Backend: ElastiCache for Valkey, cluster mode disabled, one primary in the hot-path zone, TLS in transit and
+# RBAC with the mandatory default user switched off.
+
+resource "aws_elasticache_subnet_group" "bench" {
+  name       = "ostrel-bench"
+  subnet_ids = [aws_subnet.private.id]
+
+  tags = local.tags
+}
+
+# ElastiCache refuses CONFIG, so a node cannot read the policy and only warns; the default policy is volatile-lru.
+resource "aws_elasticache_parameter_group" "bench" {
+  name   = "ostrel-bench"
+  family = "valkey8"
+
+  parameter {
+    name  = "maxmemory-policy"
+    value = "noeviction"
+  }
+
+  tags = local.tags
+}
+
+# Passwords are letters and digits so that they sit in a URL as they are.
+resource "random_password" "user" {
+  for_each = toset(["node", "bench_admin", "bench_runner"])
+
+  length  = 40
+  special = false
+}
+
+locals {
+  node_rule = "on ~${var.key_prefix}* &${var.key_prefix}* +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get"
+  # The reset's user: INFO, SCAN and UNLINK, under the nodes' prefix and the harness's, and no other key. It may
+  # connect, which clients do with AUTH, HELLO and CLIENT SETNAME, but not with the dangerous commands that CLIENT KILL
+  # and CLIENT PAUSE belong to; INFO is one of those, so it is granted after them.
+  admin_rule = "on ~${var.key_prefix}* ~${local.harness_key_prefix}* -@all +@connection -@dangerous +info +scan +unlink"
+  # The harness's user: the nodes' rule over the harness's own prefix, for the in-process benchmarks and the INFO
+  # readings around each row. It cannot touch a key of the nodes, and it cannot empty or interrupt the script cache
+  # and the functions the nodes share (SCRIPT FLUSH, SCRIPT KILL and every FUNCTION command), which +@scripting grants.
+  runner_rule = "on ~${local.harness_key_prefix}* &${local.harness_key_prefix}* +@read +@write +@scripting +@pubsub +@connection -@dangerous -script|flush -script|kill -function +info +time +config|get"
+}
+
+resource "aws_elasticache_user" "default" {
+  user_id       = "ostrel-bench-default"
+  user_name     = "default"
+  access_string = "off +get ~keys*"
+  engine        = "valkey"
+
+  authentication_mode {
+    type = "no-password-required"
+  }
+
+  tags = local.tags
+}
+
+resource "aws_elasticache_user" "node" {
+  user_id       = "ostrel-bench-node"
+  user_name     = "ostrel-node"
+  access_string = local.node_rule
+  engine        = "valkey"
+
+  authentication_mode {
+    type      = "password"
+    passwords = [random_password.user["node"].result]
+  }
+
+  tags = local.tags
+}
+
+resource "aws_elasticache_user" "bench_admin" {
+  user_id       = "ostrel-bench-admin"
+  user_name     = "bench-admin"
+  access_string = local.admin_rule
+  engine        = "valkey"
+
+  authentication_mode {
+    type      = "password"
+    passwords = [random_password.user["bench_admin"].result]
+  }
+
+  tags = local.tags
+}
+
+resource "aws_elasticache_user" "bench_runner" {
+  user_id       = "ostrel-bench-runner"
+  user_name     = "bench-runner"
+  access_string = local.runner_rule
+  engine        = "valkey"
+
+  authentication_mode {
+    type      = "password"
+    passwords = [random_password.user["bench_runner"].result]
+  }
+
+  tags = local.tags
+}
+
+resource "aws_elasticache_user_group" "bench" {
+  user_group_id = "ostrel-bench"
+  engine        = "valkey"
+  user_ids = [
+    aws_elasticache_user.default.user_id,
+    aws_elasticache_user.node.user_id,
+    aws_elasticache_user.bench_admin.user_id,
+    aws_elasticache_user.bench_runner.user_id,
+  ]
+
+  tags = local.tags
+}
+
+resource "aws_elasticache_replication_group" "bench" {
+  replication_group_id = "ostrel-bench"
+  description          = "The Backend of the ostrel bench environment"
+
+  engine               = "valkey"
+  engine_version       = var.valkey_engine_version
+  node_type            = var.node_type
+  port                 = 6379
+  parameter_group_name = aws_elasticache_parameter_group.bench.name
+
+  cluster_mode       = "disabled"
+  num_cache_clusters = 1 + var.replica_count
+  # The nodes' zone, by the name its ID resolves to.
+  preferred_cache_cluster_azs = [for _ in range(1 + var.replica_count) : data.aws_availability_zone.hot_path.name]
+  automatic_failover_enabled  = var.replica_count > 0
+  multi_az_enabled            = var.replica_count > 0
+
+  subnet_group_name  = aws_elasticache_subnet_group.bench.name
+  security_group_ids = [aws_security_group.valkey.id]
+
+  transit_encryption_enabled = true
+  transit_encryption_mode    = "required"
+  at_rest_encryption_enabled = true
+  user_group_ids             = [aws_elasticache_user_group.bench.user_group_id]
+
+  snapshot_retention_limit = 0
+  apply_immediately        = true
+
+  tags = local.tags
+}

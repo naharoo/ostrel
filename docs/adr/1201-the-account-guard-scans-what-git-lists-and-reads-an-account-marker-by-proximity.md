@@ -1,0 +1,32 @@
+# 1201. The account guard scans what git lists and reads an account marker by proximity
+
+- Status: Accepted; amended in place by the two review rounds of stage 1, and extended by [1205](1205-the-account-guard-reads-the-consoles-and-opentofus-own-shapes-lists-what-is-not-yet-staged-and-allows-no-public-aws-account.md) and [1208](1208-the-account-guard-reads-the-index-blocks-of-lines-and-every-escape-and-the-walk-follows-the-gitignores-of-the-tree.md)
+- Date: 2026-12-22
+
+## Context
+
+M11 puts a benchmark environment for one AWS account in a public repository. The milestone requires that no tracked file identifies an account, and a check, `cargo xtask account-guard`, that fails on a 12-digit number beside `arn:`, `account` or `amazonaws.com`, on an `arn:aws…:` with an account field, on an access key id, and on a tracked `.tfvars` (other than `.tfvars.example`), `.tfstate` or `.terraform.lock.hcl`. The milestone leaves open how the files are listed, what "beside" means, what is a placeholder, and where the generated SSH config lives. The repository is full of 12-digit numbers that name no account (timestamps, nanosecond counts, fixture ids), so a guard that over-matches would be turned off.
+
+The dev container cannot run `git ls-files` (the worktree's git directory is outside what it mounts), as [1103](1103-the-done-gate-runs-shellcheck-over-every-shell-script-with-the-version-ci-s-release-scripts-job-uses.md) found; CI runs outside a container, where git works.
+
+## Decision
+
+- **Listing.** The guard asks `git ls-files -z --cached --others --exclude-standard`, run without the configuration of the machine: what is staged, and what is not yet but is not ignored. A commit takes the index and not the working copy, so for every path whose working copy differs from the index the staged text is scanned too ([1208](1208-the-account-guard-reads-the-index-blocks-of-lines-and-every-escape-and-the-walk-follows-the-gitignores-of-the-tree.md)). Where git cannot be asked it walks the tree, leaving out what the `.gitignore` files of the tree itself say they ignore (the forbidden kinds besides, and `.git`). When the environment variable `CI` is set the fallback is an error, so a CI run is never quietly weaker than the listing it was meant to scan. The report says which listing it used. Only the git listing can see a force-added `.tfvars`, `.tfstate` or lock file; the walk cannot, because it must not trip on the maintainer's own untracked ones.
+- **The gitignore is part of the check.** The guard fails when `.gitignore` lacks, as a whole line, any of: `*.tfvars`, `*.auto.tfvars`, `backend.hcl`, `.terraform/`, `*.tfstate`, `*.tfstate.*`, `.terraform.lock.hcl`, `crash.log`, `deploy/bench/aws/ssh_config`, `deploy/bench/aws/.envrc`, `/bench-results/`, `*.tfvars.json`, `*.tfplan`, `tfplan` and `mutants.out/` (fifteen; the last four are added by 1205 and 1208). The walk reads the `.gitignore` files of the tree, so what it leaves out is what they ignore, and a path with no `.gitignore` entry is read, however new. The generated SSH config has no name in the milestone; it is `deploy/bench/aws/ssh_config`, and the recipe that writes it writes there.
+- **Beside.** A 12-digit number is beside a marker when both are on one line and no more than 40 bytes lie between them, before or after; markers are matched without regard to case. A number is a run of exactly twelve digits that no letter touches, so a longer number and an id inside a word or a hash do not count.
+- **ARNs.** The terminators of a field are white space and `"` `'` `` ` `` `,` `)` `<` `>` `;` `\` `[` `]`, and an account field also ends at `{` and `}`. A token that begins `arn:` as a word, with any partition, whose fifth colon-separated field is exactly 12 digits is an ARN with an account field; an empty field, a name such as `aws`, a template and a field of other length are not. An ARN is reported once, never again as a number beside `arn:`. [1205](1205-the-account-guard-reads-the-consoles-and-opentofus-own-shapes-lists-what-is-not-yet-staged-and-allows-no-public-aws-account.md) widens the partition and the markers.
+- **Placeholders.** The account numbers `000000000000` (the fake KMS) and `123456789012` (the one AWS's documentation uses) and an access key id ending in `EXAMPLE` (AWS's documented one) are placeholders and never trip the guard. A fixture of a new kind uses one of them.
+- **Access key ids.** `AKIA` or `ASIA` followed by sixteen uppercase letters or digits, with no letter or digit before or after.
+- **Forbidden files** are recognised by name at any depth: ends in `.tfvars`, ends in `.tfstate` or holds `.tfstate.`, or is `.terraform.lock.hcl`. They are reported by path and their content is not read.
+- A report names the file, the line and the kind of every finding and never prints what it found.
+- The guard's own tests, and any file that must show a pattern, build it at run time from parts, so no file holds a match to be excused.
+
+## Consequences
+
+A force-added variables or state file is caught in CI and on any machine where git works, and not in the dev container, where the check still catches every pattern in file content and the missing gitignore entries. A file that is not yet staged, and a staged text that the working copy no longer holds, are scanned wherever git works, so the host is no weaker than CI; the container's walk cannot see the index, and reads what the working copy holds apart from what the tree's own `.gitignore` files ignore. `backend.hcl` is gitignored and its entry is required, but a tracked copy is not reported as a file, since the milestone's list of forbidden files does not name it; a bucket name in it would be seen only if it sat beside a marker. A 12-digit number far from any marker is not caught, which is the price of a guard that can stay on. A marker split across lines is not read.
+
+## Alternatives considered
+
+- **`git ls-files` only.** Fails in the dev container, which is where the gate runs for agents.
+- **Skipping by a list of names in the walk.** Rejected after review: a list disagreed with the `.gitignore` files in both directions (`build` skipped at every depth, `sdks/ts/dist` read). The walk reads the `.gitignore` files themselves, with a matcher of about sixty lines that reads plain names, rooted and nested paths, a leading star and a trailing slash, and leaves out nothing for a line it cannot read.
+- **Any 12-digit number.** Rejected: the repository holds thousands of timestamps and ids that name nothing.
