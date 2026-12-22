@@ -422,3 +422,96 @@ fn arguments_after_the_account_guard_task_are_a_usage_error() {
         Err(UsageError)
     );
 }
+
+fn guarded_tree(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let mut with_gitignore = files.to_vec();
+    let ignores = [
+        "*.tfvars",
+        "*.auto.tfvars",
+        "backend.hcl",
+        ".terraform/",
+        "*.tfstate",
+        "*.tfstate.*",
+        ".terraform.lock.hcl",
+        "crash.log",
+        "deploy/bench/aws/ssh_config",
+        "deploy/bench/aws/.envrc",
+        "/bench-results/",
+    ]
+    .join("\n");
+    with_gitignore.push((".gitignore", &ignores));
+    tree(&format!("guard-{name}"), &with_gitignore)
+}
+
+fn git_lists(listing: &'static [u8]) -> impl FnOnce(&Path) -> io::Result<Vec<u8>> {
+    move |_| Ok(listing.to_vec())
+}
+
+fn git_fails(_: &Path) -> io::Result<Vec<u8>> {
+    Err(io::Error::other("git ls-files failed: boom"))
+}
+
+#[test]
+fn account_guard_task_reports_what_git_lists_as_clean_and_says_so() {
+    let root = guarded_tree("clean", &[("README.md", "nothing")]);
+
+    let report = account_guard_task(&root, git_lists(b".gitignore\0README.md\0"), false).unwrap();
+
+    assert!(report.is_ok(), "{report}");
+    assert_eq!(
+        report.to_string(),
+        "2 files scanned, as listed by git: none identifies an AWS account"
+    );
+}
+
+#[test]
+fn account_guard_task_reports_a_violation_of_a_listed_file() {
+    let text = format!("account {}", "4".repeat(12));
+    let root = guarded_tree("bad", &[("README.md", &text)]);
+
+    let report = account_guard_task(&root, git_lists(b".gitignore\0README.md\0"), false).unwrap();
+
+    assert!(!report.is_ok());
+    assert!(
+        report
+            .to_string()
+            .starts_with("README.md:1: a 12-digit number")
+    );
+}
+
+#[test]
+fn account_guard_task_walks_the_tree_where_git_cannot_be_asked() {
+    let root = guarded_tree("walk", &[("README.md", "nothing")]);
+
+    let report = account_guard_task(&root, git_fails, false).unwrap();
+
+    assert!(report.is_ok(), "{report}");
+    assert_eq!(
+        report.source,
+        Some(account_guard::Source::Tree {
+            why: "git ls-files failed: boom".to_owned()
+        })
+    );
+}
+
+#[test]
+fn account_guard_task_fails_in_ci_where_git_cannot_be_asked() {
+    let root = guarded_tree("ci", &[("README.md", "nothing")]);
+
+    let error = account_guard_task(&root, git_fails, true).unwrap_err();
+
+    assert_eq!(
+        format!("{error:#}"),
+        format!(
+            "cannot list the files under {}: git is required here (CI) and cannot be asked: git ls-files failed: boom",
+            root.display()
+        )
+    );
+}
+
+#[test]
+fn git_ls_files_of_a_directory_that_is_not_there_fails() {
+    let root = tree("guard-no-git", &[]).join("absent");
+
+    assert!(git_ls_files(&root).is_err());
+}

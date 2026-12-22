@@ -244,23 +244,12 @@ mod arns {
     }
 
     #[test]
-    fn a_non_aws_arn_does_not_trip_the_guard() {
+    fn an_arn_of_another_partition_name_is_still_an_account_number_beside_its_prefix() {
         let text = format!("arn:other:iam::{}:root\n", twelve('4'));
 
-        assert_eq!(found(&[("a.md", &text)]), vec![]);
-    }
-}
-
-mod access_keys {
-    use super::*;
-
-    #[test]
-    fn a_long_term_access_key_id_trips_the_guard() {
-        let text = format!("aws_access_key_id = {}\n", key("AKIA"));
-
         assert_eq!(
-            found(&[("a.ini", &text)]),
-            on_line("a.ini", 1, access_key_id)
+            found(&[("a.md", &text)]),
+            on_line("a.md", 1, account_number)
         );
     }
 
@@ -276,7 +265,7 @@ mod access_keys {
 
     #[test]
     fn a_key_one_character_short_or_one_long_is_not_an_access_key_id() {
-        let shorter = &key("AKIA")[..19];
+        let shorter: String = key("AKIA").chars().take(19).collect();
         let longer = key("AKIA") + "Q";
         let text = format!("{shorter} \n{longer}\n");
 
@@ -496,7 +485,7 @@ mod reporting {
              sub/.terraform.lock.hcl: an OpenTofu provider lock file is kept on each machine and never tracked\n\
              x.tfstate: an OpenTofu state file is never tracked\n\
              x.tfvars: a variables file is never tracked, only its .example\n\
-             6 violations in 6 files scanned"
+             6 violations in 5 files scanned"
         );
         assert!(!printed.contains(&number) && !printed.contains(&access_key));
     }

@@ -38,7 +38,7 @@ fn main() -> ExitCode {
                 Task::AccountGuard => {
                     let workspace = Workspace::from_metadata_json(&metadata_json)?;
                     let in_ci = env::var_os("CI").is_some_and(|value| !value.is_empty());
-                    account_guard_task(workspace.root(), in_ci)
+                    account_guard_task(workspace.root(), git_ls_files, in_ci)
                         .map(|report| Box::new(report) as Box<dyn Outcome>)
                 }
             }
@@ -84,8 +84,12 @@ fn links_task(root: &Path) -> anyhow::Result<links::Report> {
 
 /// Scans the files git tracks under `root` (the tree itself where git cannot be asked, unless `require_git`) for
 /// anything that identifies an AWS account.
-fn account_guard_task(root: &Path, require_git: bool) -> anyhow::Result<account_guard::Report> {
-    let scanned = account_guard::collect(root, git_ls_files, require_git)
+fn account_guard_task(
+    root: &Path,
+    ls_files: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
+    require_git: bool,
+) -> anyhow::Result<account_guard::Report> {
+    let scanned = account_guard::collect(root, ls_files, require_git)
         .with_context(|| format!("cannot list the files under {}", root.display()))?;
     let mut report = account_guard::check(&scanned.files);
     report.source = Some(scanned.source);
@@ -120,6 +124,7 @@ impl Task {
         match (args.next().as_deref(), args.next()) {
             (Some("arch"), None) => Ok(Self::Arch),
             (Some("links"), None) => Ok(Self::Links),
+            (Some("account-guard"), None) => Ok(Self::AccountGuard),
             _ => Err(UsageError),
         }
     }
@@ -130,7 +135,7 @@ struct UsageError;
 
 impl fmt::Display for UsageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("usage: cargo xtask <arch|links>")
+        f.write_str("usage: cargo xtask <arch|links|account-guard>")
     }
 }
 
