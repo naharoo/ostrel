@@ -32,7 +32,7 @@ Roadmap work in progress: read `docs/milestones/README.md` before implementing a
 
 All work goes through `just` (CI runs the same recipes):
 
-- `just ready` — the done-gate: format check, clippy `-D warnings`, architecture check, link check, tests, docs, dependency policy. **Done means `just ready` passes.**
+- `just ready` — the done-gate: format check, clippy `-D warnings`, architecture check, link check, account guard, shellcheck, tests, docs, dependency policy. **Done means `just ready` passes.**
 - `just test`, `just test-crate <crate>`, `just conformance`, `just e2e` (Docker), `just fmt`, `just lint`, `just arch`.
 - While iterating: `cargo nextest run -p <crate> <filter>`, and confirm that more than zero tests ran.
 
