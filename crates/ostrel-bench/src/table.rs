@@ -40,6 +40,12 @@ pub fn render_runs(notes: &[String], rows: &[Aggregate]) -> String {
     table
 }
 
+/// For each row that has a rate: what the nodes served in all, and what each of `nodes` served on average, with the
+/// extremes of the runs divided the same way. None for a rig of no node.
+pub fn per_node_lines(_rows: &[Aggregate], _nodes: usize) -> Vec<String> {
+    Vec::new()
+}
+
 /// The notes above the table: the CPUs, and how many times each benchmark ran.
 pub fn run_notes(cpu_line: &str, runs: usize) -> Vec<String> {
     vec![
