@@ -79,13 +79,13 @@ pub(crate) async fn timed(client: &Client, call: Call) -> Result<Duration, Bench
 /// Unary calls to a Responder that answers at once: one at a time for the latency a call adds, then with
 /// [`CALLS_IN_FLIGHT`] in flight for the rate a node sustains.
 pub(crate) async fn unary(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
-    warm_up(rig.client()).await?;
+    warm_up_every_node(rig).await?;
     let dispatches_before = dispatches_of(rig).await?;
     let began = Instant::now();
     let mut one_at_a_time = Vec::with_capacity(calls);
     for call in 0..calls {
         let order = Behaviour::Answer.order_id(&format!("serial-{call}"));
-        one_at_a_time.push(timed(rig.client(), issue_call(&order)?).await?);
+        one_at_a_time.push(timed(rig.client_for(call), issue_call(&order)?).await?);
     }
     let serial_took = began.elapsed();
     if let (Some(before), Some(after)) = (dispatches_before, dispatches_of(rig).await?) {
@@ -100,7 +100,7 @@ pub(crate) async fn unary(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, Benc
 /// The second half of [`unary`] alone: [`CALLS_IN_FLIGHT`] calls in flight and none before them, so that a profile of
 /// the node is a profile of that load.
 pub(crate) async fn storm(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
-    warm_up(rig.client()).await?;
+    warm_up_every_node(rig).await?;
     Ok(vec![calls_in_flight(rig, calls).await?])
 }
 
@@ -166,6 +166,13 @@ pub(crate) async fn http(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, Bench
     )?])
 }
 
+async fn warm_up_every_node(rig: &impl Rig) -> Result<(), BenchError> {
+    for client in rig.clients() {
+        warm_up(client).await?;
+    }
+    Ok(())
+}
+
 async fn warm_up(client: &Client) -> Result<(), BenchError> {
     for call in 0..WARM_UP_CALLS {
         timed(
@@ -185,7 +192,7 @@ async fn calls_in_flight(rig: &impl Rig, calls: usize) -> Result<Row, BenchError
     let began = Instant::now();
     for call in 0..calls {
         let permit = Arc::clone(&in_flight).acquire_owned().await?;
-        let client = rig.client().clone();
+        let client = rig.client_for(call).clone();
         let order = Behaviour::Answer.order_id(&format!("storm-{call}"));
         tasks.spawn(async move {
             let _permit = permit;

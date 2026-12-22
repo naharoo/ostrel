@@ -30,7 +30,7 @@ use tokio::time::Instant;
 use crate::rig::{BenchError, LocalRig, Rig as _};
 
 /// The gate every held call waits at: the Responders release it after the memory of the node was read.
-const HELD_GATE: &str = "held";
+pub(crate) const HELD_GATE: &str = "held";
 
 /// How long the results of the released calls are waited for, all together, before the streams that have said
 /// nothing are told as unconfirmed. It is a failure bound, long enough that a node which completes the calls
@@ -40,7 +40,7 @@ const RESULT_WAIT: Duration = Duration::from_mins(40);
 /// How often the results delivered so far are told while the released calls are waited for.
 const ARRIVALS_EVERY: Duration = Duration::from_secs(15);
 
-struct Holder {
+pub(crate) struct Holder {
     client: RawClient,
     call: RawStream<InvokeClientFrame, InvokeServerFrame>,
 }
@@ -131,7 +131,7 @@ fn resident_of(pid: u32) -> Result<u64, BenchError> {
 }
 
 /// What each held call's own stream delivers, all read together within one bound.
-async fn results(holders: Vec<Holder>) -> Result<Vec<Verdict>, BenchError> {
+pub(crate) async fn results(holders: Vec<Holder>) -> Result<Vec<Verdict>, BenchError> {
     let released = Instant::now();
     let deadline = released + RESULT_WAIT;
     let asked = holders.len();
@@ -194,13 +194,21 @@ async fn read_result(call: &mut RawStream<InvokeClientFrame, InvokeServerFrame>)
 
 /// The endpoint of the node and the access token the connections present, with the time it was fetched on the
 /// harness's clock.
-struct Token {
-    endpoint: String,
-    value: String,
-    fetched: Clock,
+pub(crate) struct Token {
+    pub(crate) endpoint: String,
+    pub(crate) value: String,
+    pub(crate) fetched: Clock,
 }
 
 impl Token {
+    pub(crate) fn of(endpoint: String, value: String) -> Self {
+        Self {
+            endpoint,
+            value,
+            fetched: Clock::now(),
+        }
+    }
+
     async fn fetch(rig: &LocalRig) -> Result<Self, BenchError> {
         let (endpoint, value) = rig.endpoint_and_token().await?;
         Ok(Self {
@@ -212,7 +220,7 @@ impl Token {
 }
 
 /// The calls of the connections `batch` opened together, in the order of their indices.
-async fn open_batch(
+pub(crate) async fn open_batch(
     token: &Token,
     batch: Range<usize>,
     template: &CallHeader,

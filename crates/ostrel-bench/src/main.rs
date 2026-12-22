@@ -17,6 +17,9 @@ mod costs;
 mod decompose;
 mod held_connections;
 mod herd;
+mod remote_connections;
+mod remote_rig;
+mod remote_run;
 mod rig;
 mod stream_benches;
 mod waiter_pass;
@@ -158,7 +161,12 @@ async fn run() -> Result<(), BenchError> {
         .parent()
         .map(std::path::Path::to_path_buf)
         .ok_or("the harness has no directory")?;
-    let options = Options::parse(std::env::args().skip(1), &binaries)?;
+    let options = Options::parse_with_env(std::env::args().skip(1), &binaries, &|name| {
+        std::env::var(name).ok()
+    })?;
+    if let Some(input) = &options.remote {
+        return remote_run::run(&options, input).await;
+    }
     if let Some(directory) = &options.profile {
         std::fs::create_dir_all(directory)?;
     }
@@ -210,19 +218,24 @@ async fn in_process_costs(name: &str) -> Result<Vec<Row>, BenchError> {
         Some(rig::REDIS_LIMITS),
     )
     .await?;
+    in_process_costs_on(redis.url(), name).await
+}
+
+/// The benchmarks that call the Backend port in process, against the Backend at `url`.
+async fn in_process_costs_on(url: &str, name: &str) -> Result<Vec<Row>, BenchError> {
     let rows = match name {
-        "claim" => costs::claim_under_a_queue(redis.url()).await,
-        "revision-sweep" => costs::revision_sweeps(redis.url()).await,
-        "branches" => costs::branch_reads(redis.url()).await,
+        "claim" => costs::claim_under_a_queue(url).await,
+        "revision-sweep" => costs::revision_sweeps(url).await,
+        "branches" => costs::branch_reads(url).await,
         "waiters" => {
             writeln!(
                 std::io::stdout(),
                 "lease a waiter pass renews: {:?}",
                 waiter_pass::lease()
             )?;
-            waiter_pass::waiter_passes(redis.url()).await
+            waiter_pass::waiter_passes(url).await
         }
-        _herd => herd::queue_wake_herd(&redis).await,
+        _herd => herd::queue_wake_herd(url).await,
     }?;
     Ok(rows)
 }

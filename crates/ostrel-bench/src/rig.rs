@@ -89,6 +89,19 @@ pub(crate) trait Rig {
     /// A caller of the node, on a connection of its own.
     fn client(&self) -> &Client;
 
+    /// A caller of each node, in node order: a rig of one node has one.
+    fn clients(&self) -> &[Client] {
+        std::slice::from_ref(self.client())
+    }
+
+    /// The caller the `number`th call goes through, the calls going round the nodes in turn.
+    fn client_for(&self, number: usize) -> &Client {
+        let clients = self.clients();
+        clients
+            .get(number.checked_rem(clients.len()).unwrap_or(0))
+            .unwrap_or_else(|| self.client())
+    }
+
     /// The data endpoint of a node and an access token for it, fetched once: the connections of the connections
     /// benchmark present it, so that none of them asks the token endpoint for another.
     async fn endpoint_and_token(&self) -> Result<(String, String), BenchError>;
@@ -508,7 +521,7 @@ async fn dev_client(dev: &DevNode) -> Result<Client, BenchError> {
     .await?)
 }
 
-fn contracts() -> [(&'static str, &'static [u8]); 2] {
+pub(crate) fn contracts() -> [(&'static str, &'static [u8]); 2] {
     [
         (BILLING_PACKAGE, billing_contract::DESCRIPTOR_SET),
         (example_contract::PACKAGE, example_contract::DESCRIPTOR_SET),

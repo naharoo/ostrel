@@ -54,7 +54,7 @@ async fn a_gauge_that_never_falls_fails_after_exactly_the_reads_allowed_with_the
     let mut taken = 0_usize;
     let waited = until_quiet(4, NO_PACE, async || {
         taken += 1;
-        Ok(u64::try_from(10 - taken).map_err(|error| error.to_string())?)
+        u64::try_from(10 - taken).map_err(|error| error.to_string())
     })
     .await;
     assert_eq!(waited, Err(QuietError::NeverQuiet { polls: 4, last: 6 }));

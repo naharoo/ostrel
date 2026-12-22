@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::args::{ArgsError, Backends, Options};
 use crate::remote::{
     ControlAuth, NodeSource, NodeUrls, RemoteInput, RemoteRefusal, ResolveError, Secret,
-    http_listeners, resolve,
+    http_listeners, resolve, to_run,
 };
 
 fn env(name: &str) -> Option<String> {
@@ -616,5 +616,32 @@ fn a_node_without_an_http_listener_stops_the_http_benchmark_naming_it() {
     assert_eq!(
         refused.to_string(),
         "the node `http://b:1` has no HTTP Listener url: give it as the fourth part of `--node`, or `--http-port` with `--nodes-name`"
+    );
+}
+
+#[test]
+fn a_remote_run_that_names_no_benchmark_measures_the_allowed_ones_that_are_not_opt_in() {
+    assert_eq!(
+        to_run(&[]),
+        [
+            "unary",
+            "watch",
+            "retry",
+            "claim",
+            "branches",
+            "waiters",
+            "herd",
+            "connections",
+            "streams",
+            "stream-window",
+        ]
+    );
+}
+
+#[test]
+fn a_remote_run_that_names_benchmarks_measures_those_in_the_order_of_a_run() {
+    assert_eq!(
+        to_run(&["http".to_owned(), "storm".to_owned()]),
+        ["storm", "http"]
     );
 }

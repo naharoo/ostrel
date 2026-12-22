@@ -175,6 +175,15 @@ pub fn refused_benchmark(name: &str) -> Option<RemoteRefusal> {
     }
 }
 
+/// The benchmarks a remote run measures when `only` names the ones asked for: the local selection less what the
+/// remote rig refuses, so that the default set is the allowed ones that are not opt-in.
+pub fn to_run(only: &[String]) -> Vec<&'static str> {
+    crate::selection::to_run(only)
+        .into_iter()
+        .filter(|name| refused_benchmark(name).is_none())
+        .collect()
+}
+
 /// Why a flag with its value is not honoured remotely, if it is not.
 pub fn refused_flag(flag: &str, value: &str) -> Option<RemoteRefusal> {
     match (flag, value) {
