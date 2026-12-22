@@ -26,6 +26,7 @@ fn a_table_of_runs_shows_each_number_as_its_median_and_its_extremes() {
                 min: 4900.0,
                 max: 5200.04,
             }),
+            spread_over_nodes: false,
         },
         Aggregate {
             name: "waiter pass".to_owned(),
@@ -35,6 +36,7 @@ fn a_table_of_runs_shows_each_number_as_its_median_and_its_extremes() {
             p99: us(90_000, 90_000, 90_000),
             max: us(90_000, 90_000, 90_000),
             rate: None,
+            spread_over_nodes: false,
         },
     ];
 
@@ -104,13 +106,21 @@ fn row(name: &str, rate: Option<Spread<f64>>) -> Aggregate {
         p99: us(1, 1, 1),
         max: us(1, 1, 1),
         rate,
+        spread_over_nodes: false,
+    }
+}
+
+fn spread_row(name: &str, rate: Option<Spread<f64>>) -> Aggregate {
+    Aggregate {
+        spread_over_nodes: true,
+        ..row(name, rate)
     }
 }
 
 #[test]
 fn a_row_with_a_rate_is_told_in_all_and_for_each_node() {
     let rows = [
-        row(
+        spread_row(
             "[redis] unary call, 64 in flight",
             Some(Spread {
                 median: 9000.0,
@@ -121,7 +131,7 @@ fn a_row_with_a_rate_is_told_in_all_and_for_each_node() {
         row("[redis] call watch open, 1 parties", None),
     ];
     assert_eq!(
-        per_node_lines(&rows, 3, &|_name| true),
+        per_node_lines(&rows, 3),
         [
             "per node, over 3 nodes: [redis] unary call, 64 in flight: 9000.0 /s in all [6000.0-12000.0], 3000.0 /s for each [2000.0-4000.0]"
         ]
@@ -138,10 +148,7 @@ fn a_rig_of_no_node_has_no_per_node_figure() {
             max: 1.0,
         }),
     )];
-    assert_eq!(
-        per_node_lines(&rows, 0, &|_name| true),
-        Vec::<String>::new()
-    );
+    assert_eq!(per_node_lines(&rows, 0), Vec::<String>::new());
 }
 
 #[test]
@@ -153,13 +160,13 @@ fn only_a_row_whose_load_is_spread_over_the_nodes_is_divided_among_them() {
     });
     let rows = [
         row("[redis] unary call, 64 in flight", rate),
-        row("[redis] http call, 64 in flight", rate),
+        spread_row("[redis] a row whatever its name", rate),
         row("[redis] request-stream: time between two items read", rate),
     ];
     assert_eq!(
-        per_node_lines(&rows, 3, &|name| name.contains("unary")),
+        per_node_lines(&rows, 3),
         [
-            "per node, over 3 nodes: [redis] unary call, 64 in flight: 600.0 /s in all [600.0-600.0], 200.0 /s for each [200.0-200.0]"
+            "per node, over 3 nodes: [redis] a row whatever its name: 600.0 /s in all [600.0-600.0], 200.0 /s for each [200.0-200.0]"
         ]
     );
 }

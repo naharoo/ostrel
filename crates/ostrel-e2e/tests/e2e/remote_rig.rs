@@ -317,10 +317,22 @@ async fn the_remote_rig_measures_the_benchmarks_served_by_the_nodes_on_a_cluster
             ("unary call, 1 in flight", 2),
             ("unary call, 64 in flight", 4),
             ("http call, 64 in flight", 2),
-            ("watch", 2),
-            ("retry", 2),
-            ("connections", 1),
-            ("streams", 2),
+            (
+                "watch (whole section: all its rows and the Responders it started)",
+                2,
+            ),
+            (
+                "retry (whole section: all its rows and the Responders it started)",
+                2,
+            ),
+            (
+                "connections (whole section: every Responder started, every connection opened, the gauges settled)",
+                1,
+            ),
+            (
+                "streams (whole section: all its rows and the Responders it started)",
+                2,
+            ),
         ],
     );
     rows_once(

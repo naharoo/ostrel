@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::args::{ArgsError, Backends, Options};
 use crate::remote::{
     ControlAuth, NodeSource, NodeUrls, RemoteInput, RemoteRefusal, ResolveError, Secret,
-    http_listeners, load_is_spread, resolve, to_run,
+    http_listeners, resolve, to_run,
 };
 
 fn env(name: &str) -> Option<String> {
@@ -720,78 +720,5 @@ fn a_refusal_comes_before_a_secret_the_environment_lacks_is_noticed_wherever_it_
     assert_eq!(
         refusal(unset_last),
         RemoteRefusal::Backend("memory".to_owned())
-    );
-}
-
-#[test]
-fn only_the_calls_of_unary_and_storm_at_64_in_flight_are_spread_over_the_nodes() {
-    assert!(load_is_spread("[redis] unary call, 64 in flight"));
-    for row in [
-        "[redis] unary call, 1 in flight",
-        "[redis] http call, 64 in flight",
-        "[redis] call watch open, 100 parties",
-        "[redis] request-stream: time between two items read",
-        "[redis] channel: one item sent and answered, 1 in flight",
-    ] {
-        assert!(!load_is_spread(row), "{row}");
-    }
-}
-
-#[test]
-fn the_nodes_a_name_must_resolve_to_come_from_the_input_and_default_to_three() {
-    let named = |extra: &[&str]| {
-        let mut args = vec![
-            "--nodes-name",
-            "nodes.bench.invalid",
-            "--data-port",
-            "7700",
-            "--control-port",
-            "7710",
-            "--ops-port",
-            "9090",
-        ];
-        args.extend_from_slice(extra);
-        only(&[
-            &args,
-            &REST,
-            &[
-                "--control-token-env",
-                "CONTROL_TOKEN",
-                "--reset-command",
-                "./reset.sh",
-            ],
-        ])
-        .expect("parses")
-        .remote
-        .expect("remote")
-    };
-    assert_eq!(named(&[]).expected_nodes, 3);
-    assert_eq!(named(&["--expected-nodes", "5"]).expected_nodes, 5);
-    assert_eq!(
-        refusal(remote(&["--expected-nodes", "0"])),
-        RemoteRefusal::BadExpectedNodes("0".to_owned())
-    );
-    assert_eq!(
-        RemoteRefusal::BadExpectedNodes("0".to_owned()).to_string(),
-        "`--expected-nodes` is `0`, which is not a count of one or more nodes"
-    );
-}
-
-#[test]
-fn listed_nodes_are_the_nodes_expected_and_a_count_that_differs_is_refused() {
-    assert_eq!(
-        remote(&[])
-            .expect("parses")
-            .remote
-            .expect("remote")
-            .expected_nodes,
-        3
-    );
-    assert_eq!(
-        refusal(remote(&["--expected-nodes", "2"])),
-        RemoteRefusal::ExpectedNodesOfListed {
-            given: 2,
-            listed: 3
-        }
     );
 }

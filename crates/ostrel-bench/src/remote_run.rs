@@ -7,9 +7,7 @@ use std::time::Duration;
 
 use ostrel_bench::args::Options;
 use ostrel_bench::connections::capacity_line;
-use ostrel_bench::remote::{
-    ControlAuth, NodeUrls, RemoteInput, load_is_spread, resolve, system_lookup, to_run,
-};
+use ostrel_bench::remote::{ControlAuth, NodeUrls, RemoteInput, resolve, system_lookup, to_run};
 use ostrel_bench::remote_reset::{HttpReadiness, ShellReset};
 use ostrel_bench::reset::{Attempt, CadenceError, Fleet, benchmark_runs, establish};
 use ostrel_bench::samples::{Aggregate, Row};
@@ -196,14 +194,14 @@ pub(crate) async fn run(options: &Options, input: &RemoteInput) -> Result<(), Be
         ),
         "connections: measured once, on each node, whatever the runs, as a capacity and not a latency"
             .to_owned(),
-        "valkey over <row>: the Backend's CPU and commands over the timed section of that row, as printed beside each run; for watch, retry, streams and connections one section holds all their rows".to_owned(),
+        "valkey over <row>: the Backend's CPU and commands over the timed section of that row, as printed beside each run and not in the table; a label that says `whole section` covers every row of that benchmark and what it started, and is not one row's".to_owned(),
     ];
     writeln!(out, "\n{}", render_runs(&table_notes, &rows))?;
     writeln!(
         out,
-        "per node: only the rows whose calls go through every node are divided among the {nodes} nodes; the others (serial calls, http, streams, watch, retry) go through one"
+        "per node: the rows whose calls entered the {nodes} nodes in turn (`unary`, one in flight and 64) are divided among them as calls entered at each node, not as calls served: with fewer Responders than nodes some are served by another node; `http`, `streams` and `retry` go through the first node and are not divided"
     )?;
-    for line in per_node_lines(&rows, nodes, &load_is_spread) {
+    for line in per_node_lines(&rows, nodes) {
         writeln!(out, "{line}")?;
     }
     for line in closing_lines {
@@ -246,6 +244,11 @@ async fn measure(
     Box::pin(body(rig, name, options, input)).await
 }
 
+/// The label of a Backend window that holds every row of a benchmark and what it started, not one row.
+fn whole_section(name: &str) -> String {
+    format!("{name} (whole section: all its rows and the Responders it started)")
+}
+
 async fn body(
     rig: &RemoteRig,
     name: &str,
@@ -280,17 +283,19 @@ async fn body(
         "unary" => Measured::Rows(benches::unary(rig, options.calls).await?),
         "storm" => Measured::Rows(benches::storm(rig, options.calls).await?),
         "http" => Measured::Rows(benches::http(rig, options.calls).await?),
-        "streams" => Measured::Rows(windowed(rig, name, stream_benches::streams(rig)).await?),
+        "streams" => Measured::Rows(
+            windowed(rig, &whole_section(name), stream_benches::streams(rig)).await?,
+        ),
         "connections" => Measured::Told(
             windowed(
                 rig,
-                name,
+                "connections (whole section: every Responder started, every connection opened, the gauges settled)",
                 remote_connections::connections(rig, &mut responder, options.connections),
             )
             .await?,
         ),
         "watch" => Measured::Rows(
-            windowed(rig, name, async {
+            windowed(rig, &whole_section(name), async {
                 let mut rows = Vec::new();
                 let callers = rig.callers(options.watch_connections).await?;
                 benches::watches(
@@ -305,7 +310,7 @@ async fn body(
             })
             .await?,
         ),
-        _retry => Measured::Rows(windowed(rig, name, benches::retry(rig.client())).await?),
+        _retry => Measured::Rows(windowed(rig, &whole_section(name), benches::retry(rig.client())).await?),
     };
     drop(more_responders);
     Ok(measured)

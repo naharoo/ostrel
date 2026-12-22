@@ -112,7 +112,8 @@ pub(crate) async fn unary(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, Benc
         report_dispatches("1 in flight", before, after)?;
     }
     Ok(vec![
-        summarize("unary call, 1 in flight", &one_at_a_time, Some(serial_took))?,
+        summarize("unary call, 1 in flight", &one_at_a_time, Some(serial_took))?
+            .spread_over_nodes(),
         windowed(rig, "unary call, 64 in flight", calls_in_flight(rig, calls)).await?,
     ])
 }
@@ -239,7 +240,8 @@ async fn calls_in_flight(rig: &impl Rig, calls: usize) -> Result<Row, BenchError
         &format!("unary call, {CALLS_IN_FLIGHT} in flight"),
         &stormed,
         Some(storm_took),
-    )?)
+    )?
+    .spread_over_nodes())
 }
 
 /// Parties waiting on one call that a Responder holds at a gate: how long each took to attach, and how long

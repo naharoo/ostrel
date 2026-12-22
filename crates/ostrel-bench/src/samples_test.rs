@@ -22,6 +22,7 @@ fn the_percentiles_of_a_hundred_samples_are_the_fiftieth_and_the_ninety_ninth_in
             p99: Duration::from_millis(99),
             max: Duration::from_millis(100),
             rate: None,
+            spread_over_nodes: false,
         }
     );
 }
@@ -94,6 +95,7 @@ mod spread {
             p99: ms(p99),
             max: ms(max),
             rate,
+            spread_over_nodes: false,
         }
     }
 
@@ -205,6 +207,7 @@ mod spread {
                     min: 500.0,
                     max: 700.0
                 }),
+                spread_over_nodes: false,
             }
         );
     }
@@ -278,6 +281,7 @@ fn named(name: &str) -> Row {
         p99: Duration::ZERO,
         max: Duration::ZERO,
         rate: None,
+        spread_over_nodes: false,
     }
 }
 
@@ -314,4 +318,27 @@ fn a_row_only_a_later_run_has_is_grouped_with_that_run_alone() {
 #[test]
 fn no_run_has_no_group() {
     assert_eq!(by_name(&[]), Vec::new());
+}
+
+#[test]
+fn a_row_is_spread_over_the_nodes_only_when_the_calls_of_every_run_were() {
+    let plain = summarize(
+        "unary",
+        &[Duration::from_millis(1)],
+        Some(Duration::from_secs(1)),
+    )
+    .unwrap();
+    assert!(!plain.spread_over_nodes);
+    let spread = plain.clone().spread_over_nodes();
+    assert!(spread.spread_over_nodes);
+    assert!(
+        super::aggregate(&[spread.clone(), spread.clone()])
+            .unwrap()
+            .spread_over_nodes
+    );
+    assert!(
+        !super::aggregate(&[spread, plain])
+            .unwrap()
+            .spread_over_nodes
+    );
 }

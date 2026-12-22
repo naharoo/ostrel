@@ -446,13 +446,6 @@ pub fn resolve(
     }
 }
 
-/// Whether the load of a row of the table goes through every node, so that dividing its rate among them says what
-/// each node served. Only the calls of `unary` and `storm` at 64 in flight do: the serial calls are bound by one
-/// round trip, `http` goes through the first node's HTTP Listener, and the streams and watches through one caller.
-pub fn load_is_spread(row: &str) -> bool {
-    row.ends_with("unary call, 64 in flight")
-}
-
 /// The HTTP Listener of every node, in node order; the first node that has none is named.
 pub fn http_listeners(nodes: &[NodeUrls]) -> Result<Vec<String>, RemoteRefusal> {
     nodes
