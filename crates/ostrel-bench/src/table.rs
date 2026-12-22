@@ -42,8 +42,30 @@ pub fn render_runs(notes: &[String], rows: &[Aggregate]) -> String {
 
 /// For each row that has a rate: what the nodes served in all, and what each of `nodes` served on average, with the
 /// extremes of the runs divided the same way. None for a rig of no node.
-pub fn per_node_lines(_rows: &[Aggregate], _nodes: usize) -> Vec<String> {
-    Vec::new()
+pub fn per_node_lines(rows: &[Aggregate], nodes: usize) -> Vec<String> {
+    if nodes == 0 {
+        return Vec::new();
+    }
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a count of nodes is far below the 2^53 a float holds exactly"
+    )]
+    let nodes_f = nodes as f64;
+    rows.iter()
+        .filter_map(|row| {
+            let rate = row.rate.as_ref()?;
+            Some(format!(
+                "per node, over {nodes} nodes: {}: {:.1} /s in all [{:.1}-{:.1}], {:.1} /s for each [{:.1}-{:.1}]",
+                row.name,
+                rate.median,
+                rate.min,
+                rate.max,
+                rate.median / nodes_f,
+                rate.min / nodes_f,
+                rate.max / nodes_f
+            ))
+        })
+        .collect()
 }
 
 /// The notes above the table: the CPUs, and how many times each benchmark ran.

@@ -21,7 +21,7 @@ use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
 use ostrel_gateway_proto::ostrel::Jitter;
 use tokio::process::Command;
 
-use crate::support::{Test, cluster_with, options};
+use crate::support::{Test, options};
 
 const NODE_BINARY: &str = env!("CARGO_BIN_EXE_ostrel-e2e-node");
 const RESPONDER_BINARY: &str = env!("CARGO_BIN_EXE_ostrel-e2e-responder");
@@ -75,14 +75,14 @@ async fn harness_binary() -> Result<PathBuf, Box<dyn Error>> {
     {
         build.arg("--release");
     }
-    let built = tokio::time::timeout(BUILD_BOUND, build.output())
+    let compiled = tokio::time::timeout(BUILD_BOUND, build.output())
         .await
         .map_err(|_elapsed| format!("building ostrel-bench took longer than {BUILD_BOUND:?}"))??;
-    if !built.status.success() {
+    if !compiled.status.success() {
         return Err(format!(
             "building ostrel-bench failed with {}:\n{}",
-            built.status,
-            String::from_utf8_lossy(&built.stderr)
+            compiled.status,
+            String::from_utf8_lossy(&compiled.stderr)
         )
         .into());
     }
@@ -111,7 +111,9 @@ async fn cluster_as_the_bench_environment_configures_it() -> Result<Cluster, Box
         },
         ..Extra::default()
     };
-    cluster_with(cluster_options).await
+    // No contract is pushed here: the remote rig pushes them itself, and a cluster that held them already would
+    // not show that it does.
+    Ok(Cluster::start(cluster_options).await?)
 }
 
 /// Runs the harness on a fresh cluster for `names`, `runs` times each, and answers what it printed.
@@ -192,6 +194,11 @@ fn once(stdout: &str, needle: &str) {
     );
 }
 
+/// The lines of the table that begin with `row`: the per-node lines beneath it name the same row.
+fn table_lines_of<'a>(text: &'a str, row: &str) -> Vec<&'a str> {
+    text.lines().filter(|line| line.starts_with(row)).collect()
+}
+
 fn runs_of(name: &str, runs: usize) -> usize {
     if matches!(name, "connections" | "stream-window") {
         1
@@ -251,12 +258,27 @@ async fn the_remote_rig_measures_the_benchmarks_served_by_the_nodes_on_a_cluster
         "[redis] call watch open, 1 parties",
         "[redis] plain call to the retried op",
     ] {
-        once(&ran.stdout, row);
+        assert_eq!(
+            table_lines_of(&ran.stdout, row).len(),
+            1,
+            "{row}\n{}",
+            ran.stdout
+        );
     }
     assert_eq!(
-        lines_containing(&ran.stdout, "[redis] unary call, 64 in flight").len(),
+        table_lines_of(&ran.stdout, "[redis] unary call, 64 in flight").len(),
         2,
         "the `unary` and the `storm` benchmarks each tell it\n{}",
+        ran.stdout
+    );
+    assert_eq!(
+        lines_containing(
+            &ran.stdout,
+            &format!("per node, over {NODES} nodes: [redis] unary call, 1 in flight: ")
+        )
+        .len(),
+        1,
+        "{}",
         ran.stdout
     );
     let held = 30 * NODES;
@@ -273,8 +295,17 @@ async fn the_remote_rig_measures_the_backend_port_in_process_on_the_backend_it_w
     let names = ["claim", "branches"];
     let ran = run_harness(&names, 1).await?;
     assert_measured_everything(&ran, &names, 1);
-    once(&ran.stdout, "[redis] claim under 0 skipped invocations");
-    once(&ran.stdout, "[redis] branch read, 2 branches, none ended");
+    for row in [
+        "[redis] claim under 0 skipped invocations",
+        "[redis] branch read, 2 branches, none ended",
+    ] {
+        assert_eq!(
+            table_lines_of(&ran.stdout, row).len(),
+            1,
+            "{row}\n{}",
+            ran.stdout
+        );
+    }
     Ok(())
 }
 

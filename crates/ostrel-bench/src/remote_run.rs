@@ -11,7 +11,7 @@ use ostrel_bench::remote_reset::{HttpReadiness, ShellReset};
 use ostrel_bench::reset::{CadenceError, benchmark_runs};
 use ostrel_bench::samples::{Aggregate, Row};
 use ostrel_bench::selection::runs_once;
-use ostrel_bench::table::{progress_line, render_runs};
+use ostrel_bench::table::{per_node_lines, progress_line, render_runs};
 
 use crate::remote_connections;
 use crate::remote_rig::RemoteRig;
@@ -84,6 +84,9 @@ pub(crate) async fn run(options: &Options, input: &RemoteInput) -> Result<(), Be
             .to_owned(),
     ];
     writeln!(out, "\n{}", render_runs(&table_notes, &rows))?;
+    for line in per_node_lines(&rows, rig.node_count()) {
+        writeln!(out, "{line}")?;
+    }
     for line in closing_lines {
         writeln!(out, "{line}")?;
     }
@@ -101,7 +104,7 @@ fn collect(
         match run {
             Measured::Rows(measured) => of_runs.push(measured),
             Measured::Held(held) => {
-                closing_lines.push(format!("[{}] {}", BACKEND.name(), capacity_line(&held)))
+                closing_lines.push(format!("[{}] {}", BACKEND.name(), capacity_line(&held)));
             }
             Measured::Told(lines) => closing_lines.extend(lines),
         }
