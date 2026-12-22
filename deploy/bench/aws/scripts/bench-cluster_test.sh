@@ -121,7 +121,7 @@ check "start sets the count and waits" "$(printf '%s\n' "$service_up" "$up_waite
 
 run_script sh "$script" up
 check "up exits 0" 0 "$status"
-check "up migrates and starts, and touches no key" "$(printf '%s\n' "$task_run" "$task_waited" "$task_read" "$service_up" "$up_waited")" "$(without_url_lines)"
+check "up stops the nodes first, which frees a host for the migrate task, then migrates and starts, and touches no key" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$task_run" "$task_waited" "$task_read" "$service_up" "$up_waited")" "$(without_url_lines)"
 
 # --- one prefix, and what the prefixes may not be: refused before the nodes are touched.
 run_script BENCH_UNLINK_PREFIXES="only:" sh "$script" unlink
