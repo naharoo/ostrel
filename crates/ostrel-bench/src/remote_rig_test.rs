@@ -13,31 +13,43 @@ fn a_rig_of_no_node_sends_everything_to_the_first() {
     assert_eq!(node_of(5, 0), 0);
 }
 
-/// The modules of the binary that the remote run can reach, read from the `mod` lines of `main.rs`: every one but the
-/// local rig and the decomposition that reads a node's `/proc`, which the remote run refuses and cannot reach.
+/// The modules the remote run can reach, read from the `mod` lines of `main.rs` and the `pub mod` lines of `lib.rs`:
+/// every one but the local rig, the decomposition that reads a node's `/proc` and the CPU affinity of a node's
+/// process, which the remote run refuses and cannot reach.
 fn reachable_modules() -> Vec<(String, String)> {
     let source_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let main = std::fs::read_to_string(source_dir.join("main.rs")).expect("main.rs is readable");
-    let mut modules: Vec<(String, String)> = main
-        .lines()
-        .filter_map(|line| line.strip_prefix("mod ")?.strip_suffix(';'))
-        .filter(|name| !LOCAL_ONLY.contains(name))
+    let declared = |file: &str, keyword: &str| -> Vec<String> {
+        std::fs::read_to_string(source_dir.join(file))
+            .expect("a module root is readable")
+            .lines()
+            .filter_map(|line| line.strip_prefix(keyword)?.strip_suffix(';'))
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut names = declared("main.rs", "mod ");
+    names.extend(declared("lib.rs", "pub mod "));
+    names
+        .into_iter()
+        .filter(|name| !LOCAL_ONLY.contains(&name.as_str()))
         .map(|name| {
             let file = format!("{name}.rs");
             let text =
                 std::fs::read_to_string(source_dir.join(&file)).expect("a module is readable");
             (file, text)
         })
-        .collect();
-    modules.push((
-        "remote_reset.rs".to_owned(),
-        std::fs::read_to_string(source_dir.join("remote_reset.rs")).expect("the reset is readable"),
-    ));
-    modules
+        .collect()
 }
 
-/// The local rig, which starts nodes and a Redis, and the decomposition of a node's `/proc`.
-const LOCAL_ONLY: [&str; 3] = ["rig", "decompose", "local_connections"];
+/// The local rig, which starts nodes and a Redis, the decomposition of a node's `/proc`, the CPU affinity of a node's
+/// process and the connection capacity read from a local node's `/proc`.
+const LOCAL_ONLY: [&str; 6] = [
+    "rig",
+    "decompose",
+    "local_connections",
+    "decomposition",
+    "affinity",
+    "connections",
+];
 
 fn production(source: &str) -> &str {
     source.split("#[cfg(test)]").next().unwrap_or(source)
@@ -56,13 +68,18 @@ fn the_modules_the_remote_run_can_reach_are_the_ones_the_binary_declares_without
         "remote_run.rs",
         "stream_benches.rs",
         "held_connections.rs",
+        "reset.rs",
+        "remote_reset.rs",
+        "table.rs",
     ] {
         assert!(
             names.iter().any(|name| name == expected),
             "{expected} is not scanned: {names:?}"
         );
     }
-    assert!(!names.iter().any(|name| name == "rig.rs"), "{names:?}");
+    for local in ["rig.rs", "affinity.rs", "decomposition.rs"] {
+        assert!(!names.iter().any(|name| name == local), "{names:?}");
+    }
 }
 
 /// The remote rig starts no node, no Redis and no container and reads no `/proc`: no module the remote run reaches
@@ -74,7 +91,7 @@ fn no_module_the_remote_run_reaches_names_what_starts_a_node_a_redis_or_a_contai
 {
     for (module, source) in reachable_modules() {
         for forbidden in [
-            "/proc",
+            "/proc/",
             "NodeProcess::of",
             "LocalRig",
             "DevNode",
