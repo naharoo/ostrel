@@ -38,6 +38,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just,cargo-nextest,cargo-deny,cargo-machete@0.10.1
+      # Includes `bench-aws-check`, which fetches its own pinned, checksummed OpenTofu and reads no AWS credential.
       - run: just ready
       - uses: actions/upload-artifact@v7
         if: always()
