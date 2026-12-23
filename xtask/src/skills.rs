@@ -201,7 +201,7 @@ impl fmt::Display for Problem {
             ),
             Self::LeavesSkill(target) => write!(
                 f,
-                "link {target} leaves the skill directory; an installed skill is copied out of the repository"
+                "link {target} leaves the skill directory; an installed skill is copied out of the repository (links in code blocks and code spans are not checked)"
             ),
         }
     }
@@ -663,6 +663,99 @@ fn version_problems(text: &str, is_skill_file: bool, version: &str) -> Vec<(usiz
     problems
 }
 
+/// The first target of the text after a reference definition's `]:`: angle-bracketed, or up to a space.
+fn first_target(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let target = match text.strip_prefix('<') {
+        Some(inner) => inner.split('>').next(),
+        None => text.split_whitespace().next(),
+    };
+    target.filter(|target| !target.is_empty())
+}
+
+/// The text after `]:` of a reference definition (`[label]: target`) that opens `line`, indented by at most three
+/// spaces. A footnote (`[^note]:`) is not one.
+fn definition_rest(line: &str) -> Option<&str> {
+    let text = line.trim_start_matches(' ');
+    if line.len() - text.len() > 3 {
+        return None;
+    }
+    let (label, rest) = text.strip_prefix('[')?.split_once("]:")?;
+    (!label.is_empty() && !label.starts_with('^') && !label.contains(['[', ']'])).then_some(rest)
+}
+
+/// The values of the `href` and `src` attributes written in `line`, quoted either way or not at all.
+fn attribute_targets(line: &str) -> Vec<&str> {
+    let lower = line.to_ascii_lowercase();
+    let mut found = Vec::new();
+    for attribute in ["href", "src"] {
+        for (at, _) in lower.match_indices(attribute) {
+            let preceded = line
+                .get(..at)
+                .and_then(|before| before.chars().next_back())
+                .is_some_and(char::is_whitespace);
+            let Some(after) = line.get(at + attribute.len()..) else {
+                continue;
+            };
+            let Some(value) = after
+                .trim_start()
+                .strip_prefix('=')
+                .map(str::trim_start)
+                .filter(|_| preceded)
+            else {
+                continue;
+            };
+            let target = match value.chars().next() {
+                Some(quote @ ('"' | '\'')) => {
+                    value.get(1..).and_then(|rest| rest.split(quote).next())
+                }
+                _ => value.split(|c: char| c.is_whitespace() || c == '>').next(),
+            };
+            found.extend(target.filter(|target| !target.is_empty()));
+        }
+    }
+    found
+}
+
+/// Every target a Markdown file points at that is not external: inline links, reference definitions and `href` and
+/// `src` attributes. As in `links::links`, nothing in a fenced code block or an inline code span is a link.
+fn targets(text: &str) -> Vec<links::Link> {
+    let mut found = links::links(text, &[]);
+    let prose: Vec<(usize, String)> = links::prose_lines(text)
+        .map(|(number, line)| (number, links::without_code_spans(line)))
+        .collect();
+    for (position, (number, line)) in prose.iter().enumerate() {
+        let mut named: Vec<(usize, &str)> = attribute_targets(line)
+            .into_iter()
+            .map(|target| (*number, target))
+            .collect();
+        if let Some(rest) = definition_rest(line) {
+            if rest.trim().is_empty() {
+                named.extend(
+                    prose
+                        .get(position + 1)
+                        .filter(|(next, _)| *next == number + 1)
+                        .and_then(|(next, below)| {
+                            first_target(below).map(|target| (*next, target))
+                        }),
+                );
+            } else {
+                named.extend(first_target(rest).map(|target| (*number, target)));
+            }
+        }
+        found.extend(
+            named
+                .into_iter()
+                .filter(|(_, target)| !links::is_external(target))
+                .map(|(line, target)| links::Link {
+                    line,
+                    target: target.to_owned(),
+                }),
+        );
+    }
+    found
+}
+
 /// Whether `target`, written in a file at `from` below the skill root, climbs out of the skill directory.
 fn leaves_skill(from: &Path, target: &str) -> bool {
     if target.starts_with('/') {
@@ -754,7 +847,7 @@ pub(crate) fn check(version: &str, tree: &Tree) -> Report {
         let (true, Some(within)) = (is_markdown, within) else {
             continue;
         };
-        for link in links::links(text, &[]) {
+        for link in targets(text) {
             let (path, _) = links::split_target(&link.target);
             let path = links::percent_decode(path);
             if !path.is_empty() && leaves_skill(within, &path) {
