@@ -578,3 +578,50 @@ async fn an_auth_that_says_nothing_says_nothing_however_often_it_refuses() {
     let lines = said.0.lock().unwrap().clone();
     assert_eq!(lines, Vec::<String>::new());
 }
+
+#[test]
+fn an_admission_the_backend_did_not_confirm_is_said_once_in_the_interval_with_how_many_were_left_unsaid() {
+    let clock = Moved::default();
+    let log = clock.log();
+
+    let first = log.backend_unconfirmed();
+    let second = log.backend_unconfirmed();
+    let third = log.backend_unconfirmed();
+    clock.forward(REFUSAL_LOG_INTERVAL);
+    let fourth = log.backend_unconfirmed();
+    let fifth = log.backend_unconfirmed();
+
+    assert_eq!(
+        [first, second, third, fourth, fifth],
+        [Some(0), None, None, Some(2), None]
+    );
+}
+
+#[test]
+fn a_clone_of_the_log_shares_what_was_said_with_the_log_it_was_made_from() {
+    let clock = Moved::default();
+    let log = clock.log();
+    let clone = log.clone();
+
+    let said = log.backend_unconfirmed();
+    let by_the_clone = clone.backend_unconfirmed();
+
+    assert_eq!((said, by_the_clone), (Some(0), None));
+}
+
+#[tokio::test]
+async fn the_admissions_the_backend_did_not_confirm_share_no_line_with_the_refusals_of_user_tokens() {
+    let said = Said::default();
+    let _logging = tracing::subscriber::set_default(said.clone());
+    let clock = Moved::default();
+    let log = clock.log();
+    let auth = UserAuth::verified(Some(trusted()), log.clone());
+    refuse_forged(&auth).await;
+
+    let unconfirmed = log.backend_unconfirmed();
+    refuse_forged(&auth).await;
+
+    assert_eq!(unconfirmed, Some(0));
+    let lines = said.0.lock().unwrap().clone();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+}

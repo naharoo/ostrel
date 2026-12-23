@@ -42,12 +42,14 @@ pub struct RefusalLog {
 #[derive(Default)]
 struct SaidByKind {
     token: Said,
+    backend_unconfirmed: Said,
     keys_unavailable: HashMap<String, Said>,
 }
 
 /// The kind of a refusal, which decides what it shares a line with.
 enum Refusal<'a> {
     Token,
+    BackendUnconfirmed,
     KeysUnavailable { issuer: &'a str },
 }
 
@@ -56,6 +58,12 @@ enum Refusal<'a> {
 struct Said {
     at: Option<Duration>,
     unsaid: u64,
+}
+
+impl Clone for RefusalLog {
+    fn clone(&self) -> Self {
+        Self::new(self.interval, Arc::clone(&self.now))
+    }
 }
 
 impl RefusalLog {
@@ -80,6 +88,13 @@ impl RefusalLog {
         }
     }
 
+    /// How many admissions refused for the Backend not confirming them were not said since one last was, once
+    /// one may be said now; none otherwise.
+    pub fn backend_unconfirmed(&self) -> Option<u64> {
+        let _ = self.due(&Refusal::BackendUnconfirmed);
+        None
+    }
+
     /// How many refusals of the kind were not said since it last was, once it may be said now; none otherwise.
     fn due(&self, refusal: &Refusal<'_>) -> Option<u64> {
         if self.silent {
@@ -92,6 +107,7 @@ impl RefusalLog {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let slot = match refusal {
             Refusal::Token => &mut said.token,
+            Refusal::BackendUnconfirmed => &mut said.backend_unconfirmed,
             Refusal::KeysUnavailable { issuer } => said
                 .keys_unavailable
                 .entry((*issuer).to_owned())
