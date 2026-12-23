@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use futures_core::Stream;
 use ostrel_backend::types::{
-    CallState, Channel, Event, EventStream, INBOX_CAPACITY, QueueGroup, Seq, StreamDirection,
+    CallState, Channel, Delivery, Event, EventStream, INBOX_CAPACITY, QueueGroup, Seq, StreamDirection,
     StreamRef,
 };
 use ostrel_backend::{BackendError, Result};
@@ -251,10 +251,14 @@ impl Notifications {
         };
         for connection in self.connections.iter() {
             let owned = connection.own(&names);
-            if let Some(mut current) = connection.current()
-                && !owned.is_empty()
-            {
-                current.subscribe(&owned).await.map_err(command_failed)?;
+            if owned.is_empty() {
+                continue;
+            }
+            match connection.current() {
+                Some(mut current) => current.subscribe(&owned).await.map_err(command_failed)?,
+                None => events
+                    .subscription
+                    .deliver(&Event::Delivery(Delivery::Interrupted)),
             }
         }
         Ok(Box::pin(events))
@@ -321,6 +325,7 @@ async fn keep_open(
             ),
         }
         connection.replace(None);
+        hub.tell(&connection, Delivery::Interrupted);
         let mut delay = FIRST_REOPEN_DELAY;
         loop {
             let reopened = async {
@@ -344,6 +349,7 @@ async fn keep_open(
                 }
             }
         }
+        hub.tell(&connection, Delivery::Resumed);
         tracing::info!(
             connection = connection.index,
             "reopened the Redis pub/sub connection"
@@ -483,6 +489,15 @@ impl Hub {
                 error = %error,
                 "dropped a notification the Redis backend cannot read"
             ),
+        }
+    }
+
+    /// Tells the subscriptions that hold a channel `connection` subscribes to how its delivery went.
+    fn tell(&self, connection: &PubSubConnection, notice: Delivery) {
+        for subscription in self.open() {
+            if !connection.own(&subscription.channels()).is_empty() {
+                subscription.deliver(&Event::Delivery(notice));
+            }
         }
     }
 
@@ -691,6 +706,8 @@ struct Subscription {
 struct Inbox {
     events: VecDeque<Event>,
     waker: Option<Waker>,
+    /// Set when the inbox dropped its oldest event, and cleared once the holder was told.
+    overflowed: bool,
 }
 
 impl Subscription {
@@ -726,6 +743,7 @@ impl Subscription {
         let mut inbox = self.inbox();
         if inbox.events.len() == INBOX_CAPACITY {
             inbox.events.pop_front();
+            inbox.overflowed = true;
         }
         inbox.events.push_back(event.clone());
         if let Some(waker) = inbox.waker.take() {
@@ -756,6 +774,9 @@ impl Stream for Subscriber {
         let mut inbox = self.subscription.inbox();
         if let Some(event) = inbox.events.pop_front() {
             return Poll::Ready(Some(event));
+        }
+        if std::mem::take(&mut inbox.overflowed) {
+            return Poll::Ready(Some(Event::Delivery(Delivery::Resumed)));
         }
         inbox.waker = Some(cx.waker().clone());
         Poll::Pending
