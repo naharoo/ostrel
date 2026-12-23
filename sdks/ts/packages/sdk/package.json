@@ -1,6 +1,6 @@
 {
   "name": "@naharoo/ostrel-sdk",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "The TypeScript SDK of Ostrel, an RPC gateway.",
   "license": "Apache-2.0",
   "repository": {

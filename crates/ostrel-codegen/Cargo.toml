@@ -14,7 +14,7 @@ include = ["/src", "/README.md", "/LICENSE"]
 
 [dependencies]
 heck = { workspace = true }
-ostrel-gateway-proto = { version = "=0.2.1", path = "../ostrel-gateway-proto" }
+ostrel-gateway-proto = { version = "=0.2.2", path = "../ostrel-gateway-proto" }
 prost = { workspace = true }
 prost-build = { workspace = true, optional = true }
 prost-reflect = { workspace = true }

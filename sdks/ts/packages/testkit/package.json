@@ -1,6 +1,6 @@
 {
   "name": "@naharoo/ostrel-testkit",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "The test kit of the TypeScript SDK of Ostrel: a node of the released image, started for a test.",
   "license": "Apache-2.0",
   "repository": {
@@ -34,7 +34,7 @@
     "!dist/**/*.tsbuildinfo"
   ],
   "dependencies": {
-    "@naharoo/ostrel-sdk": "0.2.1"
+    "@naharoo/ostrel-sdk": "0.2.2"
   },
   "publishConfig": {
     "access": "public"

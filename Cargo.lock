@@ -2653,7 +2653,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -2709,7 +2709,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-auth"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -2733,7 +2733,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-backend"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2750,7 +2750,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-backend-memory"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2766,7 +2766,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-backend-redis"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2791,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-bench"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -2817,7 +2817,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-codegen"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "heck",
  "ostrel-gateway-proto",
@@ -2832,7 +2832,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-config"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ostrel-gateway-proto",
  "ostrel-values",
@@ -2846,7 +2846,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-contract-fixtures"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ostrel-codegen",
  "ostrel-gateway-proto",
@@ -2860,7 +2860,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-control"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "askama",
  "axum",
@@ -2888,7 +2888,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2921,7 +2921,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-crypto"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -2941,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-e2e"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -2990,7 +2990,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-edge-grpc"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "futures-core",
@@ -3016,7 +3016,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-edge-http"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3040,7 +3040,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-gateway-proto"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "proptest",
  "prost",
@@ -3057,7 +3057,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-proto"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ostrel-gateway-proto",
  "prost",
@@ -3068,7 +3068,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-registry"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3090,7 +3090,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-sdk"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3126,7 +3126,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-sdk-conformance"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3152,7 +3152,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-testkit"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "aws-sdk-kms",
@@ -3180,7 +3180,7 @@ dependencies = [
 
 [[package]]
 name = "ostrel-values"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ostrel-gateway-proto",
  "proptest",
@@ -5409,7 +5409,7 @@ checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 
 [[package]]
 name = "xtask"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "serde",

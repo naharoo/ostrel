@@ -12,7 +12,7 @@ import ostrel as _sdk
 from acme.orders.v1 import orders_pb2 as _pb0
 
 CONTENT_HASH: _Final = "sha256:9e7e3808729443ef9e1b8770218d70c4dd760d74c3152a7c633481157b27bdf4"
-REQUIRED_RUNTIME: _Final = "^0.2.1"
+REQUIRED_RUNTIME: _Final = "^0.2.2"
 
 _sdk.require_runtime(REQUIRED_RUNTIME)
 
