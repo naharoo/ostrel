@@ -1,6 +1,6 @@
 # 1300. The roadmap continues past M11 with M12, the Postgres Backend
 
-- Status: Accepted. Amends [0001](0001-product-scope.md): the Backends in scope are in-memory, Redis and Postgres. Continues [1200](1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md): `docs/milestones/` lives until M12 is delivered
+- Status: Accepted. Amends [0001](0001-product-scope.md): the Backends in scope are in-memory, Redis and Postgres. Amends [1200](1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md): `docs/milestones/` lives until M12 is delivered
 - Date: 2026-12-23
 
 ## Context

@@ -1,6 +1,6 @@
 # 1200. The roadmap continues past M10 with M11, the milestone that measures Ostrel on AWS
 
-- Status: Accepted. Amends [0040](0040-delivery-workflow.md) and [1052](1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md): `docs/milestones/` lives until M11 is delivered
+- Status: Accepted. Amends [0040](0040-delivery-workflow.md) and [1052](1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md): `docs/milestones/` lives until M11 is delivered. Amended by [1300](1300-the-roadmap-continues-past-m11-with-m12-the-postgres-backend.md): it lives until M12 is delivered
 - Date: 2026-12-21
 
 ## Context
