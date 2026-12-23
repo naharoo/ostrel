@@ -120,8 +120,8 @@ pub enum Event {
         stream: StreamRef,
     },
     /// What the subscription says of its own delivery. Nothing publishes it and no channel carries it: an adapter
-    /// whose delivery can lapse puts it in the subscriptions it lapsed for. An adapter that never lapses puts
-    /// none.
+    /// puts it in the subscriptions whose delivery lapsed, and, as [`Delivery::Resumed`], in one whose inbox
+    /// dropped events. An adapter whose delivery cannot lapse and whose inboxes never drop puts none.
     Delivery(Delivery),
 }
 
