@@ -1355,7 +1355,12 @@ async fn on_a_backend_that_publishes_nothing_no_read_is_told_of_idle_reads_and_e
     );
     let waits: Vec<Duration> = reads[1..]
         .windows(2)
-        .map(|pair| pair[1].1 - pair[0].1)
+        .map(|pair| {
+            pair[1]
+                .1
+                .checked_sub(pair[0].1)
+                .expect("the reads are in the order they were made")
+        })
         .collect();
     assert_eq!(waits, [SECOND; 4]);
 }
