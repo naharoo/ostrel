@@ -32,7 +32,7 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 
 | No. | Title | Status |
 | --- | --- | --- |
-| [0001](0001-product-scope.md) | Product scope (L1–L6) | Accepted |
+| [0001](0001-product-scope.md) | Product scope (L1–L6) | Accepted. Amended by [1300](1300-the-roadmap-continues-past-m11-with-m12-the-postgres-backend.md) |
 | [0002](0002-ubiquitous-language.md) | Ubiquitous language (L7–L12) | Accepted |
 | [0003](0003-idl-and-contracts.md) | IDL and contracts (L13–L26) | Accepted |
 | [0004](0004-delivery-outcomes-retries.md) | Delivery, outcomes and retries (L27–L37) | Accepted; amended by 0033, 0036 |
@@ -924,6 +924,7 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [1220](1220-an-admission-the-backend-did-not-confirm-is-counted-and-the-admissions-refused-for-the-backend-are-said-once-in-an-interval.md) | An admission the Backend did not confirm is counted, and the admissions refused for the Backend are said once in an interval | Accepted |
 | [1221](1221-the-poll-of-a-party-whose-call-notifications-are-delivered-doubles-up-to-thirty-seconds.md) | The poll of a party whose call's notifications are delivered doubles up to thirty seconds | Accepted |
 | [1222](1222-a-node-whose-backend-stopped-confirming-admissions-refuses-them-ahead-of-it-and-probes-once-an-interval.md) | A node whose Backend stopped confirming admissions refuses them ahead of it and probes once an interval | Accepted |
+| [1300](1300-the-roadmap-continues-past-m11-with-m12-the-postgres-backend.md) | The roadmap continues past M11 with M12, the Postgres Backend | Accepted. Amends [0001](0001-product-scope.md): the Backends in scope are in-memory, Redis and Postgres. Continues [1200](1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md): `docs/milestones/` lives until M12 is delivered |
 | [1400](1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md) | The roadmap continues past M12 with M13, Backend efficiency | Accepted. Amends [0040](0040-delivery-workflow.md) and [1200](1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md): `docs/milestones/` lives until M13 is delivered |
 | [1401](1401-an-ownership-rule-alone-authorizes-checking-and-pushing-contracts-under-its-prefix.md) | An ownership rule alone authorizes checking and pushing contracts under its prefix | Accepted. Amends [0363](0363-every-route-of-the-admin-api-declares-its-role-through-one-gate.md): the two contract routes declare "any authenticated principal" |
 | [1402](1402-the-push-of-a-version-tag-is-the-approval-of-a-release-and-the-approve-job-is-dropped.md) | The push of a version tag is the approval of a release, and the `approve` job is dropped | Accepted. Amends [1056](1056-a-release-is-approved-once-by-an-approve-job-in-release-approval-and-the-release-environment-holds-secrets-without-reviewers.md) |
