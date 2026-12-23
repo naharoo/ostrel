@@ -100,7 +100,7 @@ fn contract_answered<E: Display>(io: &mut Io<'_>, found: Result<ContractAnswer, 
 /// Writes the data layout this node requires, after checking the config that names the Backend.
 async fn migrated(cli: &Cli, io: &mut Io<'_>) -> Result<u32, MigrateRefused> {
     let checked = config_check::checked(&cli.config, Secrets::Resolve, &io.secrets)?;
-    let opened = backend::open(&checked.config.backend, &io.secrets).await?;
+    let opened = backend::open_for_migration(&checked.config.backend, &io.secrets).await?;
     let layout = backend::migrate(opened.backend.as_ref())
         .await
         .map_err(BackendOpenError::Unmigratable)?;
