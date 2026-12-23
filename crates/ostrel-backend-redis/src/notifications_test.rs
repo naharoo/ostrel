@@ -1495,3 +1495,120 @@ async fn the_close_of_a_dropped_subscription_decides_which_channels_nobody_holds
         "the closer saw the channel held by the subscription that arrived while it waited for the turn, so it did not unsubscribe it"
     );
 }
+
+fn next_ready(events: &mut EventStream) -> Poll<Option<Event>> {
+    events
+        .as_mut()
+        .poll_next(&mut Context::from_waker(Waker::noop()))
+}
+
+fn stream_of(subscription: &Arc<Subscription>) -> EventStream {
+    let (closing, _closed) = mpsc::unbounded_channel();
+    Box::pin(Subscriber {
+        subscription: Arc::clone(subscription),
+        closing,
+    })
+}
+
+#[test]
+fn a_subscription_that_lost_events_to_a_full_inbox_is_told_so_after_the_ones_it_kept() {
+    let subscription = Subscription::new(vec!["test:contracts".to_owned()]);
+    let mut events = stream_of(&subscription);
+    let kept = u64::try_from(INBOX_CAPACITY).unwrap();
+
+    for seq in 1..=kept + 1 {
+        subscription.deliver(&Event::ContractsChanged {
+            seq: Seq::from(seq),
+        });
+    }
+
+    for seq in 2..=kept + 1 {
+        assert_eq!(
+            next_ready(&mut events),
+            Poll::Ready(Some(Event::ContractsChanged {
+                seq: Seq::from(seq)
+            }))
+        );
+    }
+    assert_eq!(
+        next_ready(&mut events),
+        Poll::Ready(Some(Event::Delivery(Delivery::Resumed)))
+    );
+    assert_eq!(next_ready(&mut events), Poll::Pending, "told once");
+}
+
+#[test]
+fn a_subscription_that_lost_nothing_is_told_nothing() {
+    let subscription = Subscription::new(vec!["test:contracts".to_owned()]);
+    let mut events = stream_of(&subscription);
+    let kept = u64::try_from(INBOX_CAPACITY).unwrap();
+
+    for seq in 1..=kept {
+        subscription.deliver(&Event::ContractsChanged {
+            seq: Seq::from(seq),
+        });
+    }
+
+    for _ in 0..kept {
+        assert!(matches!(
+            next_ready(&mut events),
+            Poll::Ready(Some(Event::ContractsChanged { .. }))
+        ));
+    }
+    assert_eq!(next_ready(&mut events), Poll::Pending);
+}
+
+#[test]
+fn a_notice_of_delivery_goes_only_to_the_subscriptions_holding_a_channel_of_the_connection() {
+    let two = NonZeroU32::new(2).unwrap();
+    let on = |index: usize| {
+        (0..)
+            .map(|n| format!("test:call:{n}"))
+            .find(|name| connection_of(name, two) == index)
+            .unwrap()
+    };
+    let hub = Hub::default();
+    let first = Subscription::new(vec![on(0)]);
+    let second = Subscription::new(vec![on(1)]);
+    let both = Subscription::new(vec![on(0), on(1)]);
+    for subscription in [&first, &second, &both] {
+        hub.add(subscription);
+    }
+    let (mut first_events, mut second_events, mut both_events) =
+        (stream_of(&first), stream_of(&second), stream_of(&both));
+
+    hub.tell(&PubSubConnection::new(0, two), Delivery::Interrupted);
+
+    let interrupted = Poll::Ready(Some(Event::Delivery(Delivery::Interrupted)));
+    assert_eq!(next_ready(&mut first_events), interrupted);
+    assert_eq!(next_ready(&mut both_events), interrupted);
+    assert_eq!(next_ready(&mut second_events), Poll::Pending);
+}
+
+#[tokio::test]
+async fn a_subscription_is_told_when_its_pub_sub_connection_dropped_and_when_it_is_back() {
+    let redis = TestRedis::start().await;
+    let notifications = open(&redis, "test:").await;
+    let mut events = notifications
+        .subscribe(&[Channel::Contracts])
+        .await
+        .unwrap();
+
+    assert_eq!(kill_pub_sub_clients(&redis).await, 1);
+
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::Delivery(Delivery::Interrupted)
+    );
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::Delivery(Delivery::Resumed)
+    );
+    await_delivery_resumed(
+        &redis,
+        &mut events,
+        "test:contracts",
+        &Event::ContractsChanged { seq: Seq::from(1) },
+    )
+    .await;
+}
