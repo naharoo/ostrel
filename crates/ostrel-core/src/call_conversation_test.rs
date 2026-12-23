@@ -1187,9 +1187,8 @@ async fn a_watch_that_opens_late_forwards_the_stream_of_the_call_the_moment_it_o
 #[derive(Clone)]
 struct Notices {
     sender: tokio::sync::mpsc::UnboundedSender<ostrel_backend::types::Event>,
-    receiver: Arc<
-        Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<ostrel_backend::types::Event>>>,
-    >,
+    receiver:
+        Arc<Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<ostrel_backend::types::Event>>>>,
 }
 
 impl Notices {
@@ -1275,7 +1274,8 @@ async fn converse_plainly(calls: &CallUseCases, call_id: CallId) -> Vec<Event> {
 const SECOND: Duration = Duration::from_secs(1);
 
 #[tokio::test(start_paused = true)]
-async fn each_read_that_finds_the_call_idle_while_its_notifications_are_delivered_counts_one_more() {
+async fn each_read_that_finds_the_call_idle_while_its_notifications_are_delivered_counts_one_more()
+{
     let call_id = CallId::generate();
     let notices = Notices::new();
     let reads = Reads::default();
@@ -1287,7 +1287,10 @@ async fn each_read_that_finds_the_call_idle_while_its_notifications_are_delivere
 
     assert_eq!(events, vec![Event::Finished(ok())]);
     assert_eq!(
-        recorded(&reads).iter().map(|(idle, _)| *idle).collect::<Vec<_>>(),
+        recorded(&reads)
+            .iter()
+            .map(|(idle, _)| *idle)
+            .collect::<Vec<_>>(),
         [0, 0, 1, 2, 3, 4],
         "the read that opens the watch is no idle read"
     );
@@ -1349,7 +1352,8 @@ async fn a_resumed_delivery_reads_the_call_at_once_and_counts_idle_reads_from_no
 }
 
 #[tokio::test(start_paused = true)]
-async fn while_delivery_is_interrupted_every_read_is_told_of_no_idle_read_and_each_notice_reads_at_once() {
+async fn while_delivery_is_interrupted_every_read_is_told_of_no_idle_read_and_each_notice_reads_at_once()
+ {
     use ostrel_backend::types::{Delivery, Event as Notice};
     let call_id = CallId::generate();
     let notices = Notices::new();
@@ -1389,7 +1393,10 @@ async fn a_party_whose_call_has_no_subscription_is_told_of_no_idle_read() {
     converse_plainly(&calls, call_id).await;
 
     assert_eq!(
-        recorded(&reads).iter().map(|(idle, _)| *idle).collect::<Vec<_>>(),
+        recorded(&reads)
+            .iter()
+            .map(|(idle, _)| *idle)
+            .collect::<Vec<_>>(),
         [0, 0, 0, 0, 0]
     );
 }

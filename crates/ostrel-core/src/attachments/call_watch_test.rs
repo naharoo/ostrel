@@ -489,7 +489,8 @@ async fn a_resumed_delivery_wakes_the_watch_to_read_and_leaves_it_delivering() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn waiting_for_a_change_ends_with_a_resumed_delivery_since_a_change_may_be_among_those_lost() {
+async fn waiting_for_a_change_ends_with_a_resumed_delivery_since_a_change_may_be_among_those_lost()
+{
     let mut watch = delivery_notices(CallId::generate(), vec![Delivery::Resumed]);
 
     assert!(!is_pending(&mut watch).await);

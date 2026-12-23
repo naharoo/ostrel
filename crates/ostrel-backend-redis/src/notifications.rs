@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use futures_core::Stream;
 use ostrel_backend::types::{
-    CallState, Channel, Delivery, Event, EventStream, INBOX_CAPACITY, QueueGroup, Seq, StreamDirection,
-    StreamRef,
+    CallState, Channel, Delivery, Event, EventStream, INBOX_CAPACITY, QueueGroup, Seq,
+    StreamDirection, StreamRef,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef};
