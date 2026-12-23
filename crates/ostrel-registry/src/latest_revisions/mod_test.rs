@@ -756,6 +756,32 @@ async fn a_follower_without_a_subscription_announces_itself_after_its_first_sync
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_follower_of_a_backend_that_publishes_nothing_announces_itself_after_its_first_sync() {
+    let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
+    backend.publishing_nothing();
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let announcements = Arc::new(Announcements::default());
+    let follower = announcing_follower(&backend, &clock, &revisions, &announcements);
+
+    until(|| announced(&announcements) == 1).await;
+
+    assert_eq!(
+        (
+            announcements
+                .contracts_calls_at_the_first
+                .load(std::sync::atomic::Ordering::SeqCst),
+            announcements
+                .subscribe_calls_at_the_first
+                .load(std::sync::atomic::Ordering::SeqCst),
+        ),
+        (1, 0),
+        "the node of a polling-only Backend is announced ready after its first sync, with no subscription"
+    );
+    follower.abort();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_follower_announces_itself_once_however_many_syncs_follow() {
     let backend = Arc::new(FakeBackend::new());
     let clock = a_clock();
