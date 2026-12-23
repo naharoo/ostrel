@@ -264,7 +264,11 @@ async fn nodes_that_migrate_at_once_wait_for_one_transaction_scoped_lock_and_lea
         .unwrap();
     admin.client.batch_execute("COMMIT").await.unwrap();
     for node in migrating {
-        node.await.unwrap().unwrap();
+        tokio::time::timeout(CONDITION_WITHIN, node)
+            .await
+            .expect("a node that waited for the lock migrates once it is released")
+            .unwrap()
+            .unwrap();
     }
 
     assert_eq!(

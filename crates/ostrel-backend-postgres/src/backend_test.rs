@@ -96,3 +96,56 @@ async fn a_method_no_stage_has_built_says_which_one_it_is() {
         Some("sweep")
     );
 }
+
+#[tokio::test]
+async fn nothing_the_backend_does_leaves_state_in_the_session_that_a_pooler_would_hand_on() {
+    let server = TestServer::start("15-alpine").await.unwrap();
+    let backend = PostgresBackend::connect(settings(&server)).await.unwrap();
+
+    backend.migrate(ostrel_backend::LAYOUT_VERSION).await.unwrap();
+    backend.layout_version().await.unwrap();
+    backend.now().await.unwrap();
+
+    let session = backend.pool.connection().await.unwrap();
+    let rows = session
+        .query_typed(
+            "SELECT current_setting('search_path'), current_setting('statement_timeout'), \
+             (SELECT count(*) FROM pg_prepared_statements), \
+             (SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory')",
+            &[],
+        )
+        .await
+        .unwrap();
+    let row = rows.first().unwrap();
+    assert_eq!(row.get::<_, String>(0), "\"$user\", public", "search_path");
+    assert_eq!(row.get::<_, String>(1), "0", "statement_timeout");
+    assert_eq!(row.get::<_, i64>(2), 0, "prepared statements of the session");
+    assert_eq!(row.get::<_, i64>(3), 0, "advisory locks of the session");
+}
+
+#[tokio::test]
+async fn a_statement_runs_under_the_command_timeout_of_its_own_transaction_only() {
+    let server = TestServer::start("15-alpine").await.unwrap();
+    let backend = PostgresBackend::connect(settings(&server)).await.unwrap();
+    let mut connection = backend.pool.connection().await.unwrap();
+
+    let transaction = backend.pool.bounded_transaction(&mut connection).await.unwrap();
+    let inside = transaction
+        .query_typed("SELECT current_setting('statement_timeout')", &[])
+        .await
+        .unwrap()
+        .first()
+        .unwrap()
+        .get::<_, String>(0);
+    transaction.commit().await.unwrap();
+    let after = connection
+        .query_typed("SELECT current_setting('statement_timeout')", &[])
+        .await
+        .unwrap()
+        .first()
+        .unwrap()
+        .get::<_, String>(0);
+
+    assert_eq!(inside, "5s");
+    assert_eq!(after, "0");
+}
