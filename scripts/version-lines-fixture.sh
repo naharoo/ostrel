@@ -1,7 +1,8 @@
 #!/usr/bin/env sh
 # Sourced by sdk-versions-test.sh and release-test.sh: writes into a fixture tree, at the paths of this repository,
 # the source lines that carry a version the manifests do not: the SDK_VERSION a runtime announces, the range the
-# TypeScript surface check admits, and the range every generated stub declares and the image a deployment example runs.
+# TypeScript surface check admits, the range every generated stub declares, the image a deployment example runs and
+# the release each skill says it was written for.
 
 # write_version_lines <root> <version>
 write_version_lines() {
@@ -24,5 +25,10 @@ write_version_lines() {
     mkdir -p "$root/deploy/examples"
     for example in 30-migrate-job 40-node; do
         printf '          image: ghcr.io/naharoo/ostrel:%s\n' "$version" > "$root/deploy/examples/$example.yaml"
+    done
+    for skill in ostrel-ops ostrel-clients; do
+        mkdir -p "$root/skills/$skill"
+        printf '  version: "%s"\n**Written for Ostrel v%s.**\nhttps://raw.githubusercontent.com/naharoo/ostrel/v%s/docs/guide/deployment.md\n' \
+            "$version" "$version" "$version" > "$root/skills/$skill/SKILL.md"
     done
 }
