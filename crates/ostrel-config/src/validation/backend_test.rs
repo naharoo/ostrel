@@ -2,8 +2,8 @@ use std::path::PathBuf;
 
 use crate::test_support::{parse_section, valid_config, violation, violations};
 use crate::{
-    BackendClientCertConfig, BackendKind, ClusterConfig, Condition, ConfigDuration, RedisConfig,
-    RedisMode, SecretRef, ViolationKind,
+    BackendClientCertConfig, BackendKind, ClusterConfig, Condition, ConfigDuration, PostgresConfig,
+    RedisConfig, RedisMode, SecretRef, ViolationKind,
 };
 
 fn redis(yaml: &str) -> RedisConfig {
@@ -161,4 +161,358 @@ fn tls_settings_require_tls_enabled() {
         ]
         .map(|(key, kind)| (key.to_owned(), kind))
     );
+}
+
+fn postgres(yaml: &str) -> PostgresConfig {
+    parse_section(yaml)
+}
+
+fn postgres_backend(postgres: PostgresConfig) -> ClusterConfig {
+    let mut config = valid_config();
+    config.backend.kind = BackendKind::Postgres;
+    config.backend.postgres = Some(postgres);
+    config
+}
+
+fn plain_postgres() -> PostgresConfig {
+    postgres("url_env: OSTREL_POSTGRES_URL")
+}
+
+fn at(key: &str, kind: ViolationKind) -> (String, ViolationKind) {
+    (key.to_owned(), kind)
+}
+
+const NOT_AN_IDENTIFIER: ViolationKind = ViolationKind::InvalidIdentifier;
+
+#[test]
+fn accepts_a_postgres_backend_with_every_key_set() {
+    assert_eq!(violations(&postgres_backend(plain_postgres())), []);
+    let full = postgres(
+        "{ url_file: /run/postgres-url, schema: ostrel_b2, pool_size: 1, command_timeout: 1ms, \
+           tls: { enabled: true, ca_file: /etc/ca.pem, insecure_skip_verify: true }, \
+           notifications: { enabled: true, url_env: OSTREL_POSTGRES_LISTEN_URL, connections: 2 } }",
+    );
+    assert_eq!(violations(&postgres_backend(full)), []);
+}
+
+#[test]
+fn polling_only_postgres_is_valid() {
+    let polling = postgres("{ url_env: U, notifications: { enabled: false } }");
+    assert_eq!(violations(&postgres_backend(polling)), []);
+}
+
+#[test]
+fn postgres_backend_requires_postgres_section() {
+    let mut config = valid_config();
+    config.backend.kind = BackendKind::Postgres;
+    assert_eq!(
+        violations(&config),
+        violation(
+            "backend.postgres",
+            ViolationKind::Required {
+                when: Condition::BackendKindIs(BackendKind::Postgres)
+            }
+        )
+    );
+}
+
+#[test]
+fn memory_backend_rejects_postgres_section() {
+    let mut config = valid_config();
+    config.backend.postgres = Some(plain_postgres());
+    assert_eq!(
+        violations(&config),
+        violation(
+            "backend.postgres",
+            ViolationKind::NotAllowed {
+                when: Condition::BackendKindIs(BackendKind::Memory)
+            }
+        )
+    );
+}
+
+#[test]
+fn redis_backend_rejects_postgres_section() {
+    let mut config = redis_backend(standalone());
+    config.backend.postgres = Some(plain_postgres());
+    assert_eq!(
+        violations(&config),
+        violation(
+            "backend.postgres",
+            ViolationKind::NotAllowed {
+                when: Condition::BackendKindIs(BackendKind::Redis)
+            }
+        )
+    );
+}
+
+#[test]
+fn postgres_backend_rejects_redis_section() {
+    let mut config = postgres_backend(plain_postgres());
+    config.backend.redis = Some(standalone());
+    assert_eq!(
+        violations(&config),
+        violation(
+            "backend.redis",
+            ViolationKind::NotAllowed {
+                when: Condition::BackendKindIs(BackendKind::Postgres)
+            }
+        )
+    );
+}
+
+#[test]
+fn rejects_zero_pool_size_alone() {
+    let mut zeroed = plain_postgres();
+    zeroed.pool_size = 0;
+    assert_eq!(
+        violations(&postgres_backend(zeroed)),
+        violation("backend.postgres.pool_size", ViolationKind::NotPositive)
+    );
+}
+
+#[test]
+fn rejects_zero_command_timeout_alone() {
+    let mut zeroed = plain_postgres();
+    zeroed.command_timeout = ConfigDuration::ZERO;
+    assert_eq!(
+        violations(&postgres_backend(zeroed)),
+        violation(
+            "backend.postgres.command_timeout",
+            ViolationKind::NotPositive
+        )
+    );
+}
+
+#[test]
+fn rejects_zero_listen_connections_alone() {
+    let config = postgres_backend(postgres(
+        "{ url_env: U, notifications: { connections: 0 } }",
+    ));
+    assert_eq!(
+        violations(&config),
+        violation(
+            "backend.postgres.notifications.connections",
+            ViolationKind::NotPositive
+        )
+    );
+}
+
+#[test]
+fn one_pool_connection_and_one_listen_connection_are_valid() {
+    let config = postgres_backend(postgres(
+        "{ url_env: U, pool_size: 1, notifications: { connections: 1 } }",
+    ));
+    assert_eq!(violations(&config), []);
+}
+
+#[test]
+fn reports_every_illegal_postgres_value_together() {
+    let mut zeroed = postgres("{ url_env: U, notifications: { connections: 0 } }");
+    zeroed.pool_size = 0;
+    zeroed.command_timeout = ConfigDuration::ZERO;
+    zeroed.schema = "Ostrel".to_owned();
+    assert_eq!(
+        violations(&postgres_backend(zeroed)),
+        vec![
+            at("backend.postgres.schema", NOT_AN_IDENTIFIER),
+            at("backend.postgres.pool_size", ViolationKind::NotPositive),
+            at(
+                "backend.postgres.command_timeout",
+                ViolationKind::NotPositive
+            ),
+            at(
+                "backend.postgres.notifications.connections",
+                ViolationKind::NotPositive
+            ),
+        ]
+    );
+}
+
+fn schema_violations(schema: &str) -> Vec<(String, ViolationKind)> {
+    let mut named = plain_postgres();
+    named.schema = schema.to_owned();
+    violations(&postgres_backend(named))
+}
+
+#[test]
+fn accepts_plain_schema_names() {
+    let longest = format!("a{}", "_".repeat(62));
+    assert_eq!(longest.len(), 63);
+    for schema in [
+        "ostrel",
+        "a",
+        "_",
+        "_ostrel",
+        "ostrel_2",
+        "o0",
+        "prod_eu_1",
+        "pg",
+        "pgx_data",
+        longest.as_str(),
+    ] {
+        assert_eq!(
+            schema_violations(schema),
+            [],
+            "{schema:?} is a plain identifier"
+        );
+    }
+}
+
+#[test]
+fn rejects_an_empty_schema_as_empty() {
+    assert_eq!(
+        schema_violations(""),
+        violation("backend.postgres.schema", ViolationKind::Empty)
+    );
+}
+
+#[test]
+fn rejects_a_schema_of_sixty_four_bytes() {
+    let too_long = format!("a{}", "_".repeat(63));
+    assert_eq!(too_long.len(), 64);
+    assert_eq!(
+        schema_violations(&too_long),
+        violation("backend.postgres.schema", NOT_AN_IDENTIFIER)
+    );
+}
+
+#[test]
+fn rejects_schema_names_that_are_not_plain_identifiers() {
+    for schema in [
+        "Ostrel",
+        "oStrel",
+        "1ostrel",
+        "0",
+        "ostrel-b",
+        "ostrel.b",
+        "ostrel b",
+        " ostrel",
+        "ostrel ",
+        "ostrel\"",
+        "\"ostrel\"",
+        "ostrel;",
+        "ostrel'",
+        "ost$rel",
+        "ostrél",
+        "ostrel\n",
+        "pg_catalog",
+        "pg_",
+        "pg_ostrel",
+    ] {
+        assert_eq!(
+            schema_violations(schema),
+            violation("backend.postgres.schema", NOT_AN_IDENTIFIER),
+            "{schema:?} is refused"
+        );
+    }
+}
+
+#[test]
+fn postgres_tls_settings_require_tls_enabled() {
+    let mut plain = plain_postgres();
+    plain.tls.ca_file = Some(PathBuf::from("/etc/ca.pem"));
+    plain.tls.client_cert = Some(BackendClientCertConfig {
+        cert_file: PathBuf::from("/etc/client.pem"),
+        key: SecretRef::File(PathBuf::from("/run/secrets/client.key")),
+    });
+    plain.tls.insecure_skip_verify = true;
+    let disabled = ViolationKind::NotAllowed {
+        when: Condition::PostgresTlsDisabled,
+    };
+    assert_eq!(
+        violations(&postgres_backend(plain)),
+        vec![
+            at("backend.postgres.tls.ca_file", disabled.clone()),
+            at("backend.postgres.tls.client_cert", disabled.clone()),
+            at("backend.postgres.tls.insecure_skip_verify", disabled),
+        ]
+    );
+}
+
+#[test]
+fn postgres_tls_settings_are_valid_with_tls_enabled() {
+    let secure = postgres(
+        "{ url_env: U, tls: { enabled: true, ca_file: /etc/ca.pem, client_cert: { cert_file: /c.pem, key_file: /k.pem } } }",
+    );
+    assert_eq!(violations(&postgres_backend(secure)), []);
+}
+
+fn notifications_disabled() -> ViolationKind {
+    ViolationKind::NotAllowed {
+        when: Condition::PostgresNotificationsDisabled,
+    }
+}
+
+#[test]
+fn a_listen_url_beside_disabled_notifications_is_refused() {
+    for url in ["url_env: L", "url_file: /run/listen-url"] {
+        let config = postgres_backend(postgres(&format!(
+            "{{ url_env: U, notifications: {{ enabled: false, {url} }} }}"
+        )));
+        assert_eq!(
+            violations(&config),
+            violation(
+                "backend.postgres.notifications.url",
+                notifications_disabled()
+            ),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn listen_connections_beside_disabled_notifications_are_refused() {
+    let config = postgres_backend(postgres(
+        "{ url_env: U, notifications: { enabled: false, connections: 2 } }",
+    ));
+    assert_eq!(
+        violations(&config),
+        violation(
+            "backend.postgres.notifications.connections",
+            notifications_disabled()
+        )
+    );
+}
+
+#[test]
+fn the_default_listen_connections_set_beside_disabled_notifications_are_still_refused() {
+    let config = postgres_backend(postgres(
+        "{ url_env: U, notifications: { enabled: false, connections: 1 } }",
+    ));
+    assert_eq!(
+        violations(&config),
+        violation(
+            "backend.postgres.notifications.connections",
+            notifications_disabled()
+        )
+    );
+}
+
+#[test]
+fn a_listen_url_and_connections_beside_disabled_notifications_are_both_named() {
+    let config = postgres_backend(postgres(
+        "{ url_env: U, notifications: { enabled: false, url_env: L, connections: 0 } }",
+    ));
+    assert_eq!(
+        violations(&config),
+        vec![
+            at(
+                "backend.postgres.notifications.url",
+                notifications_disabled()
+            ),
+            at(
+                "backend.postgres.notifications.connections",
+                notifications_disabled()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_listen_url_and_connections_beside_enabled_notifications_are_valid() {
+    let config = postgres_backend(postgres(
+        "{ url_env: U, notifications: { enabled: true, url_file: /l, connections: 3 } }",
+    ));
+    assert_eq!(violations(&config), []);
 }

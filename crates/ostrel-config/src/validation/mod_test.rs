@@ -116,6 +116,18 @@ fn every_condition_names_its_key_and_value_as_written_in_config() {
             "`backend.kind` is redis",
         ),
         (
+            Condition::BackendKindIs(BackendKind::Postgres),
+            "`backend.kind` is postgres",
+        ),
+        (
+            Condition::PostgresTlsDisabled,
+            "`backend.postgres.tls.enabled` is false",
+        ),
+        (
+            Condition::PostgresNotificationsDisabled,
+            "`backend.postgres.notifications.enabled` is false",
+        ),
+        (
             Condition::RedisModeIs(RedisMode::Standalone),
             "`backend.redis.mode` is standalone",
         ),
@@ -209,4 +221,29 @@ fn http_urls_are_absolute_with_a_host() {
     ] {
         assert!(!is_http_url(url), "{url}");
     }
+}
+
+#[test]
+fn an_invalid_identifier_names_the_rule_a_schema_name_follows() {
+    assert_eq!(
+        ViolationKind::InvalidIdentifier.to_string(),
+        "must be a plain Postgres identifier: lowercase ASCII letters, digits and underscores, beginning with a letter or an underscore, at most 63 bytes, and not beginning with `pg_`"
+    );
+}
+
+#[test]
+fn a_disabled_notifications_violation_reads_as_a_sentence() {
+    let mut config = valid_config();
+    config.backend.kind = BackendKind::Postgres;
+    config.backend.postgres = Some(crate::test_support::parse_section(
+        "{ url_env: U, notifications: { enabled: false, connections: 2 } }",
+    ));
+    let error = config
+        .validate()
+        .expect_err("connections beside disabled notifications");
+    assert_eq!(
+        error.to_string(),
+        "1 structural violations in the cluster config:\n\
+         \x20 `backend.postgres.notifications.connections`: not allowed when `backend.postgres.notifications.enabled` is false"
+    );
 }

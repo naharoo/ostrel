@@ -131,6 +131,7 @@ fn the_built_in_settings_name_the_in_memory_backend_and_the_dev_cluster() {
         BackendConfig {
             kind: BackendKind::Memory,
             redis: None,
+            postgres: None,
         }
     );
 }
@@ -195,6 +196,7 @@ fn a_config_file_loses_the_backend_it_names() {
         BackendConfig {
             kind: BackendKind::Memory,
             redis: None,
+            postgres: None,
         }
     );
 }
@@ -233,6 +235,7 @@ fn an_ignored_section_is_named_by_its_config_key() {
         [
             IgnoredSection::BackendKind(BackendKind::Redis).to_string(),
             IgnoredSection::BackendRedis.to_string(),
+            IgnoredSection::BackendPostgres.to_string(),
             IgnoredSection::AuthClient.to_string(),
             IgnoredSection::AuthControl.to_string(),
             IgnoredSection::AuthAuthz.to_string(),
@@ -240,6 +243,7 @@ fn an_ignored_section_is_named_by_its_config_key() {
         [
             "backend.kind: redis",
             "backend.redis",
+            "backend.postgres",
             "auth.client",
             "auth.control",
             "auth.authz",
@@ -879,4 +883,30 @@ fn a_data_port_the_flag_exposed_stays_exposed_when_every_port_is_left_to_the_ope
     assert_eq!(freed.config.listeners[0].bind, bind("0.0.0.0:0"));
     assert_eq!(freed.exposed_data, Some(bind("0.0.0.0:0")));
     assert!(freed.loopback_only().is_ok());
+}
+
+#[test]
+fn a_postgres_backend_and_its_section_are_lost_and_reported() {
+    let yaml = PRODUCTION.replace(
+        "kind: redis\n  redis:\n    url_env: PRODUCTION_REDIS_URL",
+        "kind: postgres\n  postgres:\n    url_env: PRODUCTION_POSTGRES_URL",
+    );
+
+    let settings = settings_of("production-postgres", &yaml);
+
+    assert_eq!(
+        settings.ignored[..2],
+        [
+            IgnoredSection::BackendKind(BackendKind::Postgres),
+            IgnoredSection::BackendPostgres,
+        ]
+    );
+    assert_eq!(
+        settings.config.backend,
+        BackendConfig {
+            kind: BackendKind::Memory,
+            redis: None,
+            postgres: None,
+        }
+    );
 }

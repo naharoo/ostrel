@@ -14,6 +14,7 @@ fn memory() -> BackendConfig {
     BackendConfig {
         kind: BackendKind::Memory,
         redis: None,
+        postgres: None,
     }
 }
 
@@ -291,6 +292,7 @@ async fn a_redis_backend_without_its_own_section_is_refused() {
     let without = BackendConfig {
         kind: BackendKind::Redis,
         redis: None,
+        postgres: None,
     };
 
     let error = open(&without, &NOTHING)
@@ -328,5 +330,56 @@ async fn a_memory_backend_opened_on_a_clock_reads_backend_time_from_it() {
     assert_eq!(
         opened.backend.now().await.expect("it tells the time"),
         Ts::try_from(1_700_000_090_000_000_i64).expect("a backend time")
+    );
+}
+
+fn postgres() -> BackendConfig {
+    ClusterConfig::from_yaml(
+        "\
+cluster:
+  name: test-cluster
+backend:
+  kind: postgres
+  postgres:
+    url_env: OSTREL_POSTGRES_URL
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:7700
+",
+    )
+    .expect("the fixture's config parses")
+    .backend
+}
+
+#[tokio::test]
+async fn a_postgres_backend_without_its_own_section_is_refused() {
+    let without = BackendConfig {
+        kind: BackendKind::Postgres,
+        redis: None,
+        postgres: None,
+    };
+
+    let error = open(&without, &NOTHING)
+        .await
+        .err()
+        .expect("there are no settings to connect with");
+
+    assert_eq!(
+        error.to_string(),
+        "`backend.kind` is postgres but the `backend.postgres` section is missing"
+    );
+}
+
+#[tokio::test]
+async fn a_postgres_backend_is_not_opened_by_this_build_yet() {
+    let error = open(&postgres(), &NOTHING)
+        .await
+        .err()
+        .expect("no adapter is wired into the node yet");
+
+    assert_eq!(
+        error.to_string(),
+        "`backend.kind` is postgres, which a node cannot open yet"
     );
 }
