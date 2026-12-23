@@ -74,7 +74,8 @@ listeners:
     }
 
     #[test]
-    fn the_canonical_bytes_of_default_postgres_notifications_hold_the_effective_listen_connections() {
+    fn the_canonical_bytes_of_default_postgres_notifications_hold_the_effective_listen_connections()
+    {
         let canonical = canonical(
             "cluster:\n  name: test\nbackend:\n  kind: postgres\n  postgres:\n    url_env: U\nlisteners:\n  - name: internal\n    kind: grpc\n    bind: 0.0.0.0:7700\n",
         );

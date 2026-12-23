@@ -56,7 +56,12 @@ impl<B: Backend> Backend for WithCapabilities<B> {
         self.inner.put_revision(w, expect_seq).await
     }
 
-    async fn delete_contract(&self, package: &ContractPackage, expect_seq: Seq, ops: &BTreeSet<OpId>) -> Result<ContractDeletion> {
+    async fn delete_contract(
+        &self,
+        package: &ContractPackage,
+        expect_seq: Seq,
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
         self.inner.delete_contract(package, expect_seq, ops).await
     }
 
@@ -64,7 +69,11 @@ impl<B: Backend> Backend for WithCapabilities<B> {
         self.inner.contracts(since).await
     }
 
-    async fn revision(&self, package: &ContractPackage, rev: RevisionNumber) -> Result<Option<Revision>> {
+    async fn revision(
+        &self,
+        package: &ContractPackage,
+        rev: RevisionNumber,
+    ) -> Result<Option<Revision>> {
         self.inner.revision(package, rev).await
     }
 
@@ -132,7 +141,12 @@ impl<B: Backend> Backend for WithCapabilities<B> {
         self.inner.claim_invocations(c).await
     }
 
-    async fn dispatch_and_claim(&self, call: &CallId, d: DispatchSpec, claim: LocalClaim) -> Result<DispatchedClaim> {
+    async fn dispatch_and_claim(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
         self.inner.dispatch_and_claim(call, d, claim).await
     }
 
@@ -168,7 +182,11 @@ impl<B: Backend> Backend for WithCapabilities<B> {
         self.inner.result(id).await
     }
 
-    async fn branch_results(&self, id: &CallId, excluded: &BTreeSet<String>) -> Result<Option<Vec<BranchResult>>> {
+    async fn branch_results(
+        &self,
+        id: &CallId,
+        excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>> {
         self.inner.branch_results(id, excluded).await
     }
 
@@ -196,15 +214,28 @@ impl<B: Backend> Backend for WithCapabilities<B> {
         self.inner.streaming_calls_of(node_id).await
     }
 
-    async fn claim_expired(&self, claim_id: ClaimId, kind: ExpiryKind, batch: u32, claim_ttl: Duration) -> Result<Vec<Expired>> {
-        self.inner.claim_expired(claim_id, kind, batch, claim_ttl).await
+    async fn claim_expired(
+        &self,
+        claim_id: ClaimId,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Vec<Expired>> {
+        self.inner
+            .claim_expired(claim_id, kind, batch, claim_ttl)
+            .await
     }
 
     async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
         self.inner.release_expired(kind, claim_id).await
     }
 
-    async fn ack_expired(&self, kind: ExpiryKind, claim_id: &ClaimId, ids: &[ExpiryId]) -> Result<()> {
+    async fn ack_expired(
+        &self,
+        kind: ExpiryKind,
+        claim_id: &ClaimId,
+        ids: &[ExpiryId],
+    ) -> Result<()> {
         self.inner.ack_expired(kind, claim_id, ids).await
     }
 

@@ -1376,14 +1376,12 @@ async fn on_a_backend_that_publishes_nothing_no_read_is_told_of_idle_reads_so_ea
     let events = converse_plainly(&calls, CallId::generate()).await;
 
     assert_eq!(events, vec![Event::Finished(ok())]);
-    assert_eq!(
-        *asked.lock().expect("the asked lock"),
-        [(0, SECOND); 6]
-    );
+    assert_eq!(*asked.lock().expect("the asked lock"), [(0, SECOND); 6]);
 }
 
 #[tokio::test(start_paused = true)]
-async fn on_a_backend_that_publishes_the_waits_double_with_each_idle_read_the_conversation_counts() {
+async fn on_a_backend_that_publishes_the_waits_double_with_each_idle_read_the_conversation_counts()
+{
     let backend = crate::test_backend::FakeBackend::new(crate::test_support::backend_clock());
     backend.notifying();
     let asked = Arc::new(Mutex::new(Vec::new()));

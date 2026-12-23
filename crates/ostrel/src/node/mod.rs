@@ -12,15 +12,15 @@ pub mod housekeeping;
 #[cfg(test)]
 #[path = "housekeeping_tasks_test.rs"]
 mod housekeeping_tasks_test;
-#[cfg(test)]
-#[path = "notifications_wiring_test.rs"]
-mod notifications_wiring_test;
 mod http_edge;
 mod key_sets;
 mod kind_tasks;
 mod mcp_mount;
 pub mod metered_backend;
 mod node_started;
+#[cfg(test)]
+#[path = "notifications_wiring_test.rs"]
+mod notifications_wiring_test;
 pub mod ops_port;
 mod payload_seal;
 pub mod readiness;

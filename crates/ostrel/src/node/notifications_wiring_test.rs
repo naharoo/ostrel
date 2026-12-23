@@ -83,7 +83,8 @@ impl World {
 }
 
 #[tokio::test]
-async fn the_stops_of_a_backend_that_publishes_nothing_are_not_subscribed_to_and_the_follower_ends() {
+async fn the_stops_of_a_backend_that_publishes_nothing_are_not_subscribed_to_and_the_follower_ends()
+{
     let world = World::on(PUBLISHING_NOTHING).await;
     let subscriptions = world.backend.faults().hold_subscriptions();
     let switch = Switch::new();
