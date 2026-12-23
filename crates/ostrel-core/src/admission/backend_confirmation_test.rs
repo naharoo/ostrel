@@ -87,7 +87,7 @@ fn while_open_one_admission_in_the_interval_is_sent_and_the_rest_are_not() {
 fn an_open_gate_does_not_send_one_before_the_interval_ran_out() {
     let rig = Rig::new();
     rig.opened();
-    rig.pass(PROBE_INTERVAL - Duration::from_micros(1));
+    rig.pass(PROBE_INTERVAL.saturating_sub(Duration::from_micros(1)));
 
     assert!(!rig.confirmation.admits());
 }
@@ -152,7 +152,7 @@ fn an_open_gate_that_saw_no_traffic_for_a_long_time_sends_the_first_admission_th
     let rig = Rig::new();
     rig.opened();
 
-    rig.pass(Duration::from_secs(86_400));
+    rig.pass(Duration::from_hours(24));
 
     assert!(rig.confirmation.admits());
 }
