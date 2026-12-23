@@ -1267,8 +1267,7 @@ async fn converse_plainly(calls: &CallUseCases, call_id: CallId) -> Vec<Event> {
         (BranchFrames::Declined, ProgressFrames::Declined),
     )
     .await;
-    let events = events.lock().unwrap().clone();
-    events
+    events.lock().unwrap().clone()
 }
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -1377,7 +1376,7 @@ async fn while_delivery_is_interrupted_every_read_is_told_of_no_idle_read_and_ea
     );
     assert_eq!(reads[2].1, reads[1].1, "the interruption is read at once");
     assert_eq!(
-        reads[3].1 - reads[2].1,
+        reads[3].1.checked_sub(reads[2].1).unwrap(),
         SECOND,
         "the reads that follow are a poll interval apart"
     );
