@@ -104,9 +104,7 @@ use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
 use self::tls::TlsProblems;
-use self::wall_clock::{
-    backend_confirmation, refusal_log, steady_clock, wall_clock, warmup_clock,
-};
+use self::wall_clock::{backend_confirmation, refusal_log, steady_clock, wall_clock, warmup_clock};
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
 use crate::config_check::{self, ConfigProblems};
