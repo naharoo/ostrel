@@ -1,5 +1,7 @@
 ---
 name: Deterministic tests
+metadata:
+  internal: true
 description: Rules for writing tests that cannot fail intermittently. Use BEFORE writing, changing or reviewing any test in this repository (unit, integration, conformance, end-to-end), when adding a test helper, harness seam or fixture, when a test waits for something, starts a process, binds a port, writes a file, reads a clock, reads logs or output, uses randomness, or involves two actors that could run in either order, and whenever a test fails once and passes on a rerun (flaky, intermittent, racy, timing-dependent, "works on my machine", fails only in CI or under load).
 ---
 

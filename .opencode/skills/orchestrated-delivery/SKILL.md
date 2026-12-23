@@ -1,5 +1,7 @@
 ---
 name: Orchestrated delivery
+metadata:
+  internal: true
 description: Deliver an implementation task (a feature, a milestone or work package, a bug fix, a refactor, or the fixes for a review) as one reviewed, verified pull request, by orchestrating subagents - Sonnet builders and fixers, Opus reviewers - in a build, review, fix loop on one branch, with the full gate run on the tip commit, the PR opened and CI watched to green. Use when the user asks to implement, build, deliver or fix something end to end, to "run the loop", to orchestrate subagents for a task, or to take a task to an open PR on their behalf.
 ---
 
