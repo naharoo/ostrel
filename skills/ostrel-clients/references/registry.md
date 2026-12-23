@@ -42,7 +42,7 @@ ostrel contract push  --package acme.orders.v1 -I proto -I vendor proto/acme/ord
 | `--force` (push only) | override a breaking-change refusal; admin only, never for an op in use |
 | `--server <url>` | base URL of the cluster's **control port** (global flag; else `OSTREL_CONTROL_URL`) |
 | `--insecure-http` | allow a token to travel over plain `http://` to a host that is not this machine (global; avoid) |
-| env `OSTREL_TOKEN` | the bearer token for the control plane; read from the environment, never from a flag. A push without it fails |
+| env `OSTREL_TOKEN` | the bearer token for the control plane; read from the environment, never from a flag. Both `check` and `push` against a cluster refuse to run without it (`--offline` needs none) |
 
 Without `--server`/`OSTREL_CONTROL_URL` and without `--offline`, the command refuses ("a contract is checked against a cluster with --server or OSTREL_CONTROL_URL, or against the config alone with --offline"). The control port (7790 by default) exists only on a node whose config has an `auth.control` section (an `ostrel dev` node serves it on loopback without login); a cluster without it has no Admin API, so no `check` against the cluster and no `push` (use `--offline`, and ask the operator). The port is internal in a typical deployment: reaching it from a laptop or CI needs network access the operator provides. The token in `OSTREL_TOKEN` is the user's credential: never print it, write it to a file, or paste it into a message; let the user export it, or use the CI flow below. A person logs in once with `ostrel ctl --server <url> login` (credentials are cached for `ostrel ctl`; for CI use `OSTREL_TOKEN`).
 
