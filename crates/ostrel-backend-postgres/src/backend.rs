@@ -206,13 +206,7 @@ impl Backend for PostgresBackend {
     async fn migrate(&self, to: u32) -> Result<()> {
         check_migration_target(to)?;
         let mut connection = self.pool.connection().await?;
-        let transaction = connection.transaction().await.map_err(command_failed)?;
-        // The migration is an operator's command: it waits for the lock as long as another node's migration
-        // runs, and is bounded by the statement timeout of the role, if the operator set one.
-        transaction
-            .batch_execute("SET LOCAL statement_timeout = 0")
-            .await
-            .map_err(command_failed)?;
+        let transaction = self.pool.bounded_transaction(&mut connection).await?;
         transaction
             .batch_execute(&lock_statement(&self.schema))
             .await

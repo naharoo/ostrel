@@ -13,7 +13,7 @@ Nodes of one deployment may migrate at once, and the schema may be shared by dep
 
 ## Consequences
 
-Later stages add their SQL as parts in `migrations.rs`. A migration waits without a statement timeout for another node's migration.
+Later stages add their SQL as parts in `migrations.rs`. A migration runs under the command timeout like every other transaction (`SET LOCAL statement_timeout`): a node that waits for the lock longer than that fails with `NotExecuted` (the server cancels the wait), having installed nothing, instead of hanging behind a stuck lock holder, and the operator retries. A statement of a migration that needs longer than the command timeout fails the same way until the operator raises `backend.postgres.command_timeout`.
 
 ## Alternatives considered
 
