@@ -85,3 +85,15 @@ fn a_postgres_config_renders_to_itself_after_it_is_read_back() -> Result<(), Box
     }
     Ok(())
 }
+
+#[test]
+fn the_served_config_of_a_default_notifications_postgres_shows_the_listen_connections()
+-> Result<(), Box<dyn Error>> {
+    let config = ClusterConfig::from_yaml(&fixture_yaml("postgres-default-connections.yaml")?)?;
+    let written: serde_json::Value = serde_json::to_value(&config)?;
+    assert_eq!(
+        written["backend"]["postgres"]["notifications"],
+        serde_json::json!({ "enabled": true, "url_env": "OSTREL_POSTGRES_LISTEN_URL", "connections": 1 })
+    );
+    Ok(())
+}

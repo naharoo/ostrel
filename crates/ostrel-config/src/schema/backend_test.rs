@@ -500,3 +500,15 @@ fn a_notifications_section_serializes_the_connections_only_when_the_file_set_the
         serde_json::json!({ "enabled": false })
     );
 }
+
+#[test]
+fn the_effective_rendering_of_default_notifications_shows_the_listen_connections_and_reads_back() {
+    let postgres: PostgresConfig = parse_section("url_env: U\n");
+    let rendered = serde_json::to_value(&postgres).expect("serializes");
+    assert_eq!(
+        rendered["notifications"],
+        serde_json::json!({ "enabled": true, "connections": 1 })
+    );
+    let again: PostgresConfig = serde_json::from_value(rendered).expect("reads back");
+    assert_eq!(again, postgres);
+}
