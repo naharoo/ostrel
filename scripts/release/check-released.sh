@@ -15,7 +15,8 @@
 # The version is the workspace's; OSTREL_IMAGE names another image only to show a reference that does not exist
 # failing. OSTREL_RELEASE_REVISION names the commit the image must carry (HEAD, which is the tag's commit on a tag).
 # OSTREL_RELEASE_VERSION names a version to fetch instead of the workspace's, only to show one that was never
-# published failing.
+# published failing. OSTREL_MAVEN_POLLS is how many times the fetch asks Maven Central for a version it answers 404
+# for, a minute apart, before it fails: Central serves a version up to an hour after accepting it.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -56,7 +57,11 @@ case $mode in
     consumers)
         out=${2:-${CARGO_TARGET_DIR:-$root/target}/released}
         pull_released_image
-        python3 -I "$here/fetch_published.py" "$out" --version "$version"
+        if [ -n "${OSTREL_MAVEN_POLLS:-}" ]; then
+            python3 -I "$here/fetch_published.py" "$out" --version "$version" --maven-polls "$OSTREL_MAVEN_POLLS"
+        else
+            python3 -I "$here/fetch_published.py" "$out" --version "$version"
+        fi
         export OSTREL_IMAGE="$image"
         sh "$root/scripts/consumers/consume-rust.sh" "$out/crates"
         sh "$root/scripts/consumers/consume-python.sh" "$out/python"
