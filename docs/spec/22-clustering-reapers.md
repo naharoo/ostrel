@@ -33,7 +33,7 @@ Every node runs sweepers every `housekeeping.sweep_interval` (backends with `nat
 
 ## 22.4 Notifications and polling
 
-Node subscriptions, made only on a Backend whose capabilities say `notifications: true`: a node never subscribes on a Backend that publishes nothing, and the polling fallbacks below carry everything ([ADR 1300](../adr/1300-the-roadmap-continues-past-m11-with-m12-the-postgres-backend.md)) [SD]:
+Node subscriptions, made only on a Backend whose capabilities say `notifications: true`: a node never subscribes on a Backend that publishes nothing, and the polling fallbacks below carry everything ([ADR 1300](../adr/1300-the-roadmap-continues-past-m11-with-m12-the-postgres-backend.md)) :
 - `Contracts`, `Membership`;
 - `Node(self)`: cancel-attempt events for local sessions;
 - `Queue{op, group}` and `Queue{op, "*"}` for every `(op, group)` registered by a local session;
