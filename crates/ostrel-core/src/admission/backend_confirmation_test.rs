@@ -422,5 +422,5 @@ fn an_attempt_that_changes_nothing_says_nothing() {
     rig.confirmation.unconfirmed();
 
     assert_eq!(logs.lines_with(OPENED).len(), 1);
-    assert!(logs.lines_with(CLOSED).is_empty());
+    assert_eq!(logs.lines_with(CLOSED).len(), 0);
 }

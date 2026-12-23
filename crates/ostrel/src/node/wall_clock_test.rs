@@ -206,7 +206,7 @@ async fn refuse(users: &UserAuth) {
 }
 
 /// Time enough for an admission to be answered.
-const ENOUGH: std::time::Duration = std::time::Duration::from_secs(30);
+const ENOUGH: Duration = Duration::from_secs(30);
 
 #[test]
 fn a_backend_that_stopped_confirming_is_probed_once_in_the_interval_of_the_clock_it_is_given() {

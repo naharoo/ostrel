@@ -115,9 +115,9 @@ impl BackendConfirmation {
     /// own command timeout is `Ambiguous`, which is how a slow Backend is told from a caller in a hurry.
     pub fn observed(&self, end: &TryEnd<'_>) {
         match end {
-            TryEnd::DeadlineReached => {}
             TryEnd::Answered(Ok(_)) => self.confirmed(),
-            TryEnd::Answered(Err(LocalAdmitError::ShareUnenforceable(_))) => {}
+            TryEnd::DeadlineReached
+            | TryEnd::Answered(Err(LocalAdmitError::ShareUnenforceable(_))) => {}
             TryEnd::Answered(Err(LocalAdmitError::Backend(error))) => match error {
                 BackendError::NotExecuted { .. } => {}
                 BackendError::Ambiguous { .. } | BackendError::Internal { .. } => {
