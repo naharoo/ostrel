@@ -577,9 +577,10 @@ async fn a_lost_notification_is_answered_by_the_read_the_idle_poll_at_its_longes
     else {
         panic!("the call is still running");
     };
-    assert!(
-        after > POLL_INTERVAL && after <= waiting::IDLE_POLL_CAP,
-        "the poll of an idle call is stretched to the cap and no further, not {after:?}"
+    assert_eq!(
+        after,
+        waiting::IDLE_POLL_CAP,
+        "the poll of an idle call is stretched to the cap and no further"
     );
     node.fixture
         .backend
@@ -593,17 +594,17 @@ async fn a_lost_notification_is_answered_by_the_read_the_idle_poll_at_its_longes
         .await
         .expect("the responder's result completes the call");
 
-    node.advance(after);
-
     let answered = node
         .attachments()
         .poll(&attachment)
         .await
         .expect("the call can be waited on");
-    assert!(
-        matches!(answered, Waiting::Answered(_)),
-        "the read after the longest poll finds the call finished with no notification: {answered:?}"
-    );
+
+    let Waiting::Answered(finished) = answered else {
+        panic!("the read finds the call finished with no notification: {answered:?}");
+    };
+    assert_eq!(finished.outcome.code, i32::from(OutcomeCode::Ok));
+    assert_eq!(finished.response, Bytes::from_static(b"the order"));
 }
 
 #[tokio::test]
