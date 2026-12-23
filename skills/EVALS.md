@@ -60,7 +60,7 @@ How to read an entry: the **prompt**, the **skill** expected to trigger, the **r
 
 - Skill: `ostrel-ops`.
 - References: `SKILL.md` (other platforms), `references/deployment.md` (non-Kubernetes mappings).
-- Must contain: says plainly that the project tests Kubernetes only and the mapping is derived; migrate as a separate one-off task once per version (never per task); `node.ready_grace` instead of a pre-stop hook; stop timeout covering the drain sum; task replacement decided on `/livez` over HTTP from outside the container with `/readyz` only for load-balancer membership (never the check that cycles tasks), no in-container exec check (no shell in the image); control and ops ports not public.
+- Must contain: says plainly that the project tests Kubernetes only and the mapping is derived; migrate as a separate one-off task once per version (never per task); `node.ready_grace` instead of a pre-stop hook; stop timeout covering the drain sum; the ECS health-check trade-off stated honestly (the target-group check also replaces tasks, so on `/readyz` a Backend outage can cycle every task; generous unhealthy thresholds; Kubernetes keeps `/livez` and `/readyz` separate), no in-container exec check (no shell in the image); control and ops ports not public.
 
 ### 8. CI that pushes only one package's contracts (spans both skills)
 

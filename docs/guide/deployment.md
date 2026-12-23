@@ -53,7 +53,7 @@ The production shape is N stateless nodes sharing a Redis Backend. What follows 
 - **Size for load, keep a floor.** The example HPA scales on CPU (target 70 %, 3 to 10 replicas) and its PodDisruptionBudget lets one node be unavailable at a time; the rollout strategy keeps old nodes serving while new ones start (`maxUnavailable: 0`). These are the example's defaults, not a rule of the project: elsewhere, scale on load, keep a floor of nodes and take few down at a time, whether for maintenance or a rollout. A node needs at least two CPUs ([rolling restarts](operations.md#rolling-restarts)).
 - **Proxies in the path** must not impose a request timeout shorter than `caps.max_timeout`, and idle timeouts must exceed the keepalive intervals ([service mesh and load balancers](#service-mesh-and-load-balancers)).
 
-To deploy somewhere else, map each invariant to the platform's primitive: a one-off migrate step per version, run to completion before any node of that version starts (an ECS one-off task, a one-shot systemd unit run once per deploy, or a step of the deploy pipeline, as the Kubernetes Job is), never a pre-start step of the node's own unit; a health check on `/readyz`; a stop timeout covering the drain and `node.ready_grace`. The project tests Kubernetes only; any other mapping is derived from these invariants and is the operator's to verify.
+To deploy somewhere else, map each invariant to the platform's primitive: a one-off migrate step per version, run to completion before any node of that version starts (an ECS one-off task, a one-shot systemd unit run once per deploy, or a step of the deploy pipeline, as the Kubernetes Job is), never a pre-start step of the node's own unit; liveness (replacement) on `/livez` and readiness (routing) on `/readyz`, kept apart where the platform lets you (a load-balancer target-group check on `/readyz` also cycles tasks where it is the only health check, so a Backend outage can replace every task: set generous unhealthy thresholds); a stop timeout covering the drain and `node.ready_grace`. The project tests Kubernetes only; any other mapping is derived from these invariants and is the operator's to verify.
 
 ## 4. A cluster on Kubernetes — the worked example
 
@@ -242,7 +242,7 @@ Both adapters pass the same conformance suite, so semantics never differ — onl
 export OSTREL_CONTROL_URL=https://ostrel.example:7790
 export OSTREL_TOKEN=…
 ostrel ctl nodes list
-ostrel ctl calls list --state running --op acme.orders.v1/Create
+ostrel ctl calls list --state running --op acme.orders.v1.Orders/Create
 ostrel ctl --output json audit list --since 1h
 ostrel ctl calls cancel c_… --reason "a stuck call"
 ```
