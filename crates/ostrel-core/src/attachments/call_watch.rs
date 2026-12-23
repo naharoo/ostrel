@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use ostrel_backend::types::{Channel, Event, EventStream};
+use ostrel_backend::types::{Channel, Delivery, Event, EventStream};
 use ostrel_backend::{Backend, Clock, wait_on};
 use ostrel_gateway_proto::identifiers::CallId;
 
@@ -26,6 +26,8 @@ pub struct CallWatch {
     mark: Option<Box<dyn Send>>,
     /// The wake this node gives when it completes the call itself, beside what the Backend announces.
     local: Option<LocalWake>,
+    /// Whether the Backend said its delivery is interrupted: what it publishes while so may never arrive.
+    interrupted: bool,
 }
 
 impl CallWatch {
@@ -61,6 +63,7 @@ impl CallWatch {
             events,
             mark: None,
             local: None,
+            interrupted: false,
         }
     }
 
@@ -71,6 +74,7 @@ impl CallWatch {
             events: Some(events),
             mark: None,
             local: None,
+            interrupted: false,
         }
     }
 
@@ -81,6 +85,7 @@ impl CallWatch {
             events: None,
             mark: None,
             local: None,
+            interrupted: false,
         }
     }
 
@@ -97,6 +102,13 @@ impl CallWatch {
         self.events.is_some()
     }
 
+    /// Whether the notifications of the call are known to reach the party: the watch holds a subscription and
+    /// the Backend has not said its delivery is interrupted. Only then is the poll a safety net for a lost
+    /// notification rather than the party's only way to learn of a change.
+    pub fn is_delivering(&self) -> bool {
+        self.is_subscribed() && !self.interrupted
+    }
+
     /// This watch, which holds what `mark` makes for exactly as long as it holds a subscription: a watch that has
     /// none never calls `mark`, and one whose subscription ends drops the mark when [`Self::changed`] finds out.
     #[must_use]
@@ -108,7 +120,8 @@ impl CallWatch {
     }
 
     /// Resolves each time the call changed or had stream activity, and says which. Pending while nothing did and
-    /// once the subscription has ended.
+    /// once the subscription has ended. A change in whether notifications are delivered resolves it as a change
+    /// of the call, since one may be among those lost.
     pub async fn woken(&mut self) -> Woken {
         loop {
             let announced = async {
@@ -133,6 +146,10 @@ impl CallWatch {
                 }
                 Some(Event::StreamActivity { stream }) if stream.call_id == self.call_id => {
                     return Woken::Stream;
+                }
+                Some(Event::Delivery(notice)) => {
+                    self.interrupted = notice == Delivery::Interrupted;
+                    return Woken::Call;
                 }
                 Some(_) => {}
                 None => {
