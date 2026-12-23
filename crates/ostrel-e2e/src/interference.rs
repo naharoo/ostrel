@@ -124,6 +124,7 @@ pub fn kind_of(event: &Event) -> &'static str {
         Event::CallChanged { .. } => "CallChanged",
         Event::CancelAttempt { .. } => "CancelAttempt",
         Event::StreamActivity { .. } => "StreamActivity",
+        Event::Delivery(_) => "Delivery",
     }
 }
 

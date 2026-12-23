@@ -412,9 +412,13 @@ pub(crate) fn published(
             event: Box::new(event.clone()),
         });
     }
+    let payload = encode_event(event).ok_or_else(|| NotifyError::NotCarried {
+        channel: channel.clone(),
+        event: Box::new(event.clone()),
+    })?;
     Ok(Published {
         channel: keys.channel(channel),
-        payload: encode_event(event),
+        payload,
     })
 }
 
@@ -574,12 +578,12 @@ pub(crate) fn decode_event(payload: &[u8]) -> Result<Event, EventPayloadError> {
     }
 }
 
-/// Writes a notification as scripts publish it.
+/// Writes a notification as scripts publish it; `None` for a delivery notice, which nothing publishes.
 #[expect(
     clippy::expect_used,
     reason = "a map of text to text always serialises to JSON"
 )]
-pub(crate) fn encode_event(event: &Event) -> Vec<u8> {
+pub(crate) fn encode_event(event: &Event) -> Option<Vec<u8>> {
     let fields: BTreeMap<&str, String> = match event {
         Event::ContractsChanged { seq } => BTreeMap::from([
             (EVENT, CONTRACTS_CHANGED.to_owned()),
@@ -610,8 +614,9 @@ pub(crate) fn encode_event(event: &Event) -> Vec<u8> {
             (CALL_ID, stream.call_id.to_string()),
             (DIRECTION, direction_name(stream.direction).to_owned()),
         ]),
+        Event::Delivery(_) => return None,
     };
-    serde_json::to_vec(&fields).expect("text fields serialise to JSON")
+    Some(serde_json::to_vec(&fields).expect("text fields serialise to JSON"))
 }
 
 fn field<'f>(

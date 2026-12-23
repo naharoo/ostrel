@@ -64,7 +64,8 @@ impl Channel {
                 | Event::Enqueued { .. }
                 | Event::CallChanged { .. }
                 | Event::CancelAttempt { .. }
-                | Event::StreamActivity { .. },
+                | Event::StreamActivity { .. }
+                | Event::Delivery(_),
             ) => false,
         }
     }
@@ -118,6 +119,21 @@ pub enum Event {
     StreamActivity {
         stream: StreamRef,
     },
+    /// What the subscription says of its own delivery. Nothing publishes it and no channel carries it: an adapter
+    /// whose delivery can lapse puts it in the subscriptions it lapsed for. An adapter that never lapses puts
+    /// none.
+    Delivery(Delivery),
+}
+
+/// What a subscription tells its holder about whether notifications reach it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// Delivery stopped: notifications published from now on may not arrive until [`Self::Resumed`].
+    Interrupted,
+    /// Delivery is back, or notifications were dropped from the subscription's inbox: some published since
+    /// [`Self::Interrupted`], or since the last notice, may be missing, so the holder reads what it waits on
+    /// again.
+    Resumed,
 }
 
 /// The notifications of a subscription. Lossy: consumers converge by polling as well.
