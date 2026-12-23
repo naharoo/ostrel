@@ -103,6 +103,7 @@ pub(crate) enum Problem {
         expected: String,
     },
     SeveralVersionsOnALine,
+    NestedSkillFile,
     UnmovableVersion {
         occurrence: String,
     },
@@ -188,6 +189,10 @@ impl fmt::Display for Problem {
             } => write!(f, "`{occurrence}` is not the workspace version {expected}"),
             Self::SeveralVersionsOnALine => f.write_str(
                 "more than one version on this line; the release moves only the first of a line",
+            ),
+            Self::NestedSkillFile => write!(
+                f,
+                "is a {SKILL_FILE} below the root of its skill; an installer would install it as a second, unchecked skill"
             ),
             Self::UnmovableVersion { occurrence } => write!(
                 f,
@@ -528,7 +533,7 @@ fn check_frontmatter(
         None => report(None, Problem::MissingKey("description")),
         Some(description) => {
             let length = description.value.chars().count();
-            if length == 0 {
+            if description.value.trim().is_empty() {
                 report(Some(description.line), Problem::EmptyDescription);
             } else if length > MAX_DESCRIPTION {
                 report(Some(description.line), Problem::DescriptionTooLong(length));
@@ -826,6 +831,16 @@ pub(crate) fn check(version: &str, tree: &Tree) -> Report {
         }
         if text.lines().count() > MAX_LINES {
             add(&skill_file, Some(MAX_LINES + 1), Problem::TooLong);
+        }
+    }
+
+    for file in tree.files.keys().filter(|file| name_of(file) == SKILL_FILE) {
+        let owner = file
+            .ancestors()
+            .skip(1)
+            .find(|dir| dir.parent() == Some(root));
+        if owner.is_some_and(|dir| file.parent() != Some(dir)) {
+            add(file, None, Problem::NestedSkillFile);
         }
     }
 

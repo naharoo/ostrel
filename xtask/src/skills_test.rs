@@ -1187,13 +1187,20 @@ fn a_skill_file_nested_below_the_skill_root_is_not_the_skill_file() {
             (OPS, &valid("ops")),
             ("skills/ops/references/SKILL.md", "Ostrel v1.2.3\n"),
         ]),
-        [at(
-            "skills/ops/references/SKILL.md",
-            Some(1),
-            Problem::VersionOutsideSkillFile {
-                occurrence: "Ostrel v1.2.3".to_owned()
-            }
-        )]
+        [
+            at(
+                "skills/ops/references/SKILL.md",
+                Some(1),
+                Problem::VersionOutsideSkillFile {
+                    occurrence: "Ostrel v1.2.3".to_owned()
+                }
+            ),
+            at(
+                "skills/ops/references/SKILL.md",
+                None,
+                Problem::NestedSkillFile
+            ),
+        ]
     );
 }
 
