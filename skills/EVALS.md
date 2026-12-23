@@ -102,7 +102,7 @@ How to read an entry: the **prompt**, the **skill** expected to trigger, the **r
 
 - Skill: `ostrel-clients`.
 - References: `references/sdk-python.md` (serving, Ctx, the testkit), `references/contracts.md` (`progress_interval`).
-- Must contain: a subclass of the generated `OrdersHandler` with `ctx.progress(percent, message)` and a cancellation check (`ctx.is_cancelled`, `raise ctx.cancelled_error()`); the contract's `progress_interval` of at least 5 s and below `timeout`; served with `client.serve(orders_handlers(...)).group(..).capacity(..)` and shutdown handling that fits `drain_timeout`; the test uses `ostrel[testkit]` (`start_node`, `node.push(DESCRIPTOR_SET)`, `await node.connect()`), needs Docker or `OSTREL_BIN`, optionally `OSTREL_IMAGE`; waits on readiness, not sleeps; declared errors are raised as exceptions.
+- Must contain: a subclass of the generated `OrdersHandler` with `ctx.progress(percent, message)` and a cancellation check (`ctx.is_cancelled()` — a method —, `raise ctx.cancelled_error()`); the contract's `progress_interval` of at least 5 s and below `timeout`; served with `client.serve(orders_handlers(...)).group(..).capacity(..)` and shutdown handling that fits `drain_timeout`; the test uses `ostrel[testkit]` (`start_node`, `node.push(DESCRIPTOR_SET)`, `await node.connect()`), needs Docker or `OSTREL_BIN`, optionally `OSTREL_IMAGE`; waits on readiness, not sleeps; declared errors are raised as exceptions.
 
 ### 5. Call an op from a browser and follow progress
 
