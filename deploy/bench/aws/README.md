@@ -261,7 +261,7 @@ The state is local and encrypted; set `TF_ENCRYPTION` before any `tofu` command,
 
 ## The reset
 
-The remote rig's reset command is `/usr/local/bin/bench-cluster reset` on the bench host. It reads the service's tasks, takes the service to zero, and waits for each of those tasks to stop, unlinks every key under each prefix of `BENCH_UNLINK_PREFIXES` (the nodes' prefix, then `bench-`, which holds the harness's `bench-remote:` keyspace of the in-process benchmarks) and no key outside them, runs the migrate task and requires its exit code to be 0, and brings the service back to three tasks. Any failure ends it with status 1, and nothing after it runs. **Every node has a new address afterwards**: the rig must resolve `BENCH_NODES_NAME` again, which it does after each reset.
+The remote rig's reset command is `/usr/local/bin/bench-cluster reset` on the bench host. It reads the service's tasks, takes the service to zero, and waits for each of those tasks to stop, unlinks every key under each prefix of `BENCH_UNLINK_PREFIXES` (the nodes' prefix, then `bench-`, which holds the harness's `bench-remote:` keyspace of the in-process benchmarks) and no key outside them, runs the migrate task and requires its exit code to be 0, and brings the service back to three tasks. Any failure ends it with status 1, and no step after it runs but one: the service is taken back to three tasks, so a failed reset does not strand the nodes at zero, and the message says whether that succeeded. A restored service is not a completed reset (the keys may be unlinked and migrate not run); run the reset again. **Every node has a new address afterwards**: the rig must resolve `BENCH_NODES_NAME` again, which it does after each reset.
 
 ## Check
 

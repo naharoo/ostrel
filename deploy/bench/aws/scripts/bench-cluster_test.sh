@@ -147,27 +147,46 @@ run_script "BENCH_UNLINK_PREFIXES=ostrel: *" sh "$script" reset
 check "reset refuses a list with one glob" "1" "$status"
 check "reset touches nothing before refusing a list with one glob" "" "$(log_of)"
 
-# --- every step that fails ends the script there, non-zero, and no later step runs.
-fail_at() { # name, substring of the failing command, the steps that ran up to and including it
+# --- every step that fails ends the script non-zero, no later step but the restore of the service runs, and the
+# service is taken back to its count: a reset that fails leaves the nodes up, not stranded at zero.
+restored="$(printf '%s\n' "$service_up" "$up_waited")"
+fail_at() { # name, substring of the failing command, the steps that ran up to and including it, what follows them
     run_script "FAKE_FAIL=$2" sh "$script" reset
     check "reset fails when $1 fails" "1" "$status"
-    check "reset stops at the failure of $1" "$3" "$(without_url_lines)"
+    check "reset restores the service when $1 fails" "$3
+${4:-$restored}" "$(without_url_lines)"
     check "reset says what failed when $1 fails" "yes" "$(says '')"
+    check "reset says it restored the service when $1 fails" "yes" "$(says 'the service is back at 3 tasks')"
+    check "reset says the reset is not complete when $1 fails" "yes" "$(says 'the reset did not complete')"
 }
 fail_at "listing the tasks of the service" "list-tasks" "$tasks_listed"
 fail_at "taking the service down" "--desired-count 0" "$(printf '%s\n' "$tasks_listed" "$service_down")"
-fail_at "waiting for the service to stop" "wait services-stable" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited")"
 fail_at "waiting for the tasks the service had to stop" "--tasks arn-1" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped")"
 fail_at "reading the secret" "get-secret-value" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read")"
 fail_at "the unlink of the nodes' prefix" "--key-prefix ostrel:" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes")"
 fail_at "the unlink of the harness's prefix" "--key-prefix bench-" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness")"
 fail_at "starting the migrate task" "run-task" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run")"
 fail_at "waiting for the migrate task" "--tasks task-1" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited")"
-fail_at "bringing the service back" "--desired-count 3" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited" "$task_read" "$service_up")"
+
+# A failure that the restore meets again cannot be restored: the script says so, and still exits 1.
+run_script "FAKE_FAIL=--desired-count 3" sh "$script" reset
+check "reset fails when bringing the service back fails" "1" "$status"
+check "reset tries once more to bring the service back" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited" "$task_read" "$service_up" "$service_up")" "$(without_url_lines)"
+check "reset says the service was not restored when bringing it back fails" "yes" "$(says 'the service could not be restored')"
+check "reset names the step that failed when bringing the service back fails" "yes" "$(says 'could not be taken to 3 tasks')"
+
+run_script "FAKE_FAIL=wait services-stable" sh "$script" reset
+check "reset fails when the service does not settle" "1" "$status"
+check "reset tries to restore the service when it does not settle" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$service_up" "$up_waited")" "$(without_url_lines)"
+check "reset says the service could not be restored when it does not settle" "yes" "$(says 'the service could not be restored')"
+
+run_script FAKE_EXIT_CODE=1 sh "$script" reset
+check "a failed migrate is named with its cause beside the restore" "yes" "$(says "the migrate task ended with exit code '1'")"
+check "a failed migrate warns that the keys may be unlinked and not migrated" "yes" "$(says 'may be unlinked')"
 
 run_script FAKE_STUCK=yes sh "$script" reset
 check "reset fails when a task of the service never stops, though the service lists none as running" "1" "$status"
-check "reset unlinks nothing while a task is still stopping" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped")" "$(without_url_lines)"
+check "reset unlinks nothing while a task is still stopping" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$service_up" "$up_waited")" "$(without_url_lines)"
 check "reset says which tasks did not stop" "yes" "$(says 'arn-1')"
 
 run_script FAKE_TASKS= sh "$script" reset
@@ -182,11 +201,11 @@ check "stop's second wait names the 101st task" "aws ecs wait tasks-stopped --re
 
 run_script FAKE_RUN_TASK=None sh "$script" reset
 check "reset fails when the migrate task did not start" "1" "$status"
-check "reset leaves the service down when the migrate task did not start" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run")" "$(without_url_lines)"
+check "reset brings the service back when the migrate task did not start" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$service_up" "$up_waited")" "$(without_url_lines)"
 
 run_script FAKE_EXIT_CODE=1 sh "$script" reset
 check "reset fails when the migrate task exits non-zero" "1" "$status"
-check "reset leaves the service down when the migrate task exits non-zero" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited" "$task_read")" "$(without_url_lines)"
+check "reset brings the service back when the migrate task exits non-zero" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited" "$task_read" "$service_up" "$up_waited")" "$(without_url_lines)"
 
 run_script FAKE_EXIT_CODE=None sh "$script" migrate
 check "migrate fails when the container reports no exit code" "1" "$status"
