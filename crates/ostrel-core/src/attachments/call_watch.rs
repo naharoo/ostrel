@@ -40,7 +40,11 @@ impl CallWatch {
 
     /// Subscribes to the call's channel, for at most [`Self::OPEN_BOUND`] of `clock`. Open it before the first read
     /// of the call, so a change between the read and the subscription cannot be missed.
+    /// A Backend that publishes nothing is not asked to subscribe: the party polls at its interval.
     pub async fn open(backend: &dyn Backend, clock: &dyn Clock, call_id: CallId) -> Self {
+        if !backend.capabilities().notifications {
+            return Self::unwatched(call_id);
+        }
         let channels = [Channel::Call(call_id)];
         let subscribed = tokio::select! {
             result = backend.subscribe(&channels) => Some(result),

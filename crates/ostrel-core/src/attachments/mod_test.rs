@@ -1487,6 +1487,7 @@ async fn an_attachment_a_party_already_holds_is_read_without_the_rules_again() {
 #[tokio::test(start_paused = true)]
 async fn a_watch_of_a_call_wakes_on_the_notification_the_backend_publishes_for_that_call_alone() {
     let node = Node::of(CallFixture::admitted(CallSettings::default()).await).await;
+    node.fixture.backend.notifying();
     let call_id = node.call_id();
     let mut watch = node.attachments().watch(call_id).await;
     node.fixture
