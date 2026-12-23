@@ -27,6 +27,7 @@ Roadmap work in progress: read `docs/milestones/README.md` before implementing a
 6. **Spec fidelity.** Names in the spec (crates, protos, config keys, metrics, paths, outcome and rule codes) are normative. Requirements without `[SD]` are product decisions: do not change them without the maintainer. Where the spec is silent or marked `[SD]` and you must choose, pick what never weakens a delivery, safety or security guarantee, and record it as an ADR (`docs/adr/template.md`). If a gap would weaken a guarantee, stop and ask.
 7. **Backend adapters** never evaluate CEL, decide retries or compute timeouts; write the conformance test for a Backend method before implementing it.
 8. **Keep docs true.** A change that alters what the spec, glossary or architecture docs describe updates them in the same change.
+9. **Skills are documentation.** The top-level `skills/` directory is user-facing documentation shipped to users' coding agents. A change to configuration, the CLI, deployment artefacts, contract options, registry rules, SDK APIs or the edges reviews and updates the affected skill in the same change; `just ready` enforces the mechanical part (frontmatter validity and the version stamp). Contributor skills stay in `.opencode/skills/`.
 
 ## Commands
 
