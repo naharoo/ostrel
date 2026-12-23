@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 190" width="820" role="img" aria-label="One OpenTelemetry trace: the caller SDK's span, the node's admission, two attempts across two Responders after a retry, and both handler spans.">
+  <style>
+    .lab { fill: #59636e; font: 11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+    .bar-text { font: 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ffffff; }
+    .tick { stroke: #d1d9e0; stroke-width: 1; stroke-dasharray: 3 4; }
+    @media (prefers-color-scheme: dark) {
+      .lab { fill: #9198a1; }
+      .tick { stroke: #3d444d; }
+    }
+  </style>
+  <text class="lab" x="10" y="16">one trace · a call with a retry across two Responders</text>
+  <line class="tick" x1="190" y1="26" x2="190" y2="182"/>
+  <line class="tick" x1="440" y1="26" x2="440" y2="182"/>
+  <line class="tick" x1="690" y1="26" x2="690" y2="182"/>
+  <rect x="60" y="30" width="700" height="18" rx="4" fill="#218bff" opacity="0.85"/><text class="bar-text" x="66" y="43">ostrel.call · caller SDK (CLIENT)</text>
+  <rect x="85" y="54" width="90" height="18" rx="4" fill="#8250df" opacity="0.85"/><text class="bar-text" x="91" y="67">ostrel.admit</text>
+  <rect x="85" y="78" width="660" height="18" rx="4" fill="#0550ae" opacity="0.85"/><text class="bar-text" x="91" y="91">ostrel.call · gateway (INTERNAL)</text>
+  <rect x="110" y="102" width="250" height="18" rx="4" fill="#9a6700" opacity="0.9"/><text class="bar-text" x="116" y="115">ostrel.attempt #1 → RESPONDER_LOST</text>
+  <rect x="130" y="126" width="210" height="18" rx="4" fill="#1a7f37" opacity="0.85"/><text class="bar-text" x="136" y="139">ostrel.handle · responder A</text>
+  <rect x="420" y="102" width="300" height="18" rx="4" fill="#9a6700" opacity="0.9"/><text class="bar-text" x="426" y="115">ostrel.attempt #2 → OK</text>
+  <rect x="440" y="126" width="260" height="18" rx="4" fill="#1a7f37" opacity="0.85"/><text class="bar-text" x="446" y="139">ostrel.handle · responder B</text>
+  <text class="lab" x="365" y="162">⚡ retry_scheduled · redelivered — events on the call span</text>
+</svg>

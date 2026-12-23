@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 336" width="820" role="img" aria-label="Callers invoke operations by name; stateless Ostrel nodes enforce the contract's policy and deliver to Responder groups; all shared state lives in the pluggable Backend.">
+  <style>
+    .box { fill: #f6f8fa; stroke: #d1d9e0; stroke-width: 1.2; }
+    .core { fill: #ffffff; stroke: #218bff; stroke-width: 1.5; }
+    text { fill: #1f2328; font: 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
+    .t { font-weight: 600; font-size: 13px; }
+    .s { fill: #59636e; font-size: 11px; }
+    .arrow { stroke: #59636e; stroke-width: 1.5; fill: none; marker-end: url(#ah); }
+    .ahead { fill: #59636e; }
+    .lbl { fill: #59636e; font-size: 10.5px; font-style: italic; }
+    @media (prefers-color-scheme: dark) {
+      .box { fill: #151b23; stroke: #3d444d; }
+      .core { fill: #0d1117; }
+      text { fill: #f0f6fc; }
+      .s, .lbl { fill: #9198a1; }
+      .arrow { stroke: #9198a1; }
+      .ahead { fill: #9198a1; }
+    }
+  </style>
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="ahead" d="M0 0 L10 5 L0 10 z"/>
+    </marker>
+  </defs>
+  <rect class="box" x="10" y="60" width="180" height="150" rx="8"/>
+  <text class="t" x="100" y="85" text-anchor="middle">Callers</text>
+  <rect class="box" x="26" y="100" width="148" height="30" rx="6"/><text class="s" x="100" y="119" text-anchor="middle">orders-api · Rust SDK</text>
+  <rect class="box" x="26" y="138" width="148" height="30" rx="6"/><text class="s" x="100" y="157" text-anchor="middle">web app · HTTP + SSE</text>
+  <rect class="core" x="280" y="30" width="260" height="210" rx="10"/>
+  <text class="t" x="410" y="55" text-anchor="middle">Ostrel — stateless nodes</text>
+  <rect class="box" x="296" y="70" width="228" height="30" rx="6"/><text class="s" x="410" y="89" text-anchor="middle">Registry · contracts &amp; policy</text>
+  <rect class="box" x="296" y="108" width="228" height="30" rx="6"/><text class="s" x="410" y="127" text-anchor="middle">AuthN / AuthZ · OAuth2 · OIDC · CEL</text>
+  <rect class="box" x="296" y="146" width="228" height="30" rx="6"/><text class="s" x="410" y="165" text-anchor="middle">retries · dedup · quotas · flow control</text>
+  <rect class="box" x="296" y="184" width="228" height="30" rx="6"/><text class="s" x="410" y="203" text-anchor="middle">traces · metrics · audit · UI · MCP</text>
+  <rect class="box" x="630" y="60" width="180" height="150" rx="8"/>
+  <text class="t" x="720" y="85" text-anchor="middle">Responders</text>
+  <rect class="box" x="646" y="100" width="148" height="30" rx="6"/><text class="s" x="720" y="119" text-anchor="middle">group: billing-eu</text>
+  <rect class="box" x="646" y="138" width="148" height="30" rx="6"/><text class="s" x="720" y="157" text-anchor="middle">group: billing-us</text>
+  <rect class="box" x="262" y="272" width="296" height="48" rx="8"/>
+  <text class="t" x="410" y="292" text-anchor="middle">Backend — pluggable</text>
+  <text class="s" x="410" y="308" text-anchor="middle">in-memory · Redis · (Postgres, quorum: planned)</text>
+  <path class="arrow" d="M190 125 H278"/><text class="lbl" x="234" y="117" text-anchor="middle">call by name</text>
+  <path class="arrow" d="M542 125 H628"/><text class="lbl" x="585" y="117" text-anchor="middle">deliver · redeliver</text>
+  <path class="arrow" d="M400 242 V270"/><path class="arrow" d="M420 270 V242"/>
+  <text class="lbl" x="470" y="260" text-anchor="start">call state · queues · leases</text>
+</svg>
