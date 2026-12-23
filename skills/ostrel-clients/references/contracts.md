@@ -135,7 +135,7 @@ All optional; absence means inherit. Built-in defaults in the second column.
 | 3 | `timeout` | duration | `30s` | Overall deadline: admission plus timeout. Capped by `max_timeout`. Callers may shorten only. Long timeouts are fine; calls survive node restarts. |
 | 4 | `attempt_timeout` | duration | none | Per-attempt limit; must be at most `timeout` (`ATTEMPT_TIMEOUT`). On expiry the attempt ends `DEADLINE_EXCEEDED` with detail `ATTEMPT_TIMEOUT` (executed `UNKNOWN`), and the retry rules apply (`retry_on: ATTEMPT_TIMEOUT` is for AT_LEAST_ONCE only). |
 | 5 | `wait_for_responder` | duration | `0` | How long a call waits for a live Responder or free capacity before `NO_RESPONDERS` / `OVERLOADED`. Must be below `timeout` (`WAIT_LT_TIMEOUT`). Callers may shorten. Set it above zero to ride out a Responder rollout. |
-| 6 | `idempotency` | `Idempotency` | none | Makes the op idempotent: duplicates within the window join the original call. See below. REQUEST_RESPONSE only (`IDEMPOTENCY_REQUIRES_UNARY`). Per-op only (cannot be a cluster default). |
+| 6 | `idempotency` | `Idempotency` | none | Makes the op idempotent: duplicates within the window join the original call. See below. REQUEST_RESPONSE only (`IDEMPOTENCY_REQUIRES_UNARY`). The key source (`key_field` / `key_header`) is per-op only; `window`, `scope` and `max_cached_result_bytes` may come from cluster or service defaults. |
 | 7 | `retry` | `Retry` | 1 attempt | Policy-driven retries inside Ostrel; the Caller sees one await. See below. REQUEST_RESPONSE only. |
 | 8 | `max_redeliveries` | uint32 | `3` | How many times an AT_LEAST_ONCE call is redelivered after `RESPONDER_LOST` before ordinary retry rules apply. Redeliveries never consume `retry.max_attempts`. On an AT_MOST_ONCE op it only warns (`REDELIVERIES_ALO_ONLY`). Capped. |
 | 9 | `errors` | repeated string | `[]` | Declared application errors: message type names the Handler may return; they reach the Caller typed. Must resolve and not repeat (`ERRORS_RESOLVE`). Per-op only. |
@@ -181,7 +181,7 @@ Streams never retry (`RETRY_STREAMS`: a streaming op with `max_attempts` above 1
 | `scope` | CEL string naming the key's namespace. Environment: identity only (`client`, `user`, `tenant`, `op`), **never `request`** (`SCOPE_IDENTITY_ONLY`), so attach and cancel can recompute it. Default: each end user has their own scope (`user.issuer` + `user.subject`), else the tenant, else the client. An empty result means anonymous: a call claiming a key is `REJECTED/INVALID_ARGUMENT`. Use `"tenant"` to let a whole tenant share keys. |
 | `max_cached_result_bytes` | largest result kept for duplicates (default 256 KiB, capped). |
 
-Keys are 1 to 256 printable bytes. A dedup record is kept only for outcomes that make repeating pointless (`OK`, non-retryable `APP_ERROR`); it is released for outcomes where a repeat may succeed (`NO_RESPONDERS`, `OVERLOADED`, `RESPONDER_LOST`, `RESPONDER_FAILED`, retryable `APP_ERROR`, `UNAVAILABLE`), so a repeat with the same key runs again. The same request sent over gRPC or HTTP hashes alike and attaches to the same call; the same key with a different request is `IDEMPOTENCY_CONFLICT`.
+Keys are 1 to 256 printable bytes. A dedup record is kept only for outcomes that make repeating pointless (`OK`, non-retryable `APP_ERROR`); it is released for outcomes where a repeat may succeed (`NO_RESPONDERS`, `OVERLOADED`, `RESPONDER_LOST`, `RESPONDER_FAILED`, `INTERNAL`, retryable `APP_ERROR`, `UNAVAILABLE`), so a repeat with the same key runs again. The same request sent over gRPC or HTTP hashes alike and attaches to the same call; the same key with a different request is `IDEMPOTENCY_CONFLICT`.
 
 **`Retry`**:
 
@@ -230,7 +230,7 @@ Every ended call has an outcome code and an `executed` value, which tells whethe
 | `NO` | nothing ran | `REJECTED`, `THROTTLED`, `OVERLOADED`, `NO_RESPONDERS`, retryable `APP_ERROR` (vouched), `UNAVAILABLE` |
 | `UNKNOWN` | a Handler may have run | `RESPONDER_LOST`, `RESPONDER_FAILED`, `STREAM_INTERRUPTED`, `DEADLINE_EXCEEDED` mid-attempt, `CANCELLED` mid-attempt |
 
-Design consequence for authors: any op that may end `UNKNOWN` and that a Caller may repeat needs an idempotency key, so the repeat attaches to or replays the original rather than executing twice. Other codes worth knowing: `DEADLINE_EXCEEDED`, `CANCELLED`, `INCOMPLETE` (a Broadcast that could not meet its Collect Policy), `IDEMPOTENCY_CONFLICT`, `RESULT_EXPIRED`, `INTERNAL`. For the full catalogue fetch `docs/spec/12-outcomes.md`.
+Design consequence for authors: any op that may end `UNKNOWN` and that a Caller may repeat needs an idempotency key, so a repeat while the record lives (running, or a retained `OK` / non-retryable `APP_ERROR` result) attaches to or replays the original. A key is no guarantee after `RESPONDER_LOST`, `RESPONDER_FAILED` or `INTERNAL`: the record is deleted there, so a repeat can run the Handler a second time; `executed` (`YES` / `NO` / `UNKNOWN`) is the honest signal, and a Handler that must not run twice has to be idempotent itself. Other codes worth knowing: `DEADLINE_EXCEEDED`, `CANCELLED`, `INCOMPLETE` (a Broadcast that could not meet its Collect Policy), `IDEMPOTENCY_CONFLICT`, `RESULT_EXPIRED`, `INTERNAL`. For the full catalogue fetch `docs/spec/12-outcomes.md`.
 
 ## Combinations the registry refuses
 

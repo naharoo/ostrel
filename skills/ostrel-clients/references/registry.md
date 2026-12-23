@@ -46,7 +46,7 @@ ostrel contract push  --package acme.orders.v1 -I proto -I vendor proto/acme/ord
 
 Without `--server`/`OSTREL_CONTROL_URL` and without `--offline`, the command refuses ("a contract is checked against a cluster with --server or OSTREL_CONTROL_URL, or against the config alone with --offline"). The control port (7790 by default) exists only on a node whose config has an `auth.control` section (an `ostrel dev` node serves it on loopback without login); a cluster without it has no Admin API, so no `check` against the cluster and no `push` (use `--offline`, and ask the operator). The port is internal in a typical deployment: reaching it from a laptop or CI needs network access the operator provides. The token in `OSTREL_TOKEN` is the user's credential: never print it, write it to a file, or paste it into a message; let the user export it, or use the CI flow below. A person logs in once with `ostrel ctl --server <url> login` (credentials are cached for `ostrel ctl`; for CI use `OSTREL_TOKEN`).
 
-Admin API behind the commands (JSON, control port, base path `/api/v1`): `POST /contracts:check` (viewer role plus ownership), `POST /contracts:push` (ownership; `force` needs admin), both with body `{package, descriptor_set (base64), force?}`; `GET /contracts`, `GET /contracts/{pkg}`, `GET /contracts/{pkg}/revisions`, `GET /contracts/{pkg}/revisions/{n}/diff?against={m}`, `DELETE /contracts/{pkg}` (admin; refused while the contract has live registrations or non-terminal calls). The answer is `{ok, revision?, content_hash, errors: [{path, code, message}], warnings, diff_summary}`; error paths name descriptor elements, for example `acme.orders.v1.Orders/Create#ostrel.op.retry.retry_on`, and the CLI maps them back to file and line. The same request twice is a no-op returning the existing revision.
+Admin API behind the commands (JSON, control port, base path `/api/v1`): `POST /contracts:check` (viewer role plus ownership), `POST /contracts:push` (viewer role plus ownership; `force` needs admin), both with body `{package, descriptor_set (base64), force?}`; `GET /contracts`, `GET /contracts/{pkg}`, `GET /contracts/{pkg}/revisions`, `GET /contracts/{pkg}/revisions/{n}/diff?against={m}`, `DELETE /contracts/{pkg}` (admin; refused while the contract has live registrations or non-terminal calls). The answer is `{ok, revision?, content_hash, errors: [{path, code, message}], warnings, diff_summary}`; error paths name descriptor elements, for example `acme.orders.v1.Orders/Create#ostrel.op.retry.retry_on`, and the CLI maps them back to file and line. The same request twice is a no-op returning the existing revision.
 
 ## What a push carries
 
@@ -176,13 +176,15 @@ auth:
         issuer: https://token.actions.githubusercontent.com
         audiences: [ostrel-control]
         attributes: { subject: "claims.sub", repository: "claims.repository" }
+    roles:                       # the Admin API gates check and push behind the viewer role
+      viewer: "has(control.repository) && control.repository == 'acme/orders-service'"
 registry:
   ownership:
     - prefix: "acme.orders."
       allow: "has(control.repository) && control.repository == 'acme/orders-service'"
 ```
 
-A push is governed by `registry.ownership`: the longest matching prefix decides, and a package with no matching prefix may be pushed only by an `admin`. It is not a role rule; the CI identity needs the issuer and the ownership rule (and may hold no role). Admin gets `--force`; CI should not.
+A push is governed by `registry.ownership`: the longest matching prefix decides, and a package with no matching prefix may be pushed only by an `admin`. Besides ownership, the Admin API gates both `contracts:check` and `contracts:push` behind the `viewer` role (an identity with no role is answered 403), so the CI identity needs BOTH the ownership rule and a `roles` entry that grants viewer, as in the YAML above. Admin gets `--force`; CI should not.
 
 **Workflow** (the repository `acme/orders-service` publishes `acme.orders.v1`):
 
@@ -200,7 +202,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       OSTREL_VERSION: "<the deployed Ostrel version, for example the tag of the image>"
-      OSTREL_CONTROL_URL: ${{ vars.OSTREL_CONTROL_URL }}   # the control port; must be reachable from the runner
+      OSTREL_CONTROL_URL: ${{ vars.OSTREL_CONTROL_URL }}   # the control port; must be an https address reachable from the runner
     steps:
       - uses: actions/checkout@v4
       - name: Install ostrel
@@ -226,4 +228,4 @@ jobs:
           ostrel contract push --package acme.orders.v1 -I proto -I vendor proto/acme/orders/v1/orders.proto
 ```
 
-Notes: the `audience` of the requested token must be one of the issuer's `audiences`; the `repository` attribute comes from the `repository` claim of the GitHub token; the contract file layout (`proto/acme/orders/v1/orders.proto` with `import "ostrel/options.proto"` resolved through `vendor/ostrel/options.proto`) mirrors the package path; pin the `ostrel` binary to the deployed version so the compiled-in rules match the cluster's. On pull requests run only the **check** step (a fork's token cannot push, and review should see check results). The control port is normally internal: if runners cannot reach it, ask the operator for a path (self-hosted runner, VPN, or a proxy that terminates TLS in front of the control port; the port itself is plaintext). Everything on the cluster side is the operator's to apply: the ops skill `ostrel-ops` covers `auth.control` and `registry.ownership` in full.
+Notes: the `audience` of the requested token must be one of the issuer's `audiences`; the `repository` attribute comes from the `repository` claim of the GitHub token; the contract file layout (`proto/acme/orders/v1/orders.proto` with `import "ostrel/options.proto"` resolved through `vendor/ostrel/options.proto`) mirrors the package path; pin the `ostrel` binary to the deployed version so the compiled-in rules match the cluster's. On pull requests run only the **check** step (a fork's token cannot push, and review should see check results). The control port is normally internal: if runners cannot reach it, ask the operator for a path (self-hosted runner, VPN, or a proxy that terminates TLS in front of the control port; the port itself is plaintext). `OSTREL_CONTROL_URL` must therefore be an `https://` address: the CLI refuses to send a token over `http://` to a host that is not this machine unless `--insecure-http` is given, and CI should not use that flag. Everything on the cluster side is the operator's to apply: the ops skill `ostrel-ops` covers `auth.control` and `registry.ownership` in full.
