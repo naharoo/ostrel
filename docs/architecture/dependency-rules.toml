@@ -126,6 +126,11 @@ may_depend_on = ["ostrel-backend", "ostrel-gateway-proto", "ostrel-proto", "ostr
 dev_may_depend_on = []
 forbidden_external = ["redis", "fred", "aws-*"]
 
+[crates.ostrel-backend-postgres]
+layer = "driven-adapter"
+may_depend_on = ["ostrel-backend", "ostrel-gateway-proto", "ostrel-proto", "ostrel-config", "ostrel-values"]
+dev_may_depend_on = []
+
 [crates.ostrel-backend-redis]
 layer = "driven-adapter"
 may_depend_on = ["ostrel-backend", "ostrel-gateway-proto", "ostrel-proto", "ostrel-config", "ostrel-values"]
@@ -166,7 +171,7 @@ dev_may_depend_on = ["ostrel-testkit"]
 layer = "composition-root"
 may_depend_on = [
     "ostrel-gateway-proto", "ostrel-proto", "ostrel-config", "ostrel-backend", "ostrel-auth", "ostrel-crypto", "ostrel-registry", "ostrel-core",
-    "ostrel-backend-memory", "ostrel-backend-redis", "ostrel-edge-grpc", "ostrel-edge-http", "ostrel-control",
+    "ostrel-backend-memory", "ostrel-backend-postgres", "ostrel-backend-redis", "ostrel-edge-grpc", "ostrel-edge-http", "ostrel-control",
     "ostrel-sdk", "ostrel-codegen",
     "ostrel-values",
 ]
@@ -183,7 +188,7 @@ dev_may_depend_on = []
 layer = "test-support"
 may_depend_on = [
     "ostrel-gateway-proto", "ostrel-config", "ostrel-backend", "ostrel-auth", "ostrel-crypto", "ostrel-registry", "ostrel-core",
-    "ostrel-backend-memory", "ostrel-backend-redis", "ostrel-edge-grpc", "ostrel-edge-http", "ostrel-control",
+    "ostrel-backend-memory", "ostrel-backend-postgres", "ostrel-backend-redis", "ostrel-edge-grpc", "ostrel-edge-http", "ostrel-control",
     "ostrel-sdk", "ostrel-codegen", "ostrel",
     "ostrel-values",
 ]
@@ -193,7 +198,7 @@ dev_may_depend_on = ["ostrel-contract-fixtures"]
 layer = "test-support"
 may_depend_on = [
     "ostrel-gateway-proto", "ostrel-proto", "ostrel-config", "ostrel-backend", "ostrel-auth", "ostrel-crypto", "ostrel-registry", "ostrel-core",
-    "ostrel-backend-memory", "ostrel-backend-redis", "ostrel-edge-grpc", "ostrel-edge-http", "ostrel-control",
+    "ostrel-backend-memory", "ostrel-backend-postgres", "ostrel-backend-redis", "ostrel-edge-grpc", "ostrel-edge-http", "ostrel-control",
     "ostrel-sdk", "ostrel-codegen", "ostrel", "ostrel-contract-fixtures",
     "ostrel-values",
 ]
@@ -206,7 +211,7 @@ dev_may_depend_on = []
 
 [crates.ostrel-bench]
 layer = "test-support"
-may_depend_on = ["ostrel-gateway-proto", "ostrel-proto", "ostrel-sdk", "ostrel-contract-fixtures", "ostrel-e2e", "ostrel-backend", "ostrel-backend-redis", "ostrel-core", "ostrel-config", "ostrel-values"]
+may_depend_on = ["ostrel-gateway-proto", "ostrel-proto", "ostrel-sdk", "ostrel-contract-fixtures", "ostrel-e2e", "ostrel-backend", "ostrel-backend-postgres", "ostrel-backend-redis", "ostrel-core", "ostrel-config", "ostrel-values"]
 dev_may_depend_on = []
 
 # tooling

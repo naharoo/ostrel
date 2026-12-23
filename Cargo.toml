@@ -8,6 +8,7 @@ default-members = [
     "crates/ostrel-auth",
     "crates/ostrel-backend",
     "crates/ostrel-backend-memory",
+    "crates/ostrel-backend-postgres",
     "crates/ostrel-backend-redis",
     "crates/ostrel-codegen",
     "crates/ostrel-config",
@@ -57,12 +58,14 @@ http = "1.6.0"
 hyper = { version = "1.13.0", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false }
 mimalloc = { version = "0.1.52", default-features = false }
+deadpool-postgres = { version = "0.15.0", default-features = false, features = ["rt_tokio_1"] }
 percent-encoding = "2.3.2"
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
 opentelemetry-http = { version = "0.33.1", default-features = false }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "grpc-tonic", "http-proto", "tls-ring", "tls-roots"] }
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic", "trace"] }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "rt-tokio"] }
+postgres-types = "0.2.15"
 pprof = { version = "0.15.0", default-features = false }
 proptest = "1.12.0"
 prometheus-client = "0.26.0"
@@ -89,6 +92,8 @@ thiserror = "2.0.21"
 tempfile = "3.27.0"
 testcontainers = { version = "0.28.0", default-features = false }
 tokio = { version = "1.54.1", default-features = false }
+tokio-postgres = { version = "0.7.19", default-features = false, features = ["runtime"] }
+tokio-postgres-rustls = "0.14.0"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 toml = "1.2.3"
 tower = { version = "0.5.3", default-features = false }
