@@ -52,6 +52,7 @@ Graceful drain of one node.
 | `backend.redis.sentinel.master_name` | string | required in `sentinel` mode | The Sentinel-monitored primary's name. |
 | `backend.redis.sentinel.nodes` | list of `host:port` | required in `sentinel` mode | Sentinel addresses. |
 | `backend.redis.sentinel.password_env` / `password_file` | secret | unset | Password for the Sentinels. |
+| (sentinel mode: URL and TLS) | | | TLS in sentinel mode secures the connections to the Sentinels and to the primary they name alike (same trust, same client certificate; TLS on only one of them is not supported). `backend.redis.url`'s host is ignored in sentinel mode, while its user, password and database apply to the primary. |
 | `backend.redis.tls.enabled` | bool | `false` | Use TLS to Redis. |
 | `backend.redis.tls.ca_file` | path | unset | CA bundle that verifies Redis's certificate. |
 | `backend.redis.tls.client_cert.cert_file` | path | unset | Certificate chain the node presents to Redis (client certificate). |

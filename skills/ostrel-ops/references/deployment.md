@@ -86,7 +86,9 @@ on >password ~PREFIX* &PREFIX* +@read +@write +@scripting +@pubsub +@connection 
 1. A fixed address that follows the primary: `mode: standalone` with a URL that a Kubernetes Service, a proxy or a DNS name moves to the promoted replica. A Service does not reset established connections when its endpoint changes, so expect the node's connection to be left after `command_timeout`.
 2. Sentinel: `mode: sentinel` with `sentinel.master_name` and `sentinel.nodes`; replaced connections go through the Sentinels, which name the current primary. Tested with three Sentinels (quorum 2, `down-after-milliseconds` 1000, `failover-timeout` 3000): the nodes find the promoted replica about 2.5 s after the primary is lost. Longer Sentinel timings lengthen the outage: try yours in staging.
 
-**Managed services (ElastiCache, Memorystore, self-hosted Valkey).** A managed Redis or Valkey is fine when it meets the above: version at least Redis 7.0 or Valkey 7.2; not in cluster mode; `maxmemory-policy noeviction` set in its parameter group (the node cannot always check it); persistence set as you choose; an ACL user as above (a managed offering may give you its own mechanism; verify `ostrel migrate` and one call under that user); TLS on (`rediss://` or `backend.redis.tls.enabled`, with `ca_file` when the service's CA is private); a failover endpoint that moves to the promoted replica (standalone mode with that address) or Sentinel. Ostrel supports exactly two Redis shapes (standalone behind an address that follows the primary, or Sentinel); whether a given managed service offers a Sentinel interface or only a primary endpoint is that service's documentation, so ask the user which they have before writing `backend.redis`. Which parameter names and ACL syntax a given managed service offers is that service's documentation, not Ostrel's: the project tests plain Redis and Valkey-compatible semantics, and the mapping to a managed service is the operator's to verify.
+**Managed services (ElastiCache, Memorystore, self-hosted Valkey).** A managed Redis or Valkey is fine when it meets the above: version at least Redis 7.0 or Valkey 7.2; not in cluster mode; `maxmemory-policy noeviction` set in its parameter group (the node cannot always check it); persistence set as you choose; an ACL user as above (a managed offering may give you its own mechanism; verify `ostrel migrate` and one call under that user); TLS on (`rediss://` or `backend.redis.tls.enabled`, with `ca_file` when the service's CA is private); a failover endpoint that moves to the promoted replica (standalone mode with that address) or Sentinel. Ostrel supports exactly two Redis shapes (standalone behind an address that follows the primary, or Sentinel).
+
+**ElastiCache for Redis or Valkey** (cluster mode disabled) offers a primary endpoint and no client-visible Sentinel: use `mode: standalone` with the replication group's primary endpoint and let the service's failover move that address. The project's AWS benchmark environment (`deploy/bench/aws/`) runs exactly this: a Valkey replication group, the URL `rediss://<user>:<password>@<primary endpoint>:6379` taken from a secret, no `ca_file` (AWS's public CA is among the system roots), `maxmemory-policy noeviction` set in the parameter group, and two expected start-up warnings per node, one of them that the node cannot verify `noeviction` because ElastiCache refuses `CONFIG GET`. For another managed service, whether it offers a Sentinel interface or only a primary endpoint is that service's documentation: ask the user which they have before writing `backend.redis`. Which parameter names and ACL syntax a given managed service offers is that service's documentation, not Ostrel's: the project tests plain Redis and Valkey-compatible semantics, and the mapping to a managed service is the operator's to verify.
 
 **What a failover loses** (replication is asynchronous): a call whose writes were replicated survives; a call whose writes were not replicated is gone (callers are never given a result for it; a repeat with the same idempotency key can run it a second time); a partially replicated call resumes from its last replicated state (the handler that ran may run again; `RESPONDER_LOST` or redelivery). `min-replicas-to-write` and AOF narrow the window. See `operations.md`.
 
@@ -112,7 +114,47 @@ The example directory holds eight files for trying Ostrel. They are the Kubernet
 2. **`10-redis.yaml`**: one Redis pod (a stock alpine Redis image, `--save "" --appendonly no`, `Recreate`, no password, no replica) and its Service `ostrel-redis:6379`, annotated `ostrel.io/example-only`. **Not for production.** Replace with a managed or operator-run Redis/Valkey and point `OSTREL_REDIS_URL` at it.
 3. **`secret.yaml.example`**: the template of Secret `ostrel-secrets` (the `.example` extension keeps `kubectl apply -f dir/` from applying it: copy, fill in, apply). Holds `OSTREL_SIGNING_KEYS` (the output of `ostrel keygen --kind signing --alg ES256`, wrapped as `{"keys": [...]}`), `OSTREL_COOKIE_KEY` (at least 32 random bytes sealing the UI session cookie, e.g. `openssl rand -base64 48`), `OSTREL_UI_CLIENT_SECRET` (the secret your identity provider gave the UI client) and `OSTREL_REDIS_URL` (with password and `rediss://` when TLS). The clients' hashes are not here: they are in the ConfigMap. In production source these from your secret manager (External Secrets, CSI driver, sealed secrets) rather than a file in git.
 4. **`20-configmap.yaml`**: ConfigMap `ostrel-config` with `ostrel.yaml`: cluster `example`, Redis from `OSTREL_REDIS_URL`, two data listeners (`internal` gRPC 7700 with `serve_oauth`, `public` HTTP 7710), the control port with `public_url` and the cookie key, the ops port, `auth.client` with two clients sharing the **published** secret `example-secret` (hash in the file), a control issuer for Ostrel's own tokens plus a `corp` identity provider for the UI, roles (`example-admin` is an admin; `groups` claims `ostrel-admins`/`ostrel-operators`; any `email` is a viewer), `auth.control.ui`, and `authz` defaults `"true"` (every client may call and serve every op). Annotated `ostrel.io/example-only`. Production changes: give each client its own secret or use federation; name real operators; set `authz` defaults to `"false"`; set your real issuer, `public_url` and IdP.
-5. **`30-migrate-job.yaml`**: Job `ostrel-migrate`: the same image, `args: ["migrate", "--config", "/etc/ostrel/ostrel.yaml"]`, the same Secret and ConfigMap, non-root user 65532, read-only root filesystem, all capabilities dropped, `backoffLimit: 4`, `ttlSecondsAfterFinished: 3600`. Run before each rollout: `kubectl delete job ostrel-migrate --ignore-not-found`, apply it, `kubectl wait --for=condition=complete job/ostrel-migrate`, then apply the nodes. Applying the whole directory again does not migrate (a Job's pod template cannot change: the Job apply is refused while the nodes' apply goes on and they roll without the migration; the new nodes then refuse to start and the old ones keep serving thanks to `maxUnavailable: 0`, which a migrate and a second rollout repair).
+5. **`30-migrate-job.yaml`**: Job `ostrel-migrate`: the same image, `args: ["migrate", "--config", "/etc/ostrel/ostrel.yaml"]`, the same Secret and ConfigMap, non-root user 65532, read-only root filesystem, all capabilities dropped, `backoffLimit: 4`, `ttlSecondsAfterFinished: 3600`. The manifest (`restartPolicy: OnFailure`; it mounts only the ConfigMap, no listener certificate files: `migrate` and `config check` load no listener certificates, only `serve` does, so they run without the cert files):
+
+```yaml
+# Run before each rollout of 40-node.yaml: `kubectl wait --for=condition=complete job/ostrel-migrate`.
+# Delete the finished Job before applying it again; a Job's pod template cannot change.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ostrel-migrate
+  namespace: ostrel
+spec:
+  backoffLimit: 4
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: ostrel-migrate }
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: ostrel
+          image: ghcr.io/naharoo/ostrel:0.2.2
+          imagePullPolicy: IfNotPresent
+          args: ["migrate", "--config", "/etc/ostrel/ostrel.yaml"]
+          envFrom:
+            - secretRef: { name: ostrel-secrets }
+          volumeMounts:
+            - { name: config, mountPath: /etc/ostrel, readOnly: true }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+      volumes:
+        - name: config
+          configMap: { name: ostrel-config }
+```
+
+Run before each rollout: `kubectl delete job ostrel-migrate --ignore-not-found`, apply it, `kubectl wait --for=condition=complete job/ostrel-migrate`, then apply the nodes. Applying the whole directory again does not migrate (a Job's pod template cannot change: the Job apply is refused while the nodes' apply goes on and they roll without the migration; the new nodes then refuse to start and the old ones keep serving thanks to `maxUnavailable: 0`, which a migrate and a second rollout repair).
 6. **`40-node.yaml`**: Deployment `ostrel`, no `replicas` (the HPA owns the count; an apply that names one resets it), `RollingUpdate` with `maxUnavailable: 0`, `maxSurge: 1`, `terminationGracePeriodSeconds: 45`, no service-account token mounted, non-root, `seccompProfile: RuntimeDefault`, `serve --config`, `preStop` an `httpGet` of `/prestop?seconds=5` on the named port `ops`, four named ports, `envFrom` the Secret, readiness `/readyz` every 2 s, liveness `/livez` every 10 s, the ConfigMap mounted read-only at `/etc/ostrel`, read-only root filesystem, capabilities dropped, requests 250m CPU / 128Mi, memory limit 512Mi. Production changes: pin the image to your exact version, size requests from measurement, no CPU limit below two CPUs, add TLS volumes if a listener terminates TLS, add `tls` to data listeners, keep the grace period ≥ the drain sum.
 7. **`50-services.yaml`**: four Services selecting the pods, one per exposure: `ostrel-internal` (7700), `ostrel-public` (7710; put an ingress in front), `ostrel-control` (7790; internal), `ostrel-ops` (9090; scraped by Prometheus). Keep control and ops inside the cluster.
 8. **`60-disruption-and-scaling.yaml`**: PodDisruptionBudget (`maxUnavailable: 1`) and HorizontalPodAutoscaler (CPU target 70 %, 3 to 10 replicas; needs the metrics API; without one the HPA never raises the count and you scale by hand).
