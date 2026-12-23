@@ -35,6 +35,8 @@ const CA_FILE: &str = "/etc/ostrel/postgres-ca.pem";
 /// What a container that said it is ready is given to accept a connection through its published port.
 const READY_WITHIN: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// The command timeout of the settings the harness gives, far above what any step of a test takes.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How the node reaches the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,18 +143,36 @@ impl Running {
         self.settings_trusting(schema, self.tls.as_ref())
     }
 
+    /// Settings as `settings` gives them, with the command timeout `timeout`.
+    pub(crate) fn settings_within(
+        &self,
+        schema: &str,
+        timeout: Duration,
+    ) -> Result<PostgresSettings, BoxError> {
+        self.settings_for(schema, self.tls.as_ref(), timeout)
+    }
+
     /// Settings that reach the server as the variant does, but over `tls` where the variant has its own.
     pub(crate) fn settings_trusting(
         &self,
         schema: &str,
         tls: Option<&PostgresTls>,
     ) -> Result<PostgresSettings, BoxError> {
+        self.settings_for(schema, tls, COMMAND_TIMEOUT)
+    }
+
+    fn settings_for(
+        &self,
+        schema: &str,
+        tls: Option<&PostgresTls>,
+        timeout: Duration,
+    ) -> Result<PostgresSettings, BoxError> {
         let settings = PostgresSettings::new(
             &self.node_url,
             tls,
             SchemaName::new(schema)?,
             NonZeroU32::new(4).ok_or("a pool needs a connection")?,
-            Duration::from_secs(60),
+            timeout,
         )?;
         Ok(match self.variant {
             Variant::PgBouncer => settings.without_notifications(),

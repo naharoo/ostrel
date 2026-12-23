@@ -224,6 +224,73 @@ async fn waiting_for_an_advisory_lock(admin: &Admin) -> Result<i64, BoxError> {
         .await
 }
 
+async fn until_sessions_wait_for_an_advisory_lock(admin: &Admin, sessions: i64) {
+    tokio::time::timeout(CONDITION_WITHIN, async {
+        while waiting_for_an_advisory_lock(admin).await.unwrap() < sessions {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the sessions wait for the lock");
+}
+
+#[tokio::test]
+async fn a_migration_that_waits_for_a_lock_nobody_releases_gives_up_after_the_command_timeout_having_run_nothing()
+ {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let schema = fresh_schema();
+    let node = Arc::new(
+        PostgresBackend::connect(
+            running
+                .settings_within(&schema, Duration::from_secs(1))
+                .unwrap(),
+        )
+        .await
+        .unwrap(),
+    );
+    let admin = admin(&running).await.unwrap();
+    admin.client.batch_execute("BEGIN").await.unwrap();
+    admin
+        .client
+        .batch_execute(&format!(
+            "SELECT pg_advisory_xact_lock(hashtextextended('ostrel.migrate:{schema}', 0))"
+        ))
+        .await
+        .unwrap();
+    let migrating = {
+        let node = Arc::clone(&node);
+        tokio::spawn(async move { node.migrate(LAYOUT_VERSION).await })
+    };
+    until_sessions_wait_for_an_advisory_lock(&admin, 1).await;
+
+    let error = tokio::time::timeout(CONDITION_WITHIN, migrating)
+        .await
+        .expect("a migration whose lock is never released fails instead of waiting for it")
+        .unwrap()
+        .unwrap_err();
+
+    let BackendError::NotExecuted { source } = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        source
+            .downcast_ref::<tokio_postgres::Error>()
+            .and_then(tokio_postgres::Error::code),
+        Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
+    );
+    assert_eq!(
+        admin
+            .count(&format!(
+                "SELECT count(*) FROM pg_namespace WHERE nspname = '{schema}'"
+            ))
+            .await
+            .unwrap(),
+        0,
+        "a migration that gave up installed nothing"
+    );
+    admin.client.batch_execute("ROLLBACK").await.unwrap();
+}
+
 #[tokio::test]
 async fn nodes_that_migrate_at_once_wait_for_one_transaction_scoped_lock_and_leave_one_layout() {
     let running = support::start(Variant::Plain, NEWEST).await.unwrap();
@@ -249,13 +316,7 @@ async fn nodes_that_migrate_at_once_wait_for_one_transaction_scoped_lock_and_lea
         })
         .collect();
 
-    tokio::time::timeout(CONDITION_WITHIN, async {
-        while waiting_for_an_advisory_lock(&admin).await.unwrap() < 2 {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("both nodes wait for the lock");
+    until_sessions_wait_for_an_advisory_lock(&admin, 2).await;
     let before = admin
         .count(&format!(
             "SELECT count(*) FROM pg_namespace WHERE nspname = '{schema}'"
