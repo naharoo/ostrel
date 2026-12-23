@@ -414,6 +414,306 @@ fn an_escaped_quote_and_a_doubled_quote_count_as_one_character_each() {
     );
 }
 
+// ---- what YAML would refuse
+
+fn with_description(value: &str) -> String {
+    front(
+        &[
+            "name: ops",
+            &format!("description:{value}"),
+            "license: Apache-2.0",
+            "metadata:",
+            "  version: \"1.2.3\"",
+        ],
+        "",
+    )
+}
+
+fn plain(key: &str, fault: PlainFault) -> Problem {
+    Problem::PlainScalar {
+        key: key.to_owned(),
+        fault,
+    }
+}
+
+#[test]
+fn a_plain_value_with_a_colon_and_a_space_or_ending_in_a_colon_is_refused() {
+    for value in ["Does a thing: and more.", "Does a thing:", "a: b: c"] {
+        assert_eq!(
+            ops(&with_description(&format!(" {value}"))),
+            [at(
+                OPS,
+                Some(3),
+                plain("description", PlainFault::ColonSpace)
+            )],
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn a_plain_value_with_a_space_and_a_hash_is_refused() {
+    for value in [" Does a thing # note", " #note", " a #b"] {
+        assert_eq!(
+            ops(&with_description(value)),
+            [at(
+                OPS,
+                Some(3),
+                plain("description", PlainFault::SpaceHash)
+            )],
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn a_plain_value_starting_with_a_yaml_indicator_is_refused_naming_it() {
+    for indicator in ['[', '{', '*', '&', '!', '%', '@', '`', '|', '>'] {
+        assert_eq!(
+            ops(&with_description(&format!(" {indicator}a"))),
+            [at(
+                OPS,
+                Some(3),
+                plain("description", PlainFault::Indicator(indicator))
+            )],
+            "{indicator}"
+        );
+    }
+}
+
+#[test]
+fn a_plain_value_that_yaml_reads_as_one_string_is_accepted() {
+    for value in [
+        "Does a thing.",
+        "see http://x/y#frag",
+        "a:b",
+        "100% sure",
+        "uses [brackets] inside",
+        "say 'hi' and \"hi\"",
+        "a#b",
+        "-dash",
+    ] {
+        assert_eq!(
+            ops(&with_description(&format!(" {value}"))),
+            [],
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn a_plain_metadata_value_is_held_to_the_same_rule() {
+    let text = front(
+        &[
+            "name: ops",
+            "description: Does a thing.",
+            "license: Apache-2.0",
+            "metadata:",
+            "  version: \"1.2.3\"",
+            "  author: a: b",
+        ],
+        "",
+    );
+
+    assert_eq!(
+        ops(&text),
+        [at(OPS, Some(7), plain("author", PlainFault::ColonSpace))]
+    );
+}
+
+#[test]
+fn a_quoted_value_may_hold_what_a_plain_one_may_not() {
+    for value in [
+        " \"Does a thing: and more.\"",
+        " \"a # b\"",
+        " '[a] {b} *c'",
+    ] {
+        assert_eq!(ops(&with_description(value)), [], "{value:?}");
+    }
+}
+
+#[test]
+fn a_tab_in_the_indentation_of_a_frontmatter_line_is_refused() {
+    for (indent, expected) in [("\t", 6), (" \t", 6), ("\t ", 6)] {
+        let text = front(
+            &[
+                "name: ops",
+                "description: Does a thing.",
+                "license: Apache-2.0",
+                "metadata:",
+                &format!("{indent}version: \"1.2.3\""),
+            ],
+            "",
+        );
+
+        assert_eq!(
+            ops(&text),
+            [
+                at(OPS, Some(expected), Problem::TabIndentation),
+                at(OPS, None, Problem::MissingKey("metadata.version")),
+            ],
+            "{indent:?}"
+        );
+    }
+}
+
+#[test]
+fn a_tab_before_a_top_level_key_is_refused() {
+    let text = front(
+        &[
+            "\tname: ops",
+            "description: Does a thing.",
+            "license: Apache-2.0",
+            "metadata:",
+            "  version: \"1.2.3\"",
+        ],
+        "",
+    );
+
+    assert_eq!(
+        ops(&text),
+        [
+            at(OPS, Some(2), Problem::TabIndentation),
+            at(OPS, None, Problem::MissingKey("name")),
+        ]
+    );
+}
+
+#[test]
+fn an_escape_of_a_double_quoted_value_other_than_a_quote_or_a_backslash_is_refused() {
+    for (value, escape) in [
+        ("a\\nb", 'n'),
+        ("\\u0041", 'u'),
+        ("a\\ b", ' '),
+        ("\\'", '\''),
+    ] {
+        assert_eq!(
+            ops(&with_description(&format!(" \"{value}\""))),
+            [
+                at(OPS, Some(3), Problem::UnknownEscape(escape)),
+                at(OPS, None, Problem::MissingKey("description")),
+            ],
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn a_map_nested_below_the_metadata_keys_does_not_satisfy_metadata_version() {
+    let text = front(
+        &[
+            "name: ops",
+            "description: Does a thing.",
+            "license: Apache-2.0",
+            "metadata:",
+            "  extra:",
+            "    version: \"1.2.3\"",
+        ],
+        "",
+    );
+
+    assert_eq!(
+        ops(&text),
+        [
+            at(OPS, Some(7), Problem::NestedMetadata("version".to_owned())),
+            at(OPS, None, Problem::MissingKey("metadata.version")),
+        ]
+    );
+}
+
+#[test]
+fn a_nested_version_does_not_replace_the_metadata_version_beside_it() {
+    let text = front(
+        &[
+            "name: ops",
+            "description: Does a thing.",
+            "license: Apache-2.0",
+            "metadata:",
+            "  version: \"1.2.3\"",
+            "  extra:",
+            "    version: \"9.9.9\"",
+        ],
+        "",
+    );
+
+    assert_eq!(
+        ops(&text),
+        [at(
+            OPS,
+            Some(8),
+            Problem::NestedMetadata("version".to_owned())
+        )]
+    );
+}
+
+#[test]
+fn a_metadata_key_indented_less_than_the_first_one_is_refused() {
+    let text = front(
+        &[
+            "name: ops",
+            "description: Does a thing.",
+            "license: Apache-2.0",
+            "metadata:",
+            "    version: \"1.2.3\"",
+            "  author: naharoo",
+        ],
+        "",
+    );
+
+    assert_eq!(ops(&text), [at(OPS, Some(7), Problem::MalformedLine)]);
+}
+
+#[test]
+fn a_metadata_block_indented_by_four_spaces_throughout_is_accepted() {
+    let text = front(
+        &[
+            "name: ops",
+            "description: Does a thing.",
+            "license: Apache-2.0",
+            "metadata:",
+            "    version: \"1.2.3\"",
+            "    author: naharoo",
+        ],
+        "",
+    );
+
+    assert_eq!(ops(&text), []);
+}
+
+#[test]
+fn the_messages_of_what_yaml_would_refuse_say_how_to_write_it() {
+    let messages = [
+        (
+            plain("description", PlainFault::ColonSpace),
+            "`description` is a plain value containing a `:` that ends it or is followed by a space; double-quote the value",
+        ),
+        (
+            plain("description", PlainFault::SpaceHash),
+            "`description` is a plain value containing ` #`, which YAML reads as a comment; double-quote the value",
+        ),
+        (
+            plain("description", PlainFault::Indicator('[')),
+            "`description` is a plain value starting with the indicator `[`; double-quote the value",
+        ),
+        (
+            Problem::TabIndentation,
+            "frontmatter line is indented with a tab; YAML allows only spaces",
+        ),
+        (
+            Problem::UnknownEscape('n'),
+            "double-quoted value has the escape `\\n`; only `\\\"` and `\\\\` are accepted",
+        ),
+        (
+            Problem::NestedMetadata("version".to_owned()),
+            "`version` is nested more than one level under metadata; metadata holds flat `key: value` lines",
+        ),
+    ];
+
+    for (problem, message) in messages {
+        assert_eq!(problem.to_string(), message);
+    }
+}
+
 // ---- name
 
 #[test]
