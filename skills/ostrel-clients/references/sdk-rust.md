@@ -155,7 +155,7 @@ ostrel
     .drain_timeout(Duration::from_secs(60))   // wait for running Handlers on shutdown
     .label("zone", "eu-west-1a")              // shown in the UI, kept on every attempt
     .and_serve(other.handlers())              // another contract on the same Session; following calls narrow it
-    .run()
+    .run_until(shutdown)                      // `shutdown`: a future that completes on SIGTERM; `.run()` never drains
     .await?;
 ```
 
@@ -163,7 +163,7 @@ ostrel
 - A declared error is built from the generated union with `.into()`; `.retryable()` vouches nothing was committed so `APP_ERROR_RETRYABLE` retries; `.with_message(..)` carries a message. `?` on your own work ends the attempt `RESPONDER_FAILED` (trace logged locally, a sanitized detail sent).
 - `ctx.cancelled()` fires on cancel, deadline, or stream end; a Handler that ignores it runs until `stop_grace` ends it. Return `ctx.cancelled_error()` to stop.
 - Streaming Handlers: `watch(&self, ctx, request, out: Sender<Item>)` (`out.send(item).await?` waits for credit), `sync(&self, ctx, items: Incoming<Item>) -> Result<Response, _>` (take items with `items.next().await`; the stream ends when the Caller half-closes), `chat(&self, ctx, items, out)`.
-- Wire `run()` to your shutdown signal so a SIGTERM drains instead of killing running attempts (the Handler's `drain_timeout` must fit the platform's termination grace). `Serve::ready()` gives a signal that completes once the node accepted every registration, and fails with the error that ended the Responder if it ended first.
+- `run()` takes no signal and serves until a failure ends the Responder; pass your shutdown signal to `run_until(shutdown)` (a `Future<Output = ()> + Send + 'static`) so a SIGTERM drains instead of killing running attempts (the Handler's `drain_timeout` must fit the platform's termination grace). `Serve::ready()` gives a signal that completes once the node accepted every registration, and fails with the error that ended the Responder if it ended first.
 - Lifecycle for free: heartbeats and leases (a dead process's `AT_LEAST_ONCE` call is redelivered, so Handlers must be idempotent), resume after a reconnect (running unary Handlers are not interrupted), drain.
 - A process may be Caller and Responder at once with one `Client`.
 
