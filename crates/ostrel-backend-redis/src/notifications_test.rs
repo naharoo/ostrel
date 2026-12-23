@@ -1589,13 +1589,16 @@ fn a_notice_of_delivery_goes_only_to_the_subscriptions_holding_a_channel_of_the_
 }
 
 #[tokio::test]
-async fn a_subscription_is_told_when_its_pub_sub_connection_dropped_and_when_it_is_back() {
+async fn a_subscription_is_told_when_its_pub_sub_connection_dropped_and_resumed_only_once_it_is_subscribed_again()
+ {
     let redis = TestRedis::start().await;
-    let notifications = open(&redis, "test:").await;
+    let relay = MutableRelay::to(&redis);
+    let notifications = open_at(&format!("redis://{}", relay.address), "test:", 1).await;
     let mut events = notifications
         .subscribe(&[Channel::Contracts])
         .await
         .unwrap();
+    let held = relay.hold_subscribes();
 
     assert_eq!(kill_pub_sub_clients(&redis).await, 1);
 
@@ -1603,21 +1606,37 @@ async fn a_subscription_is_told_when_its_pub_sub_connection_dropped_and_when_it_
         next_event(&mut events).await,
         Event::Delivery(Delivery::Interrupted)
     );
+    tokio::task::spawn_blocking(move || held.recv_timeout(WAIT))
+        .await
+        .unwrap()
+        .expect("the reopened connection sends its SUBSCRIBE");
+    assert_eq!(
+        next_ready(&mut events),
+        Poll::Pending,
+        "a subscription is not told delivery is back while its channels are not subscribed"
+    );
+    relay.release_subscribes();
     assert_eq!(
         next_event(&mut events).await,
         Event::Delivery(Delivery::Resumed)
     );
-    await_delivery_resumed(
-        &redis,
-        &mut events,
-        "test:contracts",
-        &Event::ContractsChanged { seq: Seq::from(1) },
-    )
-    .await;
+    publish(&redis, "test:contracts", &encoded(&contracts_changed(1))).await;
+    assert_eq!(next_event(&mut events).await, contracts_changed(1));
+}
+
+fn contracts_changed(seq: u64) -> Event {
+    Event::ContractsChanged {
+        seq: Seq::from(seq),
+    }
+}
+
+fn encoded(event: &Event) -> String {
+    String::from_utf8(encode_event(event).unwrap()).unwrap()
 }
 
 #[tokio::test]
-async fn a_subscription_made_while_its_pub_sub_connection_is_down_starts_interrupted() {
+async fn a_subscription_made_while_its_pub_sub_connection_is_down_starts_interrupted_and_is_resumed_and_delivered_by_the_reopening()
+ {
     let redis = TestRedis::start().await;
     let notifications = open(&redis, "test:").await;
     notifications.connections[0].replace(None);
@@ -1629,6 +1648,24 @@ async fn a_subscription_made_while_its_pub_sub_connection_is_down_starts_interru
 
     assert_eq!(
         next_event(&mut events).await,
-        Event::Delivery(Delivery::Interrupted)
+        Event::Delivery(Delivery::Interrupted),
+        "the subscription starts interrupted"
+    );
+    notifications.connections[0].dropped.notify_one();
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::Delivery(Delivery::Interrupted),
+        "the drop the connection is reopened for is told as every drop is"
+    );
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::Delivery(Delivery::Resumed),
+        "the reopening tells the subscription it holds a channel of the connection"
+    );
+    publish(&redis, "test:contracts", &encoded(&contracts_changed(1))).await;
+    assert_eq!(
+        next_event(&mut events).await,
+        contracts_changed(1),
+        "the reopening subscribed the channel the subscription was made for"
     );
 }

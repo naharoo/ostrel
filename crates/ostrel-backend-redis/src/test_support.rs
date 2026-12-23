@@ -124,6 +124,34 @@ pub(crate) struct MutableRelay {
     upstream: Arc<Mutex<String>>,
     epoch: Arc<AtomicU64>,
     muted_through: Arc<AtomicU64>,
+    subscribes: Arc<HeldSubscribes>,
+}
+
+/// The `SUBSCRIBE`s a [`MutableRelay`] holds back: from the connections made after [`MutableRelay::hold_subscribes`]
+/// until [`MutableRelay::release_subscribes`], each reported on the channel `hold_subscribes` returned.
+struct HeldSubscribes {
+    from_epoch: AtomicU64,
+    released: Mutex<bool>,
+    changed: std::sync::Condvar,
+    reports: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+}
+
+impl HeldSubscribes {
+    fn holds(&self, born: u64, chunk: &[u8]) -> bool {
+        born >= self.from_epoch.load(Ordering::SeqCst)
+            && chunk.windows(9).any(|window| window == b"SUBSCRIBE")
+    }
+
+    /// Reports the held chunk, then waits until the hold is released.
+    fn wait(&self) {
+        if let Some(reports) = self.reports.lock().unwrap().as_ref() {
+            let _reader_gone = reports.send(());
+        }
+        let mut released = self.released.lock().unwrap();
+        while !*released {
+            released = self.changed.wait(released).unwrap();
+        }
+    }
 }
 
 impl MutableRelay {
@@ -134,10 +162,17 @@ impl MutableRelay {
         let upstream = Arc::new(Mutex::new(Self::host(redis)));
         let epoch = Arc::new(AtomicU64::new(1));
         let muted_through = Arc::new(AtomicU64::new(0));
-        let (routes, epochs, mutes) = (
+        let subscribes = Arc::new(HeldSubscribes {
+            from_epoch: AtomicU64::new(u64::MAX),
+            released: Mutex::new(true),
+            changed: std::sync::Condvar::new(),
+            reports: Mutex::new(None),
+        });
+        let (routes, epochs, mutes, held) = (
             Arc::clone(&upstream),
             Arc::clone(&epoch),
             Arc::clone(&muted_through),
+            Arc::clone(&subscribes),
         );
         std::thread::spawn(move || {
             while let Ok((mut client, _)) = listener.accept() {
@@ -146,17 +181,22 @@ impl MutableRelay {
                     epochs.load(Ordering::SeqCst),
                 );
                 let mutes = Arc::clone(&mutes);
+                let held = Arc::clone(&held);
                 std::thread::spawn(move || {
                     let mut server = std::net::TcpStream::connect(to).unwrap();
                     let mut replies = server.try_clone().unwrap();
                     let mut to_client = client.try_clone().unwrap();
                     std::thread::spawn(move || {
                         let _until_either_side_closes = io::copy(&mut replies, &mut to_client);
+                        let _closed_for_the_client = to_client.shutdown(std::net::Shutdown::Both);
                     });
                     let mut chunk = [0_u8; 4096];
                     while let Ok(read) = client.read(&mut chunk) {
                         if read == 0 {
                             break;
+                        }
+                        if held.holds(born, &chunk[..read]) {
+                            held.wait();
                         }
                         if born > mutes.load(Ordering::SeqCst) {
                             server.write_all(&chunk[..read]).unwrap();
@@ -170,6 +210,7 @@ impl MutableRelay {
             upstream,
             epoch,
             muted_through,
+            subscribes,
         }
     }
 
@@ -181,6 +222,24 @@ impl MutableRelay {
     pub(crate) fn mute(&self) {
         self.muted_through
             .store(self.epoch.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
+
+    /// Holds back every `SUBSCRIBE` that a connection made from now on sends, until [`Self::release_subscribes`]:
+    /// the connection and its handshake go through, so a client can open it, and the `SUBSCRIBE` waits. Each one
+    /// held is reported on the returned channel, once it is.
+    pub(crate) fn hold_subscribes(&self) -> std::sync::mpsc::Receiver<()> {
+        let (report, held) = std::sync::mpsc::channel();
+        *self.subscribes.reports.lock().unwrap() = Some(report);
+        *self.subscribes.released.lock().unwrap() = false;
+        let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        self.subscribes.from_epoch.store(epoch, Ordering::SeqCst);
+        held
+    }
+
+    /// Lets the `SUBSCRIBE`s held through, and every later one.
+    pub(crate) fn release_subscribes(&self) {
+        *self.subscribes.released.lock().unwrap() = true;
+        self.subscribes.changed.notify_all();
     }
 
     /// Sends the connections made from now on to `redis`.
