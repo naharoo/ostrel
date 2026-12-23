@@ -16,7 +16,9 @@ case ${1:-} in
 esac
 version=$(sh "$here/../workspace-version.sh")
 names="ostrel-gateway-proto,ostrel-sdk,ostrel-codegen"
-work=$(mktemp -d)
+# The template names the directory explicitly: BSD mktemp ignores TMPDIR without one, and the tests place the
+# consumer under a chosen directory through TMPDIR.
+work=$(mktemp -d "${TMPDIR:-/tmp}/install-crates.XXXXXX")
 trap 'rm -rf "$work"' EXIT INT TERM
 
 # shellcheck source=../release/local-registry.sh
