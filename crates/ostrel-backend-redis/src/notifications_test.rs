@@ -629,15 +629,17 @@ fn every_event_is_published_as_the_scripts_publish_it() {
     ];
 
     for event in events {
-        assert_eq!(decode_event(&encode_event(&event)), Ok(event.clone()));
+        assert_eq!(decode_event(&encode_event(&event).unwrap()), Ok(event.clone()));
     }
     assert_eq!(
         encode_event(&Event::CallChanged {
             call_id,
             state: CallState::Completed,
         }),
-        format!(r#"{{"call_id":"{call_id}","event":"CallChanged","state":"COMPLETED"}}"#)
-            .into_bytes()
+        Some(
+            format!(r#"{{"call_id":"{call_id}","event":"CallChanged","state":"COMPLETED"}}"#)
+                .into_bytes()
+        )
     );
 }
 
@@ -653,7 +655,7 @@ fn a_notification_is_published_on_the_redis_channel_of_its_channel() {
         published(&keys(), &Channel::Call(call_id), &event),
         Ok(Published {
             channel: format!("test:call:{call_id}"),
-            payload: encode_event(&event),
+            payload: encode_event(&event).unwrap(),
         })
     );
 }
@@ -905,7 +907,7 @@ async fn channels_are_spread_over_the_configured_pub_sub_connections() {
         publish(
             &redis,
             &format!("test:call:{call_id}"),
-            &String::from_utf8(encode_event(&queued(*call_id))).unwrap(),
+            &String::from_utf8(encode_event(&queued(*call_id)).unwrap()).unwrap(),
         )
         .await;
     }
@@ -940,7 +942,7 @@ async fn a_subscription_of_channels_one_connection_owns_subscribes_on_that_conne
     publish(
         &redis,
         &format!("test:call:{call_id}"),
-        &String::from_utf8(encode_event(&queued(call_id))).unwrap(),
+        &String::from_utf8(encode_event(&queued(call_id)).unwrap()).unwrap(),
     )
     .await;
     assert_eq!(next_event(&mut events).await, queued(call_id));
@@ -954,7 +956,7 @@ async fn await_delivery_resumed(
     channel: &str,
     event: &Event,
 ) {
-    let payload = String::from_utf8(encode_event(event)).unwrap();
+    let payload = String::from_utf8(encode_event(event).unwrap()).unwrap();
     tokio::time::timeout(WAIT, async {
         loop {
             publish(redis, channel, &payload).await;
