@@ -345,6 +345,10 @@ pub enum AdmissionError {
     Rejected(Rejection),
     #[error("the backend is unavailable")]
     Unavailable,
+    /// The node refused the admission before it asked the Backend anything, because recent admissions went
+    /// unconfirmed.
+    #[error("the node refuses admissions ahead of the backend")]
+    BackendNotConfirming,
     #[error("the quota {quota} is used up")]
     Throttled {
         quota: String,
@@ -405,7 +409,9 @@ impl AdmissionError {
     /// may exist and is counted when it ends.
     pub fn counted_outcome(&self) -> Option<OutcomeCode> {
         match self {
-            Self::BackendAmbiguous { .. } | Self::BackendContradicted { .. } => None,
+            Self::BackendAmbiguous { .. }
+            | Self::BackendContradicted { .. }
+            | Self::BackendNotConfirming => None,
             Self::Rejected(_)
             | Self::Unavailable
             | Self::Throttled { .. }
@@ -438,6 +444,7 @@ impl AdmissionError {
                 detail: "the backend is unavailable".to_owned(),
                 ..Outcome::default()
             },
+            Self::BackendNotConfirming => Outcome::default(),
             Self::Throttled {
                 quota,
                 retry_after,
