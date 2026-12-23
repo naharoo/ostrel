@@ -384,7 +384,7 @@ fn double_quoted_single_quoted_and_plain_values_read_alike() {
     let plain = front(
         &[
             "name: ops",
-            "description: Does a thing: and more.",
+            "description: Does a thing and more.",
             "license: Apache-2.0",
             "metadata:",
             "  version: \"1.2.3\"",
@@ -441,11 +441,10 @@ fn a_plain_value_with_a_colon_and_a_space_or_ending_in_a_colon_is_refused() {
     for value in ["Does a thing: and more.", "Does a thing:", "a: b: c"] {
         assert_eq!(
             ops(&with_description(&format!(" {value}"))),
-            [at(
-                OPS,
-                Some(3),
-                plain("description", PlainFault::ColonSpace)
-            )],
+            [
+                at(OPS, Some(3), plain("description", PlainFault::ColonSpace)),
+                at(OPS, None, Problem::MissingKey("description")),
+            ],
             "{value:?}"
         );
     }
@@ -456,11 +455,10 @@ fn a_plain_value_with_a_space_and_a_hash_is_refused() {
     for value in [" Does a thing # note", " #note", " a #b"] {
         assert_eq!(
             ops(&with_description(value)),
-            [at(
-                OPS,
-                Some(3),
-                plain("description", PlainFault::SpaceHash)
-            )],
+            [
+                at(OPS, Some(3), plain("description", PlainFault::SpaceHash)),
+                at(OPS, None, Problem::MissingKey("description")),
+            ],
             "{value:?}"
         );
     }
@@ -471,11 +469,14 @@ fn a_plain_value_starting_with_a_yaml_indicator_is_refused_naming_it() {
     for indicator in ['[', '{', '*', '&', '!', '%', '@', '`', '|', '>'] {
         assert_eq!(
             ops(&with_description(&format!(" {indicator}a"))),
-            [at(
-                OPS,
-                Some(3),
-                plain("description", PlainFault::Indicator(indicator))
-            )],
+            [
+                at(
+                    OPS,
+                    Some(3),
+                    plain("description", PlainFault::Indicator(indicator))
+                ),
+                at(OPS, None, Problem::MissingKey("description")),
+            ],
             "{indicator}"
         );
     }
