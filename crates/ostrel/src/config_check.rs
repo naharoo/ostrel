@@ -20,8 +20,8 @@ use ostrel_auth::control::{ControlAuth, ControlRoleError};
 use ostrel_auth::tenancy::{TenancyError, TenantExpression};
 use ostrel_auth::token_issuers::{TokenIssuers, TokenIssuersSetupError};
 use ostrel_config::{
-    ClusterConfig, ConfigDuration, JwksConfig, KeyProviderKind, LoadError, SecretSource,
-    TokenIssuer, UserTokens, Violation, inert_sections_set,
+    BackendKind, ClusterConfig, ConfigDuration, JwksConfig, KeyProviderKind, LoadError,
+    SecretSource, TokenIssuer, UserTokens, Violation, inert_sections_set,
 };
 use ostrel_core::quotas::definition::{QuotaDefinitionError, cluster_definition};
 use ostrel_registry::ContractRules;
@@ -143,6 +143,7 @@ pub enum ConfigWarning {
     McpResourceUnnamed,
     /// A heartbeat interval a Backend command that times out can outlast.
     HeartbeatNotAboveCommandTimeout {
+        backend: BackendKind,
         interval: ConfigDuration,
         command_timeout: ConfigDuration,
     },
@@ -168,11 +169,12 @@ impl fmt::Display for ConfigWarning {
                 "control.public_url: MCP_RESOURCE_UNNAMED: `control.mcp.enabled` is true and `control.public_url` is not set, so the protected resource metadata of the MCP endpoint names the address the control port bound, which is not the one clients reach it at behind a proxy or a load balancer",
             ),
             Self::HeartbeatNotAboveCommandTimeout {
+                backend,
                 interval,
                 command_timeout,
             } => write!(
                 f,
-                "responders.heartbeat_interval: HEARTBEAT_NOT_ABOVE_COMMAND_TIMEOUT: the interval {interval} is not greater than `backend.redis.command_timeout` {command_timeout}, so a Backend command that times out outlasts the interval and the heartbeat step of a Session is given up at its deadline"
+                "responders.heartbeat_interval: HEARTBEAT_NOT_ABOVE_COMMAND_TIMEOUT: the interval {interval} is not greater than `backend.{backend}.command_timeout` {command_timeout}, so a Backend command that times out outlasts the interval and the heartbeat step of a Session is given up at its deadline"
             ),
         }
     }
@@ -339,11 +341,18 @@ fn mcp_warning(config: &ClusterConfig) -> Option<ConfigWarning> {
     .then_some(ConfigWarning::McpResourceUnnamed)
 }
 
-/// A warning where the heartbeat interval is not greater than the Redis command timeout.
+/// A warning where the heartbeat interval is not greater than the command timeout of the Backend the cluster
+/// runs on; the in-memory Backend has none.
 fn heartbeat_warning(config: &ClusterConfig) -> Option<ConfigWarning> {
-    let command_timeout = config.backend.redis.as_ref()?.command_timeout;
+    let backend = config.backend.kind;
+    let command_timeout = match backend {
+        BackendKind::Memory => return None,
+        BackendKind::Redis => config.backend.redis.as_ref()?.command_timeout,
+        BackendKind::Postgres => config.backend.postgres.as_ref()?.command_timeout,
+    };
     let interval = config.responders.heartbeat_interval;
     (interval <= command_timeout).then_some(ConfigWarning::HeartbeatNotAboveCommandTimeout {
+        backend,
         interval,
         command_timeout,
     })

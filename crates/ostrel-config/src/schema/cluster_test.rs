@@ -126,7 +126,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             with_backend("backend:\n  kind: memory\n  bogus: 1\n"),
-            "unknown field `bogus`, expected one of kind, redis",
+            "unknown field `bogus`, expected one of kind, redis, postgres",
         ),
         (
             with_backend(&format!("{redis}    bogus: 1\n")),

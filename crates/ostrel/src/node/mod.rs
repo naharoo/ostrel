@@ -1017,7 +1017,7 @@ async fn single_replica_warning(
         BackendKind::Memory => {
             housekeeping::warn_about_a_single_replica(clock, node_id, stop).await;
         }
-        BackendKind::Redis => stop.await,
+        BackendKind::Redis | BackendKind::Postgres => stop.await,
     }
 }
 

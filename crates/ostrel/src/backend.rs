@@ -20,6 +20,8 @@ pub enum BackendOpenError {
     Unreachable(#[from] ConnectError),
     #[error("`backend.kind` is {kind} but the `backend.{kind}` section is missing")]
     SectionMissing { kind: BackendKind },
+    #[error("`backend.kind` is {kind}, which a node cannot open yet")]
+    NotAvailable { kind: BackendKind },
     #[error("the backend's data layout cannot be written: {0}")]
     Unmigratable(#[from] BackendError),
 }
@@ -80,6 +82,16 @@ pub async fn open_on(
                 tracing::warn!("{warning}");
             }
             Box::new(RedisBackend::connect(settings).await?)
+        }
+        BackendKind::Postgres => {
+            if config.postgres.is_none() {
+                return Err(BackendOpenError::SectionMissing {
+                    kind: BackendKind::Postgres,
+                });
+            }
+            return Err(BackendOpenError::NotAvailable {
+                kind: BackendKind::Postgres,
+            });
         }
     };
     Ok(OpenedBackend {

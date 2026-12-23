@@ -51,6 +51,7 @@ pub enum ConfigSource {
 pub enum IgnoredSection {
     BackendKind(BackendKind),
     BackendRedis,
+    BackendPostgres,
     AuthClient,
     AuthControl,
     AuthAuthz,
@@ -61,6 +62,7 @@ impl fmt::Display for IgnoredSection {
         match self {
             Self::BackendKind(kind) => write!(f, "backend.kind: {kind}"),
             Self::BackendRedis => f.write_str("backend.redis"),
+            Self::BackendPostgres => f.write_str("backend.postgres"),
             Self::AuthClient => f.write_str("auth.client"),
             Self::AuthControl => f.write_str("auth.control"),
             Self::AuthAuthz => f.write_str("auth.authz"),
@@ -254,6 +256,7 @@ impl DevSettings {
         config.backend = BackendConfig {
             kind: BackendKind::Memory,
             redis: None,
+            postgres: None,
         };
         config.auth.client = Some(client_auth_config());
         config.auth.control = None;
@@ -306,6 +309,10 @@ fn ignored_sections(config: &ClusterConfig) -> Vec<IgnoredSection> {
             IgnoredSection::BackendKind(config.backend.kind),
         ),
         (config.backend.redis.is_some(), IgnoredSection::BackendRedis),
+        (
+            config.backend.postgres.is_some(),
+            IgnoredSection::BackendPostgres,
+        ),
         (auth.client.is_some(), IgnoredSection::AuthClient),
         (auth.control.is_some(), IgnoredSection::AuthControl),
         (

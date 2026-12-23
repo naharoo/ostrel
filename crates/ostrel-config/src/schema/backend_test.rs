@@ -417,25 +417,18 @@ fn a_redis_key_in_the_postgres_section_is_rejected() {
 }
 
 #[test]
-fn a_malformed_postgres_command_timeout_is_rejected() {
-    let error = section_error::<PostgresConfig>("url_env: U\ncommand_timeout: soon\n");
-    assert!(
-        error
-            .message()
-            .starts_with("invalid value: string \"soon\""),
-        "the duration grammar names the value: {}",
-        error.message()
+fn a_unitless_postgres_command_timeout_is_rejected() {
+    let error = section_error::<PostgresConfig>("url_env: U\ncommand_timeout: \"30\"\n");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"30\", expected a duration such as \"30s\" (duration `30` has no unit; use ms, s, m, h or d, as in \"30s\")"
     );
 }
 
 #[test]
 fn a_negative_postgres_pool_size_is_rejected() {
     let error = section_error::<PostgresConfig>("url_env: U\npool_size: -1\n");
-    assert!(
-        error.message().starts_with("invalid value: integer `-1`"),
-        "{}",
-        error.message()
-    );
+    assert_eq!(error.message(), "invalid u32");
 }
 
 #[test]

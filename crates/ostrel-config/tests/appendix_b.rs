@@ -211,7 +211,7 @@ fn load_reports_invalid_file_with_its_path_and_location() {
     assert_eq!(
         error.to_string(),
         format!(
-            "invalid config file `{}`: line 4, column 3: unknown field `knd`, expected one of kind, redis",
+            "invalid config file `{}`: line 4, column 3: unknown field `knd`, expected one of kind, redis, postgres",
             fixture.display()
         )
     );

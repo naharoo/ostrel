@@ -9,6 +9,7 @@ use crate::test_support::MINIMAL_CONFIG;
 /// A file that sets exactly the section `path` names, and the Rust fields a reader of it goes through.
 fn setting(path: &str) -> &'static str {
     match path {
+        "backend.postgres" => "backend:\n  kind: postgres\n  postgres:\n    url_env: U\n",
         "control.public_url" => "control:\n  public_url: https://ostrel.example.com\n",
         "control.ui" => "control:\n  ui:\n    enabled: true\n",
         "control.mcp" => "control:\n  mcp:\n    allow_writes: true\n",
@@ -20,8 +21,15 @@ fn setting(path: &str) -> &'static str {
     }
 }
 
+const MEMORY_BACKEND: &str = "backend:\n  kind: memory\n";
+
 fn parsed(extra: &str) -> ClusterConfig {
-    ClusterConfig::from_yaml(&format!("{MINIMAL_CONFIG}{extra}")).expect("the file parses")
+    let base = if extra.starts_with("backend:") {
+        MINIMAL_CONFIG.replace(MEMORY_BACKEND, "")
+    } else {
+        MINIMAL_CONFIG.to_owned()
+    };
+    ClusterConfig::from_yaml(&format!("{base}{extra}")).expect("the file parses")
 }
 
 #[test]
@@ -44,7 +52,11 @@ fn a_file_that_sets_one_inert_section_names_exactly_that_section() {
 #[test]
 fn a_file_that_sets_every_inert_section_names_each_once_in_the_order_of_the_list() {
     let merged = ClusterConfig::from_yaml(&format!(
-        "{MINIMAL_CONFIG}control:\n  public_url: https://ostrel.example.com\n  ui:\n    enabled: true\n  mcp:\n    allow_writes: true\n  session:\n    ttl: 1h\nauth:\n  control:\n    issuers: []\n    ui:\n      issuer: corp\n      client_id: ui\n"
+        "{}control:\n  public_url: https://ostrel.example.com\n  ui:\n    enabled: true\n  mcp:\n    allow_writes: true\n  session:\n    ttl: 1h\nauth:\n  control:\n    issuers: []\n    ui:\n      issuer: corp\n      client_id: ui\n",
+        MINIMAL_CONFIG.replace(
+            MEMORY_BACKEND,
+            "backend:\n  kind: postgres\n  postgres:\n    url_env: U\n"
+        )
     ))
     .expect("the file parses");
 

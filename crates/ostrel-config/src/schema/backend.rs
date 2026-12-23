@@ -14,12 +14,44 @@ pub struct BackendConfig {
     pub kind: BackendKind,
     #[serde(default)]
     pub redis: Option<RedisConfig>,
+    #[serde(default)]
+    pub postgres: Option<PostgresConfig>,
 }
 
 config_enum! {
     pub enum BackendKind {
         Memory = "memory",
         Redis = "redis",
+        Postgres = "postgres",
+    }
+}
+
+/// `backend.postgres`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostgresConfig {
+    pub url: SecretRef,
+    pub schema: String,
+    pub pool_size: u32,
+    pub command_timeout: ConfigDuration,
+    pub tls: BackendTlsConfig,
+    pub notifications: PostgresNotificationsConfig,
+}
+
+/// `backend.postgres.notifications`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostgresNotificationsConfig {
+    pub enabled: bool,
+    pub url: Option<SecretRef>,
+    /// What the file set; `None` is the default, which [`Self::connections`] reads.
+    pub connections: Option<u32>,
+}
+
+impl PostgresNotificationsConfig {
+    const DEFAULT_CONNECTIONS: u32 = 1;
+
+    /// The `LISTEN` connections a node holds.
+    pub fn connections(&self) -> u32 {
+        self.connections.unwrap_or(Self::DEFAULT_CONNECTIONS)
     }
 }
 
@@ -68,6 +100,143 @@ pub struct BackendTlsConfig {
 pub struct BackendClientCertConfig {
     pub cert_file: PathBuf,
     pub key: SecretRef,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PostgresKeys {
+    url: Option<IgnoredAny>,
+    url_env: Option<String>,
+    url_file: Option<PathBuf>,
+    schema: String,
+    pool_size: u32,
+    command_timeout: ConfigDuration,
+    tls: BackendTlsConfig,
+    notifications: PostgresNotificationsConfig,
+}
+
+impl Default for PostgresKeys {
+    fn default() -> Self {
+        Self {
+            url: None,
+            url_env: None,
+            url_file: None,
+            schema: "ostrel".to_owned(),
+            pool_size: 16,
+            command_timeout: ConfigDuration::from_secs(2),
+            tls: BackendTlsConfig::default(),
+            notifications: PostgresNotificationsConfig::default(),
+        }
+    }
+}
+
+impl Default for PostgresNotificationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: None,
+            connections: None,
+        }
+    }
+}
+
+impl TryFrom<PostgresKeys> for PostgresConfig {
+    type Error = SecretReferenceError;
+
+    fn try_from(keys: PostgresKeys) -> Result<Self, Self::Error> {
+        Ok(Self {
+            url: SecretKeys::new(keys.url, keys.url_env, keys.url_file).required("url")?,
+            schema: keys.schema,
+            pool_size: keys.pool_size,
+            command_timeout: keys.command_timeout,
+            tls: keys.tls,
+            notifications: keys.notifications,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PostgresNotificationsKeys {
+    enabled: bool,
+    url: Option<IgnoredAny>,
+    url_env: Option<String>,
+    url_file: Option<PathBuf>,
+    connections: Option<u32>,
+}
+
+impl Default for PostgresNotificationsKeys {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: None,
+            url_env: None,
+            url_file: None,
+            connections: None,
+        }
+    }
+}
+
+impl TryFrom<PostgresNotificationsKeys> for PostgresNotificationsConfig {
+    type Error = SecretReferenceError;
+
+    fn try_from(keys: PostgresNotificationsKeys) -> Result<Self, Self::Error> {
+        Ok(Self {
+            enabled: keys.enabled,
+            url: SecretKeys::new(keys.url, keys.url_env, keys.url_file).optional("url")?,
+            connections: keys.connections,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for PostgresConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_checked::<D, PostgresKeys, Self>(deserializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for PostgresNotificationsConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_checked::<D, PostgresNotificationsKeys, Self>(deserializer)
+    }
+}
+
+impl Serialize for PostgresConfig {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            url,
+            schema,
+            pool_size,
+            command_timeout,
+            tls,
+            notifications,
+        } = self;
+        let mut map = serializer.serialize_map(None)?;
+        serialize_secret(&mut map, "url", url)?;
+        map.serialize_entry("schema", schema)?;
+        map.serialize_entry("pool_size", pool_size)?;
+        map.serialize_entry("command_timeout", command_timeout)?;
+        map.serialize_entry("tls", tls)?;
+        map.serialize_entry("notifications", notifications)?;
+        map.end()
+    }
+}
+
+impl Serialize for PostgresNotificationsConfig {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            enabled,
+            url,
+            connections,
+        } = self;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("enabled", enabled)?;
+        serialize_optional_secret(&mut map, "url", url.as_ref())?;
+        if *enabled || connections.is_some() {
+            map.serialize_entry("connections", &self.connections())?;
+        }
+        map.end()
+    }
 }
 
 #[derive(Deserialize)]
