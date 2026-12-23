@@ -463,12 +463,28 @@ notifications: { url_file: /run/listen-url, connections: 2 }
 
 #[test]
 fn a_serialized_postgres_section_reads_back_as_itself() {
-    let postgres: PostgresConfig =
-        parse_section("url_env: U\nnotifications: { enabled: false }\ntls: { enabled: true }\n");
-    let again: PostgresConfig =
-        serde_json::from_value(serde_json::to_value(&postgres).expect("serializes"))
-            .expect("reads back");
-    assert_eq!(again, postgres);
+    let shapes = [
+        ("the default, with no notifications key", "url_env: U\n"),
+        (
+            "notifications enabled with explicit connections",
+            "url_env: U\nnotifications: { enabled: true, connections: 3 }\n",
+        ),
+        (
+            "notifications enabled with a listen url",
+            "url_env: U\nnotifications: { url_env: L }\n",
+        ),
+        (
+            "notifications disabled",
+            "url_env: U\nnotifications: { enabled: false }\ntls: { enabled: true }\n",
+        ),
+    ];
+    for (shape, yaml) in shapes {
+        let postgres: PostgresConfig = parse_section(yaml);
+        let again: PostgresConfig =
+            serde_json::from_value(serde_json::to_value(&postgres).expect("serializes"))
+                .expect("reads back");
+        assert_eq!(again, postgres, "{shape}");
+    }
 }
 
 #[test]
