@@ -102,7 +102,10 @@ async fn nothing_the_backend_does_leaves_state_in_the_session_that_a_pooler_woul
     let server = TestServer::start("15-alpine").await.unwrap();
     let backend = PostgresBackend::connect(settings(&server)).await.unwrap();
 
-    backend.migrate(ostrel_backend::LAYOUT_VERSION).await.unwrap();
+    backend
+        .migrate(ostrel_backend::LAYOUT_VERSION)
+        .await
+        .unwrap();
     backend.layout_version().await.unwrap();
     backend.now().await.unwrap();
 
@@ -119,7 +122,11 @@ async fn nothing_the_backend_does_leaves_state_in_the_session_that_a_pooler_woul
     let row = rows.first().unwrap();
     assert_eq!(row.get::<_, String>(0), "\"$user\", public", "search_path");
     assert_eq!(row.get::<_, String>(1), "0", "statement_timeout");
-    assert_eq!(row.get::<_, i64>(2), 0, "prepared statements of the session");
+    assert_eq!(
+        row.get::<_, i64>(2),
+        0,
+        "prepared statements of the session"
+    );
     assert_eq!(row.get::<_, i64>(3), 0, "advisory locks of the session");
 }
 
@@ -129,7 +136,11 @@ async fn a_statement_runs_under_the_command_timeout_of_its_own_transaction_only(
     let backend = PostgresBackend::connect(settings(&server)).await.unwrap();
     let mut connection = backend.pool.connection().await.unwrap();
 
-    let transaction = backend.pool.bounded_transaction(&mut connection).await.unwrap();
+    let transaction = backend
+        .pool
+        .bounded_transaction(&mut connection)
+        .await
+        .unwrap();
     let inside = transaction
         .query_typed("SELECT current_setting('statement_timeout')", &[])
         .await
