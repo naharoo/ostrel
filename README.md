@@ -20,6 +20,7 @@
 <a href="#-how-ostrel-compares"><b>Comparison</b></a> •
 <a href="#-benchmarks"><b>Benchmarks</b></a> •
 <a href="#-sdks"><b>SDKs</b></a> •
+<a href="#-use-ostrel-with-your-coding-agent"><b>Agents</b></a> •
 <a href="docs/guide/README.md"><b>Docs</b></a>
 </p>
 
@@ -202,6 +203,29 @@ match orders.create(request).await {
     }
 }
 ```
+
+## 🤖 Use Ostrel with your coding agent
+
+Two agent skills teach your coding agent Ostrel. [`ostrel-ops`](skills/ostrel-ops/SKILL.md) deploys, configures, upgrades and operates a cluster: Kubernetes or any other platform, the node configuration, Redis or Valkey, auth, TLS, migrations and `ostrel ctl`. [`ostrel-clients`](skills/ostrel-clients/SKILL.md) writes contracts and applications: the `ostrel.op` policy options, `contract check` and `push`, code generation, the four SDKs and the plain HTTP edge. Both read, check and generate freely and ask before they change anything live.
+
+```sh
+npx skills add naharoo/ostrel
+```
+
+This installs both into Claude Code, OpenCode, Codex, Cursor, Gemini CLI, Copilot and other agents; add `--skill ostrel-ops` or `--skill ostrel-clients` to take one.
+
+<details>
+<summary>Other ways to install</summary>
+
+- GitHub CLI: `gh skill install naharoo/ostrel`
+- Codex, one skill at a time:
+  `$skill-installer install https://github.com/naharoo/ostrel/tree/master/skills/ostrel-ops` and
+  `$skill-installer install https://github.com/naharoo/ostrel/tree/master/skills/ostrel-clients`
+- By hand: copy `skills/ostrel-ops` and `skills/ostrel-clients` into your agent's skills directory: `.agents/skills/` for most agents, `.claude/skills/` for Claude Code.
+
+</details>
+
+Each skill is written for one release and tells the agent to check the version you run. They are documentation like any other here, so a change to what they describe updates them in the same change ([AGENTS.md](AGENTS.md)).
 
 ## Documentation
 
