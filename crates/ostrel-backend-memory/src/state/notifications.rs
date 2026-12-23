@@ -5,7 +5,7 @@ use std::task::{Context, Poll, Waker};
 
 use futures_core::Stream;
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{Channel, Event, EventStream, INBOX_CAPACITY};
+use ostrel_backend::types::{Channel, Delivery, Event, EventStream, INBOX_CAPACITY};
 
 /// The open subscriptions. A subscription closes when its stream is dropped.
 #[derive(Debug, Default)]
@@ -23,6 +23,8 @@ struct Subscription {
 struct Inbox {
     events: VecDeque<Event>,
     waker: Option<Waker>,
+    /// Set when the inbox dropped its oldest event, and cleared once the holder was told.
+    overflowed: bool,
 }
 
 impl Subscription {
@@ -42,6 +44,7 @@ impl Subscription {
         let mut inbox = self.inbox();
         if inbox.events.len() == INBOX_CAPACITY {
             inbox.events.pop_front();
+            inbox.overflowed = true;
         }
         inbox.events.push_back(event.clone());
         if let Some(waker) = inbox.waker.take() {
@@ -145,6 +148,9 @@ impl Stream for Subscriber {
         let mut inbox = self.0.inbox();
         if let Some(event) = inbox.events.pop_front() {
             return Poll::Ready(Some(event));
+        }
+        if std::mem::take(&mut inbox.overflowed) {
+            return Poll::Ready(Some(Event::Delivery(Delivery::Resumed)));
         }
         inbox.waker = Some(cx.waker().clone());
         Poll::Pending
