@@ -409,11 +409,10 @@ impl AdmissionError {
     /// may exist and is counted when it ends.
     pub fn counted_outcome(&self) -> Option<OutcomeCode> {
         match self {
-            Self::BackendAmbiguous { .. }
-            | Self::BackendContradicted { .. }
-            | Self::BackendNotConfirming => None,
+            Self::BackendAmbiguous { .. } | Self::BackendContradicted { .. } => None,
             Self::Rejected(_)
             | Self::Unavailable
+            | Self::BackendNotConfirming
             | Self::Throttled { .. }
             | Self::BackendRefused
             | Self::KeyUnavailable
@@ -444,7 +443,16 @@ impl AdmissionError {
                 detail: "the backend is unavailable".to_owned(),
                 ..Outcome::default()
             },
-            Self::BackendNotConfirming => Outcome::default(),
+            Self::BackendNotConfirming => Outcome {
+                code: OutcomeCode::Unavailable.into(),
+                executed: Executed::No.into(),
+                detail:
+                    "the node refuses admissions ahead of the backend because recent admissions \
+                         went unconfirmed; it is probing the backend"
+                        .to_owned(),
+                detail_code: "BACKEND_NOT_CONFIRMING".to_owned(),
+                ..Outcome::default()
+            },
             Self::Throttled {
                 quota,
                 retry_after,

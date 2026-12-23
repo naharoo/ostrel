@@ -491,7 +491,9 @@ impl<'a> AdmissionPipeline<'a> {
     fn backend_refusal_observed(&self, refusal: &AdmissionError) {
         if !matches!(
             refusal,
-            AdmissionError::Unavailable | AdmissionError::BackendAmbiguous { .. }
+            AdmissionError::Unavailable
+                | AdmissionError::BackendNotConfirming
+                | AdmissionError::BackendAmbiguous { .. }
         ) {
             return;
         }
@@ -967,12 +969,25 @@ impl<'a> AdmissionPipeline<'a> {
     ) -> Result<AdmitAnswer, AdmissionError> {
         let budget =
             AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(snapshot));
+        let left = self.time_left_until(deadline)?;
+        if self
+            .confirmation
+            .as_ref()
+            .is_some_and(|confirmation| !confirmation.admits())
+        {
+            return Err(AdmissionError::BackendNotConfirming);
+        }
         match admit_through(
             |call| self.admission_try(&op.id, quotas, call),
             self.clock.local(),
             new_call,
             budget,
-            self.time_left_until(deadline)?,
+            left,
+            &|end| {
+                if let Some(confirmation) = &self.confirmation {
+                    confirmation.observed(end);
+                }
+            },
         )
         .await
         {

@@ -154,6 +154,14 @@ pub enum AdmitFailure {
     Contradicted(Admission),
 }
 
+/// How one try of an admission ended, as a node judges from it whether its Backend confirms admissions.
+#[derive(Debug)]
+pub enum TryEnd<'a> {
+    Answered(&'a Result<Admission, LocalAdmitError>),
+    /// The try was given up on at its bound, without an answer.
+    TimedOut,
+}
+
 /// Admits the call, retrying with the same `call_id` while the budget allows. A throttled admission, and an
 /// unavailable Backend, are retried as the call's retry rule retries them: only while it lists them, the
 /// attempts the call may make are not used up and a retry can finish before the deadline, after the op's
@@ -174,18 +182,20 @@ pub async fn admit_with_retries(
         call,
         budget,
         until_deadline,
+        &|_| {},
     )
     .await
 }
 
 /// [`admit_with_retries`] for an admission that is more than one Backend call: `attempt` is run for every
-/// try, and answers as `Backend::admit` does.
+/// try, and answers as `Backend::admit` does. `observed` is told how each try ended.
 pub async fn admit_through<F, Attempt>(
     attempt: F,
     clock: &dyn Clock,
     call: &NewCall,
     budget: AdmitRetryBudget,
     until_deadline: Duration,
+    observed: &dyn Fn(&TryEnd<'_>),
 ) -> Result<AdmitAnswer, AdmitFailure>
 where
     F: Fn(NewCall) -> Attempt,
@@ -205,7 +215,12 @@ where
             instant_after(tried_at, remaining),
             Box::pin(attempt(call.clone())),
         );
-        let wake_at = match answer.await {
+        let answer = answer.await;
+        observed(&match &answer {
+            Some(answered) => TryEnd::Answered(answered),
+            None => TryEnd::TimedOut,
+        });
+        let wake_at = match answer {
             Some(Ok(Admission::Admitted { call_id, .. })) if call_id == call.call_id => {
                 return Ok(AdmitAnswer::New);
             }
