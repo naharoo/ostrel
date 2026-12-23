@@ -162,6 +162,12 @@ pub enum TryEnd<'a> {
     TimedOut,
 }
 
+impl<'a> TryEnd<'a> {
+    fn of(answer: Option<&'a Result<Admission, LocalAdmitError>>) -> Self {
+        answer.map_or(Self::TimedOut, Self::Answered)
+    }
+}
+
 /// Admits the call, retrying with the same `call_id` while the budget allows. A throttled admission, and an
 /// unavailable Backend, are retried as the call's retry rule retries them: only while it lists them, the
 /// attempts the call may make are not used up and a retry can finish before the deadline, after the op's
@@ -216,10 +222,7 @@ where
             Box::pin(attempt(call.clone())),
         );
         let answer = answer.await;
-        observed(&match &answer {
-            Some(answered) => TryEnd::Answered(answered),
-            None => TryEnd::TimedOut,
-        });
+        observed(&TryEnd::of(answer.as_ref()));
         let wake_at = match answer {
             Some(Ok(Admission::Admitted { call_id, .. })) if call_id == call.call_id => {
                 return Ok(AdmitAnswer::New);

@@ -168,7 +168,7 @@ async fn attempts_proved_not_executed_neither_open_it_nor_reset_its_count() {
     let fixture = fixture().await;
     let clock = Arc::new(AtomicU64::new(0));
     let pipeline = pipeline(&fixture).refusing_while_unconfirmed_by(confirmation_on(&clock));
-    for _ in 0..UNCONFIRMED_ATTEMPTS_TO_OPEN + 1 {
+    for _ in 0..=UNCONFIRMED_ATTEMPTS_TO_OPEN {
         fixture
             .backend
             .script_admits(vec![AdmitReply::NotExecuted; 3]);
@@ -364,5 +364,5 @@ async fn of_two_admissions_racing_for_the_probe_exactly_one_probes() {
         .count();
     assert_eq!(refused_ahead_count, 1, "{first:?} {second:?}");
     assert_eq!(admits_made(&fixture), 1);
-    assert_eq!(first.is_ok() as usize + second.is_ok() as usize, 1);
+    assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
 }
