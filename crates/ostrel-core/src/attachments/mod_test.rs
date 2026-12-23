@@ -566,6 +566,47 @@ async fn an_attachment_waits_while_its_call_is_still_running() {
 }
 
 #[tokio::test]
+async fn a_lost_notification_is_answered_by_the_read_the_idle_poll_at_its_longest_waits_for() {
+    let node = Node::running().await;
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline).after_idle_reads(32);
+    let Waiting::Poll { after } = node
+        .attachments()
+        .poll(&attachment)
+        .await
+        .expect("the call can be waited on")
+    else {
+        panic!("the call is still running");
+    };
+    assert!(
+        after > POLL_INTERVAL && after <= waiting::IDLE_POLL_CAP,
+        "the poll of an idle call is stretched to the cap and no further, not {after:?}"
+    );
+    node.fixture
+        .backend
+        .complete(
+            &node.fixture.attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"the order"),
+            },
+            Next::Final,
+        )
+        .await
+        .expect("the responder's result completes the call");
+
+    node.advance(after);
+
+    let answered = node
+        .attachments()
+        .poll(&attachment)
+        .await
+        .expect("the call can be waited on");
+    assert!(
+        matches!(answered, Waiting::Answered(_)),
+        "the read after the longest poll finds the call finished with no notification: {answered:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_attachment_whose_own_deadline_passes_leaves_its_call_untouched() {
     let node = Node::running().await;
     let attachment = Attachment::new(
