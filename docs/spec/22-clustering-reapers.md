@@ -41,7 +41,7 @@ Node subscriptions:
 - [SD] **Local completion wake** ([ADR 0707](../adr/0707-a-node-that-records-a-result-wakes-its-own-parties-of-the-call-as-a-hint-beside-the-notification-and-the-poll.md)): a node that records a result for a call itself wakes its own parties of that call at once, as a hint beside the `Call` notification and the poll. It is never the guarantee: a party that is not woken, a Backend that publishes nothing and a result another node recorded are served by the notification and the poll, unchanged.
 
 Polling fallbacks (always active, independent of notifications):
-- attachments poll `call(call_id)` every `poll_interval` (1 s) [SD]; with notifications available a node MAY back off to 5 s for calls older than 1 min;
+- attachments poll `call(call_id)` every `poll_interval` (1 s) [SD]; while the `Call` subscription of a party is delivering (it holds one and its Backend has not said delivery is interrupted), each read of its call that finds nothing doubles the wait for the next one, up to 30 s and never beyond the call's deadline or the party's own, and a notification, a delivery that resumed or was interrupted, a cancel of the party or the opening of its watch starts the wait again at `poll_interval` ([ADR 1221](../adr/1221-the-poll-of-a-party-whose-call-notifications-are-delivered-doubles-up-to-thirty-seconds.md)); a party without a delivering subscription polls every `poll_interval` as ever;
 - registrations with credits poll `claim_invocations` every `poll_interval`;
 - stream receivers poll `read` every 200 ms while they have credits to give and no notification arrived; stream senders that are blocked on credits poll `stream_state` every 200 ms [SD];
 - contracts every `contracts_poll_interval`;
