@@ -38,6 +38,29 @@ const VERSION_PREFIXES: [&str; 4] = [
 /// Files a file manager leaves behind at any depth.
 const IGNORED_FILES: [&str; 1] = [".DS_Store"];
 
+/// Why YAML reads a plain value as something other than one string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlainFault {
+    ColonSpace,
+    SpaceHash,
+    Indicator(char),
+}
+
+impl fmt::Display for PlainFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ColonSpace => {
+                f.write_str("containing a `:` that ends it or is followed by a space")
+            }
+            Self::SpaceHash => f.write_str("containing ` #`, which YAML reads as a comment"),
+            Self::Indicator(c) => write!(f, "starting with the indicator `{c}`"),
+        }
+    }
+}
+
+/// The characters that start something other than a plain string, apart from the quotes and the block scalars.
+const INDICATORS: [char; 10] = ['[', '{', '*', '&', '!', '%', '@', '`', '|', '>'];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Problem {
     NoSkills,
@@ -47,6 +70,13 @@ pub(crate) enum Problem {
     NoFrontmatter,
     UnclosedFrontmatter,
     MalformedLine,
+    TabIndentation,
+    UnknownEscape(char),
+    NestedMetadata(String),
+    PlainScalar {
+        key: String,
+        fault: PlainFault,
+    },
     BlockScalar(String),
     DuplicateKey(String),
     UnknownKey(String),
@@ -101,6 +131,20 @@ impl fmt::Display for Problem {
             Self::MalformedLine => f.write_str(
                 "frontmatter line is not `key: value`, an indented `key: value` of metadata, or a comment",
             ),
+            Self::TabIndentation => {
+                f.write_str("frontmatter line is indented with a tab; YAML allows only spaces")
+            }
+            Self::UnknownEscape(c) => write!(
+                f,
+                "double-quoted value has the escape `\\{c}`; only `\\\"` and `\\\\` are accepted"
+            ),
+            Self::NestedMetadata(key) => write!(
+                f,
+                "`{key}` is nested more than one level under metadata; metadata holds flat `key: value` lines"
+            ),
+            Self::PlainScalar { key, fault } => {
+                write!(f, "`{key}` is a plain value {fault}; double-quote the value")
+            }
             Self::BlockScalar(key) => {
                 write!(f, "`{key}` is a block scalar; write the value on one line")
             }
@@ -261,6 +305,8 @@ enum Scalar {
     Value(String),
     Block,
     Malformed,
+    Plain(PlainFault),
+    UnknownEscape(char),
 }
 
 /// The value written after a key: plain, double-quoted (`\"` and `\\` escape) or single-quoted (`''` is a quote).
@@ -270,7 +316,10 @@ fn scalar(raw: &str) -> Scalar {
         return Scalar::Block;
     }
     let Some(quote) = text.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
-        return Scalar::Value(text.to_owned());
+        return match plain_fault(raw, text) {
+            Some(fault) => Scalar::Plain(fault),
+            None => Scalar::Value(text.to_owned()),
+        };
     };
     let mut value = String::new();
     let mut chars = text.chars().skip(1);
@@ -278,10 +327,7 @@ fn scalar(raw: &str) -> Scalar {
         match (c, quote) {
             ('\\', '"') => match chars.next() {
                 Some(escaped @ ('"' | '\\')) => value.push(escaped),
-                Some(other) => {
-                    value.push('\\');
-                    value.push(other);
-                }
+                Some(other) => return Scalar::UnknownEscape(other),
                 None => return Scalar::Malformed,
             },
             (c, quote) if c == quote => {
@@ -302,6 +348,20 @@ fn scalar(raw: &str) -> Scalar {
     Scalar::Malformed
 }
 
+/// What makes YAML read the plain `text`, written after `raw` of a key, as more than one string.
+fn plain_fault(raw: &str, text: &str) -> Option<PlainFault> {
+    if text.contains(": ") || text.ends_with(':') {
+        Some(PlainFault::ColonSpace)
+    } else if raw.contains(" #") {
+        Some(PlainFault::SpaceHash)
+    } else {
+        text.chars()
+            .next()
+            .filter(|c| INDICATORS.contains(c))
+            .map(PlainFault::Indicator)
+    }
+}
+
 /// The `key` and the text after it of a `key: value` line: the first colon that ends the line or is followed by
 /// whitespace.
 fn key_value(line: &str) -> Option<(&str, &str)> {
@@ -309,6 +369,20 @@ fn key_value(line: &str) -> Option<(&str, &str)> {
     let key = key.trim();
     let separated = rest.is_empty() || rest.starts_with(char::is_whitespace);
     (separated && !key.is_empty() && !key.contains(char::is_whitespace)).then_some((key, rest))
+}
+
+/// The value after `key:`, or why it cannot be read as one string.
+fn value_of(key: &str, rest: &str) -> Result<String, Problem> {
+    match scalar(rest) {
+        Scalar::Value(value) => Ok(value),
+        Scalar::Block => Err(Problem::BlockScalar(key.to_owned())),
+        Scalar::Malformed => Err(Problem::MalformedLine),
+        Scalar::Plain(fault) => Err(Problem::PlainScalar {
+            key: key.to_owned(),
+            fault,
+        }),
+        Scalar::UnknownEscape(escape) => Err(Problem::UnknownEscape(escape)),
+    }
 }
 
 fn parse_frontmatter(text: &str) -> Result<Frontmatter, Problem> {
@@ -334,12 +408,18 @@ fn parse_frontmatter(text: &str) -> Result<Frontmatter, Problem> {
         problems: Vec::new(),
     };
     let mut in_metadata = false;
+    let mut metadata_indent: Option<usize> = None;
     for (line, text) in body {
         let trimmed = text.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indented = text.starts_with([' ', '\t']);
+        let leading = text.strip_suffix(text.trim_start()).unwrap_or_default();
+        if leading.contains('\t') {
+            parsed.problems.push((line, Problem::TabIndentation));
+            continue;
+        }
+        let indented = !leading.is_empty();
         let Some((key, rest)) = key_value(trimmed) else {
             parsed.problems.push((line, Problem::MalformedLine));
             continue;
@@ -348,23 +428,33 @@ fn parse_frontmatter(text: &str) -> Result<Frontmatter, Problem> {
             parsed.problems.push((line, Problem::MalformedLine));
             continue;
         }
-        if !indented {
+        if indented {
+            match metadata_indent {
+                None => metadata_indent = Some(leading.len()),
+                Some(first) if leading.len() > first => {
+                    parsed
+                        .problems
+                        .push((line, Problem::NestedMetadata(key.to_owned())));
+                    continue;
+                }
+                Some(first) if leading.len() < first => {
+                    parsed.problems.push((line, Problem::MalformedLine));
+                    continue;
+                }
+                Some(_) => {}
+            }
+        } else {
             in_metadata = key == "metadata" && rest.trim().is_empty();
+            metadata_indent = None;
             if key == "metadata" && !in_metadata {
                 parsed.problems.push((line, Problem::MalformedLine));
                 continue;
             }
         }
-        let value = match scalar(rest) {
-            Scalar::Value(value) => value,
-            Scalar::Block => {
-                parsed
-                    .problems
-                    .push((line, Problem::BlockScalar(key.to_owned())));
-                continue;
-            }
-            Scalar::Malformed => {
-                parsed.problems.push((line, Problem::MalformedLine));
+        let value = match value_of(key, rest) {
+            Ok(value) => value,
+            Err(problem) => {
+                parsed.problems.push((line, problem));
                 continue;
             }
         };
