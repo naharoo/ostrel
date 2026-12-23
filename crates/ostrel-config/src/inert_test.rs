@@ -6,21 +6,6 @@ use super::*;
 use crate::ClusterConfig;
 use crate::test_support::MINIMAL_CONFIG;
 
-/// A file that sets exactly the section `path` names, and the Rust fields a reader of it goes through.
-fn setting(path: &str) -> &'static str {
-    match path {
-        "backend.postgres" => "backend:\n  kind: postgres\n  postgres:\n    url_env: U\n",
-        "control.public_url" => "control:\n  public_url: https://ostrel.example.com\n",
-        "control.ui" => "control:\n  ui:\n    enabled: true\n",
-        "control.mcp" => "control:\n  mcp:\n    allow_writes: true\n",
-        "control.session" => "control:\n  session:\n    ttl: 1h\n",
-        "auth.control.ui" => {
-            "auth:\n  control:\n    issuers: []\n    ui:\n      issuer: corp\n      client_id: ui\n"
-        }
-        other => panic!("no file is written for the inert section {other}"),
-    }
-}
-
 const MEMORY_BACKEND: &str = "backend:\n  kind: memory\n";
 
 fn parsed(extra: &str) -> ClusterConfig {
@@ -38,19 +23,7 @@ fn a_config_that_sets_none_of_them_has_no_inert_section_set() {
 }
 
 #[test]
-fn a_file_that_sets_one_inert_section_names_exactly_that_section() {
-    for section in INERT_SECTIONS {
-        assert_eq!(
-            inert_sections_set(&parsed(setting(section.path))),
-            vec![section.path],
-            "{}",
-            section.path
-        );
-    }
-}
-
-#[test]
-fn a_file_that_sets_every_inert_section_names_each_once_in_the_order_of_the_list() {
+fn a_file_that_sets_every_section_that_was_once_inert_names_none_while_the_list_is_empty() {
     let merged = ClusterConfig::from_yaml(&format!(
         "{}control:\n  public_url: https://ostrel.example.com\n  ui:\n    enabled: true\n  mcp:\n    allow_writes: true\n  session:\n    ttl: 1h\nauth:\n  control:\n    issuers: []\n    ui:\n      issuer: corp\n      client_id: ui\n",
         MINIMAL_CONFIG.replace(
@@ -60,13 +33,11 @@ fn a_file_that_sets_every_inert_section_names_each_once_in_the_order_of_the_list
     ))
     .expect("the file parses");
 
-    assert_eq!(
-        inert_sections_set(&merged),
-        INERT_SECTIONS
-            .iter()
-            .map(|section| section.path)
-            .collect::<Vec<_>>()
+    assert!(
+        INERT_SECTIONS.is_empty(),
+        "a section is listed now: write the file that sets exactly it, and the test that it alone is named"
     );
+    assert_eq!(inert_sections_set(&merged), Vec::<&str>::new());
 }
 
 #[test]
