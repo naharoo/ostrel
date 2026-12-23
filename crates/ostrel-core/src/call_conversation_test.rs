@@ -1182,3 +1182,234 @@ async fn a_watch_that_opens_late_forwards_the_stream_of_the_call_the_moment_it_o
     );
     assert_eq!(started.elapsed(), Duration::from_secs(2));
 }
+
+/// What the notifications of the call tell a conversation, as a test sends them while it reads.
+#[derive(Clone)]
+struct Notices {
+    sender: tokio::sync::mpsc::UnboundedSender<ostrel_backend::types::Event>,
+    receiver: Arc<
+        Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<ostrel_backend::types::Event>>>,
+    >,
+}
+
+impl Notices {
+    fn new() -> Self {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        Self {
+            sender,
+            receiver: Arc::new(Mutex::new(Some(receiver))),
+        }
+    }
+
+    fn send(&self, event: ostrel_backend::types::Event) {
+        self.sender.send(event).expect("the watch is open");
+    }
+
+    /// A watch of the call that stays open, and says what is sent here.
+    fn watch(&self) -> crate::call_use_cases::WatchCall {
+        let receiver = Arc::clone(&self.receiver);
+        Arc::new(move |call_id| {
+            let receiver = receiver
+                .lock()
+                .expect("the receiver lock")
+                .take()
+                .expect("one watch is opened");
+            Box::pin(async move {
+                let events = futures_util::stream::unfold(receiver, |mut receiver| async move {
+                    receiver.recv().await.map(|event| (event, receiver))
+                });
+                CallWatch::from_events(call_id, Box::pin(events))
+            })
+        })
+    }
+}
+
+/// The reads a conversation made: how many idle reads each was told of, and when.
+type Reads = Arc<Mutex<Vec<(u32, Duration)>>>;
+
+/// A poll that records each read, says `after` to each, answers the read numbered `answer_at` (from zero) with
+/// the result, and runs `on_read` with the number of each read as it is made.
+fn idling(
+    after: Duration,
+    answer_at: usize,
+    reads: &Reads,
+    on_read: impl Fn(usize) + Send + Sync + 'static,
+) -> crate::call_use_cases::PollAttachment {
+    let reads = Arc::clone(reads);
+    let started = tokio::time::Instant::now();
+    Arc::new(move |attachment| {
+        let number = {
+            let mut reads = reads.lock().expect("the reads lock");
+            reads.push((attachment.idle_reads(), started.elapsed()));
+            reads.len() - 1
+        };
+        on_read(number);
+        Box::pin(async move {
+            Ok(if number == answer_at {
+                Waiting::Answered(finished(Vec::new()))
+            } else {
+                Waiting::Poll { after }
+            })
+        })
+    })
+}
+
+fn recorded(reads: &Reads) -> Vec<(u32, Duration)> {
+    reads.lock().expect("the reads lock").clone()
+}
+
+async fn converse_plainly(calls: &CallUseCases, call_id: CallId) -> Vec<Event> {
+    let (mut link, events) = Link::new();
+    converse_with(
+        calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Declined, ProgressFrames::Declined),
+    )
+    .await;
+    let events = events.lock().unwrap().clone();
+    events
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+
+#[tokio::test(start_paused = true)]
+async fn each_read_that_finds_the_call_idle_while_its_notifications_are_delivered_counts_one_more() {
+    let call_id = CallId::generate();
+    let notices = Notices::new();
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.watch = notices.watch();
+    calls.poll = idling(SECOND, 5, &reads, |_| {});
+
+    let events = converse_plainly(&calls, call_id).await;
+
+    assert_eq!(events, vec![Event::Finished(ok())]);
+    assert_eq!(
+        recorded(&reads).iter().map(|(idle, _)| *idle).collect::<Vec<_>>(),
+        [0, 0, 1, 2, 3, 4],
+        "the read that opens the watch is no idle read"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_of_the_call_reads_it_at_once_and_counts_idle_reads_from_none_again() {
+    let call_id = CallId::generate();
+    let notices = Notices::new();
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.watch = notices.watch();
+    let wake = notices.clone();
+    calls.poll = idling(SECOND, 6, &reads, move |number| {
+        if number == 3 {
+            wake.send(the_call_changed(call_id));
+        }
+    });
+
+    converse_plainly(&calls, call_id).await;
+
+    let reads = recorded(&reads);
+    assert_eq!(
+        reads.iter().map(|(idle, _)| *idle).collect::<Vec<_>>(),
+        [0, 0, 1, 2, 0, 1, 2]
+    );
+    assert_eq!(
+        reads[4].1, reads[3].1,
+        "the read the change asks for is made at once"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resumed_delivery_reads_the_call_at_once_and_counts_idle_reads_from_none_again() {
+    use ostrel_backend::types::{Delivery, Event as Notice};
+    let call_id = CallId::generate();
+    let notices = Notices::new();
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.watch = notices.watch();
+    let wake = notices.clone();
+    calls.poll = idling(SECOND, 6, &reads, move |number| {
+        if number == 3 {
+            wake.send(Notice::Delivery(Delivery::Resumed));
+        }
+    });
+
+    converse_plainly(&calls, call_id).await;
+
+    let reads = recorded(&reads);
+    assert_eq!(
+        reads.iter().map(|(idle, _)| *idle).collect::<Vec<_>>(),
+        [0, 0, 1, 2, 0, 1, 2]
+    );
+    assert_eq!(
+        reads[4].1, reads[3].1,
+        "a delivery that came back may have missed a change, so the call is read at once"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn while_delivery_is_interrupted_every_read_is_told_of_no_idle_read_and_each_notice_reads_at_once() {
+    use ostrel_backend::types::{Delivery, Event as Notice};
+    let call_id = CallId::generate();
+    let notices = Notices::new();
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.watch = notices.watch();
+    let lapse = notices.clone();
+    calls.poll = idling(SECOND, 5, &reads, move |number| {
+        if number == 1 {
+            lapse.send(Notice::Delivery(Delivery::Interrupted));
+        }
+    });
+
+    converse_plainly(&calls, call_id).await;
+
+    let reads = recorded(&reads);
+    assert_eq!(
+        reads.iter().map(|(idle, _)| *idle).collect::<Vec<_>>(),
+        [0, 0, 0, 0, 0, 0],
+        "the poll of an interrupted delivery is the poll interval alone"
+    );
+    assert_eq!(reads[2].1, reads[1].1, "the interruption is read at once");
+    assert_eq!(
+        reads[3].1 - reads[2].1,
+        SECOND,
+        "the reads that follow are a poll interval apart"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_party_whose_call_has_no_subscription_is_told_of_no_idle_read() {
+    let call_id = CallId::generate();
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.poll = idling(SECOND, 4, &reads, |_| {});
+
+    converse_plainly(&calls, call_id).await;
+
+    assert_eq!(
+        recorded(&reads).iter().map(|(idle, _)| *idle).collect::<Vec<_>>(),
+        [0, 0, 0, 0, 0]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_keepalive_reads_the_call_and_does_not_start_the_idle_reads_over() {
+    let call_id = CallId::generate();
+    let notices = Notices::new();
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.watch = notices.watch();
+    calls.poll = idling(LONG, 3, &reads, |_| {});
+
+    converse_plainly(&calls, call_id).await;
+
+    let reads = recorded(&reads);
+    assert_eq!(
+        reads.iter().map(|(idle, _)| *idle).collect::<Vec<_>>(),
+        [0, 0, 1, 2]
+    );
+    assert_eq!(reads[2].1, KEEPALIVE);
+    assert_eq!(reads[3].1, KEEPALIVE * 2);
+}
