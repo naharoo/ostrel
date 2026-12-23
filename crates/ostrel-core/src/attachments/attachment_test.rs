@@ -279,3 +279,15 @@ fn the_attachment_of_a_caller_that_joined_a_call_leaves_the_kind_of_the_call_to_
         Attachment::of_broadcast(joined.call_id, joined.deadline)
     );
 }
+
+#[test]
+fn an_attachment_counts_the_reads_in_a_row_that_found_nothing_and_starts_with_none() {
+    let attachment = Attachment::new(CallId::generate(), ts(NOW_MICROS + 30_000_000));
+
+    assert_eq!(attachment.idle_reads(), 0);
+    assert_eq!(attachment.clone().after_idle_reads(3).idle_reads(), 3);
+    assert_eq!(
+        attachment.clone().after_idle_reads(3).after_idle_reads(0),
+        attachment
+    );
+}
