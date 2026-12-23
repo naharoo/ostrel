@@ -47,12 +47,12 @@ Never write a secret value into code or your answer; reference the variable.
 
 ## Calling ops
 
-Call options are keyword arguments: `on_behalf_of`, `timeout` (a float, in seconds; tighten only), `metadata`, `target_group`, `idempotency_key`, `on_progress`.
+Call options are keyword arguments: `on_behalf_of`, `timeout` (a float, in seconds; tighten only), `metadata`, `target_group` (only on a `TARGETED` op), `idempotency_key` (only meaningful on a `key_header` op; on a `key_field` op the key is read from the request and a passed key is ignored), `on_progress`.
 
 ```python
 request = orders_pb2.CreateOrderRequest(order_id="o-42", sku="sku-1", quantity=1)
 try:
-    response = await orders.create(request, timeout=10.0, on_behalf_of=user_jwt, idempotency_key="o-42")
+    response = await orders.create(request, timeout=10.0, on_behalf_of=user_jwt)
 except orders_stub.OrdersCreateInsufficientStock as declared:       # a declared error is an exception subclass
     print(declared.payload.sku, declared.message, declared.retryable, declared.executed)
 except orders_stub.OrdersCreateOrderAlreadyExists:
@@ -142,7 +142,7 @@ async def test_no_responder_ends_no_responders_not_executed(node):
     assert raised.value.executed == ostrel.Executed.NO
 ```
 
-`node.config(client_id="dev")` gives the `Config` the kit's client uses; `node.push` raises on a refused contract. To test a Responder, serve a Handler on a client from `node.connect()` (wait on `.ready()`) and call it from a second client. One node per test file is cheaper than one per test; wait on conditions, not sleeps.
+`node.config(client_id=...)` gives the `Config` the kit's client uses (the kit's default client id is `"ostrel-testkit"`; a dev node takes any id with any secret); `node.push` raises on a refused contract. To test a Responder, serve a Handler on a client from `node.connect()` (wait on `.ready()`) and call it from a second client. One node per test file is cheaper than one per test; wait on conditions, not sleeps.
 
 ## Notes
 
