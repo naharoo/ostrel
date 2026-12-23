@@ -5,6 +5,7 @@ use ostrel_auth::token_issuers::BearerToken;
 use ostrel_auth::user_auth::{REFUSAL_LOG_INTERVAL, UserAuth};
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
+use ostrel_core::admission::backend_confirmation::{PROBE_INTERVAL, UNCONFIRMED_ATTEMPTS_TO_OPEN};
 use ostrel_core::node_clock::{NodeClock, system_time};
 use ostrel_values::Ts;
 
@@ -14,7 +15,7 @@ use clap::Parser as _;
 
 use crate::node::start::Start;
 
-use super::{refusal_log, steady_clock, wall_clock, warmup_clock};
+use super::{backend_confirmation, refusal_log, steady_clock, wall_clock, warmup_clock};
 
 struct SteppedWall {
     time: Ts,
@@ -202,6 +203,22 @@ async fn refuse(users: &UserAuth) {
         )
         .await
         .expect_err("a token that is no token is refused");
+}
+
+#[test]
+fn a_backend_that_stopped_confirming_is_probed_once_in_the_interval_of_the_clock_it_is_given() {
+    let clock = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
+    let confirmation = backend_confirmation(Arc::clone(&clock) as Arc<dyn Clock>);
+    for _ in 0..UNCONFIRMED_ATTEMPTS_TO_OPEN {
+        confirmation.unconfirmed();
+    }
+
+    let before = confirmation.admits();
+    clock.advance(PROBE_INTERVAL).expect("the clock advances");
+    let first = confirmation.admits();
+    let second = confirmation.admits();
+
+    assert_eq!((before, first, second), (false, true, false));
 }
 
 #[tokio::test]

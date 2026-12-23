@@ -195,7 +195,7 @@ pub async fn admit_through<F, Attempt>(
     call: &NewCall,
     budget: AdmitRetryBudget,
     until_deadline: Duration,
-    observed: &dyn Fn(&TryEnd<'_>),
+    observed: &(dyn Fn(&TryEnd<'_>) + Sync),
 ) -> Result<AdmitAnswer, AdmitFailure>
 where
     F: Fn(NewCall) -> Attempt,
