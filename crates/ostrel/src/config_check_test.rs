@@ -885,6 +885,12 @@ fn an_unresolvable_postgres_url_is_named_by_its_key_and_skipped_with_no_secrets(
         ),
         "{message}"
     );
+    assert!(
+        message.contains(
+            "backend.postgres.tls.client_cert.key: cannot read secret file `/run/client.key`"
+        ),
+        "{message}"
+    );
     assert!(skipped.is_ok(), "nothing else is wrong with it");
 }
 
