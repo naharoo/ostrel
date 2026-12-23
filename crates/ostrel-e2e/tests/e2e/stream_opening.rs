@@ -113,6 +113,34 @@ async fn cluster_of_a_caller_node_and_a_responder_node()
     Ok((cluster, session, interventions, launch))
 }
 
+/// Waits until the caller's node has said, with nothing left unsaid, that it refuses admissions the Backend does
+/// not confirm.
+async fn until_the_caller_node_said_it_refuses(cluster: &Cluster) -> Test {
+    ostrel_e2e::wait::until(
+        "the caller's node saying it refuses admissions the Backend does not confirm",
+        GRACE,
+        || async {
+            cluster
+                .node(0)
+                .logs
+                .lines()
+                .iter()
+                .any(|line| {
+                    serde_json::from_str::<serde_json::Value>(line).is_ok_and(|line| {
+                        line.get("msg").and_then(serde_json::Value::as_str) == Some(BACKEND_REFUSED)
+                            && line
+                                .get("refusals_not_said")
+                                .and_then(serde_json::Value::as_u64)
+                                == Some(0)
+                    })
+                })
+                .then_some(())
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 async fn a_stream_whose_channels_failed_to_open_reaches_no_responder_and_ends_with_its_attempt_lease(
     step: Step,
 ) -> Test {
@@ -149,28 +177,7 @@ async fn a_stream_whose_channels_failed_to_open_reaches_no_responder_and_ends_wi
         ),
         "the caller is told the Backend did not confirm the admission, and the id of the call it may have admitted"
     );
-    ostrel_e2e::wait::until(
-        "the caller's node saying it refuses admissions the Backend does not confirm",
-        GRACE,
-        || async {
-            cluster
-                .node(0)
-                .logs
-                .lines()
-                .iter()
-                .any(|line| {
-                    serde_json::from_str::<serde_json::Value>(line).is_ok_and(|line| {
-                        line.get("msg").and_then(serde_json::Value::as_str) == Some(BACKEND_REFUSED)
-                            && line
-                                .get("refusals_not_said")
-                                .and_then(serde_json::Value::as_u64)
-                                == Some(0)
-                    })
-                })
-                .then_some(())
-        },
-    )
-    .await?;
+    until_the_caller_node_said_it_refuses(&cluster).await?;
     assert_eq!(
         cluster.redis.call_field(&id, "s:up:gseq").await?,
         step.granted_items(),
