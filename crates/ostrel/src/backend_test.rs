@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::ffi::OsString;
+use std::num::NonZeroU32;
 use std::io;
 use std::time::Duration;
 
@@ -116,6 +118,100 @@ async fn a_redis_nothing_listens_on_cannot_be_reached() {
         error.to_string(),
         "the backend cannot be reached: cannot connect to Redis"
     );
+}
+
+/// The error a connection to a Redis nothing listens on fails with.
+async fn refused() -> BackendOpenError {
+    let (_held, address) = crate::test_support::refusing();
+    let url = format!("redis://{address}/");
+    let secrets = SecretSource {
+        env_var: &|name| (name == URL_VAR).then(|| OsString::from(url.clone())),
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+    open(&redis(), &secrets)
+        .await
+        .err()
+        .expect("nothing listens there")
+}
+
+fn retry_of(attempts: u32) -> ConnectRetry {
+    ConnectRetry {
+        attempts: NonZeroU32::new(attempts).expect("a test asks for an attempt"),
+        first_wait: Duration::from_secs(2),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_connection_names_the_cause_the_redis_client_gave() {
+    let error = refused().await;
+
+    let message = error.to_string();
+    assert!(
+        message.starts_with("the backend cannot be reached: cannot connect to Redis: "),
+        "{message}"
+    );
+    assert!(message.len() > "the backend cannot be reached: cannot connect to Redis: ".len());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_fails_twice_and_then_succeeds_is_retried_with_doubling_waits() {
+    let attempts = Cell::new(0_u32);
+    let started = tokio::time::Instant::now();
+
+    let outcome = retrying(retry_of(5), || async {
+        attempts.set(attempts.get() + 1);
+        if attempts.get() < 3 {
+            Err(refused().await)
+        } else {
+            Ok("connected")
+        }
+    })
+    .await;
+
+    assert_eq!(outcome.expect("the third attempt connects"), "connected");
+    assert_eq!(attempts.get(), 3);
+    assert_eq!(started.elapsed(), Duration::from_secs(2 + 4));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_never_succeeds_fails_after_the_bound_with_the_cause() {
+    let attempts = Cell::new(0_u32);
+    let started = tokio::time::Instant::now();
+
+    let outcome: Result<(), _> = retrying(retry_of(4), || async {
+        attempts.set(attempts.get() + 1);
+        Err(refused().await)
+    })
+    .await;
+
+    let message = outcome.expect_err("no attempt connects").to_string();
+    assert_eq!(attempts.get(), 4);
+    assert_eq!(started.elapsed(), Duration::from_secs(2 + 4 + 8));
+    assert!(
+        message.starts_with("the backend cannot be reached: cannot connect to Redis: "),
+        "{message}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_that_waiting_cannot_cure_is_not_retried() {
+    let attempts = Cell::new(0_u32);
+    let started = tokio::time::Instant::now();
+
+    let outcome: Result<(), _> = retrying(retry_of(5), || async {
+        attempts.set(attempts.get() + 1);
+        Err(BackendOpenError::SectionMissing {
+            kind: BackendKind::Redis,
+        })
+    })
+    .await;
+
+    assert!(matches!(
+        outcome,
+        Err(BackendOpenError::SectionMissing { .. })
+    ));
+    assert_eq!(attempts.get(), 1);
+    assert_eq!(started.elapsed(), Duration::ZERO);
 }
 
 #[test]
