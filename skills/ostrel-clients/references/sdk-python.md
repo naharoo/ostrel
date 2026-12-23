@@ -93,7 +93,7 @@ class MyOrders(orders_stub.OrdersHandler):
     async def export(self, ctx, request):
         chunks = await store.chunks(request)
         for done, chunk in enumerate(chunks):
-            if ctx.is_cancelled:
+            if ctx.is_cancelled():
                 raise ctx.cancelled_error()
             await store.export(chunk)
             ctx.progress(done * 100 // len(chunks), "exporting")       # counts for progress_interval
@@ -111,7 +111,9 @@ await (
 ```
 
 - A declared error is raised (the exception class built from the generated union, with `message=` and `retryable=`); any other exception ends the attempt `RESPONDER_FAILED` (logged locally; a sanitized detail is sent).
-- `ctx` (`ostrel.Ctx`) properties and methods: `call_id`, `attempt`, `idempotency_key`, `deadline` (a float), `attempt_deadline`, `declared_errors`, `request_type`, `response_type`, `client`, `user`, `tenant`, `metadata`, `forwarded_token`, `is_cancelled`, `cancellation`, `cancelled_error()`, `await cancelled()`, `progress(percent=None, message="")`.
+- `ctx` (`ostrel.Ctx`) properties and methods: `call_id`, `attempt`, `idempotency_key`, `deadline` (a float), `attempt_deadline`, `declared_errors`, `request_type`, `response_type`, `client`, `user`, `tenant`, `metadata`, `forwarded_token`; and the methods `is_cancelled()`, `cancellation()`, `cancelled_error()`, `await cancelled()` and `progress(percent=None, message="")`. **`is_cancelled` and `cancellation` are methods, not properties**: `if ctx.is_cancelled:` is always true (a bound method), so a Handler written that way cancels on every call.
+- A progress report has two fields: `percent` (an `int` from 0 to 100, or `None` for a message alone) and `message` (at most 256 characters). `ctx.progress(...)` sends at most one report a second per attempt (the latest replaces those in between); a report outside those limits is dropped and the first such is logged. A Caller's `on_progress` receives `ostrel.Progress` with `percent`, `message` and `at`.
+- `run()` and `run_until(awaitable)` are coroutines (`await` them, or run them as a task); `.ready()` is a plain method called before running, returning a `Ready` whose `await ready.wait()` completes once the node accepted every registration and raises if the responder ended first.
 - Streaming Handlers receive `ostrel.Incoming` / `ostrel.Sender` of their shape (see the generated abstract methods). `.and_serve(other_handlers)`, `.responder_label(..)` and `.ready()` also exist. Run it under your shutdown handling so SIGTERM drains; `drain_timeout` must fit the platform's termination grace. `AT_LEAST_ONCE` Handlers must be idempotent (redelivery).
 
 ## Testing
@@ -142,7 +144,28 @@ async def test_no_responder_ends_no_responders_not_executed(node):
     assert raised.value.executed == ostrel.Executed.NO
 ```
 
-`node.config(client_id=...)` gives the `Config` the kit's client uses (the kit's default client id is `"ostrel-testkit"`; a dev node takes any id with any secret); `node.push` raises on a refused contract. To test a Responder, serve a Handler on a client from `node.connect()` (wait on `.ready()`) and call it from a second client. One node per test file is cheaper than one per test; wait on conditions, not sleeps.
+`node.config(client_id=...)` gives the `Config` the kit's client uses (the kit's default client id is `"ostrel-testkit"`; a dev node takes any id with any secret); `node.push` raises on a refused contract. To test a Responder, serve a Handler on a client from `node.connect()` (wait on `.ready()`) and call it from a second client. One node per test file is cheaper than one per test; wait on conditions, not sleeps. A compact Responder test (reusing the `node` fixture and `MyOrders` above; a declared error reaches the Caller as the exception, and nothing sleeps):
+
+```python
+import asyncio
+
+@pytest.mark.asyncio
+async def test_a_duplicate_order_is_a_declared_error(node):
+    node.push(orders_stub.DESCRIPTOR_SET)
+    stop = asyncio.Event()
+    async with await node.connect() as responder, await node.connect() as caller:
+        serve = responder.serve(orders_stub.orders_handlers(MyOrders())).group("billing").capacity(2)
+        ready = serve.ready()                                  # ask before running
+        running = asyncio.ensure_future(serve.run_until(stop.wait()))
+        await ready.wait()                                     # the node holds the registration
+        request = orders_pb2.CreateOrderRequest(order_id="o-1", sku="sku", quantity=1)
+        await orders_stub.OrdersClient(caller).create(request)
+        with pytest.raises(orders_stub.OrdersCreateOrderAlreadyExists):
+            await orders_stub.OrdersClient(caller).create(request)
+        stop.set()                                             # drains
+        await running
+```
+
 
 ## Notes
 
