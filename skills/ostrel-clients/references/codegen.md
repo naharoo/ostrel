@@ -54,7 +54,7 @@ protoc -Iproto -Ivendor --plugin=protoc-gen-ostrel=tools/protoc-gen-ostrel \
   --plugin=protoc-gen-es=node_modules/.bin/protoc-gen-es \
   --es_out=gen --es_opt=target=ts,import_extension=js \
   --ostrel_out=lang=ts:gen \
-  proto/acme/orders/v1/orders.proto
+  proto/acme/orders/v1/orders.proto vendor/ostrel/options.proto   # the options file too: orders_pb.ts imports options_pb.js
 
 # Python: messages and type stubs by protoc, stubs by the plugin
 protoc -Iproto -Ivendor --plugin=protoc-gen-ostrel=tools/protoc-gen-ostrel \
@@ -66,19 +66,47 @@ The `--ostrel_out=<parameters>:<directory>` form takes comma-separated parameter
 
 ## buf
 
+**Run the message generator on the vendored `ostrel/options.proto` too, and never exclude it** (no `--path`/`paths:` filter that leaves it out). A generated message file imports its dependencies' generated files: TypeScript's `orders_pb.ts` imports `ostrel/options_pb.js`, so stubs generated without it do not compile. The project's own TypeScript checks run `protoc-gen-es` on the example contract and on `ostrel/options.proto` together.
+
+A complete TypeScript setup (the layout, `buf.yaml` and `buf.gen.yaml`; the project's checks use `protoc` rather than `buf`, so this wiring is untested by the project and derived from the same invocation):
+
+```text
+contract/
+  acme/orders/v1/orders.proto
+  ostrel/options.proto              # vendored, matching the deployed version
+buf.yaml
+buf.gen.yaml
+```
+
+```yaml
+# buf.yaml
+version: v2
+modules:
+  - path: contract                  # both files above live in this one module
+```
+
 ```yaml
 # buf.gen.yaml
 version: v2
+clean: true
 plugins:
-  - local: protoc-gen-ostrel          # on PATH, or an absolute/relative path to the symlink
-    out: gen
-    opt: [lang=ts]                    # lang=rust|java|ts|python plus that language's parameters
-  - local: protoc-gen-es              # messages for TypeScript; use the generator of your language
+  - local: protoc-gen-es            # node_modules/.bin/protoc-gen-es from @bufbuild/protoc-gen-es
     out: gen
     opt: [target=ts, import_extension=js]
+  - local: protoc-gen-ostrel        # the symlink to the ostrel binary (see above), on PATH or a path
+    out: gen
+    opt: [lang=ts]
 ```
 
-Add `ostrel/options.proto` to the module (vendored under a directory the module includes) so `buf generate` and `buf build` see it. `buf build -o orders.binpb` gives the descriptor set for `ostrel contract check --package <pkg> --descriptor-set orders.binpb`. Java and Python use the language's built-in buf plugins for messages (`buf.build/protocolbuffers/java`, `buf.build/protocolbuffers/python` plus the `pyi` plugin); Rust projects usually prefer `build.rs`.
+`buf generate` then writes `gen/acme/orders/v1/orders_pb.ts`, `gen/acme/orders/v1/orders_ostrel.ts` and `gen/ostrel/options_pb.ts`. If `ostrel/options.proto` instead comes from a separate `buf.yaml` dependency, add `include_imports: true` to the message plugin (`protoc-gen-es`) so it is generated anyway; the Ostrel plugin needs no such flag.
+
+Other languages:
+
+- Python: `lang=python` stubs import `ostrel.options_pb2`, which the `ostrel` package already ships, so only your own contract needs `_pb2` modules (`buf.build/protocolbuffers/python` plus the `pyi` plugin); a pure-protoc run needs only the contract files.
+- Java: generate Java messages for `ostrel/options.proto` along with the contract (the project's Java fixtures give both files to protoc as sources); `buf.build/protocolbuffers/java` over the whole module does this.
+- Rust: `build.rs` below with `include_imports(true)` carries the options file along; the plugin variant is `lang=rust,rust_messages_path=...` over messages from `prost`.
+
+`buf build -o orders.binpb` gives the descriptor set for `ostrel contract check --package <pkg> --descriptor-set orders.binpb`. Rust projects usually prefer `build.rs`.
 
 ## Rust: `build.rs` with `ostrel-codegen`
 

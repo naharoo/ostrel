@@ -18,7 +18,7 @@ npm install @naharoo/ostrel-sdk @bufbuild/protobuf
 npm install --save-dev @naharoo/ostrel-testkit @bufbuild/protoc-gen-es typescript
 ```
 
-Generate messages with `protoc-gen-es` (`target=ts`, `import_extension=js`) and stubs with `--ostrel_out=lang=ts` (`references/codegen.md`); the stub `orders_ostrel.ts` sits beside `orders_pb.ts`. The stub asserts the SDK runtime range it needs: a mismatch fails at `tsc` and when the stub is imported. The package also exports `@naharoo/ostrel-sdk/raw` (the untyped layer; stubs need only the main entry).
+Generate messages with `protoc-gen-es` (`target=ts`, `import_extension=js`) and stubs with `--ostrel_out=lang=ts` (`references/codegen.md`, which has a complete `buf` setup); run `protoc-gen-es` on the vendored `ostrel/options.proto` as well, never excluding it, or `orders_pb.ts` imports an `options_pb.js` that does not exist and `tsc` fails; the stub `orders_ostrel.ts` sits beside `orders_pb.ts`. The stub asserts the SDK runtime range it needs: a mismatch fails at `tsc` and when the stub is imported. The package also exports `@naharoo/ostrel-sdk/raw` (the untyped layer; stubs need only the main entry).
 
 ## Connect and configuration
 
