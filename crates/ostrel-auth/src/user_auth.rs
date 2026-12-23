@@ -29,8 +29,8 @@ pub const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(10);
 /// A reading of a monotonic clock, as the time since an origin the clock chooses.
 pub type MonotonicNow = Arc<dyn Fn() -> Duration + Send + Sync>;
 
-/// When a refusal may be said again, on a clock the node chooses: the refusal of a user token, and the refusal
-/// of admissions the Backend does not confirm.
+/// When a refusal may be said again, on a clock the node chooses: the refusal of a user token, the refusal of
+/// admissions the Backend does not confirm, and the change of whether it confirms them.
 pub struct RefusalLog {
     silent: bool,
     interval: Duration,
@@ -44,6 +44,7 @@ pub struct RefusalLog {
 struct SaidByKind {
     token: Said,
     backend_unconfirmed: Said,
+    backend_confirmation_changed: Said,
     keys_unavailable: HashMap<String, Said>,
 }
 
@@ -51,6 +52,7 @@ struct SaidByKind {
 enum Refusal<'a> {
     Token,
     BackendUnconfirmed,
+    BackendConfirmationChanged,
     KeysUnavailable { issuer: &'a str },
 }
 
@@ -101,6 +103,12 @@ impl RefusalLog {
         self.due(&Refusal::BackendUnconfirmed)
     }
 
+    /// How many changes of whether the Backend confirms admissions were not said since one last was, once one may
+    /// be said now; none otherwise.
+    pub fn backend_confirmation_changed(&self) -> Option<u64> {
+        self.due(&Refusal::BackendConfirmationChanged)
+    }
+
     /// How many refusals of the kind were not said since it last was, once it may be said now; none otherwise.
     fn due(&self, refusal: &Refusal<'_>) -> Option<u64> {
         if self.silent {
@@ -114,6 +122,7 @@ impl RefusalLog {
         let slot = match refusal {
             Refusal::Token => &mut said.token,
             Refusal::BackendUnconfirmed => &mut said.backend_unconfirmed,
+            Refusal::BackendConfirmationChanged => &mut said.backend_confirmation_changed,
             Refusal::KeysUnavailable { issuer } => said
                 .keys_unavailable
                 .entry((*issuer).to_owned())

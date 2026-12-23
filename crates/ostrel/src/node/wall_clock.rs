@@ -52,7 +52,8 @@ pub(super) fn refusal_log(clock: Arc<dyn Clock>) -> RefusalLog {
 /// What the node's admissions know of its Backend confirming them, whose probe interval runs on the node's
 /// monotonic reading, so that a clock a test moves moves it.
 pub(super) fn backend_confirmation(clock: Arc<dyn Clock>) -> BackendConfirmation {
-    BackendConfirmation::new(Arc::new(move || clock.monotonic_now()))
+    let transitions = refusal_log(Arc::clone(&clock));
+    BackendConfirmation::new(Arc::new(move || clock.monotonic_now()), transitions)
 }
 
 #[cfg(test)]

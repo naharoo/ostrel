@@ -158,13 +158,13 @@ pub enum AdmitFailure {
 #[derive(Debug)]
 pub enum TryEnd<'a> {
     Answered(&'a Result<Admission, LocalAdmitError>),
-    /// The try was given up on at its bound, without an answer.
-    TimedOut,
+    /// The caller's deadline ran out before the try was answered: it says nothing of the Backend.
+    DeadlineReached,
 }
 
 impl<'a> TryEnd<'a> {
     fn of(answer: Option<&'a Result<Admission, LocalAdmitError>>) -> Self {
-        answer.map_or(Self::TimedOut, Self::Answered)
+        answer.map_or(Self::DeadlineReached, Self::Answered)
     }
 }
 
