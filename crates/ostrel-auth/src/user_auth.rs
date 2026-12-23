@@ -29,12 +29,13 @@ pub const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(10);
 /// A reading of a monotonic clock, as the time since an origin the clock chooses.
 pub type MonotonicNow = Arc<dyn Fn() -> Duration + Send + Sync>;
 
-/// When the refusal of a user token may be said again, on a clock the node chooses.
+/// When a refusal may be said again, on a clock the node chooses: the refusal of a user token, and the refusal
+/// of admissions the Backend does not confirm.
 pub struct RefusalLog {
     silent: bool,
     interval: Duration,
     now: MonotonicNow,
-    said: Mutex<SaidByKind>,
+    said: Arc<Mutex<SaidByKind>>,
 }
 
 /// What each kind of refusal has said: a token that is refused, and the keys of each issuer being unavailable,
@@ -60,9 +61,15 @@ struct Said {
     unsaid: u64,
 }
 
+/// A clone says nothing the log it was made from has said just now, and the log says nothing the clone has.
 impl Clone for RefusalLog {
     fn clone(&self) -> Self {
-        Self::new(self.interval, Arc::clone(&self.now))
+        Self {
+            silent: self.silent,
+            interval: self.interval,
+            now: Arc::clone(&self.now),
+            said: Arc::clone(&self.said),
+        }
     }
 }
 
@@ -73,7 +80,7 @@ impl RefusalLog {
             silent: false,
             interval,
             now,
-            said: Mutex::new(SaidByKind::default()),
+            said: Arc::default(),
         }
     }
 
@@ -84,15 +91,14 @@ impl RefusalLog {
             silent: true,
             interval: REFUSAL_LOG_INTERVAL,
             now: Arc::new(|| Duration::ZERO),
-            said: Mutex::new(SaidByKind::default()),
+            said: Arc::default(),
         }
     }
 
     /// How many admissions refused for the Backend not confirming them were not said since one last was, once
     /// one may be said now; none otherwise.
     pub fn backend_unconfirmed(&self) -> Option<u64> {
-        let _ = self.due(&Refusal::BackendUnconfirmed);
-        None
+        self.due(&Refusal::BackendUnconfirmed)
     }
 
     /// How many refusals of the kind were not said since it last was, once it may be said now; none otherwise.
