@@ -13,7 +13,7 @@ Ostrel is an RPC gateway. A **Caller** invokes an operation (**op**) by name; a 
 
 **Written for Ostrel v0.2.2.**
 
-Before you advise or generate, check what is deployed: ask the user for the gateway's version (`ostrel version`, or the image tag). Contract options, rule codes, SDK APIs and codegen parameters can differ in another version: on a mismatch prefer the deployed version's own docs, fetching `docs/guide/contracts.md`, `docs/spec/08-contracts-idl.md`, `docs/spec/10-op-policy.md` and `docs/spec/30-sdks-codegen.md` from github.com/naharoo/ostrel at the tag matching the deployed version. The pinned tag note: the files of the version this skill was written for are at
+Before you advise or generate, check what is deployed: ask the user for the gateway's version (`ostrel version`, or the image tag). Contract options, rule codes, SDK APIs and codegen parameters can differ in another version: on a mismatch the docs of the version the cluster runs NOW (the deployed one, not an upgrade target) win over this skill: fetch `docs/guide/contracts.md`, `docs/spec/08-contracts-idl.md`, `docs/spec/10-op-policy.md` and `docs/spec/30-sdks-codegen.md` from github.com/naharoo/ostrel at the tag of that deployed version. The pinned tag note: the files of the version this skill was written for are at
 `https://raw.githubusercontent.com/naharoo/ostrel/v0.2.2/docs/guide/contracts.md`
 (and likewise for the other paths); replace the tag for another version. SDKs and stubs must match the gateway version line (a gateway accepts SDK minors within its support window).
 

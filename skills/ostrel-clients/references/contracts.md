@@ -76,7 +76,7 @@ service Orders {
   }
 }
 
-message CreateOrderRequest { string order_id = 1; string tenant_id = 2; repeated Item items = 3; }
+message CreateOrderRequest { string order_id = 1; string sku = 2; uint32 quantity = 3; }
 message CreateOrderResponse { string order_id = 1; }
 message OrderAlreadyExists { string order_id = 1; }
 message InsufficientStock { string sku = 1; int32 available = 2; }

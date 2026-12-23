@@ -42,7 +42,7 @@ After the rollout: `ostrel version` on a node (or the `version` label of `ostrel
 
 ## Rotating a signing key
 
-Tokens are signed with the one `active` key of the document in `OSTREL_SIGNING_KEYS` (`auth.client.signing_keys_env`; file form `signing_keys_file`). `verify_only` keys are accepted and published at `/.well-known/jwks.json`, not used to sign. `ostrel keygen --kind signing` (Ed25519 default, `--alg ES256` also) prints a new entry as JSON to stdout; the user adds it to their secret store (do not print or persist it yourself). Three rolling restarts, never fewer:
+Tokens are signed with the one `active` key of the document in `OSTREL_SIGNING_KEYS` (`auth.client.signing_keys_env`; file form `signing_keys_file`). `verify_only` keys are accepted and published at `/.well-known/jwks.json`, not used to sign. `ostrel keygen --kind signing` (Ed25519 default, `--alg ES256` also) prints a new entry as JSON to stdout; the USER runs `keygen` and puts its output STRAIGHT into the secret store (for example piped to `kubectl create secret generic … --from-file=/dev/stdin`, or the platform's equivalent), never into a chat, a shell history or a lingering file; you do not run it, redirect its output to a file, print it or persist it. Three rolling restarts, never fewer:
 
 1. Add the new key as `verify_only`; roll the nodes, so every node accepts it before any signs with it.
 2. Make the new key `active` and the old one `verify_only`; roll the nodes. Tokens signed by either verify on any node meanwhile.
@@ -52,7 +52,7 @@ The project runs all three restarts as a scenario with calls made throughout: af
 
 ## Rotating a payload master key
 
-With `crypto.payload_encryption.provider: static`, the master keys are the entries of the document named by `static.keys_env` / `keys_file`: one `active` key wraps every new data key, `decrypt_only` keys unwrap data keys they wrapped before. `ostrel keygen --kind payload` makes an entry. A node reads the document at start, so rotation is rolling restarts in three steps:
+With `crypto.payload_encryption.provider: static`, the master keys are the entries of the document named by `static.keys_env` / `keys_file`: one `active` key wraps every new data key, `decrypt_only` keys unwrap data keys they wrapped before. `ostrel keygen --kind payload` makes an entry. The same handling applies: the user runs it straight into the secret store. A node reads the document at start, so rotation is rolling restarts in three steps:
 
 1. Add the new key as `decrypt_only` beside the `active` one; roll. Every node now holds the new key before any wraps with it.
 2. Make the new key `active` and the old one `decrypt_only`; roll. Meanwhile each node opens the data keys of both. **Do not skip step 1**: a node that does not hold a key cannot open a data key wrapped by it, and a call that needs that data key ends `INTERNAL`/`KEY_UNAVAILABLE`.

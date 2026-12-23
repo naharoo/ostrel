@@ -13,7 +13,7 @@ Ostrel is an RPC gateway. **Callers** invoke operations (**ops**) by name; **Res
 
 **Written for Ostrel v0.2.2.**
 
-Before you advise, check what is deployed: `ostrel version` (binary version, Gateway protocol versions, SDK window, build features), or the image tag. On a mismatch, prefer the deployed version's own docs: fetch `docs/spec/07-configuration.md`, `docs/guide/deployment.md` and `docs/guide/operations.md` from github.com/naharoo/ostrel at the tag matching the deployed version. The pinned tag note: the files of the version this skill was written for are at
+Before you advise, check what is deployed: `ostrel version` (binary version, Gateway protocol versions, SDK window, build features), or the image tag. On a mismatch the docs of the version the cluster runs NOW (the deployed one, not an upgrade target) win over this skill: fetch `docs/spec/07-configuration.md`, `docs/guide/deployment.md` and `docs/guide/operations.md` from github.com/naharoo/ostrel at the tag of that deployed version. The pinned tag note: the files of the version this skill was written for are at
 `https://raw.githubusercontent.com/naharoo/ostrel/v0.2.2/docs/guide/deployment.md`
 (and likewise for the other paths); replace the tag for another version. A key or default in the references may differ in another version.
 
