@@ -36,6 +36,8 @@ const PAST_THE_DISPATCH_GRACE: Duration = Duration::from_secs(11);
 /// A move of the clock past the lease of an attempt that stays inside the lease of a node.
 const PAST_THE_ATTEMPT_LEASE: Duration = Duration::from_secs(13);
 
+const BACKEND_REFUSED: &str = "admissions are refused: the Backend does not confirm them";
+
 const NOT_DELIVERED: &str = "an invocation whose streams this node cannot read was not delivered";
 
 /// Which step of the opening of its channels the Backend fails.
@@ -147,6 +149,28 @@ async fn a_stream_whose_channels_failed_to_open_reaches_no_responder_and_ends_wi
         ),
         "the caller is told the Backend did not confirm the admission, and the id of the call it may have admitted"
     );
+    ostrel_e2e::wait::until(
+        "the caller's node saying it refuses admissions the Backend does not confirm",
+        GRACE,
+        || async {
+            cluster
+                .node(0)
+                .logs
+                .lines()
+                .iter()
+                .any(|line| {
+                    serde_json::from_str::<serde_json::Value>(line).is_ok_and(|line| {
+                        line.get("msg").and_then(serde_json::Value::as_str) == Some(BACKEND_REFUSED)
+                            && line
+                                .get("refusals_not_said")
+                                .and_then(serde_json::Value::as_u64)
+                                == Some(0)
+                    })
+                })
+                .then_some(())
+        },
+    )
+    .await?;
     assert_eq!(
         cluster.redis.call_field(&id, "s:up:gseq").await?,
         step.granted_items(),
