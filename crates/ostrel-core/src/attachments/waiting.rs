@@ -31,6 +31,26 @@ pub(crate) enum Step {
     Poll { after: Duration },
 }
 
+/// The longest the poll of a party whose notifications reach it is stretched to by idle reads, which doubles it
+/// from the poll interval each read that found nothing.
+pub(crate) const IDLE_POLL_CAP: Duration = Duration::from_secs(30);
+
+/// How long a party that has read an idle call `idle_reads` times in a row waits for the next read: the poll
+/// interval doubled that many times up to [`IDLE_POLL_CAP`], and never beyond the call's deadline, which no
+/// notification announces. A poll interval beyond the cap is not shortened.
+fn idle_poll(poll_interval: Duration, idle_reads: u32, call_deadline: Ts, now: Ts) -> Duration {
+    let until_deadline = call_deadline
+        .unix_micros()
+        .checked_sub(now.unix_micros())
+        .and_then(|micros| u64::try_from(micros).ok())
+        .map_or(Duration::ZERO, Duration::from_micros);
+    let doubled = poll_interval.saturating_mul(2_u32.saturating_pow(idle_reads));
+    doubled
+        .min(IDLE_POLL_CAP)
+        .min(until_deadline)
+        .max(poll_interval)
+}
+
 /// What the attachment does with `found` at `now`.
 ///
 /// A party that notices the call deadline makes the transition itself instead of waiting for a reaper, which is
@@ -66,7 +86,12 @@ pub(crate) fn step(
             attempts: progress.attempts,
         },
         Some(left) => Step::Poll {
-            after: left.min(poll_interval),
+            after: left.min(idle_poll(
+                poll_interval,
+                attachment.idle_reads(),
+                progress.deadline,
+                now,
+            )),
         },
     }
 }
