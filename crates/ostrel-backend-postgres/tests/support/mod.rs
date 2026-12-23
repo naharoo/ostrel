@@ -129,6 +129,11 @@ impl Running {
         &self.admin_url
     }
 
+    /// Where the node reaches the server: through the pooler, where the variant has one.
+    pub(crate) fn node_url(&self) -> &str {
+        &self.node_url
+    }
+
     pub(crate) async fn prepare_schema(&self, name: &str) -> Result<(), BoxError> {
         if self.variant == Variant::LeastPrivilege {
             administer(
@@ -257,7 +262,7 @@ async fn start_pgbouncer(server_address: &str) -> Result<ContainerAsync<GenericI
         .with_env_var("POOL_MODE", "transaction")
         .with_env_var("MAX_PREPARED_STATEMENTS", "200")
         .with_env_var("MAX_CLIENT_CONN", "400")
-        .with_env_var("DEFAULT_POOL_SIZE", "20")
+        .with_env_var("DEFAULT_POOL_SIZE", "1")
         .with_container_name(unique_name("pgbouncer"))
         .start()
         .await?)
