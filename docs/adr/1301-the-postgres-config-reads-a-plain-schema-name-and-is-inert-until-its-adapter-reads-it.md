@@ -1,6 +1,6 @@
 # 1301. The Postgres config reads a plain schema name, and is an inert section until its adapter reads it
 
-- Status: Accepted
+- Status: Accepted. The inert list entry left with the adapter's settings reader; `BackendOpenError::NotAvailable` stays until the composition root opens the Postgres Backend.
 - Date: 2026-12-23
 
 ## Context

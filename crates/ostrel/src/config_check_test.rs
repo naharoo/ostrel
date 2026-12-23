@@ -760,9 +760,6 @@ fn with_postgres(heartbeat_interval: &str, command_timeout: &str) -> String {
     OPEN_LISTENERS.replace("backend:\n  kind: memory\n", &postgres)
 }
 
-const POSTGRES_INERT: &str =
-    "backend.postgres: SECTION_INERT: this release accepts the section and does nothing with it";
-
 fn the_interval_is_too_short_for_postgres(interval: &str, timeout: &str) -> String {
     format!(
         "responders.heartbeat_interval: HEARTBEAT_NOT_ABOVE_COMMAND_TIMEOUT: the interval {interval} is not greater than `backend.postgres.command_timeout` {timeout}, so a Backend command that times out outlasts the interval and the heartbeat step of a Session is given up at its deadline"
@@ -773,10 +770,7 @@ fn the_interval_is_too_short_for_postgres(interval: &str, timeout: &str) -> Stri
 fn a_heartbeat_interval_no_longer_than_the_postgres_command_timeout_is_a_warning() {
     assert_eq!(
         warnings(&with_postgres("1s", "5s")),
-        [
-            the_interval_is_too_short_for_postgres("1s", "5s"),
-            POSTGRES_INERT.to_owned()
-        ]
+        [the_interval_is_too_short_for_postgres("1s", "5s")]
     );
 }
 
@@ -784,22 +778,25 @@ fn a_heartbeat_interval_no_longer_than_the_postgres_command_timeout_is_a_warning
 fn a_heartbeat_interval_equal_to_the_postgres_command_timeout_is_a_warning() {
     assert_eq!(
         warnings(&with_postgres("2s", "2s")),
-        [
-            the_interval_is_too_short_for_postgres("2s", "2s"),
-            POSTGRES_INERT.to_owned()
-        ]
+        [the_interval_is_too_short_for_postgres("2s", "2s")]
     );
 }
 
 #[test]
 fn a_heartbeat_interval_one_millisecond_above_the_postgres_command_timeout_raises_no_heartbeat_warning()
  {
-    assert_eq!(warnings(&with_postgres("2001ms", "2s")), [POSTGRES_INERT]);
+    assert_eq!(
+        warnings(&with_postgres("2001ms", "2s")),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
 fn the_default_heartbeat_interval_and_postgres_command_timeout_raise_no_heartbeat_warning() {
-    assert_eq!(warnings(&with_postgres("10s", "2s")), [POSTGRES_INERT]);
+    assert_eq!(
+        warnings(&with_postgres("10s", "2s")),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -836,7 +833,7 @@ fn a_postgres_config_with_every_key_set_checks_clean_without_resolving_secrets()
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>(),
-        [POSTGRES_INERT]
+        Vec::<String>::new()
     );
 }
 

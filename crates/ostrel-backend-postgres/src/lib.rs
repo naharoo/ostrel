@@ -5,3 +5,7 @@ mod settings;
 #[cfg(test)]
 mod test_support;
 mod tls;
+
+pub use schema::{SchemaName, SchemaNameError};
+pub use settings::{PostgresSettings, SettingsError};
+pub use tls::{CertificateProblem, InvalidPem, PostgresTls, ServerCheck, Transport};

@@ -2888,6 +2888,7 @@ dependencies = [
  "postgres-types",
  "rcgen",
  "rustls",
+ "rustls-native-certs",
  "testcontainers",
  "thiserror",
  "tokio",

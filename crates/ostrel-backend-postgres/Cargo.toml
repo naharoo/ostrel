@@ -20,6 +20,7 @@ ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
 ostrel-values = { path = "../ostrel-values" }
 postgres-types = { workspace = true }
 rustls = { workspace = true, features = ["ring"] }
+rustls-native-certs = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tokio-postgres = { workspace = true }

@@ -22,11 +22,7 @@ pub(crate) struct InertSection {
 
 /// Every inert section, in the order a file lists them. A section leaves the list in the change that builds
 /// what reads it.
-pub(crate) const INERT_SECTIONS: [InertSection; 1] = [InertSection {
-    path: "backend.postgres",
-    read_as: "postgres.url",
-    set_in: |config| config.backend.postgres.is_some(),
-}];
+pub(crate) const INERT_SECTIONS: [InertSection; 0] = [];
 
 /// The inert sections `config` sets, in the order of the list. A section is set when it differs from what a file
 /// without it gets, so a file that writes a section's defaults out sets nothing.

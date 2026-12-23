@@ -426,7 +426,9 @@ fn an_expired_certificate_is_expired() {
         CertificateError::Expired,
         CertificateError::ExpiredContext {
             time: rustls::pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(2)),
-            not_after: rustls::pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(1)),
+            not_after: rustls::pki_types::UnixTime::since_unix_epoch(
+                std::time::Duration::from_secs(1),
+            ),
         },
     ];
 

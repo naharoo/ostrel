@@ -20,7 +20,8 @@ fn cluster(backend: &str) -> ClusterConfig {
 }
 
 fn postgres_block(keys: &str) -> String {
-    let mut block = format!("backend:\n  kind: postgres\n  postgres:\n    url_env: {URL_VARIABLE}\n");
+    let mut block =
+        format!("backend:\n  kind: postgres\n  postgres:\n    url_env: {URL_VARIABLE}\n");
     for line in keys.lines() {
         block.push_str("    ");
         block.push_str(line);
@@ -67,10 +68,19 @@ fn a_config_that_sets_every_key_is_read_whole() {
     assert_eq!(settings.target.config.get_ports(), &[5433]);
     assert!(settings.target.tls.is_some());
     assert!(settings.notifications.enabled);
-    assert_eq!(settings.notifications.connections, NonZeroU32::new(3).unwrap());
-    let listen = settings.notifications.listen.expect("a direct listen target");
+    assert_eq!(
+        settings.notifications.connections,
+        NonZeroU32::new(3).unwrap()
+    );
+    let listen = settings
+        .notifications
+        .listen
+        .expect("a direct listen target");
     assert_eq!(listen.config.get_ports(), &[5432]);
-    assert!(listen.tls.is_some(), "the TLS settings cover the listen connections too");
+    assert!(
+        listen.tls.is_some(),
+        "the TLS settings cover the listen connections too"
+    );
 }
 
 #[test]
@@ -100,7 +110,10 @@ fn a_zero_pool_size_is_refused() {
     let error = read("pool_size: 0\n", &at(PLAIN_URL)).unwrap_err();
 
     assert_eq!(error, SettingsError::ZeroPoolSize);
-    assert_eq!(error.to_string(), "backend.postgres.pool_size must be at least 1");
+    assert_eq!(
+        error.to_string(),
+        "backend.postgres.pool_size must be at least 1"
+    );
 }
 
 #[test]
@@ -108,7 +121,10 @@ fn a_zero_command_timeout_is_refused() {
     let error = read("command_timeout: 0s\n", &at(PLAIN_URL)).unwrap_err();
 
     assert_eq!(error, SettingsError::ZeroCommandTimeout);
-    assert_eq!(error.to_string(), "backend.postgres.command_timeout must be positive");
+    assert_eq!(
+        error.to_string(),
+        "backend.postgres.command_timeout must be positive"
+    );
 }
 
 #[test]
@@ -188,7 +204,10 @@ fn a_postgresql_scheme_is_a_postgres_url() {
 fn a_url_the_driver_cannot_parse_is_refused_without_quoting_it() {
     let error = refused("postgres://ostrel:s3cret-pw@db.example:notaport/app");
 
-    assert!(matches!(error, SettingsError::InvalidUrl { .. }), "{error:?}");
+    assert!(
+        matches!(error, SettingsError::InvalidUrl { .. }),
+        "{error:?}"
+    );
     assert!(!error.to_string().contains("s3cret-pw"), "{error}");
     assert!(!format!("{error:?}").contains("s3cret-pw"), "{error:?}");
 }
@@ -225,7 +244,11 @@ fn require_verify_ca_and_verify_full_ask_for_tls() {
         let settings = settings(&format!("postgres://ostrel@db.example/app?sslmode={mode}"));
 
         assert!(settings.target.tls.is_some(), "{mode}");
-        assert_eq!(settings.target.config.get_ssl_mode(), SslMode::Require, "{mode}");
+        assert_eq!(
+            settings.target.config.get_ssl_mode(),
+            SslMode::Require,
+            "{mode}"
+        );
     }
 }
 
@@ -282,7 +305,11 @@ fn enabled_tls_makes_prefer_and_allow_acceptable_because_tls_is_forced() {
         let settings = read("tls:\n  enabled: true\n", &secrets).unwrap();
 
         assert!(settings.target.tls.is_some(), "{mode}");
-        assert_eq!(settings.target.config.get_ssl_mode(), SslMode::Require, "{mode}");
+        assert_eq!(
+            settings.target.config.get_ssl_mode(),
+            SslMode::Require,
+            "{mode}"
+        );
     }
 }
 

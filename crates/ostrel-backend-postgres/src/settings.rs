@@ -1,3 +1,386 @@
+use std::fmt;
+use std::num::NonZeroU32;
+use std::str::FromStr;
+use std::time::Duration;
+
+use ostrel_backend::types::Retention;
+use ostrel_config::{ClusterConfig, SecretRef, SecretResolutionError, SecretSource};
+use tokio_postgres::config::{Host, SslMode};
+
+use crate::schema::{SchemaName, SchemaNameError};
+use crate::tls::{InvalidPem, PostgresTls, Transport};
+
+/// How the adapter reaches Postgres and names its objects, with every secret resolved.
+#[derive(Debug)]
+pub struct PostgresSettings {
+    pub(crate) target: Target,
+    pub(crate) schema: SchemaName,
+    pub(crate) pool_size: NonZeroU32,
+    pub(crate) command_timeout: Duration,
+    pub(crate) notifications: NotificationSettings,
+    /// What the Backend keeps, which `sweep` is not told.
+    pub(crate) retention: Retention,
+}
+
+/// A server the adapter opens connections to, and how those connections travel.
+#[derive(Clone)]
+pub(crate) struct Target {
+    pub(crate) config: tokio_postgres::Config,
+    pub(crate) tls: Option<PostgresTls>,
+}
+
+#[derive(Debug)]
+pub(crate) struct NotificationSettings {
+    pub(crate) enabled: bool,
+    /// How many connections `LISTEN`.
+    pub(crate) connections: NonZeroU32,
+    /// Where the listen connections go when that is not where commands go.
+    pub(crate) listen: Option<Target>,
+}
+
+#[derive(Debug, PartialEq, thiserror::Error)]
+pub enum SettingsError {
+    #[error("backend.postgres is not set")]
+    SectionMissing,
+    #[error("cannot read backend.postgres.url")]
+    Url(#[source] SecretResolutionError),
+    #[error("cannot read backend.postgres.notifications.url")]
+    ListenUrl(#[source] SecretResolutionError),
+    #[error("backend.postgres.url must be a postgres:// or postgresql:// URL")]
+    UnsupportedUrlScheme,
+    #[error("backend.postgres.notifications.url must be a postgres:// or postgresql:// URL")]
+    ListenUnsupportedUrlScheme,
+    #[error("backend.postgres.url is not a Postgres URL: {reason}")]
+    InvalidUrl { reason: String },
+    #[error("backend.postgres.notifications.url is not a Postgres URL: {reason}")]
+    ListenInvalidUrl { reason: String },
+    #[error(
+        "backend.postgres.url asks for sslmode={mode}, which can fall back to plaintext; use disable, require, verify-ca or verify-full, or set backend.postgres.tls.enabled"
+    )]
+    SslModeRefused { mode: String },
+    #[error(
+        "backend.postgres.notifications.url asks for sslmode={mode}, which can fall back to plaintext; use disable, require, verify-ca or verify-full, or set backend.postgres.tls.enabled"
+    )]
+    ListenSslModeRefused { mode: String },
+    #[error(
+        "backend.postgres.url asks for sslmode=disable while backend.postgres.tls.enabled is set"
+    )]
+    SslModeDisablesTls,
+    #[error(
+        "backend.postgres.notifications.url asks for sslmode=disable while backend.postgres.tls.enabled is set"
+    )]
+    ListenSslModeDisablesTls,
+    #[error("TLS cannot secure the Unix socket that backend.postgres.url names")]
+    TlsOverUnixSocket,
+    #[error("TLS cannot secure the Unix socket that backend.postgres.notifications.url names")]
+    ListenTlsOverUnixSocket,
+    #[error("backend.postgres.tls settings need backend.postgres.tls.enabled")]
+    TlsSettingsWithoutTls,
+    #[error(
+        "backend.postgres.tls.ca_file is unused while backend.postgres.tls.insecure_skip_verify is set"
+    )]
+    CaFileWithInsecureSkipVerify,
+    #[error("cannot read backend.postgres.tls.ca_file")]
+    CaFile(#[source] SecretResolutionError),
+    #[error("backend.postgres.tls.ca_file is not valid PEM")]
+    CaFileInvalid(#[source] InvalidPem),
+    #[error("backend.postgres.tls.ca_file holds no PEM certificate")]
+    CaFileWithoutCertificates,
+    #[error(
+        "backend.postgres.tls.ca_file holds a certificate that cannot be trusted as an authority"
+    )]
+    CaFileUntrustworthy(#[source] rustls::Error),
+    #[error("cannot read backend.postgres.tls.client_cert.cert_file")]
+    ClientCertFile(#[source] SecretResolutionError),
+    #[error("backend.postgres.tls.client_cert.cert_file is not valid PEM")]
+    ClientCertInvalid(#[source] InvalidPem),
+    #[error("backend.postgres.tls.client_cert.cert_file holds no PEM certificate")]
+    ClientCertWithoutCertificates,
+    #[error("cannot read backend.postgres.tls.client_cert.key")]
+    ClientKey(#[source] SecretResolutionError),
+    /// Carries no source: the PEM parser's error can quote a line of the key.
+    #[error("backend.postgres.tls.client_cert.key is not a PEM private key")]
+    ClientKeyInvalid,
+    #[error("backend.postgres.tls.client_cert.key is not the key of the certificate in cert_file")]
+    ClientKeyMismatch(#[source] rustls::Error),
+    #[error(transparent)]
+    Schema(#[from] SchemaNameError),
+    #[error("backend.postgres.pool_size must be at least 1")]
+    ZeroPoolSize,
+    #[error("backend.postgres.command_timeout must be positive")]
+    ZeroCommandTimeout,
+    #[error("backend.postgres.notifications.connections must be at least 1")]
+    ZeroListenConnections,
+}
+
+impl PostgresSettings {
+    /// Settings that listen on one connection to the server commands go to; see
+    /// [`PostgresSettings::without_notifications`] and [`PostgresSettings::with_listen_url`].
+    ///
+    /// # Errors
+    ///
+    /// When the URL is not one the adapter accepts, or the command timeout is zero.
+    pub fn new(
+        url: &str,
+        tls: Option<&PostgresTls>,
+        schema: SchemaName,
+        pool_size: NonZeroU32,
+        command_timeout: Duration,
+    ) -> Result<Self, SettingsError> {
+        if command_timeout.is_zero() {
+            return Err(SettingsError::ZeroCommandTimeout);
+        }
+        Ok(Self {
+            target: Target::parse(url, tls, command_timeout, UrlKey::Main)?,
+            schema,
+            pool_size,
+            command_timeout,
+            notifications: NotificationSettings {
+                enabled: true,
+                connections: NonZeroU32::MIN,
+                listen: None,
+            },
+            retention: Retention::default(),
+        })
+    }
+
+    /// Settings that report no notifications and open no listen connection.
+    #[must_use]
+    pub fn without_notifications(mut self) -> Self {
+        self.notifications.enabled = false;
+        self.notifications.listen = None;
+        self
+    }
+
+    /// Settings whose listen connections go to `url` instead of the server commands go to.
+    ///
+    /// # Errors
+    ///
+    /// When the URL is not one the adapter accepts.
+    pub fn with_listen_url(
+        mut self,
+        url: &str,
+        tls: Option<&PostgresTls>,
+    ) -> Result<Self, SettingsError> {
+        self.notifications.listen = Some(Target::parse(
+            url,
+            tls,
+            self.command_timeout,
+            UrlKey::Listen,
+        )?);
+        Ok(self)
+    }
+
+    /// Keeps what `retention` says, where the settings keep what [`Retention::default`] says.
+    #[must_use]
+    pub fn with_retention(self, retention: Retention) -> Self {
+        Self { retention, ..self }
+    }
+
+    /// Settings from the `backend.postgres` config section, reading its secrets from `secrets`.
+    ///
+    /// # Errors
+    ///
+    /// When the section is missing or a setting is refused.
+    pub fn from_config(
+        config: &ClusterConfig,
+        secrets: &SecretSource<'_>,
+    ) -> Result<Self, SettingsError> {
+        let postgres = config
+            .backend
+            .postgres
+            .as_ref()
+            .ok_or(SettingsError::SectionMissing)?;
+        let tls = PostgresTls::from_config(&postgres.tls, secrets)?;
+        let command_timeout: Duration = postgres.command_timeout.into();
+        if command_timeout.is_zero() {
+            return Err(SettingsError::ZeroCommandTimeout);
+        }
+        let url = resolved(&postgres.url, secrets).map_err(SettingsError::Url)?;
+        let target = Target::parse(&url, tls.as_ref(), command_timeout, UrlKey::Main)?;
+        let listen = postgres
+            .notifications
+            .url
+            .as_ref()
+            .map(|url| {
+                let url = resolved(url, secrets).map_err(SettingsError::ListenUrl)?;
+                Target::parse(&url, tls.as_ref(), command_timeout, UrlKey::Listen)
+            })
+            .transpose()?;
+        Ok(Self {
+            target,
+            schema: SchemaName::new(&postgres.schema)?,
+            pool_size: NonZeroU32::new(postgres.pool_size).ok_or(SettingsError::ZeroPoolSize)?,
+            command_timeout,
+            notifications: NotificationSettings {
+                enabled: postgres.notifications.enabled,
+                connections: NonZeroU32::new(postgres.notifications.connections())
+                    .ok_or(SettingsError::ZeroListenConnections)?,
+                listen,
+            },
+            retention: Retention::default(),
+        })
+    }
+
+    pub fn schema(&self) -> &SchemaName {
+        &self.schema
+    }
+
+    /// How the node's connections to Postgres travel, for the startup warning [`Transport::warning`] gives.
+    pub fn transport(&self) -> Transport {
+        self.target
+            .tls
+            .as_ref()
+            .map_or(Transport::Plaintext, PostgresTls::transport)
+    }
+}
+
+fn resolved(url: &SecretRef, secrets: &SecretSource<'_>) -> Result<String, SecretResolutionError> {
+    let url = url.resolve(secrets)?;
+    Ok(String::from_utf8_lossy(url.expose()).into_owned())
+}
+
+#[derive(Clone, Copy)]
+enum UrlKey {
+    Main,
+    Listen,
+}
+
+/// What a URL's `sslmode` asks for.
+enum Asked {
+    Unset,
+    Plain,
+    Tls,
+    /// A mode that may fall back to plaintext, or is none at all.
+    Refused(String),
+}
+
+impl Asked {
+    fn of(mode: Option<&str>) -> Self {
+        match mode {
+            None => Self::Unset,
+            Some("disable") => Self::Plain,
+            Some("require" | "verify-ca" | "verify-full") => Self::Tls,
+            Some(other) => Self::Refused(other.to_owned()),
+        }
+    }
+}
+
+enum TargetError {
+    Scheme,
+    Invalid(String),
+    SslMode(String),
+    DisablesTls,
+    UnixSocket,
+}
+
+impl TargetError {
+    fn at(self, key: UrlKey) -> SettingsError {
+        match (self, key) {
+            (Self::Scheme, UrlKey::Main) => SettingsError::UnsupportedUrlScheme,
+            (Self::Scheme, UrlKey::Listen) => SettingsError::ListenUnsupportedUrlScheme,
+            (Self::Invalid(reason), UrlKey::Main) => SettingsError::InvalidUrl { reason },
+            (Self::Invalid(reason), UrlKey::Listen) => SettingsError::ListenInvalidUrl { reason },
+            (Self::SslMode(mode), UrlKey::Main) => SettingsError::SslModeRefused { mode },
+            (Self::SslMode(mode), UrlKey::Listen) => SettingsError::ListenSslModeRefused { mode },
+            (Self::DisablesTls, UrlKey::Main) => SettingsError::SslModeDisablesTls,
+            (Self::DisablesTls, UrlKey::Listen) => SettingsError::ListenSslModeDisablesTls,
+            (Self::UnixSocket, UrlKey::Main) => SettingsError::TlsOverUnixSocket,
+            (Self::UnixSocket, UrlKey::Listen) => SettingsError::ListenTlsOverUnixSocket,
+        }
+    }
+}
+
+impl Target {
+    /// The server `url` names. Whether connections to it use TLS is decided here and nowhere else: by the
+    /// URL's `sslmode` (the driver does not know `verify-ca` and `verify-full`, so it is taken out of the URL
+    /// before the driver reads it) and by `tls`, which when set forces TLS. Only `require`, `verify-ca` and
+    /// `verify-full` ask for TLS; `prefer` and `allow` could fall back to plaintext, so they are refused
+    /// unless `tls` forces TLS anyway.
+    fn parse(
+        url: &str,
+        tls: Option<&PostgresTls>,
+        connect_timeout: Duration,
+        key: UrlKey,
+    ) -> Result<Self, SettingsError> {
+        Self::decide(url, tls, connect_timeout).map_err(|error| error.at(key))
+    }
+
+    fn decide(
+        url: &str,
+        tls: Option<&PostgresTls>,
+        connect_timeout: Duration,
+    ) -> Result<Self, TargetError> {
+        if !(url.starts_with("postgres://") || url.starts_with("postgresql://")) {
+            return Err(TargetError::Scheme);
+        }
+        let (without_sslmode, sslmode) = take_sslmode(url);
+        let secured = match (Asked::of(sslmode.as_deref()), tls.is_some()) {
+            (Asked::Tls, _) | (Asked::Unset, true) => true,
+            (Asked::Unset | Asked::Plain, false) => false,
+            (Asked::Plain, true) => return Err(TargetError::DisablesTls),
+            (Asked::Refused(mode), forced) if forced && is_fallback(&mode) => true,
+            (Asked::Refused(mode), _) => return Err(TargetError::SslMode(mode)),
+        };
+        let mut config = tokio_postgres::Config::from_str(&without_sslmode)
+            .map_err(|error| TargetError::Invalid(error.to_string()))?;
+        config.connect_timeout(connect_timeout);
+        if !secured {
+            config.ssl_mode(SslMode::Disable);
+            return Ok(Self { config, tls: None });
+        }
+        if config
+            .get_hosts()
+            .iter()
+            .any(|host| matches!(host, Host::Unix(_)))
+        {
+            return Err(TargetError::UnixSocket);
+        }
+        config.ssl_mode(SslMode::Require);
+        Ok(Self {
+            config,
+            tls: Some(tls.cloned().unwrap_or_else(PostgresTls::system_roots)),
+        })
+    }
+}
+
+fn is_fallback(mode: &str) -> bool {
+    matches!(mode, "prefer" | "allow")
+}
+
+/// `url` without its `sslmode` parameter, and the value that parameter had.
+fn take_sslmode(url: &str) -> (String, Option<String>) {
+    let Some((base, query)) = url.split_once('?') else {
+        return (url.to_owned(), None);
+    };
+    let mut kept = Vec::new();
+    let mut mode = None;
+    for pair in query.split('&') {
+        match pair.split_once('=') {
+            Some(("sslmode", value)) => mode = Some(value.to_owned()),
+            _ if pair.is_empty() => {}
+            _ => kept.push(pair),
+        }
+    }
+    if kept.is_empty() {
+        (base.to_owned(), mode)
+    } else {
+        (format!("{base}?{}", kept.join("&")), mode)
+    }
+}
+
+impl fmt::Debug for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Target")
+            .field("hosts", &self.config.get_hosts())
+            .field("ports", &self.config.get_ports())
+            .field("dbname", &self.config.get_dbname())
+            .field("user", &self.config.get_user())
+            .field("tls", &self.tls)
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 #[path = "settings_test.rs"]
 mod settings_test;
