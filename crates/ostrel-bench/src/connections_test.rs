@@ -6,9 +6,10 @@ use ostrel_config::CapsConfig;
 use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
 
 use crate::connections::{
-    BATCH, SETTLE_HORIZON, verdicts_of_reads, Bound, FactsError, HELD_CALL_TIMEOUT, Held, Lost, OpenFiles, StreamRead, Tally, Verdict,
-    arrivals_line, batches, capacity_line, classify, limits_line, open_files_of_limits,
-    resident_bytes_of_status, responder_capacities, tally, token_refresh_due, verdict_of,
+    BATCH, Bound, FactsError, HELD_CALL_TIMEOUT, Held, Lost, OpenFiles, SETTLE_HORIZON, StreamRead,
+    Tally, Verdict, arrivals_line, batches, capacity_line, classify, limits_line,
+    open_files_of_limits, resident_bytes_of_status, responder_capacities, tally, token_refresh_due,
+    verdict_of, verdicts_of_reads,
 };
 use crate::refusal::Refused;
 
@@ -666,7 +667,7 @@ async fn never_delivering() -> StreamRead {
     std::future::pending().await
 }
 
-type Read = std::pin::Pin<Box<dyn std::future::Future<Output = StreamRead> + Send>>;
+type Read = std::pin::Pin<Box<dyn Future<Output = StreamRead> + Send>>;
 
 fn after(seconds: u64) -> Read {
     Box::pin(delivering_after(seconds))
@@ -691,7 +692,8 @@ async fn a_wait_whose_streams_all_deliver_closes_at_the_last_verdict_and_not_at_
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_wait_with_a_silent_stream_closes_one_horizon_after_the_last_verdict_with_it_unconfirmed() {
+async fn a_wait_with_a_silent_stream_closes_one_horizon_after_the_last_verdict_with_it_unconfirmed()
+{
     let (told, elapsed) = closed_after(vec![after(3), silent(), after(5)], HORIZON, CAP).await;
 
     assert_eq!((told.held, told.unconfirmed), (2, 1));
@@ -701,7 +703,12 @@ async fn a_wait_with_a_silent_stream_closes_one_horizon_after_the_last_verdict_w
 #[tokio::test(start_paused = true)]
 async fn a_verdict_inside_the_horizon_moves_the_close_to_a_horizon_after_it() {
     let late = 5 + HORIZON.as_secs() - 1;
-    let (told, elapsed) = closed_after(vec![after(5), after(late), silent()], HORIZON, CAP + HORIZON).await;
+    let (told, elapsed) = closed_after(
+        vec![after(5), after(late), silent()],
+        HORIZON,
+        CAP + HORIZON,
+    )
+    .await;
 
     assert_eq!((told.held, told.unconfirmed), (2, 1));
     assert_eq!(elapsed, Duration::from_secs(late) + HORIZON);
@@ -710,7 +717,8 @@ async fn a_verdict_inside_the_horizon_moves_the_close_to_a_horizon_after_it() {
 #[tokio::test(start_paused = true)]
 async fn a_verdict_after_the_horizon_is_not_waited_for() {
     let too_late = 5 + HORIZON.as_secs() + 1;
-    let (told, elapsed) = closed_after(vec![after(5), after(too_late)], HORIZON, CAP + HORIZON).await;
+    let (told, elapsed) =
+        closed_after(vec![after(5), after(too_late)], HORIZON, CAP + HORIZON).await;
 
     assert_eq!((told.held, told.unconfirmed), (1, 1));
     assert_eq!(elapsed, Duration::from_secs(5) + HORIZON);
@@ -718,7 +726,12 @@ async fn a_verdict_after_the_horizon_is_not_waited_for() {
 
 #[tokio::test(start_paused = true)]
 async fn verdicts_that_keep_coming_are_cut_at_the_bound_with_what_is_left_unconfirmed() {
-    let (told, elapsed) = closed_after(vec![after(8), after(16), after(24), after(32)], HORIZON, CAP).await;
+    let (told, elapsed) = closed_after(
+        vec![after(8), after(16), after(24), after(32)],
+        HORIZON,
+        CAP,
+    )
+    .await;
 
     assert_eq!((told.held, told.unconfirmed), (3, 1));
     assert_eq!(elapsed, CAP);

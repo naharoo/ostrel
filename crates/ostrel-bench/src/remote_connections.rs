@@ -2,7 +2,9 @@
 //! what each node's `/metrics` says it holds, reported side by side. A node that counts otherwise is reported,
 //! never hidden, and the figure is told with the disagreement beside it.
 
-use ostrel_bench::connection_check::{cross_check, open_connections, tallies_of};
+use ostrel_bench::connection_check::{
+    count_when_settled, cross_check, open_connections, tallies_of,
+};
 use ostrel_bench::connections::{
     BATCH, HELD_CALL_TIMEOUT, TOKEN_LIFE, batches, responder_capacities, tally, token_refresh_due,
 };
@@ -26,26 +28,21 @@ async fn counted_on(rig: &RemoteRig, node: usize) -> Result<u64, BenchError> {
     })
 }
 
-/// How often a node's gauge is read while it has not yet reached what the harness opened, and how far apart.
+/// How often a node's gauge is read while it has not yet reached what is expected of it, and how far apart.
 const SETTLE_READS: usize = 30;
 const SETTLE_PACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The connections `node` counts once its gauge has reached `expected`, or the last it read after
-/// [`SETTLE_READS`] reads: a node that never reaches it is reported as disagreeing, not waited for.
+/// [`SETTLE_READS`] reads.
 async fn counted_when_settled(
     rig: &RemoteRig,
     node: usize,
     expected: u64,
 ) -> Result<u64, BenchError> {
-    let mut counted = counted_on(rig, node).await?;
-    for _read in 1..SETTLE_READS {
-        if counted == expected {
-            break;
-        }
-        tokio::time::sleep(SETTLE_PACE).await;
-        counted = counted_on(rig, node).await?;
-    }
-    Ok(counted)
+    count_when_settled(SETTLE_READS, SETTLE_PACE, expected, async || {
+        counted_on(rig, node).await
+    })
+    .await
 }
 
 /// `per_node` connections on each node of `rig`, one held call on each, and the lines that tell what was held and
@@ -127,6 +124,15 @@ pub(crate) async fn connections(
         ));
     }
     lines.extend(refusals);
+    for node in 0..nodes {
+        let baseline = before.get(node).copied().unwrap_or(0);
+        let counted = counted_when_settled(rig, node, baseline).await?;
+        if counted != baseline {
+            lines.push(format!(
+                "connections: node {node} still counts {counted} connections after the harness closed its own, {baseline} before it opened them"
+            ));
+        }
+    }
     lines.extend(report.lines);
     Ok(lines)
 }
