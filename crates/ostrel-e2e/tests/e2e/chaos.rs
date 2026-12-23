@@ -186,10 +186,16 @@ mod no_call_is_lost {
         answered_ok(completion, call_id, order, cluster).await
     }
 
+    /// The longest an idle party's poll waits while its call's notifications are delivered, which is the cap the
+    /// poll doubles up to.
+    const LONGEST_IDLE_POLL: Duration = Duration::from_secs(30);
+
     /// [`ended_ok`] for a call whose caller reads it again only when the poll wait of its stream ends, which on
-    /// the manual clock is when the clock is moved by it while that stream sleeps. One move, ordered on the
-    /// stream of the call being asleep on `node`: the stream wakes, reads the call, which has its result, and
-    /// answers. A stream that answered without a wait needs no move.
+    /// the manual clock is when the clock has been moved by what that wait is while that stream sleeps. The wait
+    /// is a poll interval doubled by each read that found nothing, up to [`LONGEST_IDLE_POLL`], so the clock is
+    /// moved one poll interval at a time, each move read by every node, until the stream no longer sleeps on its
+    /// wait: it wakes, reads the call, which has its result, and answers. A stream that answered without a wait
+    /// needs no move, and a stream that still sleeps after the longest wait fails the scenario.
     pub(super) async fn ended_ok_by_the_poll(
         handle: CallHandle,
         order: &str,
@@ -204,12 +210,20 @@ mod no_call_is_lost {
         tokio::select! {
             biased;
             done = &mut ended => return done,
-            asleep = cluster.until_asleep(node, &stream) => {
-                asleep?;
-                cluster.advance_clock(cluster.poll_interval()).await?;
+            asleep = cluster.until_asleep(node, &stream) => asleep?,
+        };
+        let step = cluster.poll_interval();
+        let moves = LONGEST_IDLE_POLL.max(step).as_millis() / step.as_millis().max(1) + 1;
+        for _ in 0..moves {
+            cluster.advance_clock(step).await?;
+            if cluster.instances_sleeping(node, &stream).await? != [true] {
+                return ended.await;
             }
         }
-        ended.await
+        Err(format!(
+            "the poll of the stream still sleeps after the clock moved by {moves} poll intervals, which is more than the longest wait of an idle poll"
+        )
+        .into())
     }
 
     pub(super) async fn answered_ok(
