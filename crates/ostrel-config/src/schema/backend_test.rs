@@ -488,11 +488,11 @@ fn a_serialized_postgres_section_reads_back_as_itself() {
 }
 
 #[test]
-fn a_notifications_section_without_a_listen_url_serializes_the_effective_connections() {
+fn a_notifications_section_serializes_the_connections_only_when_the_file_set_them() {
     let enabled: PostgresNotificationsConfig = parse_section("{}");
     assert_eq!(
         serde_json::to_value(&enabled).expect("serializes"),
-        serde_json::json!({ "enabled": true, "connections": 1 })
+        serde_json::json!({ "enabled": true })
     );
     let disabled: PostgresNotificationsConfig = parse_section("enabled: false\n");
     assert_eq!(

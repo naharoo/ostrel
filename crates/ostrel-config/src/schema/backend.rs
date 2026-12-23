@@ -232,8 +232,8 @@ impl Serialize for PostgresNotificationsConfig {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("enabled", enabled)?;
         serialize_optional_secret(&mut map, "url", url.as_ref())?;
-        if *enabled || connections.is_some() {
-            map.serialize_entry("connections", &self.connections())?;
+        if let Some(connections) = connections {
+            map.serialize_entry("connections", connections)?;
         }
         map.end()
     }
