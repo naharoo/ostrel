@@ -55,7 +55,7 @@ node:
   ready_grace: duration              # [SD] 0s ; after the node marks itself not ready, how long it goes on accepting connections before it stops accepting (§6.5)
 
 backend:
-  kind: memory | redis               # REQUIRED
+  kind: memory | redis | postgres    # REQUIRED
   redis:
     url_env | url_file: string       # redis[s]://user:pass@host:port/db  (secret)
     mode: standalone | sentinel      # [SD] standalone
@@ -65,6 +65,16 @@ backend:
     pool_size: int                   # [SD] 16 command connections per node
     pubsub_connections: int          # [SD] 1
     command_timeout: duration        # [SD] 2s ; node retry budget for backend calls = 3 tries within 3 × command_timeout, capped by the call deadline (§19.5)
+  postgres:                          # read when kind is postgres (§21a, ADR 1300)
+    url_env | url_file: string       # postgres[ql]://user:pass@host:port/db, several hosts and target_session_attrs=read-write allowed  (secret)
+    schema: string                   # [SD] "ostrel" ; one schema for each deployment; a plain identifier
+    pool_size: int                   # [SD] 16 command connections per node
+    command_timeout: duration        # [SD] 2s ; SET LOCAL statement_timeout of each transaction and the node retry budget for backend calls = 3 tries within 3 × command_timeout, capped by the call deadline (§19.5)
+    tls: { enabled: bool, ca_file: path, client_cert: { cert_file: path, key_env|key_file }, insecure_skip_verify: false }   # [SD] as for redis; TLS when enabled or the URL's sslmode asks for it
+    notifications:
+      enabled: bool                  # [SD] true ; false = polling only, no LISTEN, capabilities say notifications: false
+      url_env | url_file: string     # [SD] optional; a direct URL for the LISTEN connections alone (a pooled main URL keeps notifications on behind a transaction pooler)
+      connections: int               # [SD] 1 ; LISTEN connections
 
 listeners:                           # REQUIRED, ≥1 data listener
   - name: string                     # unique
@@ -206,4 +216,4 @@ sdk:
   supported_minor_window: int        # 4  (L119)
 ```
 
-`config check` validates: schema, uniqueness of listener names and binds, all CEL expressions compile and type-check against their environments, all `*_env`/`*_file` references resolve (unless `--no-secrets`), `heartbeat_interval ≤ lease_ttl / 3`, defaults within caps, every `expose` label of `defaults.op_policy` is served by some listener, glob syntax, quota definitions, crypto settings consistent. It also warns, without failing, of a cluster quota whose key can be empty for a caller nobody identified beside a listener with `require_client_auth: false` ([§26.1](26-quotas-capacity.md)); the warnings go to the error stream, one per line, and the exit code stays zero [SD] ([ADR 0205](../adr/0205-config-check-prints-its-warnings-on-the-error-stream-and-exits-zero.md)). [SD] It also warns, with the code `HEARTBEAT_NOT_ABOVE_COMMAND_TIMEOUT`, of a `responders.heartbeat_interval` that is not greater than `backend.redis.command_timeout` ([ADR 0558](../adr/0558-a-heartbeat-step-asks-the-renewal-of-the-leases-and-the-pass-of-the-attempts-at-once-each-kept-or-given-up-on-its-own-and-config-check-warns-of-a-heartbeat-interval-not-above-the-redis-command-timeout.md)).
+`config check` validates: schema, a `backend.postgres.notifications.url_env`, `url_file` or `connections` set beside `enabled: false` (a structural violation), uniqueness of listener names and binds, all CEL expressions compile and type-check against their environments, all `*_env`/`*_file` references resolve (unless `--no-secrets`), `heartbeat_interval ≤ lease_ttl / 3`, defaults within caps, every `expose` label of `defaults.op_policy` is served by some listener, glob syntax, quota definitions, crypto settings consistent. It also warns, without failing, of a cluster quota whose key can be empty for a caller nobody identified beside a listener with `require_client_auth: false` ([§26.1](26-quotas-capacity.md)); the warnings go to the error stream, one per line, and the exit code stays zero [SD] ([ADR 0205](../adr/0205-config-check-prints-its-warnings-on-the-error-stream-and-exits-zero.md)). [SD] It also warns, with the code `HEARTBEAT_NOT_ABOVE_COMMAND_TIMEOUT`, of a `responders.heartbeat_interval` that is not greater than `backend.redis.command_timeout`, or than `backend.postgres.command_timeout` when the kind is `postgres` ([ADR 0558](../adr/0558-a-heartbeat-step-asks-the-renewal-of-the-leases-and-the-pass-of-the-attempts-at-once-each-kept-or-given-up-on-its-own-and-config-check-warns-of-a-heartbeat-interval-not-above-the-redis-command-timeout.md)).

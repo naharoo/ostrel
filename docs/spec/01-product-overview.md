@@ -30,7 +30,7 @@ Ostrel is stateless; all shared state lives in a pluggable **Backend** (v1: in-m
 ## 1.3 Non-goals (v1)
 
 - Topics / publish–subscribe (out of scope: Ostrel is an RPC system).
-- NATS, Postgres, Kafka backends (the design MUST allow adding them; they are not built in v1).
+- NATS and Kafka backends (the design MUST allow adding them; they are not built in v1). Postgres is built in M12 ([§21a](21a-backend-postgres.md), [ADR 1300](../adr/1300-the-roadmap-continues-past-m11-with-m12-the-postgres-backend.md)).
 - Exactly-once execution.
 - Resuming broken streams; retries/dedup/re-attach for streams; broadcast of streams.
 - Browser clients over gRPC (no gRPC-Web, no Connect protocol). Browser/external clients use the HTTP+SSE listener.
