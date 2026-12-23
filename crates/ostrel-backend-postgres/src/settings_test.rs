@@ -314,6 +314,20 @@ fn enabled_tls_makes_prefer_and_allow_acceptable_because_tls_is_forced() {
 }
 
 #[test]
+fn enabled_tls_does_not_make_an_sslmode_that_is_not_one_acceptable() {
+    let secrets = at("postgres://ostrel@db.example/app?sslmode=sometimes");
+
+    let error = read("tls:\n  enabled: true\n", &secrets).unwrap_err();
+
+    assert_eq!(
+        error,
+        SettingsError::SslModeRefused {
+            mode: "sometimes".to_owned()
+        }
+    );
+}
+
+#[test]
 fn enabled_tls_with_no_sslmode_is_tls() {
     let settings = read("tls:\n  enabled: true\n", &at(PLAIN_URL)).unwrap();
 
