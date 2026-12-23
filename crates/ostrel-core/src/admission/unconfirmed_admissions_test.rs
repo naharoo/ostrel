@@ -124,7 +124,11 @@ async fn an_ambiguous_admission_is_counted_and_an_unavailable_one_is_not() {
     let fixture = fixture().await;
     let metrics = metrics_of(&fixture);
     let pipeline = pipeline(&fixture).measured_by(Arc::clone(&metrics));
-    assert_eq!(counted(&metrics), Some(0.0), "the series shows from the start");
+    assert_eq!(
+        counted(&metrics),
+        Some(0.0),
+        "the series shows from the start"
+    );
 
     refuse_unavailable(&pipeline, &fixture).await;
     assert_eq!(counted(&metrics), Some(0.0));

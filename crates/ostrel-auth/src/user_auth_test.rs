@@ -580,7 +580,8 @@ async fn an_auth_that_says_nothing_says_nothing_however_often_it_refuses() {
 }
 
 #[test]
-fn an_admission_the_backend_did_not_confirm_is_said_once_in_the_interval_with_how_many_were_left_unsaid() {
+fn an_admission_the_backend_did_not_confirm_is_said_once_in_the_interval_with_how_many_were_left_unsaid()
+ {
     let clock = Moved::default();
     let log = clock.log();
 
@@ -610,7 +611,8 @@ fn a_clone_of_the_log_shares_what_was_said_with_the_log_it_was_made_from() {
 }
 
 #[tokio::test]
-async fn the_admissions_the_backend_did_not_confirm_share_no_line_with_the_refusals_of_user_tokens() {
+async fn the_admissions_the_backend_did_not_confirm_share_no_line_with_the_refusals_of_user_tokens()
+{
     let said = Said::default();
     let _logging = tracing::subscriber::set_default(said.clone());
     let clock = Moved::default();
