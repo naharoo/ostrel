@@ -1363,7 +1363,9 @@ fn saying(answer_at: usize, reads: &Reads) -> crate::call_use_cases::PollAttachm
             Ok(if number == answer_at {
                 Waiting::Answered(finished(Vec::new()))
             } else {
-                Waiting::Poll { after: SAID[number] }
+                Waiting::Poll {
+                    after: SAID[number],
+                }
             })
         })
     })

@@ -100,9 +100,7 @@ async fn through_pgbouncer_in_transaction_mode_the_backend_publishes_no_notifica
 
 #[tokio::test]
 async fn through_pgbouncer_with_a_direct_listen_url_the_backend_publishes_notifications() {
-    assert!(
-        capabilities_of_the_factory_built_backend(Variant::PgBouncerWithDirectListenUrl).await
-    );
+    assert!(capabilities_of_the_factory_built_backend(Variant::PgBouncerWithDirectListenUrl).await);
 }
 
 /// What the one server session of `PgBouncer` (a pool of one) says about itself after the backend used it.

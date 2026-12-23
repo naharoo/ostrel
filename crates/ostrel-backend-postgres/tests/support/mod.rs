@@ -95,7 +95,11 @@ pub(crate) async fn start(variant: Variant, tag: &str) -> Result<Running, BoxErr
             &format!("CREATE ROLE {SERVING_ROLE} LOGIN PASSWORD '{SERVING_PASSWORD}'"),
         )
         .await?;
-        administer(&admin_url, "REVOKE TEMPORARY ON DATABASE postgres FROM PUBLIC").await?;
+        administer(
+            &admin_url,
+            "REVOKE TEMPORARY ON DATABASE postgres FROM PUBLIC",
+        )
+        .await?;
     }
     if matches!(
         variant,
