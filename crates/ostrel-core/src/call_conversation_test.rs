@@ -1336,70 +1336,100 @@ async fn on_a_backend_that_publishes_notifications_the_idle_reads_count_one_more
     );
 }
 
-/// What the real poll asks as the wait after a read told of `idle` idle reads in a row: the interval, doubled
-/// once for each, as the waiting use case computes it. The double answers each read with that wait and records
-/// the idle count it was told with and the wait it answered, so that a test reads the decision the conversation
-/// made (how many idle reads it told) and what the poll made of it, not the time that passed.
-fn doubling_idle_polls(
-    interval: Duration,
-    answer_at: usize,
-    asked: &Arc<Mutex<Vec<(u32, Duration)>>>,
-) -> crate::call_use_cases::PollAttachment {
-    let asked = Arc::clone(asked);
+/// The wait each read is answered with, in the order of the reads: sentinels no formula of the conversation
+/// produces, so that a read made at the sum of them waited exactly what the poll said and nothing else.
+const SAID: [Duration; 6] = [
+    Duration::from_secs(3),
+    Duration::from_secs(5),
+    Duration::from_secs(7),
+    Duration::from_secs(11),
+    Duration::from_secs(13),
+    Duration::from_secs(17),
+];
+
+/// A poll that records each read (how many idle reads it was told of, and when on the paused clock), answers the
+/// read numbered `answer_at` (from zero) with the result and every other read with the wait `SAID` holds for
+/// its number.
+fn saying(answer_at: usize, reads: &Reads) -> crate::call_use_cases::PollAttachment {
+    let reads = Arc::clone(reads);
+    let started = tokio::time::Instant::now();
     Arc::new(move |attachment| {
-        let idle = attachment.idle_reads();
-        let after = interval.saturating_mul(2_u32.saturating_pow(idle));
         let number = {
-            let mut asked = asked.lock().expect("the asked lock");
-            asked.push((idle, after));
-            asked.len() - 1
+            let mut reads = reads.lock().expect("the reads lock");
+            reads.push((attachment.idle_reads(), started.elapsed()));
+            reads.len() - 1
         };
         Box::pin(async move {
             Ok(if number == answer_at {
                 Waiting::Answered(finished(Vec::new()))
             } else {
-                Waiting::Poll { after }
+                Waiting::Poll { after: SAID[number] }
             })
         })
     })
 }
 
-#[tokio::test(start_paused = true)]
-async fn on_a_backend_that_publishes_nothing_no_read_is_told_of_idle_reads_so_each_wait_is_the_poll_interval()
- {
-    let backend = crate::test_backend::FakeBackend::new(crate::test_support::backend_clock());
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let mut calls = unused_calls();
-    calls.watch = opened_on(backend);
-    calls.poll = doubling_idle_polls(SECOND, 5, &asked);
-
-    let events = converse_plainly(&calls, CallId::generate()).await;
-
-    assert_eq!(events, vec![Event::Finished(ok())]);
-    assert_eq!(*asked.lock().expect("the asked lock"), [(0, SECOND); 6]);
+async fn converse_plainly_without_keepalive(calls: &CallUseCases) -> Vec<Event> {
+    let (mut link, events) = Link::new();
+    converse_every(
+        LONG,
+        calls,
+        &Drain::new(),
+        &mut link,
+        CallId::generate(),
+        (BranchFrames::Declined, ProgressFrames::Declined),
+    )
+    .await;
+    events.lock().unwrap().clone()
 }
 
 #[tokio::test(start_paused = true)]
-async fn on_a_backend_that_publishes_the_waits_double_with_each_idle_read_the_conversation_counts()
-{
+async fn on_a_backend_that_publishes_nothing_no_read_is_told_of_idle_reads_and_each_wait_is_the_one_the_poll_said()
+ {
     let backend = crate::test_backend::FakeBackend::new(crate::test_support::backend_clock());
-    backend.notifying();
-    let asked = Arc::new(Mutex::new(Vec::new()));
+    let reads = Reads::default();
     let mut calls = unused_calls();
     calls.watch = opened_on(backend);
-    calls.poll = doubling_idle_polls(SECOND, 5, &asked);
+    calls.poll = saying(5, &reads);
 
-    converse_plainly(&calls, CallId::generate()).await;
+    let events = converse_plainly_without_keepalive(&calls).await;
 
+    assert_eq!(events, vec![Event::Finished(ok())]);
     assert_eq!(
-        *asked.lock().expect("the asked lock"),
+        recorded(&reads),
         [
-            (0, SECOND),
-            (0, SECOND),
-            (1, SECOND * 2),
-            (2, SECOND * 4),
-            (3, SECOND * 8),
-            (4, SECOND * 16),
+            (0, Duration::ZERO),
+            (0, Duration::ZERO),
+            (0, SAID[1]),
+            (0, SAID[1] + SAID[2]),
+            (0, SAID[1] + SAID[2] + SAID[3]),
+            (0, SAID[1] + SAID[2] + SAID[3] + SAID[4]),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn on_a_backend_that_publishes_each_read_is_told_one_more_idle_read_and_waits_the_time_the_poll_said()
+ {
+    let backend = crate::test_backend::FakeBackend::new(crate::test_support::backend_clock());
+    backend.notifying();
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.watch = opened_on(backend);
+    calls.poll = saying(5, &reads);
+
+    let events = converse_plainly_without_keepalive(&calls).await;
+
+    assert_eq!(events, vec![Event::Finished(ok())]);
+    assert_eq!(
+        recorded(&reads),
+        [
+            (0, Duration::ZERO),
+            (0, Duration::ZERO),
+            (1, SAID[1]),
+            (2, SAID[1] + SAID[2]),
+            (3, SAID[1] + SAID[2] + SAID[3]),
+            (4, SAID[1] + SAID[2] + SAID[3] + SAID[4]),
         ]
     );
 }
