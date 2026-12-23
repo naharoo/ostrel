@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ostrel_auth::user_auth::MonotonicNow;
+use ostrel_auth::user_auth::{MonotonicNow, RefusalLog};
 use ostrel_backend::BackendError;
 
 use crate::admission::admit_retry::TryEnd;
@@ -19,6 +19,7 @@ pub const PROBE_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Clone)]
 pub struct BackendConfirmation {
     now: MonotonicNow,
+    transitions: RefusalLog,
     state: Arc<Mutex<State>>,
 }
 
@@ -31,16 +32,17 @@ enum State {
 }
 
 impl BackendConfirmation {
-    pub fn new(now: MonotonicNow) -> Self {
+    pub fn new(now: MonotonicNow, transitions: RefusalLog) -> Self {
         Self {
             now,
+            transitions,
             state: Arc::new(Mutex::new(State::Confirming { unconfirmed_run: 0 })),
         }
     }
 
     /// Whether an admission that arrives now is sent to the Backend: always while it confirms, and while it does
     /// not, the one admission that arrives once [`PROBE_INTERVAL`] ran out since the last was sent.
-    pub fn admits(&self) -> bool {
+    pub fn admits(&self, _left: Duration) -> bool {
         let now = (self.now)();
         match &mut *self.locked() {
             State::Confirming { .. } => true,
@@ -86,7 +88,7 @@ impl BackendConfirmation {
     /// itself refused, says nothing of the Backend.
     pub fn observed(&self, end: &TryEnd<'_>) {
         match end {
-            TryEnd::TimedOut => self.unconfirmed(),
+            TryEnd::DeadlineReached => self.unconfirmed(),
             TryEnd::Answered(Ok(_)) => self.confirmed(),
             TryEnd::Answered(Err(LocalAdmitError::ShareUnenforceable(_))) => {}
             TryEnd::Answered(Err(LocalAdmitError::Backend(error))) => match error {

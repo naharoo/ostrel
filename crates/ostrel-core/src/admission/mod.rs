@@ -973,7 +973,7 @@ impl<'a> AdmissionPipeline<'a> {
         if self
             .confirmation
             .as_ref()
-            .is_some_and(|confirmation| !confirmation.admits())
+            .is_some_and(|confirmation| !confirmation.admits(left))
         {
             return Err(AdmissionError::BackendNotConfirming);
         }

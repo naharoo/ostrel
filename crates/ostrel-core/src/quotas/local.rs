@@ -840,6 +840,16 @@ pub struct ShareUnenforceable {
     error: ostrel_backend::types::QuotaTermsError,
 }
 
+#[cfg(test)]
+impl ShareUnenforceable {
+    pub(crate) fn of_a_quota_burst_beyond_a_year() -> Self {
+        Self {
+            quota: "per-tenant".to_owned(),
+            error: ostrel_backend::types::QuotaTermsError::RateOutOfRange,
+        }
+    }
+}
+
 fn demand_of(quota: &AppliedQuota, nodes: NonZeroU32) -> Result<LocalDemand, ShareUnenforceable> {
     let key_hash = quota.key_hash();
     let share = match share(&quota.terms, nodes) {
