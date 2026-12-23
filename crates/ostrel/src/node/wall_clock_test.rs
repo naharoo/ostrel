@@ -222,7 +222,10 @@ fn a_backend_that_stopped_confirming_is_probed_once_in_the_interval_of_the_clock
     let next = confirmation.admits(ENOUGH);
     let after_next = confirmation.admits(ENOUGH);
 
-    assert_eq!((first, within, next, after_next), (true, false, true, false));
+    assert_eq!(
+        (first, within, next, after_next),
+        (true, false, true, false)
+    );
 }
 
 #[tokio::test]
