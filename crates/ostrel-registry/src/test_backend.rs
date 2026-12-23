@@ -44,10 +44,16 @@ const CAPABILITIES: Capabilities = Capabilities {
     max_value_bytes: 16 * 1024 * 1024,
 };
 
+const SILENT_CAPABILITIES: Capabilities = Capabilities {
+    notifications: false,
+    ..CAPABILITIES
+};
+
 #[derive(Default)]
 pub(crate) struct FakeBackend {
     state: Mutex<FakeState>,
     dropped_subscriptions: Arc<AtomicU32>,
+    publishes_nothing: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +192,11 @@ impl FakeBackend {
 
     pub(crate) fn drop_notifications(&self) {
         self.state.lock().unwrap().drop_notifications = true;
+    }
+
+    /// From now on the fake says it publishes no notifications, as a Backend configured without them does.
+    pub(crate) fn publishing_nothing(&self) {
+        self.publishes_nothing.store(true, Ordering::SeqCst);
     }
 
     /// `subscribe` fails, as with a Backend without notifications.
@@ -485,7 +496,11 @@ fn refused<T>(method: &str) -> Result<T> {
 #[async_trait::async_trait]
 impl Backend for FakeBackend {
     fn capabilities(&self) -> &Capabilities {
-        &CAPABILITIES
+        if self.publishes_nothing.load(Ordering::SeqCst) {
+            &SILENT_CAPABILITIES
+        } else {
+            &CAPABILITIES
+        }
     }
 
     async fn now(&self) -> Result<Ts> {
