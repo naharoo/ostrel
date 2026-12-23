@@ -600,13 +600,10 @@ async fn starting(
         .counting_in(sampled_metrics)
         .holding(waiters);
         let waiters_stop = ports.signal();
-        let notified = backend.capabilities().notifications;
-        ports.run("the waiters of waiting calls", async move {
-            tokio::select! {
-                () = waiting.serve(notified) => {}
-                () = waiters_stop => {}
-            }
-        });
+        ports.run(
+            "the waiters of waiting calls",
+            serve_waiters(waiting, backend, waiters_stop),
+        );
         let local_wakes = LocalCallWakes::new();
         let attachments: &'static Attachments<'static> = Box::leak(Box::new(
             Attachments::new(
@@ -856,6 +853,19 @@ struct Loops<'a> {
     draws: Draws,
     /// Where the stops the Backend announces to this node are handed to the Sessions it serves.
     stops: StopNotices,
+}
+
+/// Serves the waiting calls until `stop`, following the Backend's notifications only if it publishes any.
+async fn serve_waiters(
+    waiting: Dispatcher<'static>,
+    backend: &'static dyn Backend,
+    stop: impl Future<Output = ()>,
+) {
+    let notified = backend.capabilities().notifications;
+    tokio::select! {
+        () = waiting.serve(notified) => {}
+        () = stop => {}
+    }
 }
 
 /// Hands the stops the Backend announces to this node to its Sessions, for a Backend that announces anything.
