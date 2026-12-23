@@ -10,7 +10,9 @@
 #
 # Every task of a restarted service is a new task with a new address: the Cloud Map name answers with other
 # addresses afterwards, so whatever resolved it before a reset must resolve it again. A step that fails ends the script
-# with status 1 and no later step runs; the nodes are then left as that step left them.
+# with status 1 and no later step runs; the nodes are then left as that step left them. The exception is reset, which
+# takes the service back to its count when one of its own steps fails, so that a failure does not strand the fleet at
+# zero tasks; it still ends with status 1, because a restored service is not a completed reset.
 #
 # The environment names the cluster and what it holds; none of it is a secret. The bench-admin URL is read from
 # Secrets Manager when a key is unlinked, handed to the harness in the environment, and never printed.
@@ -147,10 +149,20 @@ case "$command_name" in
     start) start_service ;;
     reset)
         check_prefixes
-        stop_service
-        unlink_prefixes
-        migrate
-        start_service
+        # The steps run in a subshell, whose exit is how fail ends them without ending the restore.
+        if ! (
+            stop_service
+            unlink_prefixes
+            migrate
+            start_service
+        ); then
+            if (start_service); then
+                restored="the service is back at $BENCH_NODE_DESIRED_COUNT tasks"
+            else
+                restored="the service could not be restored and may be at zero tasks: run 'bench-cluster.sh start'"
+            fi
+            fail "the reset did not complete (see the failed step above); $restored; the keys may be unlinked and migrate not run, so the Backend may be mid-reset and a started service is not a reset one"
+        fi
         ;;
     up)
         # A node task reserves its host whole, so a running service leaves the migrate task nowhere to be placed —
