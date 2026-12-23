@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use ostrel_auth::user_auth::{REFUSAL_LOG_INTERVAL, RefusalLog};
 
-use super::mod_test::{Fixture, fixture, pipeline};
+use super::mod_test::{Fixture, fixture, group, item_of, limits_fixture, pipeline};
 use super::*;
 use crate::metrics::{BuildInfo, Metrics};
-use crate::test_backend::AdmitReply;
-use crate::test_support::logging;
+use crate::test_backend::{AdmitReply, FailingMethod};
+use crate::test_support::{logging, op};
 
 const SAID: &str = "admissions are refused: the Backend does not confirm them";
 const UNCONFIRMED: &str = "ostrel_unconfirmed_admissions_total";
@@ -136,4 +136,30 @@ async fn an_ambiguous_admission_is_counted_and_an_unavailable_one_is_not() {
     refuse_ambiguous(&pipeline, &fixture).await;
 
     assert_eq!(counted(&metrics), Some(2.0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_call_whose_channels_the_backend_did_not_confirm_is_counted_and_said_once() {
+    let (logs, _logging) = logging();
+    let fixture = limits_fixture("Chat", Some(item_of(5))).await;
+    fixture
+        .backend
+        .set_members(&op("acme.orders.v1.Limits/Chat"), vec![group("eu", 2, 4)]);
+    fixture.backend.fail(FailingMethod::Grant, 1);
+    let metrics = metrics_of(&fixture);
+    let clock = Arc::new(AtomicU64::new(0));
+    let pipeline = pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .saying_refusals_by(refusal_log_on(&clock));
+
+    let refused = pipeline.admit(fixture.request.clone()).await;
+
+    assert!(
+        matches!(refused, Err(AdmissionError::BackendAmbiguous { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(counted(&metrics), Some(1.0));
+    let said = logs.lines_with(SAID);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("refusals_not_said=0"), "{said:?}");
 }
