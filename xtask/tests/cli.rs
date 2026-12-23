@@ -38,7 +38,7 @@ fn without_a_task_prints_the_usage_and_fails() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "error: usage: cargo xtask <arch|links|account-guard>\n"
+        "error: usage: cargo xtask <arch|links|account-guard|skills>\n"
     );
 }
 
@@ -115,6 +115,84 @@ fn links_resolves_every_link_of_this_checkout_and_still_reads_thousands() {
         .collect();
     assert!(
         matches!(counts[..], [files, links] if files >= 800 && links >= 5000),
+        "{stdout}"
+    );
+}
+
+const SKILL: &str = "---\nname: ops\ndescription: Does a thing.\nlicense: Apache-2.0\nmetadata:\n  version: \"1.2.3\"\n---\n# Ops\n";
+
+fn versioned_repository(name: &str, files: &[(&str, &str)]) -> io::Result<PathBuf> {
+    let root = repository(name, files)?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"1.2.3\"\n",
+    )?;
+    Ok(root)
+}
+
+#[test]
+fn skills_fails_naming_each_violation_of_the_repository_it_runs_in() {
+    let root = versioned_repository(
+        "skills-broken",
+        &[
+            ("skills/ops/SKILL.md", &SKILL.replace("Apache-2.0", "MIT")),
+            ("skills/README.md", "# Readme\n"),
+        ],
+    )
+    .unwrap();
+
+    let output = xtask_in(&["skills"], &root).unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "skills/README.md: is not a skill directory; only EVALS.md may sit directly under skills/\n\
+         skills/ops/SKILL.md:4: license is `MIT`; it must be Apache-2.0\n\
+         2 violations\n"
+    );
+}
+
+#[test]
+fn skills_succeeds_when_every_skill_of_the_repository_it_runs_in_holds_every_rule() {
+    let root = versioned_repository("skills-clean", &[("skills/ops/SKILL.md", SKILL)]).unwrap();
+
+    let output = xtask_in(&["skills"], &root).unwrap();
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "1 skill, 1 file: every rule holds at version 1.2.3\n"
+    );
+}
+
+#[test]
+fn skills_fails_where_the_repository_it_runs_in_has_no_skills_directory() {
+    let root = versioned_repository("skills-absent", &[("README.md", "# R\n")]).unwrap();
+
+    let output = xtask_in(&["skills"], &root).unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).starts_with("error: cannot read the skills under "),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Proves the skills this checkout ships hold every rule at the version this build of the workspace has.
+#[test]
+fn skills_holds_every_rule_for_the_skills_of_this_checkout() {
+    let output = xtask(&["skills"]).unwrap();
+
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.ends_with(&format!(
+            " every rule holds at version {}\n",
+            env!("CARGO_PKG_VERSION")
+        )),
         "{stdout}"
     );
 }
