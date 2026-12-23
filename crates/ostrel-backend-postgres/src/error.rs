@@ -91,24 +91,33 @@ pub(crate) fn class_of(sqlstate: Option<&str>, connection_lost: bool) -> Class {
 
 /// Classifies a failed command by what it proves about execution.
 pub(crate) fn command_failed(error: tokio_postgres::Error) -> BackendError {
-    let class = class_of(
-        error.code().map(tokio_postgres::error::SqlState::code),
-        error.is_closed() || caused_by_io(&error),
-    );
-    let source = Box::new(error);
-    match class {
-        Class::NotExecuted => BackendError::NotExecuted { source },
-        Class::Ambiguous => BackendError::Ambiguous { source },
-        Class::Internal => BackendError::Internal { source },
-    }
+    let class = class_of_failure(&error);
+    backend_error(error, class)
 }
 
 /// Classifies a command that failed before any statement that changes data was sent: whatever happened to the
 /// connection, nothing was written, so a lost connection is not `Ambiguous`.
 pub(crate) fn failed_before_any_write(error: tokio_postgres::Error) -> BackendError {
-    match command_failed(error) {
-        BackendError::Ambiguous { source } => BackendError::NotExecuted { source },
-        other => other,
+    let class = match class_of_failure(&error) {
+        Class::Ambiguous => Class::NotExecuted,
+        known @ (Class::NotExecuted | Class::Internal) => known,
+    };
+    backend_error(error, class)
+}
+
+fn class_of_failure(error: &tokio_postgres::Error) -> Class {
+    class_of(
+        error.code().map(tokio_postgres::error::SqlState::code),
+        error.is_closed() || caused_by_io(error),
+    )
+}
+
+fn backend_error(error: tokio_postgres::Error, class: Class) -> BackendError {
+    let source = Box::new(error);
+    match class {
+        Class::NotExecuted => BackendError::NotExecuted { source },
+        Class::Ambiguous => BackendError::Ambiguous { source },
+        Class::Internal => BackendError::Internal { source },
     }
 }
 
