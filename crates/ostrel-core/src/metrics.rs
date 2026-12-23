@@ -331,6 +331,18 @@ fn token_throttle_counter(registry: &mut Registry) -> Family<TokenThrottleLabels
     throttled
 }
 
+/// The counter of the admissions the Backend did not confirm, shown from the start at zero: a node whose Backend
+/// confirms every admission shows a flat line, not an absent metric.
+fn unconfirmed_admissions_counter(registry: &mut Registry) -> Counter {
+    let unconfirmed = Counter::default();
+    registry.register(
+        "ostrel_unconfirmed_admissions",
+        "Admissions the Backend did not confirm and whose call may exist, which end INTERNAL with BACKEND_AMBIGUOUS",
+        unconfirmed.clone(),
+    );
+    unconfirmed
+}
+
 fn open_gauges(registry: &mut Registry) -> (Family<ListenerLabels, Gauge>, Gauge) {
     let connections = Family::<ListenerLabels, Gauge>::default();
     registry.register(
@@ -432,6 +444,7 @@ pub struct Metrics {
     sessions: Gauge,
     auth_failures: AuthFailures,
     token_throttles: Family<TokenThrottleLabels, Counter>,
+    unconfirmed_admissions: Counter,
     cluster: ClusterSeries,
 }
 
@@ -463,6 +476,7 @@ impl Metrics {
         let (connections, sessions) = open_gauges(&mut registry);
         let auth_failures = auth_failures_counter(&mut registry);
         let token_throttles = token_throttle_counter(&mut registry);
+        let unconfirmed_admissions = unconfirmed_admissions_counter(&mut registry);
 
         registry.register(
             "ostrel_calls",
@@ -532,6 +546,7 @@ impl Metrics {
             sessions,
             auth_failures,
             token_throttles,
+            unconfirmed_admissions,
             cluster: ClusterSeries::new(group_label),
             exemplars: false,
             listener_gauges: Mutex::default(),
@@ -802,6 +817,12 @@ impl Metrics {
         self.token_throttles
             .get_or_create(&TokenThrottleLabels::of(throttled))
             .inc();
+    }
+
+    /// An admission the Backend did not confirm ended `INTERNAL` with `BACKEND_AMBIGUOUS`. Its call may exist and is
+    /// counted in `ostrel_calls_total` when it ends, so it is counted here and nowhere else.
+    pub fn admission_unconfirmed(&self) {
+        self.unconfirmed_admissions.inc();
     }
 
     /// The count of the Responder Sessions open on this node.
