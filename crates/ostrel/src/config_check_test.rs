@@ -850,7 +850,7 @@ fn a_postgres_config_resolves_its_url_and_its_listen_url_and_its_client_key() {
             _ => None,
         },
         read_file: &|path| {
-            if path == std::path::Path::new("/run/client.key") {
+            if path == Path::new("/run/client.key") {
                 Ok(b"key".to_vec())
             } else {
                 Err(io::Error::from(io::ErrorKind::NotFound))
