@@ -33,6 +33,8 @@ enum Event {
 struct Link {
     events: Arc<Mutex<Vec<Event>>>,
     asked: VecDeque<Asked<()>>,
+    /// What the party asks later, as the test sends it while the conversation reads.
+    asked_later: Option<tokio::sync::mpsc::UnboundedReceiver<Asked<()>>>,
     streaming: bool,
     drained: Drained,
     open_for: usize,
@@ -47,6 +49,7 @@ impl Link {
             Self {
                 events: Arc::clone(&events),
                 asked: VecDeque::new(),
+                asked_later: None,
                 streaming: false,
                 drained: Drained::Complete,
                 open_for: usize::MAX,
@@ -103,7 +106,13 @@ impl PartyLink for Link {
     async fn next_asked(&mut self) -> Asked<()> {
         match self.asked.pop_front() {
             Some(asked) => asked,
-            None => std::future::pending().await,
+            None => match self.asked_later.as_mut() {
+                Some(later) => match later.recv().await {
+                    Some(asked) => asked,
+                    None => std::future::pending().await,
+                },
+                None => std::future::pending().await,
+            },
         }
     }
 
@@ -1418,4 +1427,205 @@ async fn the_keepalive_reads_the_call_and_does_not_start_the_idle_reads_over() {
     );
     assert_eq!(reads[2].1, KEEPALIVE);
     assert_eq!(reads[3].1, KEEPALIVE * 2);
+}
+
+fn idle_counts(reads: &Reads) -> Vec<u32> {
+    recorded(reads).iter().map(|(idle, _)| *idle).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_that_sent_the_party_a_branch_is_no_idle_read() {
+    let call_id = CallId::generate();
+    let notices = Notices::new();
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.watch = notices.watch();
+    let seen = Arc::clone(&reads);
+    calls.poll_branches = Arc::new(move |attachment, _given| {
+        let number = {
+            let mut seen = seen.lock().expect("the reads lock");
+            seen.push((attachment.idle_reads(), Duration::ZERO));
+            seen.len() - 1
+        };
+        Box::pin(async move {
+            Ok(Polled {
+                branches: if number == 3 {
+                    vec![branch("east")]
+                } else {
+                    Vec::new()
+                },
+                waiting: if number == 6 {
+                    Waiting::Answered(finished(Vec::new()))
+                } else {
+                    Waiting::Poll { after: SECOND }
+                },
+                progress: None,
+            })
+        })
+    });
+    let (mut link, events) = Link::new();
+
+    converse_with(
+        &calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Wanted, ProgressFrames::Declined),
+    )
+    .await;
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![Event::Branch("east".to_owned()), Event::Finished(ok())]
+    );
+    assert_eq!(
+        idle_counts(&reads),
+        [0, 0, 1, 2, 0, 1, 2],
+        "the read that found a branch found news, which a lost wake would have left to the poll"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_sent_to_the_party_is_news_and_a_report_read_again_is_not() {
+    let call_id = CallId::generate();
+    let notices = Notices::new();
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.watch = notices.watch();
+    let seen = Arc::clone(&reads);
+    calls.poll_progress = Arc::new(move |attachment| {
+        let number = {
+            let mut seen = seen.lock().expect("the reads lock");
+            seen.push((attachment.idle_reads(), Duration::ZERO));
+            seen.len() - 1
+        };
+        Box::pin(async move {
+            Ok(Polled {
+                branches: Vec::new(),
+                waiting: if number == 5 {
+                    Waiting::Answered(finished(Vec::new()))
+                } else {
+                    Waiting::Poll { after: SECOND }
+                },
+                progress: (number >= 2).then(|| read_at(report(40), 0)),
+            })
+        })
+    });
+    let (mut link, events) = Link::new();
+
+    converse_with(
+        &calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Declined, ProgressFrames::Wanted),
+    )
+    .await;
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![Event::Progress(report(40)), Event::Finished(ok())]
+    );
+    assert_eq!(
+        idle_counts(&reads),
+        [0, 0, 1, 0, 1, 2],
+        "the read that sent the report found news; the same report read again found nothing"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_watch_opening_starts_the_idle_reads_over() {
+    let call_id = CallId::generate();
+    let notices = Notices::new();
+    let reads = Reads::default();
+    let (open, opens) = tokio::sync::oneshot::channel::<()>();
+    let opens = Arc::new(Mutex::new(Some(opens)));
+    let opened = notices.watch();
+    let mut calls = unused_calls();
+    calls.watch = Arc::new(move |call_id| {
+        let opens = opens.lock().expect("the opening lock").take();
+        let opened = Arc::clone(&opened);
+        Box::pin(async move {
+            if let Some(opens) = opens {
+                let _released = opens.await;
+            }
+            opened(call_id).await
+        })
+    });
+    let open = Mutex::new(Some(open));
+    calls.poll = idling(SECOND, 6, &reads, move |number| {
+        if number == 3
+            && let Some(open) = open.lock().expect("the open lock").take()
+        {
+            open.send(()).expect("the watch waits to open");
+        }
+    });
+
+    converse_plainly(&calls, call_id).await;
+
+    assert_eq!(
+        idle_counts(&reads),
+        [0, 0, 0, 0, 0, 1, 2],
+        "reads made before the watch opened count for nothing once it is open"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_of_the_party_starts_the_idle_reads_over() {
+    let call_id = CallId::generate();
+    let notices = Notices::new();
+    let reads = Reads::default();
+    let (ask, asked) = tokio::sync::mpsc::unbounded_channel();
+    let mut calls = unused_calls();
+    calls.watch = notices.watch();
+    calls.cancel = Arc::new(|_, _, _, _, _| Box::pin(async { Ok(CancelResult::NotFound) }));
+    calls.poll = idling(SECOND, 6, &reads, move |number| {
+        if number == 3 {
+            ask.send(Asked::Cancel(
+                CancelReason::try_from("changed my mind".to_owned()).expect("a reason"),
+            ))
+            .expect("the conversation listens");
+        }
+    });
+    let (mut link, _events) = Link::new();
+    link.asked_later = Some(asked);
+
+    converse_with(
+        &calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Declined, ProgressFrames::Declined),
+    )
+    .await;
+
+    assert_eq!(idle_counts(&reads), [0, 0, 1, 2, 0, 1, 2]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delivery_that_was_interrupted_and_resumed_reads_the_call_each_time_and_starts_the_idle_reads_over()
+ {
+    use ostrel_backend::types::{Delivery, Event as Notice};
+    let call_id = CallId::generate();
+    let notices = Notices::new();
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.watch = notices.watch();
+    let lapse = notices.clone();
+    calls.poll = idling(SECOND, 6, &reads, move |number| match number {
+        2 => lapse.send(Notice::Delivery(Delivery::Interrupted)),
+        3 => lapse.send(Notice::Delivery(Delivery::Resumed)),
+        _ => {}
+    });
+
+    converse_plainly(&calls, call_id).await;
+
+    let reads = recorded(&reads);
+    assert_eq!(
+        reads.iter().map(|(idle, _)| *idle).collect::<Vec<_>>(),
+        [0, 0, 1, 0, 0, 1, 2],
+        "the interrupted read is told of none, and the resumed one counts from none again"
+    );
+    assert_eq!(reads[3].1, reads[2].1, "the interruption is read at once");
+    assert_eq!(reads[4].1, reads[3].1, "the resumption is read at once");
 }
