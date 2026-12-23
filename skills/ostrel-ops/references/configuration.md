@@ -333,7 +333,7 @@ Limits on every CEL expression.
 |---|---|---|---|
 | `registry.retained_revisions` | int | `20` | Revisions kept per contract. |
 | `registry.ownership[].prefix` | string | required | Package prefix, e.g. `acme.orders.`. |
-| `registry.ownership[].allow` | CEL bool over `control` and `now` | required | Who may push contracts under the prefix, e.g. `has(control.repository) && control.repository == 'acme/orders-service'`. The longest matching prefix decides; a package with no matching prefix may be pushed only by an `admin`; an `admin` may push any prefix and use `--force`. Pushing is governed by this rule for any role, so a CI identity needs a control issuer and a matching `allow` rule. |
+| `registry.ownership[].allow` | CEL bool over `control` and `now` | required | Who may push contracts under the prefix, e.g. `has(control.repository) && control.repository == 'acme/orders-service'`. The longest matching prefix decides; a package with no matching prefix may be pushed only by an `admin`; an `admin` may push any prefix and use `--force`. The Admin API also gates contract check and push behind the `viewer` role, so a CI identity needs a control issuer, a `roles.viewer` expression it satisfies, and a matching `allow` rule. |
 
 ## quotas
 
