@@ -1,4 +1,8 @@
-use super::{Tally, cross_check, open_connections, tallies_of};
+use std::time::Duration;
+
+use super::{Tally, count_when_settled, cross_check, open_connections, tallies_of};
+
+const NO_PACE: Duration = Duration::ZERO;
 
 fn tally(node: &str, opened: u64, reported: u64) -> Tally {
     Tally {
@@ -124,4 +128,38 @@ fn a_gauge_that_went_down_reports_none_and_disagrees() {
 fn the_samples_of_one_listener_are_summed() {
     let text = "ostrel_connections{listener=\"grpc\",node=\"a\"} 7\nostrel_connections{listener=\"grpc\",node=\"b\"} 5\nostrel_connections{listener=\"ops\"} 1\n";
     assert_eq!(open_connections(text, "grpc"), Some(12));
+}
+
+fn scripted(counts: &[u64]) -> impl AsyncFnMut() -> Result<u64, String> {
+    let mut left: Vec<u64> = counts.iter().rev().copied().collect();
+    async move || left.pop().ok_or_else(|| "read too often".to_owned())
+}
+
+#[tokio::test]
+async fn a_gauge_already_at_what_is_expected_is_read_once() {
+    let counted = count_when_settled(5, NO_PACE, 7, scripted(&[7])).await;
+
+    assert_eq!(counted, Ok(7));
+}
+
+#[tokio::test]
+async fn a_gauge_still_closing_connections_is_read_until_it_reaches_what_is_expected() {
+    let counted = count_when_settled(5, NO_PACE, 3, scripted(&[5, 4, 3])).await;
+
+    assert_eq!(counted, Ok(3));
+}
+
+#[tokio::test]
+async fn a_gauge_that_never_reaches_what_is_expected_is_told_as_the_last_read_after_exactly_the_reads_allowed()
+ {
+    let counted = count_when_settled(3, NO_PACE, 3, scripted(&[5, 5, 4])).await;
+
+    assert_eq!(counted, Ok(4));
+}
+
+#[tokio::test]
+async fn a_gauge_that_cannot_be_read_fails_with_the_reason() {
+    let counted = count_when_settled(3, NO_PACE, 3, scripted(&[5])).await;
+
+    assert_eq!(counted, Err("read too often".to_owned()));
 }
