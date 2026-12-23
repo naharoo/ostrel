@@ -61,3 +61,11 @@ Cleaning up after M10, two containers were found still running an Ostrel node el
 | What is missing | Why it waits | Who takes it | What waiting costs |
 |---|---|---|---|
 | **A run that removes its node containers on every exit, the bad ones included.** The leaked pair was started outside the testcontainers harness (whose reaper removes what a run leaves), so some probe or test starts nodes directly and does not remove them when it is interrupted or fails. Finding that caller and giving it the same remove-on-drop guarantee is the work. | The two containers were found and removed during M10's cleanup, after M11's scope was fixed; which caller leaked them is not yet established, and a fix that guesses the caller would prove nothing. | The maintainer schedules it; it fits any milestone that touches the e2e harness next. | Until then an interrupted run can leave a node holding `7700`/`7790` on the machine that ran it, and the next run against those ports meets a stranger's node. |
+
+## The contract options as a buf module
+
+The agent skill for contract authors teaches vendoring `ostrel/options.proto` into the contract repository from the pinned release tag, and ships a snapshot of the file as an offline fallback; `buf.yaml` and a module on the Buf Schema Registry do not exist.
+
+| What is missing | Why it waits | Who takes it | What waiting costs |
+|---|---|---|---|
+| **`ostrel/options.proto` published as a buf module (BSR)**, so that a contract repository declares a dependency on it instead of vendoring the file. | Publishing needs a Buf organisation and a push step in the release pipeline, both outside the repository; vendoring from a release tag works with `protoc` and `buf` alike. | The maintainer, as a change of its own to the release pipeline; nothing is scheduled. | Each contract repository carries its own copy of the options file and updates it by hand when it moves to a newer release. |
