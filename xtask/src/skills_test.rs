@@ -1436,6 +1436,136 @@ fn a_link_inside_a_code_fence_or_a_code_span_is_not_a_link() {
     );
 }
 
+fn in_reference(text: &str) -> Vec<(String, Option<usize>, Problem)> {
+    only_problem(&[
+        (OPS, &valid("ops")),
+        ("skills/ops/references/a.md", &format!("# A\n\n{text}\n")),
+    ])
+}
+
+#[test]
+fn a_reference_style_definition_that_climbs_out_of_the_skill_is_refused_with_its_line() {
+    for (text, target) in [
+        ("[x]: ../../x.md", "../../x.md"),
+        ("[x]:   ../../x.md", "../../x.md"),
+        ("[x]: <../../x.md>", "../../x.md"),
+        ("[x]: ../../x.md \"a title\"", "../../x.md"),
+        ("   [Some Label]: ../../x.md#a", "../../x.md#a"),
+        ("[x]: /etc/passwd", "/etc/passwd"),
+    ] {
+        assert_eq!(in_reference(text), [escaping(target)], "{text:?}");
+    }
+}
+
+#[test]
+fn a_reference_style_definition_whose_target_is_on_the_next_line_is_refused_at_the_target() {
+    assert_eq!(
+        in_reference("[x]:\n    ../../x.md"),
+        [at(
+            "skills/ops/references/a.md",
+            Some(4),
+            Problem::LeavesSkill("../../x.md".to_owned())
+        )]
+    );
+}
+
+#[test]
+fn a_reference_style_definition_inside_the_skill_or_outside_the_repository_is_accepted() {
+    for text in [
+        "[x]: b.md",
+        "[x]: ../SKILL.md#top",
+        "[x]: #anchor",
+        "[x]: https://example.com/x",
+        "[x]: mailto:someone@example.com",
+    ] {
+        assert_eq!(in_reference(text), [], "{text:?}");
+    }
+}
+
+#[test]
+fn what_is_not_a_reference_definition_is_not_checked_as_one() {
+    for text in [
+        "[^1]: ../../x.md",
+        "    [x]: ../../x.md",
+        "text [x]: ../../x.md",
+        "[x] ../../x.md",
+    ] {
+        assert_eq!(in_reference(text), [], "{text:?}");
+    }
+}
+
+#[test]
+fn an_html_href_or_src_that_climbs_out_of_the_skill_is_refused_with_its_line() {
+    for (text, target) in [
+        ("<a href=\"../../x.md\">x</a>", "../../x.md"),
+        ("<a href='../../x.md'>x</a>", "../../x.md"),
+        ("<a HREF=\"../../x.md\">x</a>", "../../x.md"),
+        ("<a href=../../x.md>x</a>", "../../x.md"),
+        ("<a class=\"c\" href=\"/abs.md\">x</a>", "/abs.md"),
+        ("<img src=\"../../x.png\" alt=\"x\">", "../../x.png"),
+        ("see <img\tsrc=\"../../x.png\">", "../../x.png"),
+    ] {
+        assert_eq!(in_reference(text), [escaping(target)], "{text:?}");
+    }
+}
+
+#[test]
+fn an_html_href_or_src_inside_the_skill_or_external_is_accepted() {
+    for text in [
+        "<a href=\"b.md\">x</a>",
+        "<a href=\"#anchor\">x</a>",
+        "<a href=\"https://example.com/x\">x</a>",
+        "<img src=\"../assets/x.png\">",
+        "<span data-src=\"../../x\">x</span>",
+    ] {
+        assert_eq!(in_reference(text), [], "{text:?}");
+    }
+}
+
+#[test]
+fn definitions_and_attributes_in_a_code_fence_or_a_code_span_are_not_links() {
+    let text = "# A\n\n```\n[x]: ../../x.md\n<a href=\"../../x.md\">x</a>\n```\n\n\
+        `[y]: ../../y.md` and `<a href=\"../../y.md\">`\n";
+
+    assert_eq!(
+        only_problem(&[(OPS, &valid("ops")), ("skills/ops/references/a.md", text)]),
+        []
+    );
+}
+
+#[test]
+fn a_definition_and_an_attribute_in_the_skill_file_itself_are_checked() {
+    let text = format!(
+        "{}[x]: ../../x.md\n<a href=\"../dev/SKILL.md\">x</a>\n",
+        valid("ops")
+    );
+    let lines = text.lines().count();
+
+    assert_eq!(
+        ops(&text),
+        [
+            at(
+                OPS,
+                Some(lines - 1),
+                Problem::LeavesSkill("../../x.md".to_owned())
+            ),
+            at(
+                OPS,
+                Some(lines),
+                Problem::LeavesSkill("../dev/SKILL.md".to_owned())
+            ),
+        ]
+    );
+}
+
+#[test]
+fn the_message_of_a_link_that_leaves_the_skill_says_that_code_is_not_checked() {
+    assert_eq!(
+        Problem::LeavesSkill("../x".to_owned()).to_string(),
+        "link ../x leaves the skill directory; an installed skill is copied out of the repository (links in code blocks and code spans are not checked)"
+    );
+}
+
 #[test]
 fn the_link_rule_covers_markdown_only() {
     assert_eq!(
