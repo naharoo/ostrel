@@ -120,7 +120,7 @@ fn arguments_after_the_task_are_a_usage_error() {
 fn usage_error_shows_the_usage() {
     assert_eq!(
         UsageError.to_string(),
-        "usage: cargo xtask <arch|links|account-guard>"
+        "usage: cargo xtask <arch|links|account-guard|skills>"
     );
 }
 
@@ -406,6 +406,16 @@ fn tree(name: &str, files: &[(&str, &str)]) -> PathBuf {
         fs::write(path, text).unwrap();
     }
     root
+}
+
+#[test]
+fn the_skills_task_is_parsed() {
+    assert_eq!(Task::parse(args(&["skills"])), Ok(Task::Skills));
+}
+
+#[test]
+fn arguments_after_the_skills_task_are_a_usage_error() {
+    assert_eq!(Task::parse(args(&["skills", "--fix"])), Err(UsageError));
 }
 
 #[test]

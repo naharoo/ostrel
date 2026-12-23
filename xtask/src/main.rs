@@ -6,6 +6,7 @@ mod crate_name;
 mod glob;
 mod links;
 mod rules;
+mod skills;
 mod workspace;
 
 use std::collections::BTreeMap;
