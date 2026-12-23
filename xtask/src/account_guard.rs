@@ -11,6 +11,8 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use crate::links::plural;
+
 /// Account numbers that name no account: the all-zero id the fake KMS uses and the ids AWS's own documentation uses.
 const PLACEHOLDER_ACCOUNTS: [&str; 4] = [
     "000000000000",
@@ -197,14 +199,6 @@ pub(crate) struct Report {
 impl Report {
     pub(crate) fn is_ok(&self) -> bool {
         self.violations.is_empty()
-    }
-}
-
-fn plural(count: usize, noun: &str) -> String {
-    if count == 1 {
-        format!("{count} {noun}")
-    } else {
-        format!("{count} {noun}s")
     }
 }
 

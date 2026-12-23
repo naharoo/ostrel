@@ -37,6 +37,10 @@ fn main() -> ExitCode {
                     let workspace = Workspace::from_metadata_json(&metadata_json)?;
                     links_task(workspace.root()).map(|report| Box::new(report) as Box<dyn Outcome>)
                 }
+                Task::Skills => {
+                    let workspace = Workspace::from_metadata_json(&metadata_json)?;
+                    skills::run(workspace.root()).map(|report| Box::new(report) as Box<dyn Outcome>)
+                }
                 Task::AccountGuard => {
                     let workspace = Workspace::from_metadata_json(&metadata_json)?;
                     let in_ci = env::var_os("CI").is_some_and(|value| !value.is_empty());
@@ -60,6 +64,12 @@ impl Outcome for Report {
 }
 
 impl Outcome for links::Report {
+    fn is_ok(&self) -> bool {
+        Self::is_ok(self)
+    }
+}
+
+impl Outcome for skills::Report {
     fn is_ok(&self) -> bool {
         Self::is_ok(self)
     }
@@ -169,6 +179,7 @@ enum Task {
     Arch,
     Links,
     AccountGuard,
+    Skills,
 }
 
 impl Task {
@@ -177,6 +188,7 @@ impl Task {
             (Some("arch"), None) => Ok(Self::Arch),
             (Some("links"), None) => Ok(Self::Links),
             (Some("account-guard"), None) => Ok(Self::AccountGuard),
+            (Some("skills"), None) => Ok(Self::Skills),
             _ => Err(UsageError),
         }
     }
@@ -187,7 +199,7 @@ struct UsageError;
 
 impl fmt::Display for UsageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("usage: cargo xtask <arch|links|account-guard>")
+        f.write_str("usage: cargo xtask <arch|links|account-guard|skills>")
     }
 }
 
