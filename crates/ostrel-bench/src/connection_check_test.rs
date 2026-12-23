@@ -150,7 +150,8 @@ async fn a_gauge_still_closing_connections_is_read_until_it_reaches_what_is_expe
 }
 
 #[tokio::test]
-async fn a_gauge_that_never_reaches_what_is_expected_is_told_as_the_last_read_after_exactly_the_reads_allowed() {
+async fn a_gauge_that_never_reaches_what_is_expected_is_told_as_the_last_read_after_exactly_the_reads_allowed()
+ {
     let counted = count_when_settled(3, NO_PACE, 3, scripted(&[5, 5, 4])).await;
 
     assert_eq!(counted, Ok(4));

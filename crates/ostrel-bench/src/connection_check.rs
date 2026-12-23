@@ -53,8 +53,14 @@ pub async fn count_when_settled<Failure>(
     expected: u64,
     mut read: impl AsyncFnMut() -> Result<u64, Failure>,
 ) -> Result<u64, Failure> {
-    let counted = read().await?;
-    let _ = (reads, pace, expected);
+    let mut counted = read().await?;
+    for _read in 1..reads {
+        if counted == expected {
+            break;
+        }
+        tokio::time::sleep(pace).await;
+        counted = read().await?;
+    }
     Ok(counted)
 }
 
