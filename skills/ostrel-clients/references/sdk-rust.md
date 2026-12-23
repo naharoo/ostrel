@@ -54,8 +54,6 @@ let res: Result<pb::CreateOrderResponse, CallError<OrdersCreateError>> = orders
     .on_behalf_of(user_jwt)                      // optional end-user identity
     .timeout(Duration::from_secs(10))            // tighten only
     .metadata("x-ostrel-meta-region", "eu")      // custom metadata (an allowed prefix)
-    .idempotency_key("o-42")                     // key_header ops; key_field ops read the request field
-    .target_group("billing-eu")                  // only TARGETED ops
     .await;
 
 match res {
@@ -70,6 +68,8 @@ match res {
 }
 ```
 
+Two more options exist only where the op's policy has them: `.idempotency_key(String)` on an op that declares `key_header` idempotency (a `key_field` op reads the request field and has no such method), and `.target_group(GroupName)` on a `TARGETED` op (build the name with `"billing-eu".parse::<GroupName>()?`, `GroupName` from `ostrel_sdk::identifiers`). For example `ledger.post(total).idempotency_key("p-42".to_owned()).await` and `quotes.create(req).target_group("billing-eu".parse()?).await`.
+
 Three distinct endings: the typed response, a **declared error** of the op, or an Ostrel **failure** with the outcome code, attempt count and `executed` (`YES`, `NO`, `UNKNOWN`: whether repeating is safe). For a `key_field` op the stub refuses locally (`INVALID_ARGUMENT`) a request whose key field is empty; for a `key_header` `AT_LEAST_ONCE` op it generates a UUIDv4 key per logical call unless you set one.
 
 **Long calls, attach, detach, cancel** (every unary op that is not a Broadcast; a streaming op has none):
@@ -77,9 +77,10 @@ Three distinct endings: the typed response, a **declared error** of the op, or a
 ```rust
 let handle = orders.create(order).start().await?;     // returns once the call was accepted
 let call_id = handle.call_id();
-let ended = handle.result().await;                    // typed like the awaited call
-handle.cancel("user aborted").await;                  // asks the call to stop
-handle.detach();                                      // stop waiting; the call keeps running
+// A handle is consumed by one of these, so pick the path you need:
+let ended = handle.result().await;                    // wait for the end; typed like the awaited call (takes the handle)
+// handle.cancel("user aborted").await?;              // borrows the handle: asks the call to stop, returns Result<CallSnapshot, CancelError>
+// handle.detach().await;                             // takes the handle: stop waiting; the call keeps running
 match orders.attach_create(call_id).await? {          // any process, any node
     OrdersCreateAttachment::Running(joined) => joined.detach().await,
     OrdersCreateAttachment::Ended(ended) => tracing::info!("{ended:?}"),
@@ -95,9 +96,9 @@ After acceptance the SDK re-attaches through connection breaks to any node until
 ```rust
 let mut branches = notices.announce(total).branches().await?;   // a Stream of branch results as each ends
 while let Some(branch) = branches.next().await {
-    tracing::info!("{}: {:?}", branch.group(), branch.outcome());
+    tracing::info!("{}: {:?}", branch.group(), branch.result());
 }
-let all = notices.announce(total).collect().await?;             // the decided call; all.outcome(), all.branches()
+let all = notices.announce(total).collect().await?;             // the decided call; all.outcome() is the decided response, all.branches() the branch results
 ```
 
 **Streams** (never retried, never recovered: a break is `STREAM_INTERRUPTED`; a new call starts a new stream; credit flow means a slow consumer slows the producer):
@@ -168,7 +169,7 @@ ostrel
 
 ## Testing
 
-`ostrel-testkit` starts a complete in-process node (in-memory Backend, permissive auth, OS-picked loopback ports, optional manual clock). **It stays in the Ostrel repository and is not published to crates.io**, so a user project cannot depend on it by version. Options for a user project: run `ostrel dev` (the same single-process node: in-memory Backend, permissive auth, loopback only; `ostrel dev --data-bind HOST:PORT --control-bind HOST:PORT` choose the ports) as a child process or container, push the contract through the control port with `ostrel contract push --package <pkg> --server <control url> ...` (the CLI requires a non-empty `OSTREL_TOKEN` for any cluster check or push; a dev node has no login and gives every caller all roles, so a placeholder value is what the user sets there), point `OSTREL_ENDPOINT` at it, and wait for the node's line `this node is ready` (a node serves its ports before it has loaded its contracts, so an answer from a port is not readiness). A git dependency on the testkit is possible but untested by the project here. The testkit's own shape, for reference:
+`ostrel-testkit` starts a complete in-process node (in-memory Backend, permissive auth, OS-picked loopback ports, optional manual clock). **It stays in the Ostrel repository and is not published to crates.io**, so a user project cannot depend on it by version. Options for a user project: run `ostrel dev` (the same single-process node: in-memory Backend, permissive auth, loopback only; `ostrel dev --data-bind HOST:PORT --control-bind HOST:PORT` choose the ports) as a child process or container, push the contract through the control port with `ostrel contract push --package <pkg> --server <control url> ...` (the CLI requires a non-empty `OSTREL_TOKEN` for any cluster check or push; a dev node has no login and gives every caller all roles, so a placeholder value is what the user sets there), point `OSTREL_ENDPOINT` at it with placeholder credentials (`Client::from_env` errors without an auth path: set `OSTREL_AUTH=client_secret`, `OSTREL_CLIENT_ID` and `OSTREL_CLIENT_SECRET` to placeholder values; the testkits do the same), and wait for the node's line `this node is ready` (a node serves its ports before it has loaded its contracts, so an answer from a port is not readiness). A git dependency on the testkit is possible but untested by the project here. The testkit's own shape, for reference:
 
 ```rust
 let node = ostrel_testkit::Node::start().await?;
