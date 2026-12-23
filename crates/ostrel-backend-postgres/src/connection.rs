@@ -1,3 +1,100 @@
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use deadpool_postgres::{
+    Client, Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime,
+};
+use ostrel_backend::BackendError;
+use tokio_postgres::NoTls;
+
+use crate::error::{ConnectError, connect_error, connection_unavailable};
+use crate::settings::Target;
+
+/// The oldest server major version the adapter supports.
+const MINIMUM_MAJOR: u32 = 15;
+
+/// The node's command connections: up to `pool_size`, opened as they are needed and checked out one command
+/// at a time. A connection the server ended is dropped and replaced on the next checkout.
+pub(crate) struct CommandPool {
+    pool: Pool,
+}
+
+impl CommandPool {
+    /// Opens a first connection, so that a node that cannot reach Postgres, is refused by it or finds it too old
+    /// fails at startup.
+    pub(crate) async fn open(
+        target: &Target,
+        size: NonZeroU32,
+        timeout: Duration,
+    ) -> Result<Self, ConnectError> {
+        let manager_config = ManagerConfig {
+            recycling_method: RecyclingMethod::Fast,
+        };
+        let manager = match &target.tls {
+            Some(tls) => Manager::from_config(target.config.clone(), tls.connector(), manager_config),
+            None => Manager::from_config(target.config.clone(), NoTls, manager_config),
+        };
+        let pool = Self::build(manager, size, timeout);
+        let connection = pool.get().await.map_err(|error| match error {
+            PoolError::Backend(source) => connect_error(source),
+            other => ConnectError::Pool { source: other },
+        })?;
+        let version = connection
+            .query_typed(
+                "SELECT current_setting('server_version'), current_setting('server_version_num')",
+                &[],
+            )
+            .await
+            .map_err(|source| ConnectError::Command(crate::error::command_failed(source)))?;
+        let [row] = version.as_slice() else {
+            return Err(ConnectError::VersionUnreadable {
+                reported: String::new(),
+            });
+        };
+        check_version(&row.get::<_, String>(0), &row.get::<_, String>(1))?;
+        drop(connection);
+        Ok(Self { pool })
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "building a pool fails only for timeouts without a runtime, and one is given"
+    )]
+    fn build(manager: Manager, size: NonZeroU32, timeout: Duration) -> Pool {
+        Pool::builder(manager)
+            .max_size(usize::try_from(size.get()).unwrap_or(usize::MAX))
+            .wait_timeout(Some(timeout))
+            .create_timeout(Some(timeout))
+            .recycle_timeout(Some(timeout))
+            .runtime(Runtime::Tokio1)
+            .build()
+            .expect("a pool with a runtime builds")
+    }
+
+    /// A connection, waited for no longer than the command timeout, so a caller never waits longer for a
+    /// connection than for the answer of a command.
+    pub(crate) async fn connection(&self) -> Result<Client, BackendError> {
+        self.pool.get().await.map_err(connection_unavailable)
+    }
+}
+
+/// Whether a server that reports `reported` and `number` (`server_version` and `server_version_num`) is
+/// supported.
+pub(crate) fn check_version(reported: &str, number: &str) -> Result<(), ConnectError> {
+    let Ok(number) = number.parse::<u32>() else {
+        return Err(ConnectError::VersionUnreadable {
+            reported: number.to_owned(),
+        });
+    };
+    if number < MINIMUM_MAJOR * 10_000 {
+        return Err(ConnectError::ServerTooOld {
+            found: reported.to_owned(),
+            required: MINIMUM_MAJOR,
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "connection_test.rs"]
 mod connection_test;
