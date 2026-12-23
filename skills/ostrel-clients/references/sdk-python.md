@@ -115,6 +115,17 @@ await (
 - A progress report has two fields: `percent` (an `int` from 0 to 100, or `None` for a message alone) and `message` (at most 256 characters). `ctx.progress(...)` sends at most one report a second per attempt (the latest replaces those in between); a report outside those limits is dropped and the first such is logged. A Caller's `on_progress` receives `ostrel.Progress` with `percent`, `message` and `at`.
 - `run()` and `run_until(awaitable)` are coroutines (`await` them, or run them as a task); `.ready()` is a plain method called before running, returning a `Ready` whose `await ready.wait()` completes once the node accepted every registration and raises if the responder ended first.
 - Streaming Handlers receive `ostrel.Incoming` / `ostrel.Sender` of their shape (see the generated abstract methods). `.and_serve(other_handlers)`, `.responder_label(..)` and `.ready()` also exist. Run it under your shutdown handling so SIGTERM drains; `drain_timeout` must fit the platform's termination grace. `AT_LEAST_ONCE` Handlers must be idempotent (redelivery).
+- A Handler subclass must implement **every** op of the generated handler base class, whatever `.only(...)` limits. Each op is an `@abstractmethod` of an `ABC`, so a missing one fails at instantiation with `TypeError`, and `*_handlers(handler)` binds every method; `.only()` decides what is served, not what must exist. The Handler above is abbreviated to the two ops it serves: give each other op a stub that raises `NotImplementedError`.
+- Production shutdown: `run()` never ends by itself; wire the signal to `run_until(awaitable)`, which on completion stops taking invocations, waits up to `drain_timeout` for the Handlers, gives up the registration and closes the session:
+
+```python
+async def main() -> None:
+    stop = asyncio.Event()
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
+    async with await ostrel.Ostrel.connect(config) as client:
+        serve = client.serve(orders_stub.orders_handlers(MyOrders())).group("billing")
+        await serve.run_until(stop.wait())          # returns once drained
+```
 
 ## Testing
 
