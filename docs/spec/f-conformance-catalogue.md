@@ -325,3 +325,5 @@ F459 a call admitted by a node that did not keep the facts of a status beside it
 F470 an attempt in flight of a registration that was deregistered still completes its call: the removal (an operator's forced removal) answers `Removed`, the attempt's result is accepted as the final one, the call ends `COMPLETED` with the result the attempt gave and not as a lost responder, and the registration is no member of its op.
 
 F471 a registration that was deregistered claims nothing, however many invocations its claim says it can take, and the calls it left queued are taken by a live registration of its group, oldest first.
+
+F472 a subscription whose inbox dropped its oldest events keeps the newest, oldest first, and ends them with `Delivery::Resumed`, so that its holder reads again what it waits on.
