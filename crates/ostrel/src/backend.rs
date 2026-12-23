@@ -1,6 +1,9 @@
 //! The Backend a node opens from its config, and the data layout it requires of it.
 
+use std::future::Future;
+use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ostrel_backend::types::Retention;
 use ostrel_backend::{Backend, BackendError, Clock, LAYOUT_VERSION, SystemClock};
@@ -83,6 +86,64 @@ pub async fn open_on(
         backend,
         kind: config.kind,
     })
+}
+
+/// How often and how patiently a first connection to the Backend is attempted.
+#[derive(Debug, Clone, Copy)]
+pub struct ConnectRetry {
+    pub attempts: NonZeroU32,
+    pub first_wait: Duration,
+}
+
+impl ConnectRetry {
+    /// What `ostrel migrate` allows its first connection: five attempts over thirty seconds, because a
+    /// brand-new process's first connection is where a transient failure is likeliest.
+    pub const FIRST_CONNECTION: Self = Self {
+        attempts: NonZeroU32::new(5).expect("five is not zero"),
+        first_wait: Duration::from_secs(2),
+    };
+}
+
+/// Runs `connect` until it connects or the attempts are spent, waiting twice as long after each failure as
+/// after the one before. Only a Backend that could not be reached is attempted again; every other refusal
+/// is the same on the next attempt. Each failed attempt is logged with its cause.
+///
+/// What runs after the connection stands is never inside `connect`, so no step of a migration is entered
+/// twice.
+pub async fn retrying<T, F, Fut>(retry: ConnectRetry, mut connect: F) -> Result<T, BackendOpenError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, BackendOpenError>>,
+{
+    let mut wait = retry.first_wait;
+    let mut attempt = 1_u32;
+    loop {
+        match connect().await {
+            Err(error @ BackendOpenError::Unreachable(ConnectError::Unreachable { .. }))
+                if attempt < retry.attempts.get() =>
+            {
+                tracing::warn!(
+                    attempt,
+                    attempts = retry.attempts.get(),
+                    retry_in = ?wait,
+                    "{error}"
+                );
+                tokio::time::sleep(wait).await;
+                wait = wait.saturating_mul(2);
+                attempt += 1;
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
+/// Opens the Backend the config names for `ostrel migrate`, attempting its first connection again within
+/// [`ConnectRetry::FIRST_CONNECTION`].
+pub async fn open_for_migration(
+    config: &BackendConfig,
+    secrets: &SecretSource<'_>,
+) -> Result<OpenedBackend, BackendOpenError> {
+    retrying(ConnectRetry::FIRST_CONNECTION, || open(config, secrets)).await
 }
 
 /// Writes the data layout this node requires, and answers the layout the Backend is at. Migrating a Backend

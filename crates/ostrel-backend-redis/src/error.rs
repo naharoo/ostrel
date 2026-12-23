@@ -44,7 +44,7 @@ impl From<RedisBackendError> for BackendError {
 /// Why a node could not start on Redis.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
-    #[error("cannot connect to Redis")]
+    #[error("cannot connect to Redis: {source}")]
     Unreachable {
         #[source]
         source: RedisError,

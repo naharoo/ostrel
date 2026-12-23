@@ -1,5 +1,7 @@
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::io;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock};
@@ -112,10 +114,128 @@ async fn a_redis_nothing_listens_on_cannot_be_reached() {
         .err()
         .expect("nothing listens there");
 
-    assert_eq!(
-        error.to_string(),
-        "the backend cannot be reached: cannot connect to Redis"
+    assert!(
+        error
+            .to_string()
+            .starts_with("the backend cannot be reached: cannot connect to Redis: "),
+        "{error}"
     );
+}
+
+/// The error a connection to a Redis nothing listens on fails with.
+async fn refused() -> BackendOpenError {
+    let (_held, address) = crate::test_support::refusing();
+    let url = format!("redis://{address}/");
+    let secrets = SecretSource {
+        env_var: &|name| (name == URL_VAR).then(|| OsString::from(url.clone())),
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+    open(&redis(), &secrets)
+        .await
+        .err()
+        .expect("nothing listens there")
+}
+
+/// `count` refusals, obtained before a test pauses time so that no timer races the refusal.
+async fn refusals(count: usize) -> std::cell::RefCell<Vec<BackendOpenError>> {
+    let mut all = Vec::new();
+    for _ in 0..count {
+        all.push(refused().await);
+    }
+    std::cell::RefCell::new(all)
+}
+
+/// Paused time rounds each sleep up to a millisecond, so the waits are read to the nearest second.
+fn assert_waited(since: tokio::time::Instant, seconds: u64) {
+    let waited = since.elapsed();
+    assert!(
+        waited >= Duration::from_secs(seconds) && waited < Duration::from_secs(seconds + 1),
+        "waited {waited:?}, not {seconds}s"
+    );
+}
+
+fn retry_of(attempts: u32) -> ConnectRetry {
+    ConnectRetry {
+        attempts: NonZeroU32::new(attempts).expect("a test asks for an attempt"),
+        first_wait: Duration::from_secs(2),
+    }
+}
+
+#[tokio::test]
+async fn a_refused_connection_names_the_cause_the_redis_client_gave() {
+    let error = refused().await;
+
+    let message = error.to_string();
+    assert!(
+        message.starts_with("the backend cannot be reached: cannot connect to Redis: "),
+        "{message}"
+    );
+    assert!(message.len() > "the backend cannot be reached: cannot connect to Redis: ".len());
+}
+
+#[tokio::test]
+async fn a_connection_that_fails_twice_and_then_succeeds_is_retried_with_doubling_waits() {
+    let failures = refusals(2).await;
+    tokio::time::pause();
+    let attempts = Cell::new(0_u32);
+    let started = tokio::time::Instant::now();
+
+    let outcome = retrying(retry_of(5), || async {
+        attempts.set(attempts.get() + 1);
+        if attempts.get() < 3 {
+            Err(failures.borrow_mut().remove(0))
+        } else {
+            Ok("connected")
+        }
+    })
+    .await;
+
+    assert_eq!(outcome.expect("the third attempt connects"), "connected");
+    assert_eq!(attempts.get(), 3);
+    assert_waited(started, 2 + 4);
+}
+
+#[tokio::test]
+async fn a_connection_that_never_succeeds_fails_after_the_bound_with_the_cause() {
+    let failures = refusals(4).await;
+    tokio::time::pause();
+    let attempts = Cell::new(0_u32);
+    let started = tokio::time::Instant::now();
+
+    let outcome: Result<(), _> = retrying(retry_of(4), || async {
+        attempts.set(attempts.get() + 1);
+        Err(failures.borrow_mut().remove(0))
+    })
+    .await;
+
+    let message = outcome.expect_err("no attempt connects").to_string();
+    assert_eq!(attempts.get(), 4);
+    assert_waited(started, 2 + 4 + 8);
+    assert!(
+        message.starts_with("the backend cannot be reached: cannot connect to Redis: "),
+        "{message}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_that_waiting_cannot_cure_is_not_retried() {
+    let attempts = Cell::new(0_u32);
+    let started = tokio::time::Instant::now();
+
+    let outcome: Result<(), _> = retrying(retry_of(5), || async {
+        attempts.set(attempts.get() + 1);
+        Err(BackendOpenError::SectionMissing {
+            kind: BackendKind::Redis,
+        })
+    })
+    .await;
+
+    assert!(matches!(
+        outcome,
+        Err(BackendOpenError::SectionMissing { .. })
+    ));
+    assert_eq!(attempts.get(), 1);
+    assert_eq!(started.elapsed(), Duration::ZERO);
 }
 
 #[test]

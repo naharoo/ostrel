@@ -196,7 +196,10 @@ fn connect_failures_say_what_went_wrong() {
             source: io_failure(io::ErrorKind::ConnectionRefused)
         }
         .to_string(),
-        "cannot connect to Redis"
+        format!(
+            "cannot connect to Redis: {}",
+            io_failure(io::ErrorKind::ConnectionRefused)
+        )
     );
     assert_eq!(
         ConnectError::EvictionPolicy {
