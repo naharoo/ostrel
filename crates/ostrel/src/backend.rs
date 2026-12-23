@@ -1,6 +1,9 @@
 //! The Backend a node opens from its config, and the data layout it requires of it.
 
+use std::future::Future;
+use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ostrel_backend::types::Retention;
 use ostrel_backend::{Backend, BackendError, Clock, LAYOUT_VERSION, SystemClock};
@@ -83,6 +86,22 @@ pub async fn open_on(
         backend,
         kind: config.kind,
     })
+}
+
+/// How often and how patiently a first connection to the Backend is attempted.
+#[derive(Debug, Clone, Copy)]
+pub struct ConnectRetry {
+    pub attempts: NonZeroU32,
+    pub first_wait: Duration,
+}
+
+/// Runs `connect` once.
+pub async fn retrying<T, F, Fut>(_retry: ConnectRetry, mut connect: F) -> Result<T, BackendOpenError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, BackendOpenError>>,
+{
+    connect().await
 }
 
 /// Writes the data layout this node requires, and answers the layout the Backend is at. Migrating a Backend
