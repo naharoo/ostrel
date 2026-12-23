@@ -629,7 +629,10 @@ fn every_event_is_published_as_the_scripts_publish_it() {
     ];
 
     for event in events {
-        assert_eq!(decode_event(&encode_event(&event).unwrap()), Ok(event.clone()));
+        assert_eq!(
+            decode_event(&encode_event(&event).unwrap()),
+            Ok(event.clone())
+        );
     }
     assert_eq!(
         encode_event(&Event::CallChanged {

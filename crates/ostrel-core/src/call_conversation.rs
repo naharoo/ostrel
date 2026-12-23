@@ -248,11 +248,9 @@ async fn converse<L: PartyLink>(
     let mut idle_reads = 0_u32;
     loop {
         if poll_due.is_none() {
-            let told = attachment.clone().after_idle_reads(if watch.is_delivering() {
-                idle_reads
-            } else {
-                0
-            });
+            let told = attachment
+                .clone()
+                .after_idle_reads(if watch.is_delivering() { idle_reads } else { 0 });
             poll_due = match read(seams, &told, &mut sent, link).await {
                 Read::Over(over) => return over,
                 Read::Again { after } => {
