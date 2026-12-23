@@ -108,12 +108,12 @@ class Registry:
     def index_path(name):
         return f"{name[:2]}/{name[2:4]}/{name}"
 
-    def arguments(self, out, version=VERSION):
+    def arguments(self, out, version=VERSION, polls=None):
         return [
             sys.executable, "-I", str(SCRIPT), str(out), "--version", version,
             "--crates-url", self.url + "/crates", "--crates-index-url", self.url + "/index",
             "--npm-url", self.url + "/npm", "--pypi-url", self.url + "/pypi", "--maven-url", self.url + "/maven",
-        ]  # fmt: skip
+        ] + ([] if polls is None else ["--maven-polls", str(polls), "--maven-poll-interval", "0"])  # fmt: skip
 
 
 class FetchPublished(unittest.TestCase):
@@ -321,6 +321,61 @@ class FetchPublished(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("Maven Central refused", result.stderr)
         self.assertIn(f"ostrel-testkit-{VERSION}.pom.sha1: HTTP 404", result.stderr)
+
+    def maven_appearing_after(self, refusals):
+        """Makes the Maven directories 404 for their first `refusals` listings, as a CDN that has not caught up does."""
+        self.registry.publish_all()
+        held = {path: body for path, body in self.registry.routes.items() if path.startswith("/maven/")}
+        for path in held:
+            del self.registry.routes[path]
+        registry = self.registry
+        handler = registry.server.RequestHandlerClass
+        original = handler.do_GET
+        listings = [0]
+        first = f"/maven/io/github/naharoo/ostrel-sdk/{VERSION}/"
+
+        def do_GET(request):
+            if request.path == first:
+                listings[0] += 1
+                if listings[0] > refusals:
+                    registry.routes.update(held)
+            original(request)
+
+        handler.do_GET = do_GET
+        return listings
+
+    def test_maven_central_serving_the_version_only_after_some_polls_is_waited_for(self):
+        listings = self.maven_appearing_after(3)
+        result = self.run_script(arguments=self.registry.arguments(self.out, polls=5))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(listings[0], 4)
+        jar = self.out / "maven/io/github/naharoo/ostrel-testkit" / VERSION / f"ostrel-testkit-{VERSION}.jar"
+        self.assertEqual(jar.read_bytes(), f"maven ostrel-testkit-{VERSION}.jar".encode())
+
+    def test_maven_central_never_serving_the_version_fails_after_the_polls_naming_the_last_refusal(self):
+        listings = self.maven_appearing_after(100)
+        result = self.run_script(arguments=self.registry.arguments(self.out, polls=3))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(listings[0], 3)
+        self.assertIn("Maven Central refused", result.stderr)
+        self.assertIn("HTTP 404", result.stderr)
+        self.assertIn("after 3 polls", result.stderr)
+
+    def test_a_digest_that_does_not_match_is_not_waited_for(self):
+        self.registry.publish_all()
+        base = f"/maven/io/github/naharoo/ostrel-sdk/{VERSION}/"
+        self.registry.routes[base + f"ostrel-sdk-{VERSION}.jar"] = b"other bytes"
+        result = self.run_script(arguments=self.registry.arguments(self.out, polls=3))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Maven Central served", result.stderr)
+        self.assertNotIn("polls", result.stderr)
+
+    def test_without_polls_a_missing_directory_is_refused_at_the_first_listing(self):
+        listings = self.maven_appearing_after(100)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(listings[0], 1)
+        self.assertNotIn("polls", result.stderr)
 
 
 if __name__ == "__main__":
