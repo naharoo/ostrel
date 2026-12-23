@@ -1565,7 +1565,7 @@ fn a_subscription_that_lost_nothing_is_told_nothing() {
 fn a_notice_of_delivery_goes_only_to_the_subscriptions_holding_a_channel_of_the_connection() {
     let two = NonZeroU32::new(2).unwrap();
     let on = |index: usize| {
-        (0..)
+        (0..10_000)
             .map(|n| format!("test:call:{n}"))
             .find(|name| connection_of(name, two) == index)
             .unwrap()

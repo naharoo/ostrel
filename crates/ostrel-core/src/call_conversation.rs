@@ -248,36 +248,29 @@ async fn converse<L: PartyLink>(
     let mut idle_reads = 0_u32;
     loop {
         if poll_due.is_none() {
-            let told = attachment
-                .clone()
-                .after_idle_reads(if watch.is_delivering() { idle_reads } else { 0 });
-            poll_due = match read(seams, &told, &mut sent, link).await {
+            poll_due = match read_idle(
+                seams,
+                &attachment,
+                watch.is_delivering(),
+                &mut idle_reads,
+                &mut sent,
+                link,
+            )
+            .await
+            {
                 Read::Over(over) => return over,
-                Read::Again { after } => {
-                    idle_reads = idle_reads.saturating_add(1);
-                    Some(poll_wait.sleep(after))
-                }
+                Read::Again { after } => Some(poll_wait.sleep(after)),
             };
         }
         tokio::select! {
-            () = async {
-                match poll_due.as_mut() {
-                    Some(due) => due.await,
-                    None => std::future::pending().await,
-                }
-            } => poll_due = None,
+            () = pending_unless_set(&mut poll_due) => poll_due = None,
             () = stream_poll.due() => {
                 let due = stream_poll.forward(link, Cause::Due);
                 if let Open::No = due.await {
                     return Over::PartyLeft;
                 }
             }
-            opened = async {
-                match opening.as_mut() {
-                    Some(opening) => opening.await,
-                    None => std::future::pending().await,
-                }
-            } => {
+            opened = pending_unless_set(&mut opening) => {
                 opening = None;
                 watch = marked(seams, attachment.call_id(), opened);
                 poll_due = None;
@@ -322,6 +315,35 @@ async fn converse<L: PartyLink>(
             }
         }
     }
+}
+
+/// Resolves with what `slot` holds once it does, and never while it is empty.
+async fn pending_unless_set<F: Future + Unpin>(slot: &mut Option<F>) -> F::Output {
+    match slot.as_mut() {
+        Some(held) => held.await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Reads the call for a party that has read it `idle_reads` times in a row without news, which the read is told
+/// of only while the notifications of the call are delivered, since otherwise the poll is the party's only way
+/// to learn; counts the read when it found the call going on.
+async fn read_idle<L: PartyLink>(
+    seams: Seams<'_>,
+    attachment: &Attachment,
+    delivering: bool,
+    idle_reads: &mut u32,
+    sent: &mut Sent,
+    link: &mut L,
+) -> Read {
+    let told = attachment
+        .clone()
+        .after_idle_reads(if delivering { *idle_reads } else { 0 });
+    let read = read(seams, &told, sent, link).await;
+    if let Read::Again { .. } = read {
+        *idle_reads = idle_reads.saturating_add(1);
+    }
+    read
 }
 
 /// Does what the party asked: a cancel is asked of the node, anything else is left to the listener.

@@ -632,7 +632,10 @@ fn idle_for(reads: u32, deadline_in_seconds: i64) -> Attachment {
 fn polled_after(found: &Found, attachment: &Attachment, poll_interval: Duration) -> Duration {
     match step(found, attachment, now(), poll_interval) {
         Step::Poll { after } => after,
-        other => panic!("the attachment is to poll, not {other:?}"),
+        other @ (Step::Completed(_)
+        | Step::Decided { .. }
+        | Step::GaveUp { .. }
+        | Step::ReachDeadline) => panic!("the attachment is to poll, not {other:?}"),
     }
 }
 
