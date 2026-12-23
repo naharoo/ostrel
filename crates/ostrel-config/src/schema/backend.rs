@@ -38,13 +38,27 @@ pub struct PostgresConfig {
 }
 
 /// `backend.postgres.notifications`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Two configs are equal when they hold the same effective values: a file that writes the default
+/// `connections` and one that leaves it out are the same config, which is what lets the served rendering,
+/// where the default is written out, read back as equal.
+#[derive(Debug, Clone)]
 pub struct PostgresNotificationsConfig {
     pub enabled: bool,
     pub url: Option<SecretRef>,
-    /// What the file set; `None` is the default, which [`Self::connections`] reads.
+    /// What the file wrote; `None` is the default, which [`Self::connections`] reads.
     pub connections: Option<u32>,
 }
+
+impl PartialEq for PostgresNotificationsConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.enabled == other.enabled
+            && self.url == other.url
+            && self.connections() == other.connections()
+    }
+}
+
+impl Eq for PostgresNotificationsConfig {}
 
 impl PostgresNotificationsConfig {
     const DEFAULT_CONNECTIONS: u32 = 1;
@@ -232,8 +246,8 @@ impl Serialize for PostgresNotificationsConfig {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("enabled", enabled)?;
         serialize_optional_secret(&mut map, "url", url.as_ref())?;
-        if let Some(connections) = connections {
-            map.serialize_entry("connections", connections)?;
+        if *enabled || connections.is_some() {
+            map.serialize_entry("connections", &self.connections())?;
         }
         map.end()
     }

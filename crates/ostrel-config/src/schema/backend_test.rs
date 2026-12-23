@@ -488,17 +488,26 @@ fn a_serialized_postgres_section_reads_back_as_itself() {
 }
 
 #[test]
-fn a_notifications_section_serializes_the_connections_only_when_the_file_set_them() {
+fn a_notifications_section_serializes_the_effective_connections_only_while_enabled() {
     let enabled: PostgresNotificationsConfig = parse_section("{}");
     assert_eq!(
         serde_json::to_value(&enabled).expect("serializes"),
-        serde_json::json!({ "enabled": true })
+        serde_json::json!({ "enabled": true, "connections": 1 })
     );
     let disabled: PostgresNotificationsConfig = parse_section("enabled: false\n");
     assert_eq!(
         serde_json::to_value(&disabled).expect("serializes"),
         serde_json::json!({ "enabled": false })
     );
+}
+
+#[test]
+fn writing_the_default_connections_is_the_same_config_as_leaving_them_out() {
+    let left_out: PostgresNotificationsConfig = parse_section("{}");
+    let written: PostgresNotificationsConfig = parse_section("connections: 1\n");
+    assert_eq!(left_out, written);
+    let other: PostgresNotificationsConfig = parse_section("connections: 2\n");
+    assert_ne!(left_out, other);
 }
 
 #[test]

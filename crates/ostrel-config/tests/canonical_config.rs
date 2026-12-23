@@ -74,6 +74,18 @@ listeners:
     }
 
     #[test]
+    fn the_canonical_bytes_of_default_postgres_notifications_hold_the_effective_listen_connections() {
+        let canonical = canonical(
+            "cluster:\n  name: test\nbackend:\n  kind: postgres\n  postgres:\n    url_env: U\nlisteners:\n  - name: internal\n    kind: grpc\n    bind: 0.0.0.0:7700\n",
+        );
+        assert!(
+            text(&canonical).contains(r#""notifications":{"connections":1,"enabled":true}"#),
+            "{}",
+            text(&canonical)
+        );
+    }
+
+    #[test]
     fn the_canonical_bytes_hold_sorted_keys_and_no_insignificant_whitespace() {
         let canonical = canonical(MINIMAL);
         let text = text(&canonical);
