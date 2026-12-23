@@ -5,7 +5,7 @@ How to use Ostrel: deploy it, connect to it, write contracts, and call and serve
 | Page | What it covers |
 |---|---|
 | [Features](features.md) | The feature set, at a glance. |
-| [Deployment](deployment.md) | Deployment strategies: dev mode, a single node, a Kubernetes cluster on Redis. |
+| [Deployment](deployment.md) | Deployment strategies: dev mode, a single node, the invariants of a cluster on any platform, and the Kubernetes cluster on Redis that works them out. |
 | [Operating a cluster](operations.md) | Redis, a failover, upgrades and rolling restarts, what to alert on, key rotation, the release and what a node costs. |
 | [The web UI, its login and MCP](ui.md) | The pages of the UI, turning it on, signing in, `ostrel ctl login` and the MCP tools. |
 | [Connecting](connecting.md) | How Callers and Responders reach Ostrel: edges, authentication, the HTTP API. |
