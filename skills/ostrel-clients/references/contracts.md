@@ -58,7 +58,7 @@ service Orders {
     option (ostrel.op) = { timeout: "45m" progress_interval: "60s" expose: ["public"] };
   }
 
-  // A server stream with credit-based flow control.
+  // A stream of items to the Caller, with credit-based flow control.
   rpc Watch(WatchRequest) returns (stream OrderEvent) {
     option (ostrel.op) = {
       timeout: "4h"
