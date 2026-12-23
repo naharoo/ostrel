@@ -74,7 +74,7 @@ const response = await orders.create(request, { throwOnError: true });
 
 `executed` is `'yes' | 'no' | 'unknown'`: whether repeating is safe. A `key_field` op's stub refuses locally (`REJECTED / INVALID_ARGUMENT`, `executed: 'no'`) a request whose key field is empty.
 
-Long calls: `const started = await orders.startCreate(request, opts)` returns a handle (or, without `throwOnError`, a Result of one) with `callId`, `result()`, `cancel(reason?)`, `detach()`. `const joined = await orders.attachCreate(callId, opts)` gives `{running: true, handle}` or `{running: false, outcome}`. `ostrel.cancel(callId, reason)` and `ostrel.callStatus(callId)` are untyped. Progress: `onProgress: (report) => ...` with `report.message`.
+Long calls: `const started = await orders.startCreate(request, opts)` returns a handle (or, without `throwOnError`, a Result of one) with `callId`, `result()`, `cancel(reason?)`, `detach()`. `const joined = await orders.attachCreate(callId, opts)` returns, like `start`, a `Result` (`{ok: true, value}` or `{ok: false, failure}`; without `throwOnError`) whose value is `{running: true, handle}` or `{running: false, outcome}`; with `throwOnError: true` the bare `{running, ...}` value comes back and a failure throws. `ostrel.cancel(callId, reason)` and `ostrel.callStatus(callId)` are untyped. Progress: `onProgress: (report) => ...` with `report.message`.
 
 Broadcast ops: `await notices.announceBranches(request)` (read branches as they end) and `await notices.announceCollect(request)` (the decided call and its branches). Streams (never retried or recovered: `STREAM_INTERRUPTED`):
 
