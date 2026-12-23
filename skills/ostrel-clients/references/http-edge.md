@@ -151,7 +151,7 @@ Failures are RFC 9457 `application/problem+json`:
 }
 ```
 
-Retry rules for a script: do not retry `4xx` except `429` (wait `Retry-After`); retry `503` and `502` only when `executed` is `NO`. On `UNKNOWN` (for example `RESPONDER_LOST`, a `502`) a repeat with the same `Idempotency-Key` is not safe either: the dedup record is deleted after `RESPONDER_LOST`, `RESPONDER_FAILED` and `INTERNAL`, so the Handler can run again; repeat only if the Handler is idempotent itself, otherwise read the state of the work instead. The `Idempotency-Key` header is ignored on an op whose key is a request field.
+Retry rules for a script: do not retry `4xx` except `429` (wait `Retry-After`); retry `503` and `502` only when `executed` is `NO`. On `UNKNOWN` (for example `RESPONDER_LOST`, a `502`) a repeat with the same `Idempotency-Key` is not safe either: the dedup record is deleted after `RESPONDER_LOST`, `RESPONDER_FAILED` and `INTERNAL`, and released after `DEADLINE_EXCEEDED` or `CANCELLED` once the attempt stops (unless a late result lands), so the Handler can run again; repeat only if the Handler is idempotent itself, otherwise read the state of the work instead. The `Idempotency-Key` header is ignored on an op whose key is a request field.
 
 ## Visibility and CORS
 
