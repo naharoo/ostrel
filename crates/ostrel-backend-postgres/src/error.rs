@@ -103,6 +103,15 @@ pub(crate) fn command_failed(error: tokio_postgres::Error) -> BackendError {
     }
 }
 
+/// Classifies a command that failed before any statement that changes data was sent: whatever happened to the
+/// connection, nothing was written, so a lost connection is not `Ambiguous`.
+pub(crate) fn failed_before_any_write(error: tokio_postgres::Error) -> BackendError {
+    match command_failed(error) {
+        BackendError::Ambiguous { source } => BackendError::NotExecuted { source },
+        other => other,
+    }
+}
+
 /// No command is sent before a connection exists, so failing to get one proves nothing ran.
 pub(crate) fn connection_unavailable(error: deadpool_postgres::PoolError) -> BackendError {
     BackendError::NotExecuted {

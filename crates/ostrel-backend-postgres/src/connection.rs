@@ -7,7 +7,9 @@ use deadpool_postgres::{
 use ostrel_backend::BackendError;
 use tokio_postgres::NoTls;
 
-use crate::error::{ConnectError, command_failed, connect_error, connection_unavailable};
+use crate::error::{
+    ConnectError, command_failed, connect_error, connection_unavailable, failed_before_any_write,
+};
 use crate::settings::Target;
 
 /// The oldest server major version the adapter supports.
@@ -77,14 +79,17 @@ impl CommandPool {
         &self,
         connection: &'a mut Client,
     ) -> Result<Transaction<'a>, BackendError> {
-        let transaction = connection.transaction().await.map_err(command_failed)?;
+        let transaction = connection
+            .transaction()
+            .await
+            .map_err(failed_before_any_write)?;
         transaction
             .batch_execute(&format!(
                 "SET LOCAL statement_timeout = {}",
                 self.timeout.as_millis().max(1)
             ))
             .await
-            .map_err(command_failed)?;
+            .map_err(failed_before_any_write)?;
         Ok(transaction)
     }
 
