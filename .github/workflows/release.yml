@@ -494,7 +494,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: release
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
@@ -524,6 +524,8 @@ jobs:
       # consumer takes) and reaching its responder through three nodes started from the released image.
       - name: Make a consumer of each language call, from the registries and through the released image
         run: scripts/release/check-released.sh consumers
+        env:
+          OSTREL_MAVEN_POLLS: "90"
 
   # Each test kit's example tests, with every node started from the image the registry serves for this tag: the image
   # is pulled first, so that the registry answers for the reference, and must carry the commit of the tag, so that
