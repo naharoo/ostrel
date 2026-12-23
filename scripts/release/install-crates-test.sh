@@ -7,6 +7,11 @@
 # Usage: scripts/release/install-crates-test.sh
 set -eu
 
+# On macOS, bsdtar packs AppleDouble `._*` entries beside each file unless told not to, and cargo refuses a
+# .crate holding a file outside the crate's own directory. GNU tar ignores the variable.
+COPYFILE_DISABLE=1
+export COPYFILE_DISABLE
+
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM
