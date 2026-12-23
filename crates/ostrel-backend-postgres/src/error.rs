@@ -68,13 +68,16 @@ pub(crate) enum Class {
 
 /// A transaction that a serialization failure or a deadlock rolled back, one a timeout or a lock timeout
 /// cancelled, and one the server refused before running it (a standby, a server not yet accepting commands or
-/// out of connections) left nothing written. A lost connection leaves the outcome unknown. Any other error the
+/// out of connections) left nothing written. A connection the server ended, or one that could not be kept, leaves
+/// the outcome unknown, as a lost connection does. Any other error the
 /// server reports means the statement ran and failed.
 pub(crate) fn class_of(sqlstate: Option<&str>, connection_lost: bool) -> Class {
     match sqlstate {
         Some("40001" | "40P01" | "57014" | "55P03" | "53300" | "25006" | "57P03") => {
             Class::NotExecuted
         }
+        Some("57P01" | "57P02") => Class::Ambiguous,
+        Some(code) if code.starts_with("08") => Class::Ambiguous,
         Some(_) => Class::Internal,
         None if connection_lost => Class::Ambiguous,
         None => Class::Internal,

@@ -19,6 +19,13 @@ fn any_other_error_the_server_reports_is_internal() {
 }
 
 #[test]
+fn a_connection_the_server_ended_or_could_not_keep_leaves_the_outcome_unknown() {
+    for code in ["08000", "08003", "08006", "08P01", "57P01", "57P02"] {
+        assert_eq!(class_of(Some(code), false), Class::Ambiguous, "{code}");
+    }
+}
+
+#[test]
 fn a_lost_connection_leaves_the_outcome_unknown() {
     assert_eq!(class_of(None, true), Class::Ambiguous);
 }

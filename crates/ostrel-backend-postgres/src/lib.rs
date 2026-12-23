@@ -1,11 +1,15 @@
 //! A Postgres implementation of the Backend port.
 
+mod backend;
+mod connection;
 mod error;
 mod layout;
 mod schema;
 mod settings;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod test_server;
 mod time;
 mod tls;
 
