@@ -12,7 +12,7 @@ mod variants;
 use std::sync::Arc;
 
 use ostrel_backend::conformance::{BackendFactory, CONFORMANCE_RETENTION, StatusFact};
-use ostrel_backend::{BoxError, ManualClock};
+use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, ManualClock};
 use ostrel_backend_postgres::PostgresBackend;
 use ostrel_gateway_proto::identifiers::CallId;
 use support::{NEWEST, OLDEST, Running, Variant};
@@ -26,6 +26,8 @@ use tokio::sync::Mutex;
 struct PostgresFactory {
     variant: Variant,
     tag: &'static str,
+    /// Whether a test's Backend finds its schema migrated; only the test of `migrate` itself wants it new.
+    migrated: bool,
     running: Mutex<Option<Running>>,
 }
 
@@ -34,7 +36,15 @@ impl PostgresFactory {
         Self {
             variant,
             tag,
+            migrated: true,
             running: Mutex::new(None),
+        }
+    }
+
+    fn unmigrated(variant: Variant, tag: &'static str) -> Self {
+        Self {
+            migrated: false,
+            ..Self::new(variant, tag)
         }
     }
 }
@@ -57,6 +67,9 @@ impl BackendFactory for PostgresFactory {
             clock,
         )
         .await?;
+        if self.migrated {
+            backend.migrate(LAYOUT_VERSION).await?;
+        }
         Ok(backend)
     }
 
@@ -86,7 +99,6 @@ mod on_postgres_15 {
     ostrel_backend::run_conformance!(
         super::PostgresFactory::new(super::Variant::Plain, super::OLDEST);
         f1_now_is_monotonic_non_decreasing,
-        f114_migrate_sets_the_layout_version_idempotently,
         f2_put_revision_first_write_is_revision_1_at_seq_1,
         f3_put_revision_with_the_latest_content_hash_is_unchanged,
         f4_put_revision_with_a_stale_expect_seq_is_a_seq_mismatch,
@@ -129,13 +141,19 @@ mod on_postgres_15 {
         f398_a_registration_counts_for_each_op_it_serves_until_it_ends_or_its_lease_has_passed,
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
     );
+
+    mod unmigrated {
+        ostrel_backend::run_conformance!(
+            super::super::PostgresFactory::unmigrated(super::super::Variant::Plain, super::super::OLDEST);
+            f114_migrate_sets_the_layout_version_idempotently,
+        );
+    }
 }
 
 mod on_postgres_newest {
     ostrel_backend::run_conformance!(
         super::PostgresFactory::new(super::Variant::Plain, super::NEWEST);
         f1_now_is_monotonic_non_decreasing,
-        f114_migrate_sets_the_layout_version_idempotently,
         f2_put_revision_first_write_is_revision_1_at_seq_1,
         f3_put_revision_with_the_latest_content_hash_is_unchanged,
         f4_put_revision_with_a_stale_expect_seq_is_a_seq_mismatch,
@@ -178,13 +196,19 @@ mod on_postgres_newest {
         f398_a_registration_counts_for_each_op_it_serves_until_it_ends_or_its_lease_has_passed,
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
     );
+
+    mod unmigrated {
+        ostrel_backend::run_conformance!(
+            super::super::PostgresFactory::unmigrated(super::super::Variant::Plain, super::super::NEWEST);
+            f114_migrate_sets_the_layout_version_idempotently,
+        );
+    }
 }
 
 mod on_postgres_newest_over_tls {
     ostrel_backend::run_conformance!(
         super::PostgresFactory::new(super::Variant::Tls, super::NEWEST);
         f1_now_is_monotonic_non_decreasing,
-        f114_migrate_sets_the_layout_version_idempotently,
         f2_put_revision_first_write_is_revision_1_at_seq_1,
         f3_put_revision_with_the_latest_content_hash_is_unchanged,
         f4_put_revision_with_a_stale_expect_seq_is_a_seq_mismatch,
@@ -227,6 +251,13 @@ mod on_postgres_newest_over_tls {
         f398_a_registration_counts_for_each_op_it_serves_until_it_ends_or_its_lease_has_passed,
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
     );
+
+    mod unmigrated {
+        ostrel_backend::run_conformance!(
+            super::super::PostgresFactory::unmigrated(super::super::Variant::Tls, super::super::NEWEST);
+            f114_migrate_sets_the_layout_version_idempotently,
+        );
+    }
 }
 
 /// The role the operations guide gives the nodes: the owner of its schema, with no privilege on the database.
@@ -234,7 +265,6 @@ mod on_postgres_newest_least_privilege {
     ostrel_backend::run_conformance!(
         super::PostgresFactory::new(super::Variant::LeastPrivilege, super::NEWEST);
         f1_now_is_monotonic_non_decreasing,
-        f114_migrate_sets_the_layout_version_idempotently,
         f2_put_revision_first_write_is_revision_1_at_seq_1,
         f3_put_revision_with_the_latest_content_hash_is_unchanged,
         f4_put_revision_with_a_stale_expect_seq_is_a_seq_mismatch,
@@ -277,13 +307,19 @@ mod on_postgres_newest_least_privilege {
         f398_a_registration_counts_for_each_op_it_serves_until_it_ends_or_its_lease_has_passed,
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
     );
+
+    mod unmigrated {
+        ostrel_backend::run_conformance!(
+            super::super::PostgresFactory::unmigrated(super::super::Variant::LeastPrivilege, super::super::NEWEST);
+            f114_migrate_sets_the_layout_version_idempotently,
+        );
+    }
 }
 
 mod on_pgbouncer_transaction_mode {
     ostrel_backend::run_conformance!(
         super::PostgresFactory::new(super::Variant::PgBouncer, super::NEWEST);
         f1_now_is_monotonic_non_decreasing,
-        f114_migrate_sets_the_layout_version_idempotently,
         f2_put_revision_first_write_is_revision_1_at_seq_1,
         f3_put_revision_with_the_latest_content_hash_is_unchanged,
         f4_put_revision_with_a_stale_expect_seq_is_a_seq_mismatch,
@@ -326,13 +362,19 @@ mod on_pgbouncer_transaction_mode {
         f398_a_registration_counts_for_each_op_it_serves_until_it_ends_or_its_lease_has_passed,
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
     );
+
+    mod unmigrated {
+        ostrel_backend::run_conformance!(
+            super::super::PostgresFactory::unmigrated(super::super::Variant::PgBouncer, super::super::NEWEST);
+            f114_migrate_sets_the_layout_version_idempotently,
+        );
+    }
 }
 
 mod on_pgbouncer_with_direct_listen_url {
     ostrel_backend::run_conformance!(
         super::PostgresFactory::new(super::Variant::PgBouncerWithDirectListenUrl, super::NEWEST);
         f1_now_is_monotonic_non_decreasing,
-        f114_migrate_sets_the_layout_version_idempotently,
         f2_put_revision_first_write_is_revision_1_at_seq_1,
         f3_put_revision_with_the_latest_content_hash_is_unchanged,
         f4_put_revision_with_a_stale_expect_seq_is_a_seq_mismatch,
@@ -375,4 +417,11 @@ mod on_pgbouncer_with_direct_listen_url {
         f398_a_registration_counts_for_each_op_it_serves_until_it_ends_or_its_lease_has_passed,
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
     );
+
+    mod unmigrated {
+        ostrel_backend::run_conformance!(
+            super::super::PostgresFactory::unmigrated(super::super::Variant::PgBouncerWithDirectListenUrl, super::super::NEWEST);
+            f114_migrate_sets_the_layout_version_idempotently,
+        );
+    }
 }

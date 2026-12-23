@@ -13,6 +13,7 @@ test-clock = []
 
 [dependencies]
 async-trait = { workspace = true }
+bytes = { workspace = true }
 deadpool-postgres = { workspace = true }
 ostrel-backend = { path = "../ostrel-backend" }
 ostrel-config = { path = "../ostrel-config" }

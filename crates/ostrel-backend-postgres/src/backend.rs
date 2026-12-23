@@ -52,22 +52,11 @@ pub(crate) const fn capabilities(notifications: bool) -> Capabilities {
 
 /// The Backend that keeps all state in Postgres.
 pub struct PostgresBackend {
-    pool: CommandPool,
-    schema: SchemaName,
-    #[cfg_attr(
-        not(feature = "test-clock"),
-        expect(
-            dead_code,
-            reason = "only the injected clock of a test build is read; a product reads the database's"
-        )
-    )]
-    time: TimeSource,
+    pub(crate) pool: CommandPool,
+    pub(crate) schema: SchemaName,
+    pub(crate) time: TimeSource,
     monotonic: NonDecreasing,
-    #[expect(
-        dead_code,
-        reason = "the methods that sweep read what the Backend keeps"
-    )]
-    retention: Retention,
+    pub(crate) retention: Retention,
     capabilities: Capabilities,
 }
 
@@ -215,7 +204,7 @@ impl Backend for PostgresBackend {
             .batch_execute(&ensure_schema(&self.schema))
             .await
             .map_err(command_failed)?;
-        let mut statements = parts(&self.schema);
+        let mut statements = parts(&self.schema, &self.time);
         for part in statements.by_ref().take(1) {
             transaction
                 .batch_execute(&part)
@@ -246,110 +235,77 @@ impl Backend for PostgresBackend {
         Ok(())
     }
 
-    async fn put_revision(&self, _w: RevisionWrite, _expect_seq: Seq) -> Result<PutRevision> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "put_revision",
-        }
-        .into())
+    async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {
+        self.store_revision(w, expect_seq).await
     }
 
     async fn delete_contract(
         &self,
-        _package: &ContractPackage,
-        _expect_seq: Seq,
-        _ops: &BTreeSet<OpId>,
+        package: &ContractPackage,
+        expect_seq: Seq,
+        ops: &BTreeSet<OpId>,
     ) -> Result<ContractDeletion> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "delete_contract",
-        }
-        .into())
+        self.remove_contract(package, expect_seq, ops).await
     }
 
-    async fn contracts(&self, _since: Seq) -> Result<ContractChanges> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "contracts",
-        }
-        .into())
+    async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
+        self.changes_since(since).await
     }
 
     async fn revision(
         &self,
-        _package: &ContractPackage,
-        _rev: RevisionNumber,
+        package: &ContractPackage,
+        rev: RevisionNumber,
     ) -> Result<Option<Revision>> {
-        Err(PostgresBackendError::NotImplemented { method: "revision" }.into())
+        self.stored_revision(package, rev).await
     }
 
-    async fn revisions(&self, _package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "revisions",
-        }
-        .into())
+    async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
+        self.revision_history(package).await
     }
 
-    async fn node_heartbeat(&self, _node: &NodeInfo, _ttl: Duration) -> Result<()> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "node_heartbeat",
-        }
-        .into())
+    async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()> {
+        self.record_heartbeat(node, ttl).await
     }
 
-    async fn node_leave(&self, _node_id: &NodeId) -> Result<()> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "node_leave",
-        }
-        .into())
+    async fn node_leave(&self, node_id: &NodeId) -> Result<()> {
+        self.remove_node(node_id).await
     }
 
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
-        Err(PostgresBackendError::NotImplemented { method: "nodes" }.into())
+        self.live_nodes().await
     }
 
-    async fn acquire_sampler(&self, _node: &NodeId, _ttl: Duration) -> Result<SamplerLease> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "acquire_sampler",
-        }
-        .into())
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
+        self.take_sampler(node, ttl).await
     }
 
-    async fn release_sampler(&self, _node: &NodeId) -> Result<()> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "release_sampler",
-        }
-        .into())
+    async fn release_sampler(&self, node: &NodeId) -> Result<()> {
+        self.give_up_sampler(node).await
     }
 
     async fn cluster_counts(&self) -> Result<ClusterCounts> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "cluster_counts",
-        }
-        .into())
+        self.counts_of_cluster().await
     }
 
-    async fn register(&self, _r: Registration) -> Result<RegId> {
-        Err(PostgresBackendError::NotImplemented { method: "register" }.into())
+    async fn register(&self, r: Registration) -> Result<RegId> {
+        self.store_registration(r).await
     }
 
-    async fn renew(&self, _session: &SessionId, _regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
-        Err(PostgresBackendError::NotImplemented { method: "renew" }.into())
+    async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
+        self.renew_leases(session, regs).await
     }
 
-    async fn deregister(&self, _reg_id: &RegId) -> Result<Deregistration> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "deregister",
-        }
-        .into())
+    async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration> {
+        self.remove_registration(reg_id).await
     }
 
-    async fn members(&self, _op: &OpId, _asker: &NodeId) -> Result<Vec<GroupInfo>> {
-        Err(PostgresBackendError::NotImplemented { method: "members" }.into())
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
+        self.groups_of(op, asker).await
     }
 
-    async fn registrations(&self, _f: RegFilter, _page: Page) -> Result<Paged<RegistrationInfo>> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "registrations",
-        }
-        .into())
+    async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
+        self.list_registrations(f, page).await
     }
 
     async fn admit(&self, _c: NewCall) -> Result<Admission> {
@@ -509,8 +465,21 @@ impl Backend for PostgresBackend {
         .into())
     }
 
-    async fn sweep(&self, _kind: SweepKind, _batch: u32) -> Result<u64> {
-        Err(PostgresBackendError::NotImplemented { method: "sweep" }.into())
+    async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
+        match kind {
+            SweepKind::Revisions => self.sweep_revisions(batch).await,
+            SweepKind::Registrations => self.sweep_registrations(batch).await,
+            SweepKind::Nodes => self.sweep_nodes(batch).await,
+            SweepKind::Calls
+            | SweepKind::Results
+            | SweepKind::Dedup
+            | SweepKind::Streams
+            | SweepKind::Deks
+            | SweepKind::Audit
+            | SweepKind::Quotas => {
+                Err(PostgresBackendError::NotImplemented { method: "sweep" }.into())
+            }
+        }
     }
 
     async fn subscribe(&self, _channels: &[Channel]) -> Result<EventStream> {

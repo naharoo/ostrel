@@ -1,10 +1,37 @@
+use ostrel_backend::types::MAX_BACKEND_TIME_MICROS;
+
 use crate::schema::SchemaName;
+use crate::time::TimeSource;
 
 /// The SQL `migrate` runs, in order, in one transaction under the deployment's migration lock. Every part is
 /// idempotent (`IF NOT EXISTS`, `CREATE OR REPLACE`), so running them all again on a schema that already has
 /// them changes nothing. A part names its objects `{schema}.name`, which is replaced by the deployment's schema
-/// quoted as an identifier, and never relies on `search_path`. A stage that adds objects adds its file here.
-const PARTS: &[&str] = &[include_str!("sql/meta.sql")];
+/// quoted as an identifier, and never relies on `search_path`; `{max_time_micros}` is the end of the Backend time
+/// range. A stage that adds objects adds its file here.
+const PARTS: &[&str] = &[
+    include_str!("sql/meta.sql"),
+    include_str!("sql/expiry.sql"),
+    include_str!("sql/support.sql"),
+    include_str!("sql/contracts.sql"),
+    include_str!("sql/nodes.sql"),
+    include_str!("sql/membership.sql"),
+    include_str!("sql/sampler.sql"),
+    include_str!("sql/counts.sql"),
+];
+
+/// The function that reads Backend time, for a Backend whose time comes from the database, and for one whose
+/// time a test injects; only a build with `test-clock` can make the second.
+const DATABASE_TIME: &str = include_str!("sql/time_database.sql");
+#[cfg(feature = "test-clock")]
+const INJECTED_TIME: &str = include_str!("sql/time_injected.sql");
+
+fn time_part(time: &TimeSource) -> &'static str {
+    match time {
+        TimeSource::Database => DATABASE_TIME,
+        #[cfg(feature = "test-clock")]
+        TimeSource::Injected(_) => INJECTED_TIME,
+    }
+}
 
 /// Where the layout version is kept, in the meta table.
 pub(crate) const LAYOUT_KEY: &str = "layout";
@@ -28,12 +55,18 @@ pub(crate) fn ensure_schema(schema: &SchemaName) -> String {
     )
 }
 
-/// Every part, for `schema`.
-pub(crate) fn parts(schema: &SchemaName) -> impl Iterator<Item = String> {
+/// Every part for `schema`, the meta table first and the function of Backend time second.
+pub(crate) fn parts(schema: &SchemaName, time: &TimeSource) -> impl Iterator<Item = String> {
     let quoted = schema.quoted();
-    PARTS
-        .iter()
-        .map(move |part| part.replace("{schema}", &quoted))
+    let (meta, rest) = PARTS.split_at(1);
+    meta.iter()
+        .copied()
+        .chain([time_part(time)])
+        .chain(rest.iter().copied())
+        .map(move |part| {
+            part.replace("{schema}", &quoted)
+                .replace("{max_time_micros}", &MAX_BACKEND_TIME_MICROS.to_string())
+        })
 }
 
 /// The statement that reads the layout version, and the one that records it.

@@ -3,7 +3,13 @@ use std::time::Duration;
 
 use ostrel_backend::Backend;
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{Capabilities, SweepKind};
+use std::collections::BTreeSet;
+
+use ostrel_backend::types::{
+    Capabilities, NodeInfo, Page, RegFilter, RegRenewal, Registration, RevisionNumber,
+    RevisionWrite, Seq, SessionId, SweepKind,
+};
+use ostrel_gateway_proto::identifiers::{ContractPackage, OpId, RegId};
 use ostrel_values::NodeId;
 
 use super::*;
@@ -82,19 +88,108 @@ async fn a_method_no_stage_has_built_says_which_one_it_is() {
     let backend = PostgresBackend::connect(settings(&server)).await.unwrap();
     let node = NodeId::generate();
 
-    assert_eq!(unbuilt(&backend.nodes().await.unwrap_err()), Some("nodes"));
     assert_eq!(
-        unbuilt(&backend.node_leave(&node).await.unwrap_err()),
-        Some("node_leave")
+        unbuilt(&backend.streaming_calls_of(&node).await.unwrap_err()),
+        Some("streaming_calls_of")
     );
     assert_eq!(
-        unbuilt(&backend.cluster_counts().await.unwrap_err()),
-        Some("cluster_counts")
+        unbuilt(&backend.sweep(SweepKind::Calls, 1).await.unwrap_err()),
+        Some("sweep")
     );
     assert_eq!(
         unbuilt(&backend.sweep(SweepKind::Audit, 1).await.unwrap_err()),
         Some("sweep")
     );
+}
+
+/// One call of each method of the groups that are built, so that a session-level setting any of them left behind
+/// is seen by the test that reads the session after them.
+async fn use_every_group_built(backend: &PostgresBackend) {
+    let package: ContractPackage = "acme.orders.v1".parse().unwrap();
+    let op: OpId = "acme.orders.v1.Orders/Create".parse().unwrap();
+    let node = NodeId::generate();
+    let registration = Registration {
+        reg_id: RegId::generate(),
+        client_id: "client-a".to_owned(),
+        session_id: SessionId::try_from("session-a").unwrap(),
+        node_id: node,
+        group: "default".parse().unwrap(),
+        ops: vec![op.clone()],
+        capacity: 1,
+        labels: std::collections::BTreeMap::new(),
+        lease_ttl: Duration::from_secs(30),
+        sdk: None,
+    };
+    let write = RevisionWrite {
+        package: package.clone(),
+        content_hash: format!("sha256:{:064x}", 1).parse().unwrap(),
+        descriptor_set: vec![1].into(),
+        pushed_by: "admin".to_owned(),
+        forced: false,
+        change_summary: String::new(),
+    };
+    backend.put_revision(write, Seq::from(0)).await.unwrap();
+    backend.contracts(Seq::from(0)).await.unwrap();
+    backend.revisions(&package).await.unwrap();
+    backend
+        .revision(&package, RevisionNumber::FIRST)
+        .await
+        .unwrap();
+    backend.register(registration.clone()).await.unwrap();
+    backend
+        .renew(
+            &registration.session_id,
+            &[RegRenewal {
+                reg_id: registration.reg_id,
+                advertised_credits: 1,
+            }],
+        )
+        .await
+        .unwrap();
+    backend.members(&op, &node).await.unwrap();
+    backend
+        .registrations(
+            RegFilter::default(),
+            Page {
+                after: None,
+                limit: NonZeroU32::MIN,
+            },
+        )
+        .await
+        .unwrap();
+    backend.cluster_counts().await.unwrap();
+    backend.deregister(&registration.reg_id).await.unwrap();
+    backend
+        .delete_contract(&package, Seq::from(1), &BTreeSet::from([op]))
+        .await
+        .unwrap();
+    backend
+        .node_heartbeat(
+            &NodeInfo {
+                node_id: node,
+                version: "1.0.0".to_owned(),
+                started_at: backend.now().await.unwrap(),
+                counts: None,
+                lease_ends_at: None,
+            },
+            Duration::from_secs(15),
+        )
+        .await
+        .unwrap();
+    backend.nodes().await.unwrap();
+    backend
+        .acquire_sampler(&node, Duration::from_secs(15))
+        .await
+        .unwrap();
+    backend.release_sampler(&node).await.unwrap();
+    backend.node_leave(&node).await.unwrap();
+    for kind in [
+        SweepKind::Revisions,
+        SweepKind::Registrations,
+        SweepKind::Nodes,
+    ] {
+        backend.sweep(kind, 1).await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -108,6 +203,7 @@ async fn nothing_the_backend_does_leaves_state_in_the_session_that_a_pooler_woul
         .unwrap();
     backend.layout_version().await.unwrap();
     backend.now().await.unwrap();
+    use_every_group_built(&backend).await;
 
     let session = backend.pool.connection().await.unwrap();
     let rows = session

@@ -2,9 +2,15 @@
 
 mod backend;
 mod connection;
+mod contracts;
+mod counts;
 mod error;
+mod functions;
 mod layout;
+mod membership;
 mod migrations;
+mod nodes;
+mod sampler;
 mod schema;
 mod settings;
 #[cfg(test)]
@@ -13,6 +19,7 @@ mod test_server;
 mod test_support;
 mod time;
 mod tls;
+mod ttl;
 
 pub use backend::PostgresBackend;
 pub use error::{ConnectError, PostgresBackendError};

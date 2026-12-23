@@ -1,32 +1,74 @@
 use super::*;
 
+fn every_part() -> Vec<&'static str> {
+    let mut every = PARTS.to_vec();
+    every.push(DATABASE_TIME);
+    #[cfg(feature = "test-clock")]
+    every.push(INJECTED_TIME);
+    every
+}
+
 fn schema(name: &str) -> SchemaName {
     SchemaName::new(name).unwrap()
 }
 
 #[test]
 fn every_part_names_its_objects_in_the_schema_and_leaves_no_placeholder() {
-    for part in parts(&schema("tenant_a")) {
+    for part in parts(&schema("tenant_a"), &TimeSource::Database) {
         assert!(!part.contains("{schema}"), "{part}");
         assert!(part.contains("\"tenant_a\"."), "{part}");
     }
 }
 
+/// A part without the bodies of its functions, which hold statements of their own.
+fn outside_function_bodies(part: &str) -> String {
+    part.split("$$")
+        .enumerate()
+        .filter(|(index, _)| index % 2 == 0)
+        .flat_map(|(_, outside)| outside.lines())
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[test]
 fn every_part_is_idempotent_and_never_relies_on_the_search_path() {
-    for part in PARTS {
+    for part in every_part() {
         let sql = part.to_lowercase();
         assert!(!sql.contains("search_path"), "{part}");
-        for statement in sql.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        for statement in outside_function_bodies(&sql)
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             assert!(
                 statement.starts_with("create table if not exists")
                     || statement.starts_with("create index if not exists")
                     || statement.starts_with("create or replace function")
-                    || statement.starts_with("create unique index if not exists"),
+                    || statement.starts_with("create unique index if not exists")
+                    || (statement.starts_with("insert into") && statement.ends_with("do nothing")),
                 "not idempotent: {statement}"
             );
         }
     }
+}
+
+#[test]
+fn every_part_leaves_no_placeholder_of_the_range_behind() {
+    for part in parts(&schema("tenant_a"), &TimeSource::Database) {
+        assert!(!part.contains("{max_time_micros}"), "{part}");
+    }
+}
+
+#[test]
+fn the_time_function_is_made_by_the_time_part_alone() {
+    let defining = PARTS
+        .iter()
+        .filter(|part| part.contains("FUNCTION {schema}.backend_now"))
+        .count();
+
+    assert_eq!(defining, 0);
+    assert!(DATABASE_TIME.contains("FUNCTION {schema}.backend_now"));
 }
 
 #[test]

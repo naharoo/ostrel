@@ -2880,6 +2880,7 @@ name = "ostrel-backend-postgres"
 version = "0.2.2"
 dependencies = [
  "async-trait",
+ "bytes",
  "deadpool-postgres",
  "ostrel-backend",
  "ostrel-config",
