@@ -1,0 +1,27 @@
+cluster:
+  name: test
+backend:
+  kind: postgres
+  postgres:
+    url_file: /etc/ostrel/postgres-url
+    schema: ostrel_test
+    pool_size: 8
+    command_timeout: 3s
+    tls:
+      enabled: true
+      ca_file: /etc/ostrel/postgres-ca.pem
+      client_cert:
+        cert_file: /etc/ostrel/postgres-client.pem
+        key_file: /etc/ostrel/postgres-client-key.pem
+    notifications:
+      enabled: true
+      url_file: /etc/ostrel/postgres-listen-url
+      connections: 3
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 0.0.0.0:7700
+auth:
+  client:
+    issuer: https://ostrel.example.com
+    signing_keys_env: OSTREL_SIGNING_KEYS
