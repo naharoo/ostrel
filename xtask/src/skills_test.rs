@@ -819,7 +819,7 @@ fn a_missing_description_is_reported() {
 
 #[test]
 fn an_empty_description_is_refused_in_each_spelling() {
-    for empty in ["", "\"\"", "''", "   "] {
+    for empty in ["", "\"\"", "''", "   ", "\"   \"", "'   '", "\" \t \""] {
         assert_eq!(
             ops(&md("ops", empty, "Apache-2.0", VERSION, "")),
             [at(OPS, Some(3), Problem::EmptyDescription)],
@@ -1155,6 +1155,28 @@ fn a_version_in_an_asset_or_in_the_evals_file_is_refused() {
                 }
             ),
         ]
+    );
+}
+
+#[test]
+fn a_skill_file_below_the_skill_root_is_refused_wherever_it_sits() {
+    for nested in [
+        "skills/ops/references/SKILL.md",
+        "skills/ops/references/deep/SKILL.md",
+    ] {
+        assert_eq!(
+            only_problem(&[(OPS, &valid("ops")), (nested, "# nested\n")]),
+            [at(nested, None, Problem::NestedSkillFile)],
+            "{nested}"
+        );
+    }
+}
+
+#[test]
+fn a_nested_skill_file_message_says_why() {
+    assert_eq!(
+        Problem::NestedSkillFile.to_string(),
+        "is a SKILL.md below the root of its skill; an installer would install it as a second, unchecked skill"
     );
 }
 
