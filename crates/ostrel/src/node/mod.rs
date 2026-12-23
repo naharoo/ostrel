@@ -104,7 +104,9 @@ use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
 use self::tls::TlsProblems;
-use self::wall_clock::{refusal_log, steady_clock, wall_clock, warmup_clock};
+use self::wall_clock::{
+    backend_confirmation, refusal_log, steady_clock, wall_clock, warmup_clock,
+};
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
 use crate::config_check::{self, ConfigProblems};
@@ -571,6 +573,7 @@ async fn starting(
             )
             .measured_by(Arc::clone(&metrics))
             .saying_refusals_by(refusal_log(start.local_clock()))
+            .refusing_while_unconfirmed_by(backend_confirmation(start.local_clock()))
             .describing_admissions_by(AdmitSpans::new(
                 Arc::clone(&span_sink),
                 span_detail.clone(),
