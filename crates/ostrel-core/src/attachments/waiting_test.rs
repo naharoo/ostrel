@@ -604,3 +604,118 @@ fn an_attachment_takes_a_decided_broadcast_outcome_whatever_it_is() {
         }
     );
 }
+
+const IDLE_CAP: Duration = Duration::from_secs(30);
+
+/// A running call whose deadline is `seconds` from the test's `now`.
+fn running_for(seconds: i64) -> Found {
+    let Found::InProgress { op, progress } = running(None) else {
+        unreachable!("a running call is in progress")
+    };
+    Found::InProgress {
+        op,
+        progress: InProgress {
+            deadline: ts(NOW_MICROS + seconds * 1_000_000),
+            ..progress
+        },
+    }
+}
+
+fn idle_for(reads: u32, deadline_in_seconds: i64) -> Attachment {
+    Attachment::new(
+        CallId::generate(),
+        ts(NOW_MICROS + deadline_in_seconds * 1_000_000),
+    )
+    .after_idle_reads(reads)
+}
+
+fn polled_after(found: &Found, attachment: &Attachment, poll_interval: Duration) -> Duration {
+    match step(found, attachment, now(), poll_interval) {
+        Step::Poll { after } => after,
+        other => panic!("the attachment is to poll, not {other:?}"),
+    }
+}
+
+#[test]
+fn each_idle_read_doubles_the_poll_up_to_the_cap() {
+    let found = running_for(3600);
+    let attachment = |reads| idle_for(reads, 3600);
+
+    let spacing: Vec<Duration> = (0..8)
+        .map(|reads| polled_after(&found, &attachment(reads), POLL_INTERVAL))
+        .collect();
+
+    assert_eq!(
+        spacing,
+        [1, 2, 4, 8, 16, 30, 30, 30].map(Duration::from_secs)
+    );
+}
+
+#[test]
+fn a_great_number_of_idle_reads_leaves_the_poll_at_the_cap() {
+    assert_eq!(
+        polled_after(&running_for(3600), &idle_for(u32::MAX, 3600), POLL_INTERVAL),
+        IDLE_CAP
+    );
+}
+
+#[test]
+fn an_idle_poll_never_runs_past_the_deadline_of_the_attachment() {
+    assert_eq!(
+        polled_after(&running_for(3600), &idle_for(4, 3), POLL_INTERVAL),
+        Duration::from_secs(3)
+    );
+}
+
+#[test]
+fn an_idle_poll_never_runs_past_the_deadline_of_the_call() {
+    assert_eq!(
+        polled_after(&running_for(5), &idle_for(4, 3600), POLL_INTERVAL),
+        Duration::from_secs(5)
+    );
+}
+
+#[test]
+fn a_call_deadline_nearer_than_the_poll_interval_does_not_shorten_the_poll_below_it() {
+    assert_eq!(
+        polled_after(
+            &running_for(0),
+            &idle_for(4, 3600),
+            POLL_INTERVAL
+        ),
+        POLL_INTERVAL
+    );
+}
+
+#[test]
+fn a_poll_interval_beyond_the_cap_is_never_shortened_by_idle_reads() {
+    let long = Duration::from_secs(45);
+
+    assert_eq!(
+        polled_after(&running_for(3600), &idle_for(3, 3600), long),
+        long
+    );
+}
+
+#[test]
+fn an_attachment_that_waits_for_a_pending_outcome_polls_idle_no_later_than_the_call_deadline() {
+    let Found::InProgress { op, progress } = running(None) else {
+        unreachable!("a running call is in progress")
+    };
+    let stopping = Found::InProgress {
+        op,
+        progress: InProgress {
+            pending_outcome: Some(Outcome {
+                code: OutcomeCode::Unavailable.into(),
+                ..Outcome::default()
+            }),
+            deadline: ts(NOW_MICROS + 6_000_000),
+            ..progress
+        },
+    };
+
+    assert_eq!(
+        polled_after(&stopping, &idle_for(4, 3600), POLL_INTERVAL),
+        Duration::from_secs(6)
+    );
+}
