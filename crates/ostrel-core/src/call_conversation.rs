@@ -245,11 +245,20 @@ async fn converse<L: PartyLink>(
     if let Open::No = initial.await {
         return Over::PartyLeft;
     }
+    let mut idle_reads = 0_u32;
     loop {
         if poll_due.is_none() {
-            poll_due = match read(seams, &attachment, &mut sent, link).await {
+            let told = attachment.clone().after_idle_reads(if watch.is_delivering() {
+                idle_reads
+            } else {
+                0
+            });
+            poll_due = match read(seams, &told, &mut sent, link).await {
                 Read::Over(over) => return over,
-                Read::Again { after } => Some(poll_wait.sleep(after)),
+                Read::Again { after } => {
+                    idle_reads = idle_reads.saturating_add(1);
+                    Some(poll_wait.sleep(after))
+                }
             };
         }
         tokio::select! {
@@ -274,13 +283,17 @@ async fn converse<L: PartyLink>(
                 opening = None;
                 watch = marked(seams, attachment.call_id(), opened);
                 poll_due = None;
+                idle_reads = 0;
                 let woken = stream_poll.forward(link, Cause::Woken);
                 if let Open::No = woken.await {
                     return Over::PartyLeft;
                 }
             }
             woken = watch.woken() => match woken {
-                Woken::Call => poll_due = None,
+                Woken::Call => {
+                    poll_due = None;
+                    idle_reads = 0;
+                }
                 Woken::Stream => {
                     let woken = stream_poll.forward(link, Cause::Woken);
                     if let Open::No = woken.await {
@@ -302,7 +315,10 @@ async fn converse<L: PartyLink>(
             asked = link.next_asked() => {
                 match answer(seams, party, attachment.call_id(), role, asked, link).await {
                     Answered::Go => {}
-                    Answered::ReadAgain => poll_due = None,
+                    Answered::ReadAgain => {
+                        poll_due = None;
+                        idle_reads = 0;
+                    }
                     Answered::Over(over) => return over,
                 }
             }
