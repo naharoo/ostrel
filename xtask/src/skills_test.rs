@@ -377,7 +377,7 @@ fn double_quoted_single_quoted_and_plain_values_read_alike() {
             "description: 'it''s fine'",
             "license: 'Apache-2.0'",
             "metadata:",
-            "  version: '1.2.3'",
+            "  version: \"1.2.3\"",
         ],
         "",
     );
@@ -387,7 +387,7 @@ fn double_quoted_single_quoted_and_plain_values_read_alike() {
             "description: Does a thing: and more.",
             "license: Apache-2.0",
             "metadata:",
-            "  version: 1.2.3",
+            "  version: \"1.2.3\"",
         ],
         "",
     );
@@ -697,9 +697,8 @@ fn body_line(skill: &str) -> usize {
 
 #[test]
 fn the_workspace_version_in_each_form_is_accepted_in_a_skill_file() {
-    let body = "Written for Ostrel v1.2.3.\n\
-        https://raw.githubusercontent.com/naharoo/ostrel/v1.2.3/docs/a.md\n\
-        image ghcr.io/naharoo/ostrel:1.2.3 runs\n";
+    let body = "**Written for Ostrel v1.2.3.**\n\
+        https://raw.githubusercontent.com/naharoo/ostrel/v1.2.3/docs/a.md\n";
 
     assert_eq!(ops(&with_body(body)), []);
 }
@@ -723,7 +722,7 @@ fn a_pinned_url_naming_another_version_is_refused_with_its_line() {
 
 #[test]
 fn a_sentence_naming_another_version_is_refused() {
-    let text = with_body("Written for Ostrel v1.2.2.\n");
+    let text = with_body("**Written for Ostrel v1.2.2.**\n");
 
     assert_eq!(
         ops(&text),
@@ -747,9 +746,8 @@ fn an_image_tag_naming_another_version_is_refused() {
         [at(
             OPS,
             Some(body_line(&text)),
-            Problem::StaleVersion {
-                occurrence: "naharoo/ostrel:1.2.2".to_owned(),
-                expected: VERSION.to_owned()
+            Problem::UnmovableVersion {
+                occurrence: "naharoo/ostrel:1.2.2".to_owned()
             }
         )]
     );
@@ -777,9 +775,15 @@ fn a_prerelease_workspace_version_is_matched_whole() {
         "Does a thing.",
         "Apache-2.0",
         rc,
-        "Ostrel v1.2.3-rc.1.\n",
+        "**Written for Ostrel v1.2.3-rc.1.**\n",
     );
-    let bare = md("ops", "Does a thing.", "Apache-2.0", rc, "Ostrel v1.2.3\n");
+    let bare = md(
+        "ops",
+        "Does a thing.",
+        "Apache-2.0",
+        rc,
+        "**Written for Ostrel v1.2.3.**\n",
+    );
     let check_at = |text: &str| {
         check(rc, &tree(&[(OPS, text)]))
             .violations
@@ -872,7 +876,9 @@ fn a_skill_file_nested_below_the_skill_root_is_not_the_skill_file() {
 
 #[test]
 fn two_version_occurrences_on_one_line_are_refused_once_for_the_line() {
-    let text = with_body("Ostrel v1.2.3 and naharoo/ostrel/v1.2.3/\nOstrel v1.2.3\n");
+    let text = with_body(
+        "**Written for Ostrel v1.2.3.** and naharoo/ostrel/v1.2.3/\n**Written for Ostrel v1.2.3.**\n",
+    );
 
     assert_eq!(
         ops(&text),
@@ -886,7 +892,7 @@ fn two_version_occurrences_on_one_line_are_refused_once_for_the_line() {
 
 #[test]
 fn the_same_form_twice_on_one_line_is_also_refused() {
-    let text = with_body("Ostrel v1.2.3, Ostrel v1.2.3\n");
+    let text = with_body("**Written for Ostrel v1.2.3.** **Written for Ostrel v1.2.3.**\n");
 
     assert_eq!(
         ops(&text),

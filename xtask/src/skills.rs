@@ -19,9 +19,21 @@ const MAX_NAME: usize = 64;
 const MAX_DESCRIPTION: usize = 1024;
 const MAX_LINES: usize = 500;
 
-/// The texts after which a version of the workspace is named. `scripts/version-lines.tsv` rewrites the lines that
-/// hold them at a release, so the guard matches the same forms and nothing else is trusted to be moved.
-const VERSION_PREFIXES: [&str; 3] = ["naharoo/ostrel/v", "Ostrel v", "naharoo/ostrel:"];
+/// The forms in which a SKILL.md may name the version, `@` standing for it: the skill rows of
+/// `scripts/version-lines.tsv`, which the release rewrites. Any other line that names a version would ship stale.
+const MOVABLE_FORMS: [&str; 3] = [
+    "  version: \"@\"",
+    "**Written for Ostrel v@.**",
+    "naharoo/ostrel/v@/",
+];
+
+/// The texts after which a version is named; each occurrence must sit inside a movable form.
+const VERSION_PREFIXES: [&str; 4] = [
+    "naharoo/ostrel/v",
+    "naharoo/ostrel/",
+    "Ostrel v",
+    "naharoo/ostrel:",
+];
 
 /// Files a file manager leaves behind at any depth.
 const IGNORED_FILES: [&str; 1] = [".DS_Store"];
@@ -61,6 +73,12 @@ pub(crate) enum Problem {
         expected: String,
     },
     SeveralVersionsOnALine,
+    UnmovableVersion {
+        occurrence: String,
+    },
+    MetadataVersionNotMovable {
+        expected: String,
+    },
     LeavesSkill(String),
 }
 
@@ -127,11 +145,33 @@ impl fmt::Display for Problem {
             Self::SeveralVersionsOnALine => f.write_str(
                 "more than one version on this line; the release moves only the first of a line",
             ),
+            Self::UnmovableVersion { occurrence } => write!(
+                f,
+                "`{occurrence}` is a version the release does not move; a {SKILL_FILE} names a version only as {}",
+                forms_with("X.Y.Z")
+            ),
+            Self::MetadataVersionNotMovable { expected } => write!(
+                f,
+                "metadata.version must be written as `{}` (two spaces, double quotes), the only form the release moves",
+                MOVABLE_FORMS[0].replace('@', expected)
+            ),
             Self::LeavesSkill(target) => write!(
                 f,
                 "link {target} leaves the skill directory; an installed skill is copied out of the repository"
             ),
         }
+    }
+}
+
+/// The movable forms with `version` in them, as an enumeration for a message.
+fn forms_with(version: &str) -> String {
+    let forms: Vec<String> = MOVABLE_FORMS
+        .iter()
+        .map(|form| format!("`{}`", form.replace('@', version)))
+        .collect();
+    match forms.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => forms.join(""),
     }
 }
 
@@ -198,6 +238,7 @@ struct Entry {
     key: String,
     value: String,
     line: usize,
+    raw: String,
 }
 
 struct Frontmatter {
@@ -341,6 +382,7 @@ fn parse_frontmatter(text: &str) -> Result<Frontmatter, Problem> {
                 key: key.to_owned(),
                 value,
                 line,
+                raw: text.to_owned(),
             });
         }
     }
@@ -415,14 +457,28 @@ fn check_frontmatter(
     }
     match frontmatter.metadata("version") {
         None => report(None, Problem::MissingKey("metadata.version")),
-        Some(found) if found.value != version => report(
-            Some(found.line),
-            Problem::WrongVersion {
-                found: found.value.clone(),
-                expected: version.to_owned(),
-            },
-        ),
-        Some(_) => {}
+        Some(found) => {
+            if found.value != version {
+                report(
+                    Some(found.line),
+                    Problem::WrongVersion {
+                        found: found.value.clone(),
+                        expected: version.to_owned(),
+                    },
+                );
+            }
+            if !found
+                .raw
+                .contains(&MOVABLE_FORMS[0].replace('@', &found.value))
+            {
+                report(
+                    Some(found.line),
+                    Problem::MetadataVersionNotMovable {
+                        expected: version.to_owned(),
+                    },
+                );
+            }
+        }
     }
 }
 
@@ -450,23 +506,71 @@ fn semver_token(text: &str) -> Option<&str> {
     Some(text.strip_suffix(rest)?.trim_end_matches(['.', '-']))
 }
 
-/// Every version a line names, in the order it names them: the whole occurrence and the version alone.
-fn versions_on(line: &str) -> Vec<(String, &str)> {
-    let mut found: Vec<(usize, String, &str)> = VERSION_PREFIXES
+/// A version a line names: the whole occurrence, the version alone, and where the occurrence sits in the line.
+struct Named<'line> {
+    occurrence: String,
+    token: &'line str,
+    span: std::ops::Range<usize>,
+}
+
+impl Named<'_> {
+    /// Whether the release would move it: the occurrence sits inside a movable form written with its own version.
+    fn is_movable(&self, line: &str) -> bool {
+        MOVABLE_FORMS.iter().any(|form| {
+            let instance = form.replace('@', self.token);
+            line.match_indices(&instance)
+                .any(|(at, _)| at <= self.span.start && self.span.end <= at + instance.len())
+        })
+    }
+}
+
+/// Every version a line names, in the order it names them.
+fn versions_on(line: &str) -> Vec<Named<'_>> {
+    let mut found: Vec<Named<'_>> = VERSION_PREFIXES
         .iter()
         .flat_map(|prefix| {
             line.match_indices(prefix).filter_map(move |(at, _)| {
                 let after = line.get(at + prefix.len()..)?;
                 let token = semver_token(after)?;
-                Some((at, format!("{prefix}{token}"), token))
+                Some(Named {
+                    occurrence: format!("{prefix}{token}"),
+                    token,
+                    span: at..at + prefix.len() + token.len(),
+                })
             })
         })
         .collect();
-    found.sort_by_key(|(at, _, _)| *at);
+    found.sort_by_key(|named| named.span.start);
     found
-        .into_iter()
-        .map(|(_, occurrence, token)| (occurrence, token))
-        .collect()
+}
+
+/// The problems of the versions a text names, with their 1-based lines.
+fn version_problems(text: &str, is_skill_file: bool, version: &str) -> Vec<(usize, Problem)> {
+    let mut problems = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let number = index + 1;
+        let named = versions_on(line);
+        for found in &named {
+            let occurrence = found.occurrence.clone();
+            if !is_skill_file {
+                problems.push((number, Problem::VersionOutsideSkillFile { occurrence }));
+            } else if !found.is_movable(line) {
+                problems.push((number, Problem::UnmovableVersion { occurrence }));
+            } else if found.token != version {
+                problems.push((
+                    number,
+                    Problem::StaleVersion {
+                        occurrence,
+                        expected: version.to_owned(),
+                    },
+                ));
+            }
+        }
+        if is_skill_file && named.len() > 1 {
+            problems.push((number, Problem::SeveralVersionsOnALine));
+        }
+    }
+    problems
 }
 
 /// Whether `target`, written in a file at `from` below the skill root, climbs out of the skill directory.
@@ -545,31 +649,8 @@ pub(crate) fn check(version: &str, tree: &Tree) -> Report {
     for (file, text) in &tree.files {
         let is_skill_file =
             file.parent().and_then(Path::parent) == Some(root) && name_of(file) == SKILL_FILE;
-        for (index, line) in text.lines().enumerate() {
-            let named = versions_on(line);
-            for (occurrence, token) in &named {
-                if !is_skill_file {
-                    add(
-                        file,
-                        Some(index + 1),
-                        Problem::VersionOutsideSkillFile {
-                            occurrence: occurrence.clone(),
-                        },
-                    );
-                } else if *token != version {
-                    add(
-                        file,
-                        Some(index + 1),
-                        Problem::StaleVersion {
-                            occurrence: occurrence.clone(),
-                            expected: version.to_owned(),
-                        },
-                    );
-                }
-            }
-            if is_skill_file && named.len() > 1 {
-                add(file, Some(index + 1), Problem::SeveralVersionsOnALine);
-            }
+        for (line, problem) in version_problems(text, is_skill_file, version) {
+            add(file, Some(line), problem);
         }
     }
 
