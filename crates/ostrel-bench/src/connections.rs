@@ -102,11 +102,27 @@ where
     for read in reads {
         reading.spawn(async move { verdict_of(&read.await) });
     }
+    let began = Instant::now();
+    let capped = began + cap;
+    let mut last_verdict = began;
     let mut verdicts = Vec::with_capacity(asked);
-    while let Some(done) = reading.join_next().await {
-        verdicts.push(done?);
+    loop {
+        let closes = (last_verdict + horizon).min(capped);
+        tokio::select! {
+            biased;
+            done = reading.join_next() => match done {
+                Some(done) => {
+                    verdicts.push(done?);
+                    last_verdict = Instant::now();
+                }
+                None => break,
+            },
+            () = tokio::time::sleep_until(closes) => {
+                verdicts.resize(asked, Verdict::Unconfirmed);
+                break;
+            }
+        }
     }
-    let _ = (horizon, cap, Instant::now());
     Ok(verdicts)
 }
 
