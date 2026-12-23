@@ -23,7 +23,7 @@ Before you advise or generate, check what is deployed: ask the user for the gate
 
 - Generate contracts and code, run `ostrel contract check`, `ostrel contract check --offline`, `buf lint`/`buf build` and local tests freely.
 - **Confirm with the user before any `ostrel contract push` to a shared cluster**, saying the package, the cluster and what changes. Never use `--force` (it overrides breaking-change refusals; admin only) without an explicit instruction.
-- Pushes from CI go through the cluster's `registry.ownership` rules, not through a role (see `references/registry.md`). Cluster-side configuration (issuers, ownership, listeners, caps) belongs to the operator: show them the YAML, do not apply it. The companion skill `ostrel-ops` covers it.
+- Pushes from CI need the cluster's `registry.ownership` rule AND a `roles` entry granting viewer (check and push are both viewer-gated; see `references/registry.md`). Cluster-side configuration (issuers, ownership, listeners, caps) belongs to the operator: show them the YAML, do not apply it. The companion skill `ostrel-ops` covers it.
 - Tokens and secrets (`OSTREL_TOKEN`, `OSTREL_CLIENT_SECRET`, private keys, a user's JWT) are the user's: reference them by environment variable, never write a value into a file, a command line or your answer, and never print them. `ostrel keygen` and `ostrel secret hash` print or read secret material: the user runs them, not you.
 - Ostrel's control port (Admin API, `contract check|push`, `ostrel ctl`, UI) exists only on a node configured with an `auth.control` section (an `ostrel dev` node serves it on loopback without a login). Do not assume a cluster has it.
 
@@ -76,7 +76,7 @@ service Orders {
     };
   }
   rpc Export(ExportRequest) returns (ExportResponse) {
-    option (ostrel.op) = { timeout: "45m" progress_interval: "60s" };       // long job: attach, detach, progress
+    option (ostrel.op) = { timeout: "45m" progress_interval: "60s" idempotency: { key_header: true } };   // long job: attach, detach, progress; the key enables cancel-by-key
   }
   rpc Watch(WatchRequest) returns (stream OrderEvent) {
     option (ostrel.op) = { timeout: "4h" stream: { window_items: 128 idle_timeout: "10m" } };
@@ -89,7 +89,7 @@ service Orders {
 
 - **Policy layers** (each overrides the one before): built-in defaults, cluster defaults, `service_defaults`, the op's `ostrel.op`, group overrides, Caller tightening. A layer never unsets a field. A **Caller can only tighten**: a shorter timeout, fewer attempts, a shorter wait; never loosen, never change delivery or dispatch. The cluster's `caps` bound many values.
 - **Most-used options**: `timeout` (overall deadline, default 30 s); `delivery` (AT_MOST_ONCE never redelivers a possibly started attempt; AT_LEAST_ONCE needs idempotency and idempotent Handlers); `idempotency` (`key_field` from the request, or `key_header` out-of-band, with `window` and a CEL `scope` over identity only); `retry` (`max_attempts`, backoff, `retry_on`); `errors` (declared error message types); `authz.call` / `serve` / `cancel` (CEL, deny by default on a cluster that sets no defaults); `expose` (visibility labels that decide which listeners carry the op; default `internal`); `wait_for_responder` (ride out a Responder rollout); `progress_interval` (at least 5 s; the Handler must report within it); `dispatch` + `collect` (Broadcast); `group_selection` (`ANY`, `PREFERRED`, `TARGETED`); `stream` (flow-control windows, idle timeout); `quotas`; `result_retention`.
-- **`executed` tells whether repeating is safe**: `YES` (a Handler ran), `NO` (nothing ran), `UNKNOWN` (a Handler may have run). Any op a Caller may repeat after an `UNKNOWN` needs an idempotency key. Declared errors reach the Caller typed; any other Handler failure ends the attempt `RESPONDER_FAILED` and never leaks internals.
+- **`executed` tells whether repeating is safe**: `YES` (a Handler ran), `NO` (nothing ran), `UNKNOWN` (a Handler may have run). Any op a Caller may repeat after an `UNKNOWN` needs an idempotency key, but the key only dedups while the record lives: after `RESPONDER_LOST`, `RESPONDER_FAILED` or `INTERNAL` the record is deleted and a repeat can run the Handler again, so `executed` is the signal and the Handler must be idempotent too. Declared errors reach the Caller typed; any other Handler failure ends the attempt `RESPONDER_FAILED` and never leaks internals.
 - A **breaking change needs a new package** (`acme.orders.v2`, served side by side); removing a field means `reserved` both its number and its name. Within a major version the Registry refuses breaking changes.
 - All 25 options with defaults and interactions: `references/contracts.md`. Rule codes, breaking-change codes and CI: `references/registry.md`.
 

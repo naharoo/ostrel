@@ -151,7 +151,7 @@ Failures are RFC 9457 `application/problem+json`:
 }
 ```
 
-Retry rules for a script: do not retry `4xx` except `429` (wait `Retry-After`); retry `503` and `502` only when `executed` is `NO` or the op is idempotent (send the same `Idempotency-Key`); on `UNKNOWN` with no key, read the state instead of repeating.
+Retry rules for a script: do not retry `4xx` except `429` (wait `Retry-After`); retry `503` and `502` only when `executed` is `NO`. On `UNKNOWN` (for example `RESPONDER_LOST`, a `502`) a repeat with the same `Idempotency-Key` is not safe either: the dedup record is deleted after `RESPONDER_LOST`, `RESPONDER_FAILED` and `INTERNAL`, so the Handler can run again; repeat only if the Handler is idempotent itself, otherwise read the state of the work instead. The `Idempotency-Key` header is ignored on an op whose key is a request field.
 
 ## Visibility and CORS
 
@@ -159,7 +159,7 @@ An op reaches a listener only through its `expose` labels. For browsers, the ope
 
 ## Worked examples
 
-Async long call, follow progress over SSE, then cancel by idempotency key (`$BASE` = the listener URL, `$TOKEN` = the user's token from the environment):
+Async long call, follow progress over SSE, then cancel by idempotency key (this needs an op with a dedup record: `Export` must declare `idempotency: { key_header: true }`, otherwise there is no record and the cancel answers `404`; `$BASE` = the listener URL, `$TOKEN` = the user's token from the environment):
 
 ```sh
 # 1. start it without waiting
