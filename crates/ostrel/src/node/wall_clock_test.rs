@@ -205,6 +205,9 @@ async fn refuse(users: &UserAuth) {
         .expect_err("a token that is no token is refused");
 }
 
+/// Time enough for an admission to be answered.
+const ENOUGH: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[test]
 fn a_backend_that_stopped_confirming_is_probed_once_in_the_interval_of_the_clock_it_is_given() {
     let clock = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
@@ -213,12 +216,13 @@ fn a_backend_that_stopped_confirming_is_probed_once_in_the_interval_of_the_clock
         confirmation.unconfirmed();
     }
 
-    let before = confirmation.admits();
+    let first = confirmation.admits(ENOUGH);
+    let within = confirmation.admits(ENOUGH);
     clock.advance(PROBE_INTERVAL).expect("the clock advances");
-    let first = confirmation.admits();
-    let second = confirmation.admits();
+    let next = confirmation.admits(ENOUGH);
+    let after_next = confirmation.admits(ENOUGH);
 
-    assert_eq!((before, first, second), (false, true, false));
+    assert_eq!((first, within, next, after_next), (true, false, true, false));
 }
 
 #[tokio::test]

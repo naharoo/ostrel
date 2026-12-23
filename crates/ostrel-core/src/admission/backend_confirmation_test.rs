@@ -128,7 +128,7 @@ fn counts_as_unconfirmed(end: &TryEnd<'_>) -> bool {
     for _ in 0..UNCONFIRMED_ATTEMPTS_TO_OPEN {
         rig.confirmation.observed(end);
     }
-    !rig.admits()
+    rig.admits() && !rig.admits()
 }
 
 fn closes_it(end: &TryEnd<'_>) -> bool {
@@ -148,7 +148,7 @@ fn says_nothing(end: &TryEnd<'_>) -> bool {
         closed.confirmation.observed(end);
     }
     closed.confirmation.unconfirmed();
-    let did_not_reset = !closed.admits();
+    let did_not_reset = closed.admits() && !closed.admits();
 
     let open = Rig::new();
     open.opened();

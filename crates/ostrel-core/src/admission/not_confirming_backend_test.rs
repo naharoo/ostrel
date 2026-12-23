@@ -187,11 +187,16 @@ async fn a_backend_that_lost_the_replies_of_three_attempts_opens_it() {
     }
     fixture.backend.take_calls();
 
-    let probe = pipeline.admit(fixture.request.clone()).await;
+    let probe = admit_unconfirmed(&pipeline, &fixture).await;
+    fixture.backend.take_calls();
     let refused = pipeline.admit(fixture.request.clone()).await;
 
-    assert!(probe.is_ok(), "{probe:?}");
+    assert!(
+        matches!(probe, AdmissionError::BackendAmbiguous { .. }),
+        "{probe:?}"
+    );
     assert!(refused_ahead(&refused), "{refused:?}");
+    nothing_sent(&fixture);
 }
 
 #[tokio::test(start_paused = true)]
@@ -308,6 +313,12 @@ async fn attempts_proved_not_executed_neither_open_it_nor_reset_its_count() {
         );
     }
     fixture.backend.take_calls();
+    let probe = admit_unconfirmed(&pipeline, &fixture).await;
+    assert!(
+        matches!(probe, AdmissionError::BackendAmbiguous { .. }),
+        "{probe:?}"
+    );
+    fixture.backend.take_calls();
 
     let after = pipeline.admit(fixture.request.clone()).await;
 
@@ -392,7 +403,7 @@ async fn a_refusal_ahead_of_the_backend_is_counted_refused_unavailable_and_not_u
         .refusing_while_unconfirmed_by(confirmation_on(&clock));
     open(&pipeline, &fixture).await;
     let unconfirmed = series_value(&metrics, "ostrel_unconfirmed_admissions_total", None);
-    assert_eq!(unconfirmed, Some(1.0));
+    assert_eq!(unconfirmed, Some(2.0));
 
     for _ in 0..2 {
         let refused = pipeline.admit(fixture.request.clone()).await;
@@ -441,7 +452,7 @@ async fn refusals_ahead_of_the_backend_are_said_with_the_others_once_in_the_inte
     assert!(refused_ahead(&refused), "{refused:?}");
     let said = logs.lines_with(SAID);
     assert_eq!(said.len(), 2, "{said:?}");
-    assert!(said[1].contains("refusals_not_said=3"), "{said:?}");
+    assert!(said[1].contains("refusals_not_said=4"), "{said:?}");
 }
 
 #[tokio::test(start_paused = true)]
