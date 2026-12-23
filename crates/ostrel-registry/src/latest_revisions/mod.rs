@@ -164,13 +164,17 @@ impl LatestRevisions {
         poll_interval: Duration,
         announce: impl FnOnce(),
     ) {
-        let mut notifications = backend
-            .subscribe(&[Channel::Contracts])
-            .await
-            .inspect_err(|error| {
-                tracing::warn!(%error, "no contracts notifications; relying on polling");
-            })
-            .ok();
+        let mut notifications = if backend.capabilities().notifications {
+            backend
+                .subscribe(&[Channel::Contracts])
+                .await
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "no contracts notifications; relying on polling");
+                })
+                .ok()
+        } else {
+            None
+        };
         let mut next_poll = instant_after(clock.now(), poll_interval);
         self.sync_or_log(backend).await;
         announce();
