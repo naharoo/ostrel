@@ -30,6 +30,11 @@ links:
 account-guard:
     cargo xtask account-guard
 
+# Hold the user-facing agent skills under skills/ to their rules: frontmatter, limits, the workspace version, and
+# links that stay inside a skill
+skills:
+    cargo xtask skills
+
 # Unit, integration and doc tests, without the end-to-end suite
 test:
     cargo nextest run --workspace --all-features --locked --exclude ostrel-e2e --no-tests=warn
@@ -259,7 +264,7 @@ bench-aws-pull:
     deploy/bench/aws/scripts/bench-aws.sh pull
 
 # The done-gate of the Rust workspace: everything a change to it must pass
-ready: fmt-check lint arch links account-guard shellcheck bench-aws-check test doc deny machete
+ready: fmt-check lint arch links account-guard skills shellcheck bench-aws-check test doc deny machete
 
 # The gate of the Java SDK in sdks/java (needs JDK 21): spotless, javac with every lint an error, Error Prone,
 # JUnit 5, JaCoCo, javadoc and the licences of what ships
