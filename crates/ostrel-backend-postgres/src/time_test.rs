@@ -1,6 +1,8 @@
+#[cfg(feature = "test-clock")]
 use std::sync::Arc;
 
-use ostrel_backend::{Clock, ManualClock};
+#[cfg(feature = "test-clock")]
+use ostrel_backend::ManualClock;
 use ostrel_values::Ts;
 
 use super::*;

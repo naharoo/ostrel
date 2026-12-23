@@ -12,3 +12,4 @@ mod tls;
 pub use schema::{SchemaName, SchemaNameError};
 pub use settings::{PostgresSettings, SettingsError};
 pub use tls::{CertificateProblem, InvalidPem, PostgresTls, ServerCheck, Transport};
+pub use error::{ConnectError, PostgresBackendError};
