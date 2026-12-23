@@ -2886,12 +2886,15 @@ dependencies = [
  "ostrel-gateway-proto",
  "ostrel-values",
  "postgres-types",
+ "rcgen",
  "rustls",
+ "testcontainers",
  "thiserror",
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

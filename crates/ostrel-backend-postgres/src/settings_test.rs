@@ -1,0 +1,386 @@
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use ostrel_backend::types::Retention;
+use ostrel_config::{ClusterConfig, SecretResolutionError};
+use tokio_postgres::config::SslMode;
+
+use super::*;
+use crate::test_support::{FakeSecrets, TestPki};
+
+const URL_VARIABLE: &str = "OSTREL_POSTGRES_URL";
+const LISTEN_URL_VARIABLE: &str = "OSTREL_POSTGRES_LISTEN_URL";
+const PLAIN_URL: &str = "postgres://ostrel:s3cret-pw@db.example:5432/app";
+
+fn cluster(backend: &str) -> ClusterConfig {
+    ClusterConfig::from_yaml(&format!(
+        "cluster:\n  name: test\n{backend}listeners:\n  - name: internal\n    kind: grpc\n    bind: 0.0.0.0:7700\n"
+    ))
+    .expect("the file parses")
+}
+
+fn postgres_block(keys: &str) -> String {
+    let mut block = format!("backend:\n  kind: postgres\n  postgres:\n    url_env: {URL_VARIABLE}\n");
+    for line in keys.lines() {
+        block.push_str("    ");
+        block.push_str(line);
+        block.push('\n');
+    }
+    block
+}
+
+fn read(keys: &str, secrets: &FakeSecrets) -> Result<PostgresSettings, SettingsError> {
+    let config = cluster(&postgres_block(keys));
+    secrets.as_source(|source| PostgresSettings::from_config(&config, source))
+}
+
+fn at(url: &str) -> FakeSecrets {
+    FakeSecrets::default().with_env(URL_VARIABLE, url)
+}
+
+fn settings(url: &str) -> PostgresSettings {
+    read("", &at(url)).expect("the settings read")
+}
+
+fn refused(url: &str) -> SettingsError {
+    read("", &at(url)).expect_err("the settings are refused")
+}
+
+#[test]
+fn a_config_that_sets_every_key_is_read_whole() {
+    let pki = TestPki::new();
+    let secrets = at("postgres://ostrel:s3cret-pw@db.example:5433/app?sslmode=verify-full")
+        .with_env(
+            LISTEN_URL_VARIABLE,
+            "postgres://ostrel:s3cret-pw@direct.example:5432/app",
+        )
+        .with_file("/etc/ostrel/postgres-ca.pem", pki.ca_pem());
+    let keys = format!(
+        "schema: tenant_a\npool_size: 7\ncommand_timeout: 3s\ntls:\n  enabled: true\n  ca_file: /etc/ostrel/postgres-ca.pem\nnotifications:\n  enabled: true\n  url_env: {LISTEN_URL_VARIABLE}\n  connections: 3\n"
+    );
+
+    let settings = read(&keys, &secrets).expect("the settings read");
+
+    assert_eq!(settings.schema.as_str(), "tenant_a");
+    assert_eq!(settings.pool_size, NonZeroU32::new(7).unwrap());
+    assert_eq!(settings.command_timeout, Duration::from_secs(3));
+    assert_eq!(settings.target.config.get_ports(), &[5433]);
+    assert!(settings.target.tls.is_some());
+    assert!(settings.notifications.enabled);
+    assert_eq!(settings.notifications.connections, NonZeroU32::new(3).unwrap());
+    let listen = settings.notifications.listen.expect("a direct listen target");
+    assert_eq!(listen.config.get_ports(), &[5432]);
+    assert!(listen.tls.is_some(), "the TLS settings cover the listen connections too");
+}
+
+#[test]
+fn a_config_that_sets_only_the_url_gets_the_defaults() {
+    let settings = settings(PLAIN_URL);
+
+    assert_eq!(settings.schema.as_str(), "ostrel");
+    assert_eq!(settings.pool_size, NonZeroU32::new(16).unwrap());
+    assert_eq!(settings.command_timeout, Duration::from_secs(2));
+    assert!(settings.notifications.enabled);
+    assert_eq!(settings.notifications.connections, NonZeroU32::MIN);
+    assert!(settings.notifications.listen.is_none());
+    assert!(settings.target.tls.is_none());
+    assert_eq!(settings.retention, Retention::default());
+}
+
+#[test]
+fn notifications_can_be_switched_off() {
+    let settings = read("notifications:\n  enabled: false\n", &at(PLAIN_URL)).unwrap();
+
+    assert!(!settings.notifications.enabled);
+    assert!(settings.notifications.listen.is_none());
+}
+
+#[test]
+fn a_zero_pool_size_is_refused() {
+    let error = read("pool_size: 0\n", &at(PLAIN_URL)).unwrap_err();
+
+    assert_eq!(error, SettingsError::ZeroPoolSize);
+    assert_eq!(error.to_string(), "backend.postgres.pool_size must be at least 1");
+}
+
+#[test]
+fn a_zero_command_timeout_is_refused() {
+    let error = read("command_timeout: 0s\n", &at(PLAIN_URL)).unwrap_err();
+
+    assert_eq!(error, SettingsError::ZeroCommandTimeout);
+    assert_eq!(error.to_string(), "backend.postgres.command_timeout must be positive");
+}
+
+#[test]
+fn zero_listen_connections_are_refused() {
+    let error = read("notifications:\n  connections: 0\n", &at(PLAIN_URL)).unwrap_err();
+
+    assert_eq!(error, SettingsError::ZeroListenConnections);
+    assert_eq!(
+        error.to_string(),
+        "backend.postgres.notifications.connections must be at least 1"
+    );
+}
+
+#[test]
+fn a_config_without_a_postgres_section_is_refused() {
+    let config = cluster("backend:\n  kind: memory\n");
+
+    let error = FakeSecrets::default()
+        .as_source(|source| PostgresSettings::from_config(&config, source))
+        .unwrap_err();
+
+    assert_eq!(error, SettingsError::SectionMissing);
+    assert_eq!(error.to_string(), "backend.postgres is not set");
+}
+
+#[test]
+fn an_unset_url_variable_is_reported() {
+    let error = read("", &FakeSecrets::default()).unwrap_err();
+
+    assert_eq!(
+        error,
+        SettingsError::Url(SecretResolutionError::EnvVarNotSet {
+            var: URL_VARIABLE.to_owned()
+        })
+    );
+}
+
+#[test]
+fn an_unset_listen_url_variable_is_reported() {
+    let keys = format!("notifications:\n  url_env: {LISTEN_URL_VARIABLE}\n");
+
+    let error = read(&keys, &at(PLAIN_URL)).unwrap_err();
+
+    assert_eq!(
+        error,
+        SettingsError::ListenUrl(SecretResolutionError::EnvVarNotSet {
+            var: LISTEN_URL_VARIABLE.to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_url_that_is_not_a_postgres_url_is_refused() {
+    for url in [
+        "mysql://db.example/app",
+        "host=db.example user=ostrel sslmode=require",
+        "db.example",
+    ] {
+        let error = refused(url);
+
+        assert_eq!(error, SettingsError::UnsupportedUrlScheme, "{url}");
+    }
+    assert_eq!(
+        SettingsError::UnsupportedUrlScheme.to_string(),
+        "backend.postgres.url must be a postgres:// or postgresql:// URL"
+    );
+}
+
+#[test]
+fn a_postgresql_scheme_is_a_postgres_url() {
+    let settings = settings("postgresql://ostrel@db.example/app");
+
+    assert_eq!(settings.target.config.get_dbname(), Some("app"));
+}
+
+#[test]
+fn a_url_the_driver_cannot_parse_is_refused_without_quoting_it() {
+    let error = refused("postgres://ostrel:s3cret-pw@db.example:notaport/app");
+
+    assert!(matches!(error, SettingsError::InvalidUrl { .. }), "{error:?}");
+    assert!(!error.to_string().contains("s3cret-pw"), "{error}");
+    assert!(!format!("{error:?}").contains("s3cret-pw"), "{error:?}");
+}
+
+#[test]
+fn a_url_names_its_hosts_for_a_failover() {
+    let settings = settings(
+        "postgres://ostrel@one.example:5432,two.example:5433/app?target_session_attrs=read-write",
+    );
+
+    assert_eq!(settings.target.config.get_hosts().len(), 2);
+    assert_eq!(settings.target.config.get_ports(), &[5432, 5433]);
+}
+
+#[test]
+fn no_sslmode_is_plain() {
+    let settings = settings(PLAIN_URL);
+
+    assert!(settings.target.tls.is_none());
+    assert_eq!(settings.target.config.get_ssl_mode(), SslMode::Disable);
+}
+
+#[test]
+fn sslmode_disable_is_plain() {
+    let settings = settings("postgres://ostrel@db.example/app?sslmode=disable");
+
+    assert!(settings.target.tls.is_none());
+    assert_eq!(settings.target.config.get_ssl_mode(), SslMode::Disable);
+}
+
+#[test]
+fn require_verify_ca_and_verify_full_ask_for_tls() {
+    for mode in ["require", "verify-ca", "verify-full"] {
+        let settings = settings(&format!("postgres://ostrel@db.example/app?sslmode={mode}"));
+
+        assert!(settings.target.tls.is_some(), "{mode}");
+        assert_eq!(settings.target.config.get_ssl_mode(), SslMode::Require, "{mode}");
+    }
+}
+
+#[test]
+fn sslmode_among_other_parameters_asks_for_tls_and_leaves_the_rest() {
+    let settings = settings(
+        "postgres://ostrel@db.example/app?connect_timeout=5&sslmode=verify-full&target_session_attrs=read-write",
+    );
+
+    assert!(settings.target.tls.is_some());
+    assert_eq!(
+        settings.target.config.get_target_session_attrs(),
+        tokio_postgres::config::TargetSessionAttrs::ReadWrite
+    );
+}
+
+#[test]
+fn prefer_and_allow_are_refused_so_that_a_refused_handshake_never_falls_back_to_plaintext() {
+    for mode in ["prefer", "allow"] {
+        let error = refused(&format!("postgres://ostrel@db.example/app?sslmode={mode}"));
+
+        assert_eq!(
+            error,
+            SettingsError::SslModeRefused {
+                mode: mode.to_owned()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "backend.postgres.url asks for sslmode={mode}, which can fall back to plaintext; use disable, require, verify-ca or verify-full, or set backend.postgres.tls.enabled"
+            )
+        );
+    }
+}
+
+#[test]
+fn an_sslmode_that_is_not_one_is_refused() {
+    let error = refused("postgres://ostrel@db.example/app?sslmode=sometimes");
+
+    assert_eq!(
+        error,
+        SettingsError::SslModeRefused {
+            mode: "sometimes".to_owned()
+        }
+    );
+}
+
+#[test]
+fn enabled_tls_makes_prefer_and_allow_acceptable_because_tls_is_forced() {
+    for mode in ["prefer", "allow"] {
+        let secrets = at(&format!("postgres://ostrel@db.example/app?sslmode={mode}"));
+
+        let settings = read("tls:\n  enabled: true\n", &secrets).unwrap();
+
+        assert!(settings.target.tls.is_some(), "{mode}");
+        assert_eq!(settings.target.config.get_ssl_mode(), SslMode::Require, "{mode}");
+    }
+}
+
+#[test]
+fn enabled_tls_with_no_sslmode_is_tls() {
+    let settings = read("tls:\n  enabled: true\n", &at(PLAIN_URL)).unwrap();
+
+    assert!(settings.target.tls.is_some());
+    assert_eq!(settings.target.config.get_ssl_mode(), SslMode::Require);
+}
+
+#[test]
+fn enabled_tls_contradicting_sslmode_disable_is_refused() {
+    let secrets = at("postgres://ostrel@db.example/app?sslmode=disable");
+
+    let error = read("tls:\n  enabled: true\n", &secrets).unwrap_err();
+
+    assert_eq!(error, SettingsError::SslModeDisablesTls);
+    assert_eq!(
+        error.to_string(),
+        "backend.postgres.url asks for sslmode=disable while backend.postgres.tls.enabled is set"
+    );
+}
+
+#[test]
+fn tls_over_a_unix_socket_is_refused() {
+    let error = refused("postgres://ostrel@%2Fvar%2Frun%2Fpostgresql/app?sslmode=require");
+
+    assert_eq!(error, SettingsError::TlsOverUnixSocket);
+    assert_eq!(
+        error.to_string(),
+        "TLS cannot secure the Unix socket that backend.postgres.url names"
+    );
+}
+
+#[test]
+fn the_listen_url_decides_on_tls_for_itself() {
+    let secrets = at(PLAIN_URL).with_env(
+        LISTEN_URL_VARIABLE,
+        "postgres://ostrel@direct.example/app?sslmode=require",
+    );
+    let keys = format!("notifications:\n  url_env: {LISTEN_URL_VARIABLE}\n");
+
+    let settings = read(&keys, &secrets).unwrap();
+
+    assert!(settings.target.tls.is_none());
+    let listen = settings.notifications.listen.unwrap();
+    assert!(listen.tls.is_some());
+    assert_eq!(listen.config.get_ssl_mode(), SslMode::Require);
+}
+
+#[test]
+fn a_listen_url_with_sslmode_prefer_is_refused_naming_the_listen_url() {
+    let secrets = at(PLAIN_URL).with_env(
+        LISTEN_URL_VARIABLE,
+        "postgres://ostrel@direct.example/app?sslmode=prefer",
+    );
+    let keys = format!("notifications:\n  url_env: {LISTEN_URL_VARIABLE}\n");
+
+    let error = read(&keys, &secrets).unwrap_err();
+
+    assert_eq!(
+        error,
+        SettingsError::ListenSslModeRefused {
+            mode: "prefer".to_owned()
+        }
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("backend.postgres.notifications.url asks for sslmode=prefer"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_retention_the_backend_keeps_can_be_set() {
+    let retention = Retention {
+        revisions: NonZeroU32::new(3).unwrap(),
+        ..Retention::default()
+    };
+
+    let settings = settings(PLAIN_URL).with_retention(retention);
+
+    assert_eq!(settings.retention, retention);
+}
+
+#[test]
+fn settings_never_show_the_password_of_a_url() {
+    let secrets = at(PLAIN_URL).with_env(
+        LISTEN_URL_VARIABLE,
+        "postgres://ostrel:listen-pw@direct.example/app",
+    );
+    let keys = format!("notifications:\n  url_env: {LISTEN_URL_VARIABLE}\n");
+
+    let shown = format!("{:?}", read(&keys, &secrets).unwrap());
+
+    assert!(!shown.contains("s3cret-pw"), "{shown}");
+    assert!(!shown.contains("listen-pw"), "{shown}");
+    assert!(shown.contains("db.example"), "{shown}");
+}

@@ -26,5 +26,12 @@ tokio-postgres = { workspace = true }
 tokio-postgres-rustls = { workspace = true }
 tracing = { workspace = true }
 
+[dev-dependencies]
+ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
+rcgen = { workspace = true }
+testcontainers = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "rt", "macros", "net", "sync", "test-util", "time"] }
+uuid = { workspace = true }
+
 [lints]
 workspace = true
