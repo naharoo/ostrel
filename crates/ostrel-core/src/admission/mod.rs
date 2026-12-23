@@ -3,6 +3,7 @@
 
 pub mod admit_retry;
 pub mod authentication;
+pub mod backend_confirmation;
 pub mod caller;
 pub mod caller_options;
 pub mod custom_metadata;
@@ -233,6 +234,7 @@ pub struct AdmissionPipeline<'a> {
     call_rules: Arc<CallRuleCache>,
     group_targets: Arc<GroupTargetCache>,
     refusals: ostrel_auth::user_auth::RefusalLog,
+    confirmation: Option<backend_confirmation::BackendConfirmation>,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -273,6 +275,7 @@ impl<'a> AdmissionPipeline<'a> {
             call_rules: Arc::new(CallRuleCache::with_capacity(0)),
             group_targets: Arc::new(GroupTargetCache::with_capacity(0)),
             refusals: ostrel_auth::user_auth::RefusalLog::silent(),
+            confirmation: None,
         }
     }
 
@@ -315,6 +318,17 @@ impl<'a> AdmissionPipeline<'a> {
     #[must_use]
     pub fn saying_refusals_by(mut self, refusals: ostrel_auth::user_auth::RefusalLog) -> Self {
         self.refusals = refusals;
+        self
+    }
+
+    /// The admissions this pipeline sends to the Backend are held back while `confirmation` says the Backend
+    /// does not confirm them, which a node shares among its pipelines.
+    #[must_use]
+    pub fn refusing_while_unconfirmed_by(
+        mut self,
+        confirmation: backend_confirmation::BackendConfirmation,
+    ) -> Self {
+        self.confirmation = Some(confirmation);
         self
     }
 
@@ -1398,6 +1412,10 @@ fn log_trace_of(stored: &TraceContext, call_span: SpanId) -> Option<LogTrace> {
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_test;
+
+#[cfg(test)]
+#[path = "not_confirming_backend_test.rs"]
+mod not_confirming_backend_test;
 
 #[cfg(test)]
 #[path = "unconfirmed_admissions_test.rs"]
