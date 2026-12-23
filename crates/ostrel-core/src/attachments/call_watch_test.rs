@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_backend::types::{CallState, Channel, Event, StreamDirection, StreamRef};
+use futures_util::StreamExt;
+use ostrel_backend::types::{CallState, Channel, Delivery, Event, StreamDirection, StreamRef};
 use ostrel_gateway_proto::identifiers::CallId;
 
 use super::*;
@@ -427,6 +428,69 @@ async fn a_watch_with_a_local_wake_resolves_when_the_node_completes_the_call_tho
     assert!(is_pending(&mut watch).await, "nothing completed yet");
 
     wakes.completed(call_id);
+
+    assert!(!is_pending(&mut watch).await);
+}
+
+fn delivery_notices(call_id: CallId, notices: Vec<Delivery>) -> CallWatch {
+    let events = futures_util::stream::iter(notices.into_iter().map(Event::Delivery))
+        .chain(futures_util::stream::pending());
+    CallWatch::from_events(call_id, Box::pin(events))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_with_a_subscription_nothing_interrupted_is_delivering() {
+    let backend = FakeBackend::new(backend_clock());
+    let watch = CallWatch::open(&backend, &*local_clock(), CallId::generate()).await;
+
+    assert!(watch.is_delivering());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_with_no_subscription_is_not_delivering() {
+    assert!(!CallWatch::unwatched(CallId::generate()).is_delivering());
+    let backend = FakeBackend::new(backend_clock());
+    backend.fail(FailingMethod::Subscribe, 1);
+    let refused = CallWatch::open(&backend, &*local_clock(), CallId::generate()).await;
+    assert!(!refused.is_delivering());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_whose_subscription_ended_is_not_delivering_once_it_finds_out() {
+    let backend = FakeBackend::new(backend_clock());
+    let mut watch = CallWatch::open(&backend, &*local_clock(), CallId::generate()).await;
+    backend.end_subscriptions();
+    assert!(is_pending(&mut watch).await);
+
+    assert!(!watch.is_delivering());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_delivery_wakes_the_watch_to_read_and_leaves_it_not_delivering() {
+    let mut watch = delivery_notices(CallId::generate(), vec![Delivery::Interrupted]);
+
+    assert_eq!(woken_within_bound(&mut watch).await, Some(Woken::Call));
+
+    assert!(!watch.is_delivering());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resumed_delivery_wakes_the_watch_to_read_and_leaves_it_delivering() {
+    let mut watch = delivery_notices(
+        CallId::generate(),
+        vec![Delivery::Interrupted, Delivery::Resumed],
+    );
+    assert_eq!(woken_within_bound(&mut watch).await, Some(Woken::Call));
+    assert!(!watch.is_delivering());
+
+    assert_eq!(woken_within_bound(&mut watch).await, Some(Woken::Call));
+
+    assert!(watch.is_delivering());
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_for_a_change_ends_with_a_resumed_delivery_since_a_change_may_be_among_those_lost() {
+    let mut watch = delivery_notices(CallId::generate(), vec![Delivery::Resumed]);
 
     assert!(!is_pending(&mut watch).await);
 }
