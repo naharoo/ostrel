@@ -49,7 +49,7 @@ ostrel dev
 ### 2. Push a contract
 
 ```sh
-ostrel contract push orders.proto
+ostrel contract push --package acme.orders.v1 orders.proto
 ```
 
 ### 3. Call an operation — plain HTTP, no SDK needed
