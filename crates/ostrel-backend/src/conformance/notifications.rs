@@ -17,8 +17,8 @@ use super::{
 };
 use crate::types::{
     AttemptProgress, AttemptResult, CallSelector, CallState, CancelRequest, Channel, Delivery,
-    Event, EventStream, INBOX_CAPACITY, NewCall, Next, QueueGroup, Registration, ReportedProgress, Seq, StoredResult,
-    SweepKind,
+    Event, EventStream, INBOX_CAPACITY, NewCall, Next, QueueGroup, Registration, ReportedProgress,
+    Seq, StoredResult, SweepKind,
 };
 use crate::{Backend, BackendError};
 
