@@ -34,7 +34,7 @@ fn redis_defaults_match_the_spec() {
             url: SecretRef::Env("OSTREL_REDIS_URL".to_owned()),
             mode: RedisMode::Standalone,
             sentinel: None,
-            tls: RedisTlsConfig {
+            tls: BackendTlsConfig {
                 enabled: false,
                 ca_file: None,
                 client_cert: None,
@@ -159,7 +159,7 @@ fn redis_tls_settings_are_read() {
     );
     assert_eq!(
         redis.tls,
-        RedisTlsConfig {
+        BackendTlsConfig {
             enabled: true,
             ca_file: Some(PathBuf::from("/etc/ca.pem")),
             client_cert: None,
@@ -175,7 +175,7 @@ fn redis_tls_client_cert_is_read_with_its_key_from_a_file() {
     );
     assert_eq!(
         redis.tls.client_cert,
-        Some(RedisClientCertConfig {
+        Some(BackendClientCertConfig {
             cert_file: PathBuf::from("/etc/client.pem"),
             key: SecretRef::File(PathBuf::from("/run/secrets/client.key")),
         })
@@ -184,7 +184,7 @@ fn redis_tls_client_cert_is_read_with_its_key_from_a_file() {
 
 #[test]
 fn redis_tls_client_cert_key_is_read_from_an_environment_variable() {
-    let client_cert: RedisClientCertConfig =
+    let client_cert: BackendClientCertConfig =
         parse_section("cert_file: /etc/client.pem\nkey_env: OSTREL_REDIS_CLIENT_KEY\n");
     assert_eq!(
         client_cert.key,
@@ -194,13 +194,13 @@ fn redis_tls_client_cert_key_is_read_from_an_environment_variable() {
 
 #[test]
 fn redis_tls_client_cert_requires_its_cert_file() {
-    let error = section_error::<RedisClientCertConfig>("key_file: /run/secrets/client.key\n");
+    let error = section_error::<BackendClientCertConfig>("key_file: /run/secrets/client.key\n");
     assert_eq!(error.message(), "missing field `cert_file`");
 }
 
 #[test]
 fn redis_tls_client_cert_requires_a_key_reference() {
-    let error = section_error::<RedisClientCertConfig>("cert_file: /etc/client.pem\n");
+    let error = section_error::<BackendClientCertConfig>("cert_file: /etc/client.pem\n");
     assert_eq!(
         error.message(),
         "invalid value: map, expected a valid secret reference: one of `key_env` or `key_file` is required"
@@ -209,7 +209,7 @@ fn redis_tls_client_cert_requires_a_key_reference() {
 
 #[test]
 fn inline_redis_tls_client_key_is_rejected() {
-    let error = section_error::<RedisClientCertConfig>(
+    let error = section_error::<BackendClientCertConfig>(
         "cert_file: /etc/client.pem\nkey: \"-----BEGIN PRIVATE KEY-----\"\n",
     );
     assert_eq!(
@@ -220,7 +220,7 @@ fn inline_redis_tls_client_key_is_rejected() {
 
 #[test]
 fn unknown_redis_tls_client_cert_key_is_rejected() {
-    let error = section_error::<RedisClientCertConfig>(
+    let error = section_error::<BackendClientCertConfig>(
         "cert_file: /etc/client.pem\nkey_file: /k\npassphrase_file: /p\n",
     );
     assert_eq!(

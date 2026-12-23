@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use ostrel_config::{
-    ConfigDuration, RedisClientCertConfig, RedisMode, RedisTlsConfig, SecretRef, SentinelConfig,
+    BackendClientCertConfig, BackendTlsConfig, ConfigDuration, RedisMode, SecretRef, SentinelConfig,
 };
 use redis::{ConnectionAddr, ErrorKind, ProtocolVersion};
 
@@ -21,7 +21,7 @@ fn standalone_config() -> RedisConfig {
         url: SecretRef::Env("REDIS_URL".to_owned()),
         mode: RedisMode::Standalone,
         sentinel: None,
-        tls: RedisTlsConfig::default(),
+        tls: BackendTlsConfig::default(),
         key_prefix: KeyPrefix::new("ostrel:").unwrap(),
         pool_size: 16,
         pubsub_connections: 1,
@@ -52,9 +52,9 @@ fn redis_url(url: &str) -> FakeSecrets {
 
 fn tls_enabled(config: RedisConfig) -> RedisConfig {
     RedisConfig {
-        tls: RedisTlsConfig {
+        tls: BackendTlsConfig {
             enabled: true,
-            ..RedisTlsConfig::default()
+            ..BackendTlsConfig::default()
         },
         ..config
     }
@@ -62,10 +62,10 @@ fn tls_enabled(config: RedisConfig) -> RedisConfig {
 
 fn tls_skipping_the_server_check(config: RedisConfig) -> RedisConfig {
     RedisConfig {
-        tls: RedisTlsConfig {
+        tls: BackendTlsConfig {
             enabled: true,
             insecure_skip_verify: true,
-            ..RedisTlsConfig::default()
+            ..BackendTlsConfig::default()
         },
         ..config
     }
@@ -447,10 +447,10 @@ fn a_unix_socket_without_tls_connects_in_plain_text() {
 #[test]
 fn tls_settings_are_checked_when_the_settings_are_read() {
     let config = RedisConfig {
-        tls: RedisTlsConfig {
+        tls: BackendTlsConfig {
             enabled: true,
             ca_file: Some(PathBuf::from("/etc/ostrel/redis-ca.pem")),
-            ..RedisTlsConfig::default()
+            ..BackendTlsConfig::default()
         },
         ..standalone_config()
     };
@@ -500,10 +500,10 @@ fn tls_secrets_are_read_once_and_never_shown() {
         .with_file("/etc/ostrel/redis-ca.pem", pki.ca_pem())
         .with_file("/etc/ostrel/redis-client.pem", client.cert_pem)
         .with_file("/run/secrets/redis-client.key", client.key_pem.clone());
-    let tls = RedisTlsConfig {
+    let tls = BackendTlsConfig {
         enabled: true,
         ca_file: Some(PathBuf::from("/etc/ostrel/redis-ca.pem")),
-        client_cert: Some(RedisClientCertConfig {
+        client_cert: Some(BackendClientCertConfig {
             cert_file: PathBuf::from("/etc/ostrel/redis-client.pem"),
             key: SecretRef::File(PathBuf::from("/run/secrets/redis-client.key")),
         }),

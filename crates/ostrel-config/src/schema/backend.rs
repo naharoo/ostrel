@@ -29,7 +29,7 @@ pub struct RedisConfig {
     pub url: SecretRef,
     pub mode: RedisMode,
     pub sentinel: Option<SentinelConfig>,
-    pub tls: RedisTlsConfig,
+    pub tls: BackendTlsConfig,
     pub key_prefix: KeyPrefix,
     pub pool_size: u32,
     pub pubsub_connections: u32,
@@ -53,19 +53,19 @@ pub struct SentinelConfig {
     pub password: Option<SecretRef>,
 }
 
-/// `backend.redis.tls`.
+/// `backend.redis.tls` and `backend.postgres.tls`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct RedisTlsConfig {
+pub struct BackendTlsConfig {
     pub enabled: bool,
     pub ca_file: Option<PathBuf>,
-    pub client_cert: Option<RedisClientCertConfig>,
+    pub client_cert: Option<BackendClientCertConfig>,
     pub insecure_skip_verify: bool,
 }
 
-/// `backend.redis.tls.client_cert`: the certificate chain a node presents to Redis, and its private key.
+/// `backend.<kind>.tls.client_cert`: the certificate chain a node presents to the Backend, and its private key.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RedisClientCertConfig {
+pub struct BackendClientCertConfig {
     pub cert_file: PathBuf,
     pub key: SecretRef,
 }
@@ -78,7 +78,7 @@ struct RedisKeys {
     url_file: Option<PathBuf>,
     mode: RedisMode,
     sentinel: Option<SentinelConfig>,
-    tls: RedisTlsConfig,
+    tls: BackendTlsConfig,
     key_prefix: KeyPrefix,
     pool_size: u32,
     pubsub_connections: u32,
@@ -93,7 +93,7 @@ impl Default for RedisKeys {
             url_file: None,
             mode: RedisMode::default(),
             sentinel: None,
-            tls: RedisTlsConfig::default(),
+            tls: BackendTlsConfig::default(),
             key_prefix: KeyPrefix::default(),
             pool_size: 16,
             pubsub_connections: 1,
@@ -147,7 +147,7 @@ impl TryFrom<SentinelKeys> for SentinelConfig {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RedisClientCertKeys {
+struct BackendClientCertKeys {
     cert_file: PathBuf,
     #[serde(default)]
     key: Option<IgnoredAny>,
@@ -157,10 +157,10 @@ struct RedisClientCertKeys {
     key_file: Option<PathBuf>,
 }
 
-impl TryFrom<RedisClientCertKeys> for RedisClientCertConfig {
+impl TryFrom<BackendClientCertKeys> for BackendClientCertConfig {
     type Error = SecretReferenceError;
 
-    fn try_from(keys: RedisClientCertKeys) -> Result<Self, Self::Error> {
+    fn try_from(keys: BackendClientCertKeys) -> Result<Self, Self::Error> {
         Ok(Self {
             cert_file: keys.cert_file,
             key: SecretKeys::new(keys.key, keys.key_env, keys.key_file).required("key")?,
@@ -168,9 +168,9 @@ impl TryFrom<RedisClientCertKeys> for RedisClientCertConfig {
     }
 }
 
-impl<'de> Deserialize<'de> for RedisClientCertConfig {
+impl<'de> Deserialize<'de> for BackendClientCertConfig {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserialize_checked::<D, RedisClientCertKeys, Self>(deserializer)
+        deserialize_checked::<D, BackendClientCertKeys, Self>(deserializer)
     }
 }
 
@@ -226,7 +226,7 @@ impl Serialize for SentinelConfig {
     }
 }
 
-impl Serialize for RedisClientCertConfig {
+impl Serialize for BackendClientCertConfig {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let Self { cert_file, key } = self;
         let mut map = serializer.serialize_map(None)?;

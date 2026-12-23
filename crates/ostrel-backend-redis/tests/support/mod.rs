@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use ostrel_backend::BoxError;
 use ostrel_backend_redis::{KeyPrefix, RedisSettings, RedisTarget, RedisTls};
-use ostrel_config::{RedisTlsConfig, SecretSource};
+use ostrel_config::{BackendTlsConfig, SecretSource};
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType, IsCa, KeyPair,
     KeyUsagePurpose,
@@ -193,10 +193,10 @@ pub(crate) fn trusting(ca: &Pki) -> Result<RedisTls, BoxError> {
     let ca_pem = ca.ca_pem().into_bytes();
     let read_file = move |_: &Path| -> io::Result<Vec<u8>> { Ok(ca_pem.clone()) };
     let env_var = |_: &str| -> Option<OsString> { None };
-    let config = RedisTlsConfig {
+    let config = BackendTlsConfig {
         enabled: true,
         ca_file: Some("/etc/ostrel/redis-ca.pem".into()),
-        ..RedisTlsConfig::default()
+        ..BackendTlsConfig::default()
     };
     let tls = RedisTls::from_config(
         &config,

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, LayoutCheckError, check_layout};
 use ostrel_backend_redis::{CertificateProblem, ConnectError, RedisBackend, RedisSettings};
 use ostrel_config::{
-    ConfigDuration, KeyPrefix, RedisClientCertConfig, RedisConfig, RedisMode, RedisTlsConfig,
+    BackendClientCertConfig, BackendTlsConfig, ConfigDuration, KeyPrefix, RedisConfig, RedisMode,
     SecretRef, SecretSource, SentinelConfig,
 };
 use rcgen::date_time_ymd;
@@ -29,7 +29,7 @@ fn config() -> RedisConfig {
         url: SecretRef::Env("OSTREL_REDIS_URL".to_owned()),
         mode: RedisMode::Standalone,
         sentinel: None,
-        tls: RedisTlsConfig::default(),
+        tls: BackendTlsConfig::default(),
         key_prefix: KeyPrefix::default(),
         pool_size: 4,
         pubsub_connections: 1,
@@ -37,15 +37,15 @@ fn config() -> RedisConfig {
     }
 }
 
-fn trusting_the_ca() -> RedisTlsConfig {
-    RedisTlsConfig {
+fn trusting_the_ca() -> BackendTlsConfig {
+    BackendTlsConfig {
         enabled: true,
         ca_file: Some(PathBuf::from(CA_FILE)),
-        ..RedisTlsConfig::default()
+        ..BackendTlsConfig::default()
     }
 }
 
-fn with_tls(tls: RedisTlsConfig) -> RedisConfig {
+fn with_tls(tls: BackendTlsConfig) -> RedisConfig {
     RedisConfig { tls, ..config() }
 }
 
@@ -131,8 +131,8 @@ async fn a_node_presents_its_client_certificate(server: Server) -> Result<(), Bo
         .await?;
     let ca_pem = pki.ca_pem();
     let client = clients.issue(&certificate_for(&["ostrel-node".to_owned()])?)?;
-    let tls = RedisTlsConfig {
-        client_cert: Some(RedisClientCertConfig {
+    let tls = BackendTlsConfig {
+        client_cert: Some(BackendClientCertConfig {
             cert_file: PathBuf::from(CLIENT_CERT_FILE),
             key: SecretRef::File(PathBuf::from(CLIENT_KEY_FILE)),
         }),
@@ -356,10 +356,10 @@ async fn insecure_skip_verify_connects_to_an_untrusted_server() {
         .start_tls(&unknown_ca, trusted(&unknown_ca), None)
         .await
         .unwrap();
-    let tls = RedisTlsConfig {
+    let tls = BackendTlsConfig {
         enabled: true,
         insecure_skip_verify: true,
-        ..RedisTlsConfig::default()
+        ..BackendTlsConfig::default()
     };
 
     connects_migrates_and_passes_the_layout_check(

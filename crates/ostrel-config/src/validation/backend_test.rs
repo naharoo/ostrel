@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::test_support::{parse_section, valid_config, violation, violations};
 use crate::{
-    BackendKind, ClusterConfig, Condition, ConfigDuration, RedisClientCertConfig, RedisConfig,
+    BackendClientCertConfig, BackendKind, ClusterConfig, Condition, ConfigDuration, RedisConfig,
     RedisMode, SecretRef, ViolationKind,
 };
 
@@ -132,7 +132,7 @@ fn rejects_zero_pool_sizes_and_command_timeout() {
 fn tls_settings_require_tls_enabled() {
     let mut plain = standalone();
     plain.tls.ca_file = Some(PathBuf::from("/etc/ca.pem"));
-    plain.tls.client_cert = Some(RedisClientCertConfig {
+    plain.tls.client_cert = Some(BackendClientCertConfig {
         cert_file: PathBuf::from("/etc/client.pem"),
         key: SecretRef::File(PathBuf::from("/run/secrets/client.key")),
     });
