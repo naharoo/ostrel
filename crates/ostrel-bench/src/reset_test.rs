@@ -1,7 +1,9 @@
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use super::{Attempt, CadenceError, Fleet, ResetError, ResetRunner, benchmark_runs, reset};
+use super::{
+    Attempt, CadenceError, Fleet, ResetError, ResetRunner, benchmark_runs, establish, reset,
+};
 
 const NO_PACE: Duration = Duration::ZERO;
 
@@ -208,6 +210,25 @@ async fn nodes_that_never_become_ready_are_tried_exactly_the_attempts_allowed_an
         *events.borrow(),
         ["reset", "establish", "establish", "establish"]
     );
+}
+
+#[tokio::test]
+async fn nodes_not_found_at_the_start_say_no_reset_ran_and_that_a_failed_reset_leaves_the_fleet_down()
+ {
+    let (events, generation) = (RefCell::new(Vec::new()), Cell::new(0));
+    let mut nodes = Nodes::new(&events, &generation);
+    nodes.never_ready = true;
+    let failed = establish(&nodes, 3, NO_PACE).await;
+    let expected = ResetError::NotFoundAtStart {
+        attempts: 3,
+        last: "node b of generation 0 is not ready".to_owned(),
+    };
+    assert_eq!(failed.err(), Some(expected.clone()));
+    assert_eq!(
+        expected.to_string(),
+        "the nodes were not found at the start, in 3 attempts, before any reset ran; the last: node b of generation 0 is not ready; a reset that failed after it stopped the nodes leaves the fleet down"
+    );
+    assert_eq!(*events.borrow(), ["establish", "establish", "establish"]);
 }
 
 #[tokio::test]

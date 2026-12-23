@@ -34,6 +34,10 @@ pub enum ResetError {
     Failed(Option<i32>),
     #[error("the nodes were not ready after the reset, in {attempts} attempts; the last: {last}")]
     NotReady { attempts: usize, last: String },
+    #[error(
+        "the nodes were not found at the start, in {attempts} attempts, before any reset ran; the last: {last}; a reset that failed after it stopped the nodes leaves the fleet down"
+    )]
+    NotFoundAtStart { attempts: usize, last: String },
     #[error("{0}")]
     Refused(String),
 }
@@ -63,28 +67,53 @@ pub async fn reset<R: ResetRunner, F: Fleet>(
         Some(0) => {}
         other => return Err(ResetError::Failed(other)),
     }
-    establish(fleet, attempts, pace).await
+    try_establish(fleet, attempts, pace)
+        .await
+        .map_err(|failure| match failure {
+            Unestablished::Refused(why) => ResetError::Refused(why),
+            Unestablished::NotReady { attempts, last } => ResetError::NotReady { attempts, last },
+        })
 }
 
-/// Establishes the rig on the nodes as they are: tried up to `attempts` times, `pace` apart, until one is ready;
-/// a refusal ends it at once.
+/// Establishes the rig on the nodes as they are before any reset ran: tried up to `attempts` times, `pace` apart,
+/// until one is ready; a refusal ends it at once, and nodes never found are named as not found at the start.
 pub async fn establish<F: Fleet>(
     fleet: &F,
     attempts: usize,
     pace: Duration,
 ) -> Result<F::Rig, ResetError> {
+    try_establish(fleet, attempts, pace)
+        .await
+        .map_err(|failure| match failure {
+            Unestablished::Refused(why) => ResetError::Refused(why),
+            Unestablished::NotReady { attempts, last } => {
+                ResetError::NotFoundAtStart { attempts, last }
+            }
+        })
+}
+
+enum Unestablished {
+    Refused(String),
+    NotReady { attempts: usize, last: String },
+}
+
+async fn try_establish<F: Fleet>(
+    fleet: &F,
+    attempts: usize,
+    pace: Duration,
+) -> Result<F::Rig, Unestablished> {
     let mut last = String::new();
     for attempt in 1..=attempts {
         match fleet.establish().await {
             Attempt::Ready(rig) => return Ok(rig),
-            Attempt::Refused(why) => return Err(ResetError::Refused(why)),
+            Attempt::Refused(why) => return Err(Unestablished::Refused(why)),
             Attempt::NotYet(why) => last = why,
         }
         if attempt < attempts {
             tokio::time::sleep(pace).await;
         }
     }
-    Err(ResetError::NotReady { attempts, last })
+    Err(Unestablished::NotReady { attempts, last })
 }
 
 /// The runs of one benchmark, after one reset and not one before each run: they share the rig the reset
