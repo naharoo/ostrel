@@ -1,0 +1,335 @@
+//! `migrate` and the layout against real servers: what an unmigrated, a migrated and a newer schema look like,
+//! what two nodes migrating at once leave, and what a refused TLS handshake does to the start.
+
+mod support;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_backend::{
+    Backend, BackendError, BoxError, LAYOUT_VERSION, LayoutCheckError, check_layout,
+};
+use ostrel_backend_postgres::{
+    CertificateProblem, ConnectError, PostgresBackend, PostgresBackendError,
+};
+use support::{NEWEST, OLDEST, Pki, Running, Variant};
+use tokio_postgres::{Client, NoTls};
+
+/// How long a condition of the server is waited for before the test is called hung.
+const CONDITION_WITHIN: Duration = Duration::from_secs(60);
+
+fn fresh_schema() -> String {
+    format!("migrate_{}", uuid::Uuid::now_v7().simple())
+}
+
+async fn connect(running: &Running, schema: &str) -> Result<PostgresBackend, ConnectError> {
+    PostgresBackend::connect(running.settings(schema).expect("settings")).await
+}
+
+struct Admin {
+    client: Client,
+    _driver: tokio::task::JoinHandle<()>,
+}
+
+async fn admin(running: &Running) -> Result<Admin, BoxError> {
+    let (client, connection) = tokio_postgres::connect(running.admin_url(), NoTls).await?;
+    let driver = tokio::spawn(async move {
+        drop(connection.await);
+    });
+    Ok(Admin {
+        client,
+        _driver: driver,
+    })
+}
+
+impl Admin {
+    async fn count(&self, sql: &str) -> Result<i64, BoxError> {
+        let rows = self.client.query_typed(sql, &[]).await?;
+        Ok(rows[0].get::<_, i64>(0))
+    }
+
+    async fn text(&self, sql: &str) -> Result<String, BoxError> {
+        let rows = self.client.query_typed(sql, &[]).await?;
+        Ok(rows[0].get::<_, String>(0))
+    }
+}
+
+#[tokio::test]
+async fn an_unmigrated_schema_has_no_layout_and_a_node_would_refuse_to_start_on_it() {
+    let running = support::start(Variant::Plain, OLDEST).await.unwrap();
+    let backend = connect(&running, &fresh_schema()).await.unwrap();
+
+    let found = backend.layout_version().await.unwrap();
+
+    assert_eq!(found, None);
+    assert_eq!(check_layout(found), Err(LayoutCheckError::NotMigrated));
+}
+
+#[tokio::test]
+async fn migrate_records_the_layout_in_a_meta_table_of_the_schema_and_creates_nothing_outside_it() {
+    let running = support::start(Variant::Plain, OLDEST).await.unwrap();
+    let schema = fresh_schema();
+    let backend = connect(&running, &schema).await.unwrap();
+
+    backend.migrate(LAYOUT_VERSION).await.unwrap();
+
+    let admin = admin(&running).await.unwrap();
+    assert_eq!(
+        admin
+            .text(&format!(
+                "SELECT value FROM {schema}.meta WHERE key = 'layout'"
+            ))
+            .await
+            .unwrap(),
+        "2"
+    );
+    assert_eq!(
+        admin
+            .count(&format!(
+                "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', '{schema}')"
+            ))
+            .await
+            .unwrap(),
+        0,
+        "no object lies outside the deployment's schema"
+    );
+    assert_eq!(
+        check_layout(backend.layout_version().await.unwrap()),
+        Ok(())
+    );
+}
+
+#[tokio::test]
+async fn migrating_twice_leaves_one_layout() {
+    let running = support::start(Variant::Plain, OLDEST).await.unwrap();
+    let schema = fresh_schema();
+    let backend = connect(&running, &schema).await.unwrap();
+
+    backend.migrate(LAYOUT_VERSION).await.unwrap();
+    backend.migrate(LAYOUT_VERSION).await.unwrap();
+
+    let admin = admin(&running).await.unwrap();
+    assert_eq!(
+        admin
+            .count(&format!("SELECT count(*) FROM {schema}.meta"))
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_migration_to_a_layout_this_node_does_not_write_is_invalid() {
+    let running = support::start(Variant::Plain, OLDEST).await.unwrap();
+    let backend = connect(&running, &fresh_schema()).await.unwrap();
+
+    let error = backend.migrate(LAYOUT_VERSION + 1).await.unwrap_err();
+
+    assert!(
+        matches!(&error, BackendError::Invalid { detail }
+            if detail == "cannot migrate to layout 3: this node supports layout 2 only"),
+        "{error:?}"
+    );
+    assert_eq!(
+        backend.layout_version().await.unwrap(),
+        None,
+        "nothing was installed"
+    );
+}
+
+#[tokio::test]
+async fn a_newer_layout_is_refused_by_the_check_and_never_downgraded() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let schema = fresh_schema();
+    let backend = connect(&running, &schema).await.unwrap();
+    backend.migrate(LAYOUT_VERSION).await.unwrap();
+    let admin = admin(&running).await.unwrap();
+    admin
+        .client
+        .batch_execute(&format!(
+            "UPDATE {schema}.meta SET value = '3' WHERE key = 'layout'"
+        ))
+        .await
+        .unwrap();
+
+    let found = backend.layout_version().await.unwrap();
+    let migrated = backend.migrate(LAYOUT_VERSION).await.unwrap_err();
+
+    assert_eq!(found, Some(3));
+    assert_eq!(
+        check_layout(found),
+        Err(LayoutCheckError::Newer {
+            found: 3,
+            supported: 2
+        })
+    );
+    assert!(
+        matches!(&migrated, BackendError::Conflict { detail }
+            if detail == "the backend layout 3 is newer than layout 2; a migration never downgrades"),
+        "{migrated:?}"
+    );
+    assert_eq!(
+        admin
+            .text(&format!(
+                "SELECT value FROM {schema}.meta WHERE key = 'layout'"
+            ))
+            .await
+            .unwrap(),
+        "3",
+        "the refused migration changed nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_layout_that_is_not_a_number_is_unreadable() {
+    let running = support::start(Variant::Plain, OLDEST).await.unwrap();
+    let schema = fresh_schema();
+    let backend = connect(&running, &schema).await.unwrap();
+    backend.migrate(LAYOUT_VERSION).await.unwrap();
+    admin(&running)
+        .await
+        .unwrap()
+        .client
+        .batch_execute(&format!(
+            "UPDATE {schema}.meta SET value = 'two' WHERE key = 'layout'"
+        ))
+        .await
+        .unwrap();
+
+    let error = backend.layout_version().await.unwrap_err();
+
+    let BackendError::Internal { source } = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        source.downcast_ref::<PostgresBackendError>(),
+        Some(&PostgresBackendError::LayoutUnreadable {
+            stored: "two".to_owned()
+        })
+    );
+}
+
+/// How many sessions wait for an advisory lock right now.
+async fn waiting_for_an_advisory_lock(admin: &Admin) -> Result<i64, BoxError> {
+    admin
+        .count(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE wait_event_type = 'Lock' AND wait_event = 'advisory'",
+        )
+        .await
+}
+
+#[tokio::test]
+async fn nodes_that_migrate_at_once_wait_for_one_transaction_scoped_lock_and_leave_one_layout() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let schema = fresh_schema();
+    let nodes = [
+        Arc::new(connect(&running, &schema).await.unwrap()),
+        Arc::new(connect(&running, &schema).await.unwrap()),
+    ];
+    let admin = admin(&running).await.unwrap();
+    admin.client.batch_execute("BEGIN").await.unwrap();
+    admin
+        .client
+        .batch_execute(&format!(
+            "SELECT pg_advisory_xact_lock(hashtextextended('ostrel.migrate:{schema}', 0))"
+        ))
+        .await
+        .unwrap();
+    let migrating: Vec<_> = nodes
+        .iter()
+        .map(|node| {
+            let node = Arc::clone(node);
+            tokio::spawn(async move { node.migrate(LAYOUT_VERSION).await })
+        })
+        .collect();
+
+    tokio::time::timeout(CONDITION_WITHIN, async {
+        while waiting_for_an_advisory_lock(&admin).await.unwrap() < 2 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("both nodes wait for the lock");
+    let before = admin
+        .count(&format!(
+            "SELECT count(*) FROM pg_namespace WHERE nspname = '{schema}'"
+        ))
+        .await
+        .unwrap();
+    admin.client.batch_execute("COMMIT").await.unwrap();
+    for node in migrating {
+        node.await.unwrap().unwrap();
+    }
+
+    assert_eq!(
+        before, 0,
+        "a node that waits for the lock has installed nothing"
+    );
+    assert_eq!(
+        admin
+            .count(&format!("SELECT count(*) FROM {schema}.meta"))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        nodes[0].layout_version().await.unwrap(),
+        Some(LAYOUT_VERSION)
+    );
+}
+
+#[tokio::test]
+async fn a_server_whose_certificate_no_trusted_authority_signed_refuses_the_start() {
+    let running = support::start(Variant::Tls, NEWEST).await.unwrap();
+    let another_authority = support::trusting(&Pki::new().unwrap()).unwrap();
+    let settings = running
+        .settings_trusting(&fresh_schema(), Some(&another_authority))
+        .unwrap();
+
+    let error = PostgresBackend::connect(settings)
+        .await
+        .map(|_backend| ())
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            &error,
+            ConnectError::ServerCertificateRejected {
+                problem: CertificateProblem::UnknownIssuer,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn tls_asked_of_a_server_that_does_not_speak_it_refuses_the_start() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let tls = support::trusting(&Pki::new().unwrap()).unwrap();
+    let settings = running
+        .settings_trusting(&fresh_schema(), Some(&tls))
+        .unwrap();
+
+    let error = PostgresBackend::connect(settings)
+        .await
+        .map(|_backend| ())
+        .unwrap_err();
+
+    assert!(
+        matches!(error, ConnectError::Unreachable { .. }),
+        "{error:?}"
+    );
+    let mut chain = vec![error.to_string()];
+    let mut cause = <ConnectError as std::error::Error>::source(&error);
+    while let Some(next) = cause {
+        chain.push(next.to_string());
+        cause = next.source();
+    }
+    assert!(
+        chain.iter().any(|link| link.contains("server does not support TLS")),
+        "{chain:?}"
+    );
+}

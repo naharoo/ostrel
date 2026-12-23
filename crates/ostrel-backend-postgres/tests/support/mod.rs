@@ -118,6 +118,11 @@ pub(crate) async fn start(variant: Variant, tag: &str) -> Result<Running, BoxErr
 impl Running {
     /// Prepares the schema `name` for one test: the least-privilege role owns the one its administrator made,
     /// and every other node makes its own with `migrate`.
+    /// Where an administrator reaches the server, never through a pooler.
+    pub(crate) fn admin_url(&self) -> &str {
+        &self.admin_url
+    }
+
     pub(crate) async fn prepare_schema(&self, name: &str) -> Result<(), BoxError> {
         if self.variant == Variant::LeastPrivilege {
             administer(
@@ -130,9 +135,18 @@ impl Running {
     }
 
     pub(crate) fn settings(&self, schema: &str) -> Result<PostgresSettings, BoxError> {
+        self.settings_trusting(schema, self.tls.as_ref())
+    }
+
+    /// Settings that reach the server as the variant does, but over `tls` where the variant has its own.
+    pub(crate) fn settings_trusting(
+        &self,
+        schema: &str,
+        tls: Option<&PostgresTls>,
+    ) -> Result<PostgresSettings, BoxError> {
         let settings = PostgresSettings::new(
             &self.node_url,
-            self.tls.as_ref(),
+            tls,
             SchemaName::new(schema)?,
             NonZeroU32::new(4).ok_or("a pool needs a connection")?,
             Duration::from_secs(60),
@@ -287,7 +301,7 @@ async fn names_of(container: &ContainerAsync<GenericImage>) -> Result<Vec<String
 }
 
 /// TLS that trusts only `ca`, read through the adapter's own configuration path.
-fn trusting(ca: &Pki) -> Result<PostgresTls, BoxError> {
+pub(crate) fn trusting(ca: &Pki) -> Result<PostgresTls, BoxError> {
     let ca_pem = ca.ca_pem().into_bytes();
     let read_file = move |_: &Path| -> io::Result<Vec<u8>> { Ok(ca_pem.clone()) };
     let env_var = |_: &str| -> Option<OsString> { None };
