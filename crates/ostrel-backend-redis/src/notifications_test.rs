@@ -1612,3 +1612,20 @@ async fn a_subscription_is_told_when_its_pub_sub_connection_dropped_and_when_it_
     )
     .await;
 }
+
+#[tokio::test]
+async fn a_subscription_made_while_its_pub_sub_connection_is_down_starts_interrupted() {
+    let redis = TestRedis::start().await;
+    let notifications = open(&redis, "test:").await;
+    notifications.connections[0].replace(None);
+
+    let mut events = notifications
+        .subscribe(&[Channel::Contracts])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::Delivery(Delivery::Interrupted)
+    );
+}
