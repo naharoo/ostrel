@@ -259,7 +259,7 @@ async fn converse<L: PartyLink>(
             .await
             {
                 Read::Over(over) => return over,
-                Read::Again { after } => Some(poll_wait.sleep(after)),
+                Read::Again { after, .. } => Some(poll_wait.sleep(after)),
             };
         }
         tokio::select! {
@@ -327,7 +327,8 @@ async fn pending_unless_set<F: Future + Unpin>(slot: &mut Option<F>) -> F::Outpu
 
 /// Reads the call for a party that has read it `idle_reads` times in a row without news, which the read is told
 /// of only while the notifications of the call are delivered, since otherwise the poll is the party's only way
-/// to learn; counts the read when it found the call going on.
+/// to learn; counts the read when it found the call going on and sent the party nothing, and starts the count
+/// over when it sent something, which a call whose wake was lost would have left unsent until now.
 async fn read_idle<L: PartyLink>(
     seams: Seams<'_>,
     attachment: &Attachment,
@@ -340,8 +341,11 @@ async fn read_idle<L: PartyLink>(
         .clone()
         .after_idle_reads(if delivering { *idle_reads } else { 0 });
     let read = read(seams, &told, sent, link).await;
-    if let Read::Again { .. } = read {
-        *idle_reads = idle_reads.saturating_add(1);
+    if let Read::Again { news, .. } = &read {
+        *idle_reads = match news {
+            News::Found => 0,
+            News::None => idle_reads.saturating_add(1),
+        };
     }
     read
 }
@@ -392,7 +396,7 @@ async fn open_watch_while_reading<L: PartyLink>(
             watch = &mut opening, if opened.is_none() => opened = Some(watch),
             read = &mut reading => return match read {
                 Read::Over(over) => Err(over),
-                Read::Again { after } => Ok(match opened {
+                Read::Again { after, .. } => Ok(match opened {
                     Some(watch) => (watch, None, after),
                     None => (
                         CallWatch::unwatched(attachment.call_id()),
@@ -419,7 +423,14 @@ enum Read {
     Over(Over),
     Again {
         after: Duration,
+        news: News,
     },
+}
+
+/// Whether a read of a call that goes on sent the party anything.
+enum News {
+    Found,
+    None,
 }
 
 /// The groups of the branches this conversation sent, kept for as long as it lives and so lost with it: an
@@ -495,6 +506,7 @@ async fn read<L: PartyLink>(
             return Read::Over(Over::Settled);
         }
     };
+    let branches_found = !branches.is_empty();
     if let Open::No = send_branches(&mut sent.given, branches, link).await {
         return Read::Over(Over::PartyLeft);
     }
@@ -513,8 +525,15 @@ async fn read<L: PartyLink>(
         }
         Waiting::Poll { after } => match send_progress(&mut sent.feed, progress, link).await {
             Err(Closed) => Read::Over(Over::PartyLeft),
-            Ok(held_for) => Read::Again {
-                after: held_for.map_or(after, |opens_in| after.min(opens_in)),
+            Ok(progressed) => Read::Again {
+                after: progressed
+                    .held_for
+                    .map_or(after, |opens_in| after.min(opens_in)),
+                news: if progressed.sent || branches_found {
+                    News::Found
+                } else {
+                    News::None
+                },
             },
         },
     }
@@ -569,13 +588,16 @@ async fn send_progress<L: PartyLink>(
     feed: &mut Feed,
     found: Option<Reported>,
     link: &mut L,
-) -> Result<Option<Duration>, Closed> {
+) -> Result<Progressed, Closed> {
     let Some(feed) = feed.0.as_mut() else {
-        return Ok(None);
+        return Ok(Progressed::NOTHING);
     };
     match feed.offer(found.as_ref()) {
-        Offer::Nothing => Ok(None),
-        Offer::Hold { opens_in } => Ok(Some(opens_in)),
+        Offer::Nothing => Ok(Progressed::NOTHING),
+        Offer::Hold { opens_in } => Ok(Progressed {
+            held_for: Some(opens_in),
+            sent: false,
+        }),
         Offer::Send(report) => {
             if let Open::No = link.progress(report).await {
                 return Err(Closed);
@@ -583,9 +605,27 @@ async fn send_progress<L: PartyLink>(
             if let Some(found) = &found {
                 feed.sent(found);
             }
-            Ok(None)
+            Ok(Progressed {
+                held_for: None,
+                sent: true,
+            })
         }
     }
+}
+
+/// What offering the progress a read found came to.
+struct Progressed {
+    /// How long until the window that holds a report back opens.
+    held_for: Option<Duration>,
+    /// Whether a report was sent.
+    sent: bool,
+}
+
+impl Progressed {
+    const NOTHING: Self = Self {
+        held_for: None,
+        sent: false,
+    };
 }
 
 /// Sends the branches in the order given, each marked as given once it was sent, and says whether the party can
