@@ -333,7 +333,7 @@ Limits on every CEL expression.
 |---|---|---|---|
 | `registry.retained_revisions` | int | `20` | Revisions kept per contract. |
 | `registry.ownership[].prefix` | string | required | Package prefix, e.g. `acme.orders.`. |
-| `registry.ownership[].allow` | CEL bool over `control` and `now` | required | Who may push contracts under the prefix, e.g. `has(control.repository) && control.repository == 'acme/orders-service'`. The longest matching prefix decides; a package with no matching prefix may be pushed only by an `admin`; an `admin` may push any prefix and use `--force`. The Admin API also gates contract check and push behind the `viewer` role, so a CI identity needs a control issuer, a `roles.viewer` expression it satisfies, and a matching `allow` rule. |
+| `registry.ownership[].allow` | CEL bool over `control` and `now` | required | Who may push contracts under the prefix, e.g. `has(control.repository) && control.repository == 'acme/orders-service'`; for GitHub Actions OIDC also pin the branch (map the token's `ref`, require `refs/heads/main`) and `repository_owner`, since a repository-only rule admits any branch, pull request and workflow of that repository (recipe in the clients skill's `references/registry.md`). The expression sees only `control` and `now`, so it cannot tell a `check` from a `push`: a token it admits can do both, and pull requests check with `ostrel contract check --offline` instead. The longest matching prefix decides; a package with no matching prefix may be pushed only by an `admin`; an `admin` may push any prefix and use `--force`. The Admin API also gates contract check and push behind the `viewer` role, so a CI identity needs a control issuer, a `roles.viewer` expression it satisfies, and a matching `allow` rule. |
 
 ## quotas
 
@@ -519,7 +519,7 @@ auth:
       - name: github                 # CI: GitHub Actions OIDC
         issuer: https://token.actions.githubusercontent.com
         audiences: [ostrel-control]
-        attributes: { subject: "claims.sub", repository: "claims.repository" }
+        attributes: { subject: "claims.sub", repository: "claims.repository", owner: "claims.repository_owner", ref: "claims.ref" }
     roles:
       viewer: "has(control.email) || (has(control.repository) && control.repository == 'acme/orders-service')"
       operator: "has(control.groups) && 'ostrel-operators' in control.groups"
@@ -535,7 +535,10 @@ auth:
 registry:
   ownership:                         # who may push which packages
     - prefix: "acme.orders."
-      allow: "has(control.repository) && control.repository == 'acme/orders-service'"
+      allow: >-
+        has(control.owner) && control.owner == 'acme' &&
+        has(control.repository) && control.repository == 'acme/orders-service' &&
+        has(control.ref) && control.ref == 'refs/heads/main'
 
 quotas:
   - name: tenant-rate
