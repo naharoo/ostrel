@@ -17,13 +17,13 @@ Until the adapter crate and the composition root exist, nothing reads the sectio
 - `notifications.connections` is kept as an `Option`, `None` being the default, and `PostgresNotificationsConfig::connections()` reads it with its default of 1. Set beside `enabled: false` it is `NotAllowed`, even when it equals the default, and then it is not also checked to be positive: one violation for a key. A set `notifications.url` beside `enabled: false` is `NotAllowed` at `backend.postgres.notifications.url`, the key the secret references name, as `backend.redis.url` does for Redis.
 - A `postgres` section under any kind but postgres is `NotAllowed`, and a `redis` section under the postgres kind likewise, as `redis` under `memory` already was.
 - The TLS settings are one type, `BackendTlsConfig` with `BackendClientCertConfig`, for both networked Backends, the old `Redis`-prefixed names being renamed in every caller.
-- `backend.postgres` is an inert section until the adapter reads it: `config check` and the node warn `SECTION_INERT` for it, and `backend::open` refuses the postgres kind with `BackendOpenError::NotAvailable`. The change that makes the adapter read the section deletes the list entry and that error variant.
+- `backend.postgres` was listed as an inert section while nothing read it. The entry left the list together with the adapter's settings reader, before the composition root reads the section, so that `config check` no longer says `SECTION_INERT` for it. `backend::open` still refuses the postgres kind with `BackendOpenError::NotAvailable`, and the change that makes the node open the Postgres Backend deletes that variant. This work package ships as one change, so by its merge the node reads the section, and no released state has `config check` silent while the node refuses it.
 
 ## Consequences
 
 - A schema is refused at `config check` for what Postgres would refuse or for what would make a later quoting mistake, and a name an operator already wrote in capitals must be written in lowercase.
 - The effective config of every cluster now renders `"postgres": null`, so the config hash of every config changes once.
-- The stage that builds the adapter has two deletions to make, each guarded: the inert list entry (a test fails once the section has a reader) and `NotAvailable`.
+- The two deletions did not happen together: the inert list entry went with the settings reader (its guard test failed once the section had a reader), and `NotAvailable` stays until the composition root opens the Postgres Backend. Between the two, a node refuses a postgres kind that `config check` accepts.
 
 ## Alternatives considered
 
