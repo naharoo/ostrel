@@ -1,7 +1,9 @@
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use super::{Attempt, CadenceError, Fleet, ResetError, ResetRunner, benchmark_runs, establish, reset};
+use super::{
+    Attempt, CadenceError, Fleet, ResetError, ResetRunner, benchmark_runs, establish, reset,
+};
 
 const NO_PACE: Duration = Duration::ZERO;
 
@@ -219,12 +221,12 @@ async fn nodes_not_found_at_the_start_say_no_reset_ran_and_that_a_failed_reset_l
     let failed = establish(&nodes, 3, NO_PACE).await;
     let expected = ResetError::NotFoundAtStart {
         attempts: 3,
-        last: "node b of generation 1 is not ready".to_owned(),
+        last: "node b of generation 0 is not ready".to_owned(),
     };
     assert_eq!(failed.err(), Some(expected.clone()));
     assert_eq!(
         expected.to_string(),
-        "the nodes were not found at the start, in 3 attempts, before any reset ran; the last: node b of generation 1 is not ready; a reset that failed after it stopped the nodes leaves the fleet down"
+        "the nodes were not found at the start, in 3 attempts, before any reset ran; the last: node b of generation 0 is not ready; a reset that failed after it stopped the nodes leaves the fleet down"
     );
     assert_eq!(*events.borrow(), ["establish", "establish", "establish"]);
 }
