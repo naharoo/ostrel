@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant as Clock};
 
-use ostrel_bench::connections::{StreamRead, Verdict, arrivals_line, verdict_of};
+use ostrel_bench::connections::{
+    SETTLE_HORIZON, StreamRead, Verdict, arrivals_line, verdicts_of_reads,
+};
 use ostrel_bench::refusal::{Refused, refusal_of};
 use ostrel_contract_fixtures::billing_contract::pb as billing;
 use ostrel_e2e::raw_client::{RawClient, RawError, RawStream};
@@ -27,9 +29,9 @@ use crate::rig::BenchError;
 /// The gate every held call waits at: the Responders release it after the memory of the node was read.
 pub(crate) const HELD_GATE: &str = "held";
 
-/// How long the results of the released calls are waited for, all together, before the streams that have said
-/// nothing are told as unconfirmed. It is a failure bound, long enough that a node which completes the calls
-/// slowly is told apart from one that never does.
+/// The longest the results of the released calls are waited for, all together, before the streams that have said
+/// nothing are told as unconfirmed, however steadily other results keep coming. The settle horizon ends the wait
+/// sooner when nothing comes any more.
 const RESULT_WAIT: Duration = Duration::from_mins(40);
 
 /// How often the results delivered so far are told while the released calls are waited for.
@@ -43,7 +45,6 @@ pub(crate) struct Holder {
 /// What each held call's own stream delivers, all read together within one bound.
 pub(crate) async fn results(holders: Vec<Holder>) -> Result<Vec<Verdict>, BenchError> {
     let released = Instant::now();
-    let deadline = released + RESULT_WAIT;
     let asked = holders.len();
     let delivered = Arc::new(AtomicUsize::new(0));
     let telling = tokio::spawn({
@@ -58,25 +59,23 @@ pub(crate) async fn results(holders: Vec<Holder>) -> Result<Vec<Verdict>, BenchE
             }
         }
     });
-    let mut reading = JoinSet::new();
-    for mut holder in holders {
-        let delivered = Arc::clone(&delivered);
-        reading.spawn(async move {
-            let read = tokio::time::timeout_at(deadline, read_result(&mut holder.call))
-                .await
-                .unwrap_or(StreamRead::Silent);
-            drop(holder.client);
-            if matches!(read, StreamRead::Final(_)) {
-                delivered.fetch_add(1, Ordering::Relaxed);
+    let reads: Vec<_> = holders
+        .into_iter()
+        .map(|mut holder| {
+            let delivered = Arc::clone(&delivered);
+            async move {
+                let read = read_result(&mut holder.call).await;
+                drop(holder.client);
+                if matches!(read, StreamRead::Final(_)) {
+                    delivered.fetch_add(1, Ordering::Relaxed);
+                }
+                read
             }
-            verdict_of(&read)
-        });
-    }
-    let mut verdicts = Vec::new();
-    while let Some(done) = reading.join_next().await {
-        verdicts.push(done?);
-    }
+        })
+        .collect();
+    let verdicts = verdicts_of_reads(reads, SETTLE_HORIZON, RESULT_WAIT).await;
     telling.abort();
+    let verdicts = verdicts?;
     let line = arrivals_line(released.elapsed(), delivered.load(Ordering::Relaxed), asked);
     drop(writeln!(std::io::stdout(), "last result in: {line}"));
     Ok(verdicts)

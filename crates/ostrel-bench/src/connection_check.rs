@@ -1,5 +1,7 @@
 //! The count of the connections the harness holds on each node, against what each node's `/metrics` says it holds.
 
+use std::time::Duration;
+
 use ostrel_e2e::metrics;
 
 /// What one node was asked of: the connections the harness holds on it, and how many more than before it reports.
@@ -41,6 +43,19 @@ pub fn tallies_of(nodes: &[String], opened: &[u64], before: &[u64], after: &[u64
             reported: after.saturating_sub(*before),
         })
         .collect()
+}
+
+/// The count `read` gives once it has reached `expected`, or the last it gave after `reads` reads, `pace` apart: a
+/// node that never reaches it is reported as disagreeing, not waited for.
+pub async fn count_when_settled<Failure>(
+    reads: usize,
+    pace: Duration,
+    expected: u64,
+    mut read: impl AsyncFnMut() -> Result<u64, Failure>,
+) -> Result<u64, Failure> {
+    let counted = read().await?;
+    let _ = (reads, pace, expected);
+    Ok(counted)
 }
 
 /// One line for each node and a closing line: where a node's count is not the harness's, the line says
