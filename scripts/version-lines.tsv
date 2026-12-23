@@ -1,7 +1,7 @@
 # The source lines that carry the version of the workspace and no manifest does: <file><TAB><line>, with @ for the
 # version. sdk-versions.sh fails where a file does not hold its line at the workspace version and release.sh moves
 # each line to the new one. A stub declares ^<version> of the crate that generated it, so the golden stubs move too,
-# and an example deploys the image of the release.
+# an example deploys the image of the release, and a skill names the release it was written for.
 sdks/ts/packages/sdk/src/runtime.ts	export const SDK_VERSION = '@';
 sdks/python/src/ostrel/_version.py	SDK_VERSION = "@"
 crates/ostrel-codegen/tests/ts-check/surface/index.d.ts	export type AdmittedRanges = "^@";
@@ -13,3 +13,9 @@ crates/ostrel-codegen/tests/golden/ts-keys/acme/keys/v1/keys_ostrel.ts	export co
 crates/ostrel-codegen/tests/golden/python/acme/orders/v1/orders_ostrel.py	REQUIRED_RUNTIME: _Final = "^@"
 deploy/examples/30-migrate-job.yaml	image: ghcr.io/naharoo/ostrel:@
 deploy/examples/40-node.yaml	image: ghcr.io/naharoo/ostrel:@
+skills/ostrel-ops/SKILL.md	  version: "@"
+skills/ostrel-ops/SKILL.md	**Written for Ostrel v@.**
+skills/ostrel-ops/SKILL.md	naharoo/ostrel/v@/
+skills/ostrel-clients/SKILL.md	  version: "@"
+skills/ostrel-clients/SKILL.md	**Written for Ostrel v@.**
+skills/ostrel-clients/SKILL.md	naharoo/ostrel/v@/
