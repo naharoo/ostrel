@@ -436,6 +436,42 @@ async fn the_capabilities_of_the_wrapped_backend_are_its_own() {
 }
 
 #[tokio::test]
+async fn the_capabilities_a_wrapped_backend_reports_are_exactly_what_the_metered_one_reports() {
+    let reported = Capabilities {
+        native_expiry: true,
+        notifications: false,
+        durable: true,
+        multi_node: true,
+        max_value_bytes: 4242,
+    };
+    let clock = Arc::new(ManualClock::new(conformance_start()));
+    let inner: &'static crate::test_support::with_capabilities::WithCapabilities<MemoryBackend> =
+        Box::leak(Box::new(
+            crate::test_support::with_capabilities::WithCapabilities::new(
+                MemoryBackend::new(Arc::clone(&clock) as Arc<dyn Clock>),
+                reported,
+            ),
+        ));
+    let synced: &'static NodeClock = Box::leak(Box::new(
+        NodeClock::sync(Arc::clone(&clock) as Arc<dyn Clock>, inner)
+            .await
+            .expect("the node syncs with the backend"),
+    ));
+    let metrics = Arc::new(Metrics::new(
+        NodeId::generate(),
+        true,
+        &BuildInfo {
+            version: "test",
+            protocol: "test",
+        },
+    ));
+
+    let metered = MeteredBackend::new(inner, synced, metrics);
+
+    assert_eq!(*metered.capabilities(), reported);
+}
+
+#[tokio::test]
 async fn a_method_that_failed_is_counted_by_the_kind_of_its_failure() {
     let world = world().await;
     world.faulty.faults().make_unavailable(1);
