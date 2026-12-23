@@ -1,6 +1,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use deadpool_postgres::Client;
 use ostrel_backend::BackendError;
 use tokio_postgres::error::SqlState;
 
@@ -175,19 +176,46 @@ async fn a_connection_the_server_ended_is_replaced_on_its_next_use() {
         .query_typed("SELECT pg_terminate_backend(pg_backend_pid())", &[])
         .await;
     assert!(ended.is_err(), "the server ended the connection");
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !doomed.is_closed() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the client notices the end");
+    until_closed(&doomed).await;
     drop(doomed);
 
     let replacement = pool.connection().await.unwrap();
 
     let rows = replacement.query_typed("SELECT 1", &[]).await.unwrap();
     assert_eq!(rows[0].get::<_, i32>(0), 1);
+}
+
+async fn until_closed(connection: &Client) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !connection.is_closed() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the client notices the end");
+}
+
+#[tokio::test]
+async fn a_connection_the_server_ended_before_a_transaction_began_is_not_executed() {
+    let server = TestServer::start(OLDEST).await.unwrap();
+    let pool = pool_on(&server, 1, Duration::from_secs(5)).await;
+    let mut doomed = pool.connection().await.unwrap();
+    let ended = doomed
+        .query_typed("SELECT pg_terminate_backend(pg_backend_pid())", &[])
+        .await;
+    assert!(ended.is_err(), "the server ended the connection");
+    until_closed(&doomed).await;
+
+    let error = pool
+        .bounded_transaction(&mut doomed)
+        .await
+        .map(|_transaction| ())
+        .unwrap_err();
+
+    assert!(
+        matches!(error, BackendError::NotExecuted { .. }),
+        "nothing was sent on a connection that was gone: {error:?}"
+    );
 }
 
 async fn failure_of(server: &TestServer, sql: &str) -> BackendError {
