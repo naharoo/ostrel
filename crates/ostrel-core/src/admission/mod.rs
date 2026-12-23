@@ -25,7 +25,6 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_auth::authz::{CallRuleCache, GroupTargetCache};
 use ostrel_auth::cel::CelCompiler;
-use ostrel_auth::user_auth::RefusalLog;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
 use ostrel_backend::types::{
@@ -233,7 +232,7 @@ pub struct AdmissionPipeline<'a> {
     seats: Option<(Arc<LocalSeats>, Duration)>,
     call_rules: Arc<CallRuleCache>,
     group_targets: Arc<GroupTargetCache>,
-    refusals: RefusalLog,
+    refusals: ostrel_auth::user_auth::RefusalLog,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -273,7 +272,7 @@ impl<'a> AdmissionPipeline<'a> {
             seats: None,
             call_rules: Arc::new(CallRuleCache::with_capacity(0)),
             group_targets: Arc::new(GroupTargetCache::with_capacity(0)),
-            refusals: RefusalLog::silent(),
+            refusals: ostrel_auth::user_auth::RefusalLog::silent(),
         }
     }
 
@@ -314,7 +313,7 @@ impl<'a> AdmissionPipeline<'a> {
     /// The admissions this pipeline refuses because the Backend does not confirm them are said in the node's log
     /// as `refusals` allows, which a node shares among its pipelines.
     #[must_use]
-    pub fn saying_refusals_by(mut self, refusals: RefusalLog) -> Self {
+    pub fn saying_refusals_by(mut self, refusals: ostrel_auth::user_auth::RefusalLog) -> Self {
         self.refusals = refusals;
         self
     }
