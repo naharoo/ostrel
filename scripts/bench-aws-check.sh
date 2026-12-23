@@ -29,7 +29,7 @@ required="admin_client_secret admin_client_secret_hash agent_trusted_role_arn cl
 # The runs of `tofu test` in tests/, and the checks each shell test prints. Whoever adds a run or a check changes the
 # number here in the same commit.
 expected_runs=42
-expected_shell_checks="bench-cluster_test:125 bench-env_test:21 bench-aws_test:20"
+expected_shell_checks="bench-cluster_test:144 bench-env_test:21 bench-aws_test:20"
 
 fail() {
     echo "bench-aws-check: $*" >&2
