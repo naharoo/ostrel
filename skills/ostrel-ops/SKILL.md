@@ -19,21 +19,21 @@ Before you advise, check what is deployed: `ostrel version` (binary version, Gat
 
 ## Safety rule (read first)
 
-You generate manifests, configuration and verification steps. You may run **read-only** checks freely: `ostrel version`, `ostrel config check`, `ostrel keygen`, `ostrel secret hash`, `kubectl get/describe/logs`, `ostrel ctl ... list/get/whoami`. **Ask the user before any mutation of a live system**, and say exactly what will change:
+You generate manifests, configuration and verification steps. You may run **read-only** checks freely: `ostrel version`, `ostrel config check`, `kubectl get/describe/logs`, `ostrel ctl ... list/get/whoami`. **Ask the user before any mutation of a live system**, and say exactly what will change:
 
 - `kubectl apply/delete/rollout/scale` and any other write to a cluster;
 - `ostrel migrate` against a shared Backend (it changes the Backend's layout for every node);
 - `ostrel contract push`, `ostrel ctl calls cancel`, `calls cancel-bulk`, `registrations deregister`, `contracts delete`;
 - creating, rotating or reading secrets, and any change to signing keys or payload master keys.
 
-Never put a secret value in a file you write or in your answer. Secrets are referenced by `*_env` (an environment variable name) or `*_file` (a path). If a command prints a secret (`ostrel keygen` prints key material, `ostrel secret hash` reads a secret on stdin), tell the user to run it themselves or pipe it straight into their secret store.
+Never put a secret value in a file you write or in your answer. Secrets are referenced by `*_env` (an environment variable name) or `*_file` (a path). `ostrel keygen` (prints key material) and `ostrel secret hash` (reads a secret on stdin) are not in the run-freely list: tell the user to run them themselves or pipe the output straight into their secret store, so no key material or secret lands in this transcript.
 
 ## Ask before you start
 
 1. Where does it run: laptop/test, one box, or a production cluster? On what platform (Kubernetes is the one the project tests)?
 2. Production: which Redis or Valkey (managed or self-run, standalone or Sentinel, TLS, persistence)? Redis Cluster is not supported.
 3. Who calls and who serves: workloads on Kubernetes (federation with service-account tokens), CI jobs (OIDC), partners (private-key JWT), browsers/users (user tokens)? Which listeners must be public?
-4. Who operates the cluster, and which identity provider do they sign in with (UI, `ostrel ctl`)?
+4. Who operates the cluster, and which identity issuer (OIDC) do they sign in with (UI, `ostrel ctl`)?
 5. Observability stack (OTLP collector, Prometheus) and TLS termination (Ostrel itself, mesh, or ingress).
 6. The version to pin (there is no `latest` image tag).
 
@@ -47,7 +47,7 @@ Never put a secret value in a file you write or in your answer. Secrets are refe
 
 The two adapters pass the same conformance suite, so semantics never differ, only durability and multi-node reach. Ostrel does not deploy Redis for you.
 
-Default ports (configurable under `serve`, fixed under `dev`): 7700 gRPC data (SDKs; also `/oauth2/token`, `/.well-known/*`), 7710 HTTP+SSE data, 7790 control (Admin API, UI, MCP), 9090 ops (`/livez`, `/readyz`, `/metrics`, `/prestop`).
+Default ports (configurable under `serve`; `ostrel dev` uses the built-in ports only when no config file is given, and accepts any loopback bind but refuses a non-loopback one): 7700 gRPC data (SDKs; also `/oauth2/token`, `/.well-known/*`), 7710 HTTP+SSE data, 7790 control (Admin API, UI, MCP; served only when `auth.control` is configured, otherwise the node logs a warning and serves no control port), 9090 ops (`/livez`, `/readyz`, `/metrics`, `/prestop`).
 
 ## Deployment invariants (true on every platform)
 
@@ -115,7 +115,7 @@ The project tests Kubernetes only. The mappings below are **derived from the inv
 |---|---|---|---|
 | Migrate once per version | a one-off task from the same task definition with command `migrate`, run to completion before the service is updated; never a container dependency of every task | a separate one-shot step (a one-off systemd service, or a deploy-tool step on one host) that runs `ostrel migrate` once per new version before any node restarts; never `ExecStartPre` on every node | `docker run --rm IMAGE migrate --config ...` once per new version, before the rollout, never per container start |
 | Config + secrets | file from a mounted volume/config; secrets as environment variables injected from the platform's secret store | file under `/etc/ostrel`; secrets via `EnvironmentFile=` or `*_file` paths with tight permissions | bind-mount the file; `--env-file` or secret files |
-| Readiness / liveness | container health check or target-group health check on `/readyz` (ops port) | an external load-balancer check on `/readyz`; systemd restart policy for crashes | health check on `/readyz` |
+| Readiness / liveness | task replacement decided on `/livez`, by an HTTP check from outside the container (the image has no shell, so no in-container exec check); `/readyz` only for target-group membership, never the check that cycles tasks, or a Backend outage would replace every task | `/readyz` on the external load balancer for routing only; restart decisions on `/livez` from outside, plus the systemd restart policy for crashes | the same split, checked over HTTP from the host or an orchestrator; no exec check in the image |
 | Drain | `stopTimeout` covering the drain sum above (at least 35 s); no pre-stop hook, so set `node.ready_grace` to at least the load balancer's deregistration lag | `TimeoutStopSec` covering the drain sum (at least 35 s); no pre-stop hook, so `node.ready_grace`, or take the node out of the load balancer first | `--stop-timeout` covering the drain sum (at least 35 s); `node.ready_grace` instead of a pre-stop wait |
 
 ## Configuration workflow
@@ -139,9 +139,9 @@ backend:
 
 listeners:
   - { name: internal, kind: grpc, bind: 0.0.0.0:7700, expose: [internal], require_client_auth: true, serve_oauth: true }
-  - { name: public, kind: http, bind: 0.0.0.0:7710, expose: [public], require_client_auth: false, accept_user_auth: true }
+  - { name: public, kind: http, bind: 0.0.0.0:7710, expose: [public], require_client_auth: true }
 
-control: { bind: 0.0.0.0:7790 }
+control: { bind: 0.0.0.0:7790, ui: { enabled: false } }
 
 auth:
   client:
@@ -150,11 +150,18 @@ auth:
     signing_keys_env: OSTREL_SIGNING_KEYS
     federation:
       - { name: k8s, issuer: "https://oidc.eks.eu-west-1.amazonaws.com/id/EXAMPLE", audience: ostrel, client_id: "claims.sub" }
+  control:
+    issuers:
+      - { name: cluster, issuer: https://ostrel.internal.acme.com, jwks_uri: "https://ostrel.internal.acme.com/.well-known/jwks.json", audiences: [ostrel-prod], attributes: { subject: "claims.sub" } }
+    roles:
+      admin: "control.subject == 'ops-admin'"
   authz: { default_call: "false", default_serve: "false" }
 
 observability:
   otlp: { endpoint: "http://otel-collector.observability:4317", protocol: grpc, sample_ratio: 0.1 }
 ```
+
+Two choices keep this starting shape valid. Without an `auth.control` section a node serves **no control port at all** (it logs a warning): the `control` block alone changes nothing, so the minimal `auth.control` above trusts this cluster's own issuer and makes the client `ops-admin` an admin (register that client under `auth.client.clients`); `ctl`, the UI and MCP on 7790 exist only once it is configured. The UI is off here because a node that asks a token of its control port serves the UI by default and then requires `control.public_url`, `control.session.cookie_key_env|file` and `auth.control.ui` (below). User tokens on the public listener are a follow-up: add `auth.user.issuers[]` first, then `accept_user_auth: true` on that listener (a listener that accepts user auth with no `auth.user` issuer is refused).
 
 Note `expose` labels: an op's `expose` meets a listener's `expose`; an internal-only op does not exist on the public listener. A listener with `require_client_auth: false` and `accept_user_auth: false` is refused (nothing could authenticate). A node that asks a token of its control port serves the UI and then requires `control.public_url`, `control.session.cookie_key_env|file` and `auth.control.ui`, or `control.ui.enabled: false`.
 
@@ -167,7 +174,7 @@ Ostrel is its Clients' OAuth 2.0 authorization server (`POST /oauth2/token`, `cl
   - **`federation: [name]`**: recommended on Kubernetes. The Client presents a projected service-account JWT (`audience: ostrel`); a `federation` entry on the issuer names the trusted external issuer, `audience`, optional `condition` (CEL bool over `claims`) and `client_id` (CEL string over `claims`, e.g. `claims.sub`). The resulting id must exist in the registry, list that entry and be enabled. CI OIDC (GitHub Actions, issuer `https://token.actions.githubusercontent.com`) works the same way for workloads; for pushing contracts, use a **control** issuer (below).
   - **`client_secret: { hash }`**: argon2id PHC hash from `ostrel secret hash`; inline, or `hash_env` / `hash_file`. Recommended for dev and legacy only.
   - **`private_key_jwt: { jwks }` or `{ jwks_uri }`** (exactly one): the Client signs its own assertion with a registered public key.
-- **Control plane roles**: `auth.control.issuers[]` trust people's IdP and CI OIDC providers; `auth.control.roles.{viewer,operator,admin}` are CEL expressions over the token's `control` attributes (admin includes operator includes viewer). `auth.control.ui` (UI sign-in) and `auth.control.cli` (device-grant login for `ostrel ctl login`) name an issuer and a client id. `registry.ownership[]` maps a package prefix to a CEL rule over `control` deciding who may push contracts, which is how CI (a GitHub OIDC issuer with `repository` as an attribute) is limited to its own packages: the longest matching prefix decides, a package with no matching prefix may be pushed only by an admin.
+- **Control plane roles**: `auth.control.issuers[]` trust the issuers of people's sign-in and of CI OIDC; `auth.control.roles.{viewer,operator,admin}` are CEL expressions over the token's `control` attributes (admin includes operator includes viewer). `auth.control.ui` (UI sign-in) and `auth.control.cli` (device-grant login for `ostrel ctl login`) name an issuer and a client id. `registry.ownership[]` maps a package prefix to a CEL rule over `control` deciding who may push contracts, which is how CI (a GitHub OIDC issuer with `repository` as an attribute) is limited to its own packages: the longest matching prefix decides, a package with no matching prefix may be pushed only by an admin.
 - **User auth** (`auth.user.issuers[]`): trust external OIDC issuers whose end-user JWTs a Caller forwards on behalf of a user; CEL `attributes` mappings produce `user.subject`, `user.tenant`, `user.scopes`.
 - Changes to the client registry need a restart (no hot reload).
 

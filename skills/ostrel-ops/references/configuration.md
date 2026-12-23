@@ -267,6 +267,8 @@ federation:
     client_id: "claims.sub"
 ```
 
+**The node pod must be able to read those two files.** The example Deployment sets `automountServiceAccountToken: false`, so `ca.crt` and `token` do not exist in it, and nothing warns: JWKS failures do not block readiness, so the node starts and reports ready, and every federated token is refused at call time. For this entry either mount a projected volume on the node pod at `/var/run/secrets/kubernetes.io/serviceaccount` (a `serviceAccountToken` source for `token` and the `kube-root-ca.crt` ConfigMap for `ca.crt`; a Kubernetes mechanism, untested by the project), or set `automountServiceAccountToken: true` on the node pod (its default mount path is that directory), or point `jwks_uri` at the cluster's public OIDC JWKS URL, which needs neither file. The Callers' own `/var/run/secrets/ostrel/token` is a different, projected token with `audience: ostrel`.
+
 Reading the in-cluster JWKS endpoint may require binding the ClusterRole `system:service-account-issuer-discovery` to Ostrel's service account; managed clusters (EKS, GKE, AKS) are usually served from their public OIDC JWKS URL instead.
 
 ### auth.user
@@ -293,7 +295,7 @@ Who may use the control port (Admin API, UI, MCP, `ostrel ctl`, contract push).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `auth.control.issuers[]` | same shape as `auth.user.issuers[]` | `[]` | People's IdP and CI OIDC providers (e.g. `https://token.actions.githubusercontent.com` with `repository` as an attribute). Ostrel's own client issuer may be listed to let a Client act as an operator (the example does). |
+| `auth.control.issuers[]` | same shape as `auth.user.issuers[]` | `[]` | Issuers of people's sign-in and of CI OIDC (e.g. `https://token.actions.githubusercontent.com` with `repository` as an attribute). Ostrel's own client issuer may be listed to let a Client act as an operator (the example does). |
 | `auth.control.roles.viewer` / `operator` / `admin` | CEL bool over `control` | absent: held by nobody | admin includes operator includes viewer. |
 | `auth.control.ui.issuer` | string | required with `ui` | Name of a control issuer the UI signs in with. |
 | `auth.control.ui.client_id` | string | required with `ui` | |
@@ -302,7 +304,7 @@ Who may use the control port (Admin API, UI, MCP, `ostrel ctl`, contract push).
 | `auth.control.ui.redirect_path` | string | `/ui/auth/callback` | A path under `/ui/` that no page serves. |
 | `auth.control.cli.issuer` | string | required with `cli` | Name of a control issuer. |
 | `auth.control.cli.client_id` | string | required with `cli` | A public client; device authorization grant, or authorization-code with PKCE on a loopback port. |
-| `auth.control.cli.scopes` | list | `[openid]` | Add `offline_access` or the audience-selecting scope when the provider needs it. |
+| `auth.control.cli.scopes` | list | `[openid]` | Add `offline_access` or the audience-selecting scope when the issuer needs it. |
 | `auth.control.cli.audience` | string | unset | Audience as a request parameter (Auth0 style). |
 
 ### auth.authz
