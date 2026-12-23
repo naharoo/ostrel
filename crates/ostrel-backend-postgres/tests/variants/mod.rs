@@ -5,14 +5,17 @@
 use std::sync::Arc;
 
 use ostrel_backend::conformance::BackendFactory;
-use ostrel_backend::{Backend, LAYOUT_VERSION, ManualClock};
+use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, ManualClock};
 use ostrel_backend_postgres::PostgresBackend;
 use ostrel_values::Ts;
 
 use crate::PostgresFactory;
 use crate::support::{self, NEWEST, Running, SERVING_ROLE, Variant};
 
-async fn privilege_of_the_serving_role(admin_url: &str, privilege: &str) -> String {
+async fn privilege_of_the_serving_role(
+    admin_url: &str,
+    privilege: &str,
+) -> Result<String, BoxError> {
     support::ask(
         admin_url,
         &format!(
@@ -20,7 +23,6 @@ async fn privilege_of_the_serving_role(admin_url: &str, privilege: &str) -> Stri
         ),
     )
     .await
-    .unwrap()
 }
 
 #[tokio::test]
@@ -30,9 +32,15 @@ async fn the_least_privilege_role_may_connect_to_the_database_and_hold_nothing_e
         .unwrap();
 
     let held = [
-        privilege_of_the_serving_role(running.admin_url(), "CONNECT").await,
-        privilege_of_the_serving_role(running.admin_url(), "CREATE").await,
-        privilege_of_the_serving_role(running.admin_url(), "TEMPORARY").await,
+        privilege_of_the_serving_role(running.admin_url(), "CONNECT")
+            .await
+            .unwrap(),
+        privilege_of_the_serving_role(running.admin_url(), "CREATE")
+            .await
+            .unwrap(),
+        privilege_of_the_serving_role(running.admin_url(), "TEMPORARY")
+            .await
+            .unwrap(),
     ];
 
     assert_eq!(
@@ -42,13 +50,13 @@ async fn the_least_privilege_role_may_connect_to_the_database_and_hold_nothing_e
     );
 }
 
-async fn the_database_clock_is_read_over(variant: Variant) {
-    let running = support::start(variant, NEWEST).await.unwrap();
+/// What the database's clock said before and after the Backend read the time, and what the Backend answered, in
+/// microseconds.
+async fn database_clock_around_a_read(variant: Variant) -> Result<[i64; 3], BoxError> {
+    let running = support::start(variant, NEWEST).await?;
     let schema = format!("clock_{}", uuid::Uuid::now_v7().simple());
-    running.prepare_schema(&schema).await.unwrap();
-    let backend = PostgresBackend::connect(running.settings(&schema).unwrap())
-        .await
-        .unwrap();
+    running.prepare_schema(&schema).await?;
+    let backend = PostgresBackend::connect(running.settings(&schema)?).await?;
     let database_clock = || {
         support::ask(
             running.admin_url(),
@@ -56,22 +64,24 @@ async fn the_database_clock_is_read_over(variant: Variant) {
         )
     };
 
-    let before: i64 = database_clock().await.unwrap().parse().unwrap();
-    let read = backend.now().await.unwrap();
-    let after: i64 = database_clock().await.unwrap().parse().unwrap();
-
-    assert!(
-        (before..=after).contains(&read.unix_micros()),
-        "the Backend time {} lies between the database clock's {before} and {after}",
-        read.unix_micros()
-    );
+    let before = database_clock().await?.parse()?;
+    let read = backend.now().await?.unix_micros();
+    let after = database_clock().await?.parse()?;
+    Ok([before, read, after])
 }
 
 macro_rules! database_clock_tests {
     ($($name:ident: $variant:ident,)*) => {$(
         #[tokio::test]
         async fn $name() {
-            the_database_clock_is_read_over(Variant::$variant).await;
+            let [before, read, after] = database_clock_around_a_read(Variant::$variant)
+                .await
+                .unwrap();
+
+            assert!(
+                (before..=after).contains(&read),
+                "the Backend time {read} lies between the database clock's {before} and {after}"
+            );
         }
     )*};
 }
@@ -84,42 +94,48 @@ database_clock_tests! {
     the_database_clock_is_read_through_pgbouncer_with_a_direct_listen_url: PgBouncerWithDirectListenUrl,
 }
 
-async fn capabilities_of_the_factory_built_backend(variant: Variant) -> bool {
-    let start = Ts::try_from(1_i64).unwrap();
+async fn capabilities_of_the_factory_built_backend(variant: Variant) -> Result<bool, BoxError> {
+    let start = Ts::try_from(1_i64)?;
     let backend = PostgresFactory::new(variant, NEWEST)
         .create(Arc::new(ManualClock::new(start)))
-        .await
-        .unwrap();
-    backend.capabilities().notifications
+        .await?;
+    Ok(backend.capabilities().notifications)
 }
 
 #[tokio::test]
 async fn through_pgbouncer_in_transaction_mode_the_backend_publishes_no_notifications() {
-    assert!(!capabilities_of_the_factory_built_backend(Variant::PgBouncer).await);
+    assert!(
+        !capabilities_of_the_factory_built_backend(Variant::PgBouncer)
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
 async fn through_pgbouncer_with_a_direct_listen_url_the_backend_publishes_notifications() {
-    assert!(capabilities_of_the_factory_built_backend(Variant::PgBouncerWithDirectListenUrl).await);
+    assert!(
+        capabilities_of_the_factory_built_backend(Variant::PgBouncerWithDirectListenUrl)
+            .await
+            .unwrap()
+    );
 }
 
 /// What the one server session of `PgBouncer` (a pool of one) says about itself after the backend used it.
-async fn the_server_session_after_the_backend_used_it(running: &Running) -> [String; 3] {
+async fn the_server_session_after_the_backend_used_it(
+    running: &Running,
+) -> Result<[String; 3], BoxError> {
     let schema = format!("session_{}", uuid::Uuid::now_v7().simple());
-    let backend = PostgresBackend::connect(running.settings(&schema).unwrap())
-        .await
-        .unwrap();
-    backend.migrate(LAYOUT_VERSION).await.unwrap();
-    backend.layout_version().await.unwrap();
-    backend.now().await.unwrap();
+    let backend = PostgresBackend::connect(running.settings(&schema)?).await?;
+    backend.migrate(LAYOUT_VERSION).await?;
+    backend.layout_version().await?;
+    backend.now().await?;
     let ask = |sql: &'static str| support::ask(running.node_url(), sql);
-    [
-        ask("SELECT current_setting('statement_timeout')").await.unwrap(),
-        ask("SELECT current_setting('search_path')").await.unwrap(),
+    Ok([
+        ask("SELECT current_setting('statement_timeout')").await?,
+        ask("SELECT current_setting('search_path')").await?,
         ask("SELECT count(*)::text FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'")
-            .await
-            .unwrap(),
-    ]
+            .await?,
+    ])
 }
 
 macro_rules! pooler_session_tests {
@@ -128,7 +144,9 @@ macro_rules! pooler_session_tests {
         async fn $name() {
             let running = support::start(Variant::$variant, NEWEST).await.unwrap();
 
-            let session = the_server_session_after_the_backend_used_it(&running).await;
+            let session = the_server_session_after_the_backend_used_it(&running)
+                .await
+                .unwrap();
 
             assert_eq!(
                 session,

@@ -224,14 +224,18 @@ async fn waiting_for_an_advisory_lock(admin: &Admin) -> Result<i64, BoxError> {
         .await
 }
 
-async fn until_sessions_wait_for_an_advisory_lock(admin: &Admin, sessions: i64) {
+async fn until_sessions_wait_for_an_advisory_lock(
+    admin: &Admin,
+    sessions: i64,
+) -> Result<(), BoxError> {
     tokio::time::timeout(CONDITION_WITHIN, async {
-        while waiting_for_an_advisory_lock(admin).await.unwrap() < sessions {
+        while waiting_for_an_advisory_lock(admin).await? < sessions {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+        Ok::<(), BoxError>(())
     })
     .await
-    .expect("the sessions wait for the lock");
+    .map_err(|_elapsed| "the sessions did not wait for the lock")?
 }
 
 #[tokio::test]
@@ -261,7 +265,9 @@ async fn a_migration_that_waits_for_a_lock_nobody_releases_gives_up_after_the_co
         let node = Arc::clone(&node);
         tokio::spawn(async move { node.migrate(LAYOUT_VERSION).await })
     };
-    until_sessions_wait_for_an_advisory_lock(&admin, 1).await;
+    until_sessions_wait_for_an_advisory_lock(&admin, 1)
+        .await
+        .unwrap();
 
     let error = tokio::time::timeout(CONDITION_WITHIN, migrating)
         .await
@@ -316,7 +322,9 @@ async fn nodes_that_migrate_at_once_wait_for_one_transaction_scoped_lock_and_lea
         })
         .collect();
 
-    until_sessions_wait_for_an_advisory_lock(&admin, 2).await;
+    until_sessions_wait_for_an_advisory_lock(&admin, 2)
+        .await
+        .unwrap();
     let before = admin
         .count(&format!(
             "SELECT count(*) FROM pg_namespace WHERE nspname = '{schema}'"
