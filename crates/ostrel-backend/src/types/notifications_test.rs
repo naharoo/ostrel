@@ -215,3 +215,23 @@ fn a_node_channel_carries_only_cancels_of_attempts() {
         vec![cancel_attempt()]
     );
 }
+
+#[test]
+fn no_channel_carries_a_delivery_notice_because_a_subscription_makes_it_and_nothing_publishes_it() {
+    let channels = [
+        Channel::Contracts,
+        Channel::Membership,
+        queue(op(), QueueGroup::Unassigned),
+        Channel::Call(call_id()),
+        Channel::Node(node_id()),
+    ];
+
+    for channel in channels {
+        for notice in [Delivery::Interrupted, Delivery::Resumed] {
+            assert!(
+                !channel.carries(&Event::Delivery(notice)),
+                "{channel} carries {notice:?}"
+            );
+        }
+    }
+}
