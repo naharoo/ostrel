@@ -33,6 +33,13 @@ pub(crate) struct Target {
 pub(crate) struct NotificationSettings {
     pub(crate) enabled: bool,
     /// How many connections `LISTEN`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the listen connections that read it are opened with the notification path"
+        )
+    )]
     pub(crate) connections: NonZeroU32,
     /// Where the listen connections go when that is not where commands go.
     pub(crate) listen: Option<Target>,

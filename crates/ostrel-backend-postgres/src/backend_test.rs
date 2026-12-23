@@ -83,8 +83,14 @@ async fn a_method_no_stage_has_built_says_which_one_it_is() {
     let node = NodeId::generate();
 
     assert_eq!(unbuilt(&backend.nodes().await.unwrap_err()), Some("nodes"));
-    assert_eq!(unbuilt(&backend.node_leave(&node).await.unwrap_err()), Some("node_leave"));
-    assert_eq!(unbuilt(&backend.cluster_counts().await.unwrap_err()), Some("cluster_counts"));
+    assert_eq!(
+        unbuilt(&backend.node_leave(&node).await.unwrap_err()),
+        Some("node_leave")
+    );
+    assert_eq!(
+        unbuilt(&backend.cluster_counts().await.unwrap_err()),
+        Some("cluster_counts")
+    );
     assert_eq!(
         unbuilt(&backend.sweep(SweepKind::Audit, 1).await.unwrap_err()),
         Some("sweep")

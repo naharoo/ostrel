@@ -2,7 +2,14 @@ use super::*;
 
 #[test]
 fn a_plain_lowercase_name_is_a_schema() {
-    for name in ["ostrel", "tenant_a", "_internal", "a1", "o", &"a".repeat(63)] {
+    for name in [
+        "ostrel",
+        "tenant_a",
+        "_internal",
+        "a1",
+        "o",
+        &"a".repeat(63),
+    ] {
         let schema = SchemaName::new(name).expect(name);
 
         assert_eq!(schema.as_str(), name);
@@ -28,7 +35,13 @@ fn a_name_that_is_not_a_plain_identifier_is_refused() {
     for name in refused {
         let error = SchemaName::new(name).expect_err(name);
 
-        assert_eq!(error, SchemaNameError { name: name.to_owned() }, "{name:?}");
+        assert_eq!(
+            error,
+            SchemaNameError {
+                name: name.to_owned()
+            },
+            "{name:?}"
+        );
     }
 }
 

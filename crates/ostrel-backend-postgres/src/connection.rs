@@ -2,12 +2,12 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use deadpool_postgres::{
-    Client, Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime,
+    Client, Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime, Transaction,
 };
 use ostrel_backend::BackendError;
 use tokio_postgres::NoTls;
 
-use crate::error::{ConnectError, connect_error, connection_unavailable};
+use crate::error::{ConnectError, command_failed, connect_error, connection_unavailable};
 use crate::settings::Target;
 
 /// The oldest server major version the adapter supports.
@@ -17,6 +17,7 @@ const MINIMUM_MAJOR: u32 = 15;
 /// at a time. A connection the server ended is dropped and replaced on the next checkout.
 pub(crate) struct CommandPool {
     pool: Pool,
+    timeout: Duration,
 }
 
 impl CommandPool {
@@ -31,21 +32,20 @@ impl CommandPool {
             recycling_method: RecyclingMethod::Fast,
         };
         let manager = match &target.tls {
-            Some(tls) => Manager::from_config(target.config.clone(), tls.connector(), manager_config),
+            Some(tls) => {
+                Manager::from_config(target.config.clone(), tls.connector(), manager_config)
+            }
             None => Manager::from_config(target.config.clone(), NoTls, manager_config),
         };
         let pool = Self::build(manager, size, timeout);
-        let connection = pool.get().await.map_err(|error| match error {
-            PoolError::Backend(source) => connect_error(source),
-            other => ConnectError::Pool { source: other },
-        })?;
+        let connection = pool.get().await.map_err(start_error)?;
         let version = connection
             .query_typed(
                 "SELECT current_setting('server_version'), current_setting('server_version_num')",
                 &[],
             )
             .await
-            .map_err(|source| ConnectError::Command(crate::error::command_failed(source)))?;
+            .map_err(|source| ConnectError::Command(command_failed(source)))?;
         let [row] = version.as_slice() else {
             return Err(ConnectError::VersionUnreadable {
                 reported: String::new(),
@@ -53,7 +53,7 @@ impl CommandPool {
         };
         check_version(&row.get::<_, String>(0), &row.get::<_, String>(1))?;
         drop(connection);
-        Ok(Self { pool })
+        Ok(Self { pool, timeout })
     }
 
     #[expect(
@@ -71,10 +71,39 @@ impl CommandPool {
             .expect("a pool with a runtime builds")
     }
 
+    /// A transaction on `connection` whose statements the server cancels after the command timeout:
+    /// `SET LOCAL`, so that no session state outlives it and a pooler may hand the connection on.
+    pub(crate) async fn bounded_transaction<'a>(
+        &self,
+        connection: &'a mut Client,
+    ) -> Result<Transaction<'a>, BackendError> {
+        let transaction = connection.transaction().await.map_err(command_failed)?;
+        transaction
+            .batch_execute(&format!(
+                "SET LOCAL statement_timeout = {}",
+                self.timeout.as_millis().max(1)
+            ))
+            .await
+            .map_err(command_failed)?;
+        Ok(transaction)
+    }
+
     /// A connection, waited for no longer than the command timeout, so a caller never waits longer for a
     /// connection than for the answer of a command.
     pub(crate) async fn connection(&self) -> Result<Client, BackendError> {
         self.pool.get().await.map_err(connection_unavailable)
+    }
+}
+
+/// Why the first connection of a pool could not be had.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "deadpool adds variants; each but the driver's own is a failure of the pool, not of Postgres"
+)]
+fn start_error(error: PoolError) -> ConnectError {
+    match error {
+        PoolError::Backend(source) => connect_error(source),
+        other => ConnectError::Pool { source: other },
     }
 }
 

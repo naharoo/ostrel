@@ -14,6 +14,11 @@ pub enum PostgresBackendError {
     LayoutUnreadable { stored: String },
     #[error("no migration leads from layout {from} to layout {to}")]
     NoMigrationPath { from: u32, to: u32 },
+    #[error("Postgres answered {statement} with something other than {expected}")]
+    UnexpectedReply {
+        statement: &'static str,
+        expected: &'static str,
+    },
     #[error("Postgres time {unix_micros} µs is outside the backend time range")]
     TimeOutOfRange { unix_micros: i64 },
 }
@@ -76,11 +81,11 @@ pub(crate) fn class_of(sqlstate: Option<&str>, connection_lost: bool) -> Class {
         Some("40001" | "40P01" | "57014" | "55P03" | "53300" | "25006" | "57P03") => {
             Class::NotExecuted
         }
-        Some("57P01" | "57P02") => Class::Ambiguous,
-        Some(code) if code.starts_with("08") => Class::Ambiguous,
-        Some(_) => Class::Internal,
+        Some(code) if matches!(code, "57P01" | "57P02") || code.starts_with("08") => {
+            Class::Ambiguous
+        }
         None if connection_lost => Class::Ambiguous,
-        None => Class::Internal,
+        Some(_) | None => Class::Internal,
     }
 }
 

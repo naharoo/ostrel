@@ -1,10 +1,11 @@
 //! Runs the Backend conformance suite against the Postgres Backend in six ways: on the oldest supported major
 //! version and on the newest, the newest over TLS, the newest as a role that owns its schema and nothing else,
-//! and the newest behind PgBouncer in transaction pooling with notifications off and with a direct listen URL.
+//! and the newest behind `PgBouncer` in transaction pooling with notifications off and with a direct listen URL.
 //!
 //! The list of tests grows with the methods the adapter implements; what is listed here is what the foundation
 //! implements.
 
+mod migrate;
 mod support;
 
 use std::sync::Arc;

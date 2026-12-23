@@ -148,7 +148,7 @@ impl fmt::Debug for PostgresTls {
             .field("trust", &self.trust)
             .field("client", client)
             .field("server_check", &self.server_check)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

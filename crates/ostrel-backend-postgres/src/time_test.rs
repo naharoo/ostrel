@@ -49,7 +49,8 @@ fn a_reading_in_the_range_is_a_time() {
 #[test]
 fn an_injected_clock_is_the_time_source_and_stands_still_with_it() {
     let clock = Arc::new(ManualClock::new(ts(1_000)));
-    let source = TimeSource::Injected(clock.clone());
+    let shared: Arc<ManualClock> = Arc::clone(&clock);
+    let source = TimeSource::Injected(shared);
 
     assert_eq!(source.injected(), Some(ts(1_000)));
     clock.advance(std::time::Duration::from_micros(5)).unwrap();

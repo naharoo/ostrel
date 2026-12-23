@@ -2,8 +2,9 @@ use std::io;
 use std::path::PathBuf;
 
 use ostrel_config::{BackendClientCertConfig, SecretRef, SecretResolutionError};
-use rustls::pki_types::pem;
+use rustls::pki_types::{UnixTime, pem};
 use rustls::{CertificateError, InconsistentKeys};
+use std::time::Duration;
 
 use super::*;
 use crate::test_support::{FakeSecrets, TestPki};
@@ -382,7 +383,7 @@ fn tls_settings_never_show_the_client_key() {
     }
     assert_eq!(
         shown,
-        "PostgresTls { trust: SystemRoots, client: \"<redacted>\", server_check: Verify }"
+        "PostgresTls { trust: SystemRoots, client: \"<redacted>\", server_check: Verify, .. }"
     );
 }
 
@@ -425,10 +426,8 @@ fn an_expired_certificate_is_expired() {
     let failures = [
         CertificateError::Expired,
         CertificateError::ExpiredContext {
-            time: rustls::pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(2)),
-            not_after: rustls::pki_types::UnixTime::since_unix_epoch(
-                std::time::Duration::from_secs(1),
-            ),
+            time: UnixTime::since_unix_epoch(Duration::from_secs(2)),
+            not_after: UnixTime::since_unix_epoch(Duration::from_secs(1)),
         },
     ];
 

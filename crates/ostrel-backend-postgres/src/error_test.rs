@@ -3,7 +3,8 @@ use ostrel_backend::BackendError;
 use super::*;
 
 #[test]
-fn a_rolled_back_conflict_a_timeout_the_server_reports_and_a_refusal_before_running_are_not_executed() {
+fn a_rolled_back_conflict_a_timeout_the_server_reports_and_a_refusal_before_running_are_not_executed()
+ {
     for code in [
         "40001", "40P01", "57014", "55P03", "53300", "25006", "57P03",
     ] {
@@ -67,5 +68,18 @@ fn a_server_below_the_minimum_version_is_refused_naming_both_versions() {
     assert_eq!(
         error.to_string(),
         "Postgres 14.9 is older than the Postgres 15 this node needs"
+    );
+}
+
+#[test]
+fn an_answer_of_the_wrong_shape_says_what_was_asked() {
+    let error = PostgresBackendError::UnexpectedReply {
+        statement: "the database time",
+        expected: "one row",
+    };
+
+    assert_eq!(
+        error.to_string(),
+        "Postgres answered the database time with something other than one row"
     );
 }

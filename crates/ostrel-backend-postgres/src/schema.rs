@@ -25,9 +25,8 @@ impl SchemaName {
         let starts_plain = bytes
             .next()
             .is_some_and(|first| first.is_ascii_lowercase() || first == b'_');
-        let continues_plain = bytes.all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
-        });
+        let continues_plain =
+            bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
         if starts_plain
             && continues_plain
             && name.len() <= LONGEST_IDENTIFIER

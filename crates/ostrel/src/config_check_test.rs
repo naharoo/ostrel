@@ -793,10 +793,7 @@ fn a_heartbeat_interval_one_millisecond_above_the_postgres_command_timeout_raise
 
 #[test]
 fn the_default_heartbeat_interval_and_postgres_command_timeout_raise_no_heartbeat_warning() {
-    assert_eq!(
-        warnings(&with_postgres("10s", "2s")),
-        Vec::<String>::new()
-    );
+    assert_eq!(warnings(&with_postgres("10s", "2s")), Vec::<String>::new());
 }
 
 #[test]

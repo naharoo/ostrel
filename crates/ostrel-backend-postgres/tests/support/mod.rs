@@ -1,6 +1,6 @@
 //! Postgres servers for the integration tests, started in Docker with testcontainers: plain, serving TLS with
 //! certificates made up for the test, with a serving role that holds nothing beyond its own schema, and behind
-//! PgBouncer in transaction pooling.
+//! `PgBouncer` in transaction pooling.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -23,7 +23,7 @@ use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 /// The oldest supported major version, and the newest stable one.
 pub(crate) const OLDEST: &str = "15-alpine";
 pub(crate) const NEWEST: &str = "18-alpine";
-/// PgBouncer 1.21 added the protocol-level prepared statements the adapter relies on being safe behind it.
+/// `PgBouncer` 1.21 added the protocol-level prepared statements the adapter relies on being safe behind it.
 const PGBOUNCER: (&str, &str) = ("edoburu/pgbouncer", "v1.25.1-p0");
 
 const POSTGRES_PORT: u16 = 5432;
@@ -43,9 +43,9 @@ pub(crate) enum Variant {
     Tls,
     /// The node serves as a role that owns its schema and holds no privilege on the database.
     LeastPrivilege,
-    /// Through PgBouncer in transaction pooling; notifications off.
+    /// Through `PgBouncer` in transaction pooling; notifications off.
     PgBouncer,
-    /// Through PgBouncer for commands, and straight to the server for the listen connections.
+    /// Through `PgBouncer` for commands, and straight to the server for the listen connections.
     PgBouncerWithDirectListenUrl,
 }
 
@@ -81,7 +81,10 @@ pub(crate) async fn start(variant: Variant, tag: &str) -> Result<Running, BoxErr
         Variant::LeastPrivilege => {
             format!("postgres://{SERVING_ROLE}:{SERVING_PASSWORD}@{host}:{port}/postgres")
         }
-        _ => admin_url.clone(),
+        Variant::Plain
+        | Variant::Tls
+        | Variant::PgBouncer
+        | Variant::PgBouncerWithDirectListenUrl => admin_url.clone(),
     };
     until_it_accepts(&admin_url, tls.as_ref()).await?;
     if variant == Variant::LeastPrivilege {

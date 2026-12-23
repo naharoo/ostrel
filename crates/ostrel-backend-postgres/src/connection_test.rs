@@ -40,7 +40,11 @@ fn a_server_from_the_minimum_version_up_is_accepted() {
 
 #[test]
 fn a_server_below_the_minimum_version_is_refused_naming_both_versions() {
-    for (reported, number) in [("14.9", "140009"), ("15beta1", "149999"), ("9.6.24", "90624")] {
+    for (reported, number) in [
+        ("14.9", "140009"),
+        ("15beta1", "149999"),
+        ("9.6.24", "90624"),
+    ] {
         let error = check_version(reported, number).unwrap_err();
 
         assert!(
@@ -65,10 +69,14 @@ async fn a_server_older_than_the_minimum_is_refused_at_start() {
     let server = TestServer::start(OLDER_THAN_SUPPORTED).await.unwrap();
     let settings = settings(&server.url, 2, Duration::from_secs(5));
 
-    let error = CommandPool::open(&settings.target, settings.pool_size, settings.command_timeout)
-        .await
-        .map(|_pool| ())
-        .unwrap_err();
+    let error = CommandPool::open(
+        &settings.target,
+        settings.pool_size,
+        settings.command_timeout,
+    )
+    .await
+    .map(|_pool| ())
+    .unwrap_err();
 
     assert!(
         matches!(&error, ConnectError::ServerTooOld { found, required: 15 } if found.starts_with("14.")),
@@ -82,10 +90,7 @@ async fn the_oldest_supported_server_is_accepted_and_hands_out_a_working_connect
     let pool = pool_on(&server, 2, Duration::from_secs(5)).await;
 
     let connection = pool.connection().await.unwrap();
-    let rows = connection
-        .query_typed("SELECT 41 + 1", &[])
-        .await
-        .unwrap();
+    let rows = connection.query_typed("SELECT 41 + 1", &[]).await.unwrap();
 
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get::<_, i32>(0), 42);
@@ -103,12 +108,19 @@ async fn a_server_nothing_listens_at_is_unreachable_at_start() {
         Duration::from_secs(5),
     );
 
-    let error = CommandPool::open(&settings.target, settings.pool_size, settings.command_timeout)
-        .await
-        .map(|_pool| ())
-        .unwrap_err();
+    let error = CommandPool::open(
+        &settings.target,
+        settings.pool_size,
+        settings.command_timeout,
+    )
+    .await
+    .map(|_pool| ())
+    .unwrap_err();
 
-    assert!(matches!(error, ConnectError::Unreachable { .. }), "{error:?}");
+    assert!(
+        matches!(error, ConnectError::Unreachable { .. }),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]
@@ -120,10 +132,14 @@ async fn a_wrong_password_refuses_the_start_with_the_servers_reason() {
     );
     let settings = settings(&url, 1, Duration::from_secs(5));
 
-    let error = CommandPool::open(&settings.target, settings.pool_size, settings.command_timeout)
-        .await
-        .map(|_pool| ())
-        .unwrap_err();
+    let error = CommandPool::open(
+        &settings.target,
+        settings.pool_size,
+        settings.command_timeout,
+    )
+    .await
+    .map(|_pool| ())
+    .unwrap_err();
 
     let ConnectError::Unreachable { source } = error else {
         panic!("{error:?}");
@@ -139,9 +155,15 @@ async fn a_connection_that_cannot_be_had_within_the_command_timeout_is_not_execu
 
     let error = pool.connection().await.map(|_connection| ()).unwrap_err();
 
-    assert!(matches!(error, BackendError::NotExecuted { .. }), "{error:?}");
+    assert!(
+        matches!(error, BackendError::NotExecuted { .. }),
+        "{error:?}"
+    );
     drop(held);
-    assert!(pool.connection().await.is_ok(), "the released connection is lent again");
+    assert!(
+        pool.connection().await.is_ok(),
+        "the released connection is lent again"
+    );
 }
 
 #[tokio::test]
@@ -172,7 +194,7 @@ async fn failure_of(server: &TestServer, sql: &str) -> BackendError {
     let pool = pool_on(server, 1, Duration::from_secs(5)).await;
     let connection = pool.connection().await.unwrap();
     let error = connection.batch_execute(sql).await.unwrap_err();
-    crate::error::command_failed(error)
+    command_failed(error)
 }
 
 #[tokio::test]
@@ -184,14 +206,20 @@ async fn the_failures_the_backend_contract_names_are_classified_by_the_real_driv
             &format!("DO $$ BEGIN RAISE EXCEPTION 'forced' USING ERRCODE = '{code}'; END $$"),
         )
         .await;
-        assert!(matches!(error, BackendError::NotExecuted { .. }), "{code}: {error:?}");
+        assert!(
+            matches!(error, BackendError::NotExecuted { .. }),
+            "{code}: {error:?}"
+        );
     }
     let timed_out = failure_of(
         &server,
         "BEGIN; SET LOCAL statement_timeout = '50ms'; SELECT pg_sleep(30); COMMIT",
     )
     .await;
-    assert!(matches!(timed_out, BackendError::NotExecuted { .. }), "{timed_out:?}");
+    assert!(
+        matches!(timed_out, BackendError::NotExecuted { .. }),
+        "{timed_out:?}"
+    );
     let ended = failure_of(&server, "SELECT pg_terminate_backend(pg_backend_pid())").await;
     assert!(matches!(ended, BackendError::Ambiguous { .. }), "{ended:?}");
     let ran_and_failed = failure_of(
@@ -199,5 +227,8 @@ async fn the_failures_the_backend_contract_names_are_classified_by_the_real_driv
         "CREATE TEMP TABLE once (id int PRIMARY KEY); INSERT INTO once VALUES (1), (1)",
     )
     .await;
-    assert!(matches!(ran_and_failed, BackendError::Internal { .. }), "{ran_and_failed:?}");
+    assert!(
+        matches!(ran_and_failed, BackendError::Internal { .. }),
+        "{ran_and_failed:?}"
+    );
 }

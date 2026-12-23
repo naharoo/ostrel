@@ -1,18 +1,16 @@
 //! `migrate` and the layout against real servers: what an unmigrated, a migrated and a newer schema look like,
 //! what two nodes migrating at once leave, and what a refused TLS handshake does to the start.
 
-mod support;
-
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::support::{self, NEWEST, OLDEST, Pki, Running, Variant};
 use ostrel_backend::{
     Backend, BackendError, BoxError, LAYOUT_VERSION, LayoutCheckError, check_layout,
 };
 use ostrel_backend_postgres::{
     CertificateProblem, ConnectError, PostgresBackend, PostgresBackendError,
 };
-use support::{NEWEST, OLDEST, Pki, Running, Variant};
 use tokio_postgres::{Client, NoTls};
 
 /// How long a condition of the server is waited for before the test is called hung.
@@ -22,8 +20,8 @@ fn fresh_schema() -> String {
     format!("migrate_{}", uuid::Uuid::now_v7().simple())
 }
 
-async fn connect(running: &Running, schema: &str) -> Result<PostgresBackend, ConnectError> {
-    PostgresBackend::connect(running.settings(schema).expect("settings")).await
+async fn connect(running: &Running, schema: &str) -> Result<PostgresBackend, BoxError> {
+    Ok(PostgresBackend::connect(running.settings(schema)?).await?)
 }
 
 struct Admin {
@@ -45,12 +43,18 @@ async fn admin(running: &Running) -> Result<Admin, BoxError> {
 impl Admin {
     async fn count(&self, sql: &str) -> Result<i64, BoxError> {
         let rows = self.client.query_typed(sql, &[]).await?;
-        Ok(rows[0].get::<_, i64>(0))
+        Ok(rows
+            .first()
+            .ok_or("the query returned no row")?
+            .get::<_, i64>(0))
     }
 
     async fn text(&self, sql: &str) -> Result<String, BoxError> {
         let rows = self.client.query_typed(sql, &[]).await?;
-        Ok(rows[0].get::<_, String>(0))
+        Ok(rows
+            .first()
+            .ok_or("the query returned no row")?
+            .get::<_, String>(0))
     }
 }
 
@@ -329,7 +333,9 @@ async fn tls_asked_of_a_server_that_does_not_speak_it_refuses_the_start() {
         cause = next.source();
     }
     assert!(
-        chain.iter().any(|link| link.contains("server does not support TLS")),
+        chain
+            .iter()
+            .any(|link| link.contains("server does not support TLS")),
         "{chain:?}"
     );
 }

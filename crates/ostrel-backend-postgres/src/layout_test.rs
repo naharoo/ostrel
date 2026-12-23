@@ -12,7 +12,18 @@ fn a_layout_is_plain_decimal_text_from_one() {
 
 #[test]
 fn text_that_is_not_a_layout_is_unreadable() {
-    for stored in ["", "0", "02", "+2", "-1", " 2", "2 ", "two", "2.0", "4294967296"] {
+    for stored in [
+        "",
+        "0",
+        "02",
+        "+2",
+        "-1",
+        " 2",
+        "2 ",
+        "two",
+        "2.0",
+        "4294967296",
+    ] {
         assert_eq!(
             parse_layout(stored).unwrap_err(),
             PostgresBackendError::LayoutUnreadable {

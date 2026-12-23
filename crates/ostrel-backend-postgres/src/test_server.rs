@@ -73,6 +73,9 @@ impl TestServer {
         };
         tokio::time::timeout(READY_WITHIN, looking)
             .await
-            .map_err(|_elapsed| format!("Postgres did not accept a connection within {READY_WITHIN:?}: {last}").into())
+            .map_err(|_elapsed| {
+                format!("Postgres did not accept a connection within {READY_WITHIN:?}: {last}")
+                    .into()
+            })
     }
 }
