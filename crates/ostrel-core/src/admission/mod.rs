@@ -575,12 +575,14 @@ impl<'a> AdmissionPipeline<'a> {
             return Ok(());
         };
         tracing::error!(%call_id, %error, "the channels of an admitted streaming call were not opened");
-        Err(match error {
+        let refusal = match error {
             OpeningFailed::Backend(_unconfirmed) => AdmissionError::BackendAmbiguous { call_id },
             OpeningFailed::FirstItemRefused(_refused) => {
                 AdmissionError::BackendContradicted { call_id }
             }
-        })
+        };
+        self.backend_refusal_observed(&refusal);
+        Err(refusal)
     }
 
     /// Dispatches the call the Backend admitted, as the reaper of its `Dispatch` watchdog does for a call whose
