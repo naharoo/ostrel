@@ -29,6 +29,8 @@ pub struct Attachment {
     call_id: CallId,
     deadline: Ts,
     kind: Kind,
+    /// How many reads of the call in a row found nothing while the notifications of the call reached the party.
+    idle_reads: u32,
 }
 
 impl Attachment {
@@ -38,6 +40,7 @@ impl Attachment {
             call_id,
             deadline,
             kind: Kind::Unicast,
+            idle_reads: 0,
         }
     }
 
@@ -47,6 +50,7 @@ impl Attachment {
             call_id,
             deadline,
             kind: Kind::Broadcast,
+            idle_reads: 0,
         }
     }
 
@@ -58,6 +62,7 @@ impl Attachment {
             call_id,
             deadline,
             kind: Kind::Unread(Arc::default()),
+            idle_reads: 0,
         }
     }
 
@@ -90,6 +95,18 @@ impl Attachment {
         if let Kind::Unread(learned) = &self.kind {
             learned.get_or_init(|| broadcast);
         }
+    }
+
+    /// This attachment for a party whose last `reads` reads in a row found nothing while the notifications of the
+    /// call reached it, which is what stretches the poll between its reads.
+    #[must_use]
+    pub fn after_idle_reads(mut self, reads: u32) -> Self {
+        self.idle_reads = reads;
+        self
+    }
+
+    pub fn idle_reads(&self) -> u32 {
+        self.idle_reads
     }
 
     pub fn call_id(&self) -> CallId {

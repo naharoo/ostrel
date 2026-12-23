@@ -677,12 +677,19 @@ fn an_idle_poll_never_runs_past_the_deadline_of_the_call() {
 
 #[test]
 fn a_call_deadline_nearer_than_the_poll_interval_does_not_shorten_the_poll_below_it() {
+    let Found::InProgress { op, progress } = running(None) else {
+        unreachable!("a running call is in progress")
+    };
+    let nearly_due = Found::InProgress {
+        op,
+        progress: InProgress {
+            deadline: ts(NOW_MICROS + 400_000),
+            ..progress
+        },
+    };
+
     assert_eq!(
-        polled_after(
-            &running_for(0),
-            &idle_for(4, 3600),
-            POLL_INTERVAL
-        ),
+        polled_after(&nearly_due, &idle_for(4, 3600), POLL_INTERVAL),
         POLL_INTERVAL
     );
 }
