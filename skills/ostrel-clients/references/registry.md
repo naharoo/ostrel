@@ -175,31 +175,62 @@ auth:
       - name: github
         issuer: https://token.actions.githubusercontent.com
         audiences: [ostrel-control]
-        attributes: { subject: "claims.sub", repository: "claims.repository" }
-    roles:                       # the Admin API gates check and push behind the viewer role
+        attributes:
+          subject: "claims.sub"
+          repository: "claims.repository"
+          owner: "claims.repository_owner"
+          ref: "claims.ref"                 # refs/heads/main on a push to main, refs/pull/<n>/merge on a pull request
+    roles:                                  # the Admin API gates check and push behind the viewer role
       viewer: "has(control.repository) && control.repository == 'acme/orders-service'"
 registry:
   ownership:
     - prefix: "acme.orders."
-      allow: "has(control.repository) && control.repository == 'acme/orders-service'"
+      allow: >-
+        has(control.owner) && control.owner == 'acme' &&
+        has(control.repository) && control.repository == 'acme/orders-service' &&
+        has(control.ref) && control.ref == 'refs/heads/main'
 ```
 
-A push is governed by `registry.ownership`: the longest matching prefix decides, and a package with no matching prefix may be pushed only by an `admin`. Besides ownership, the Admin API gates both `contracts:check` and `contracts:push` behind the `viewer` role (an identity with no role is answered 403), so the CI identity needs BOTH the ownership rule and a `roles` entry that grants viewer, as in the YAML above. Admin gets `--force`; CI should not.
+A push is governed by `registry.ownership`: the longest matching prefix decides, and a package with no matching prefix may be pushed only by an `admin`. Besides ownership, the Admin API gates both `contracts:check` and `contracts:push` behind the `viewer` role (an identity with no role is answered 403), so the CI identity needs BOTH the ownership rule and a `roles` entry that grants viewer. Admin gets `--force`; CI should not.
+
+**Pin the identity, not just the repository.** A rule that only compares `repository` admits every branch, every pull request and every workflow of that repository. Mapping the token's `ref` (and `repository_owner`) and requiring `refs/heads/main` in `allow`, as above, lets only a run on the default branch push. (`sub`, `ref`, `repository` and `repository_owner` are claims GitHub puts in the token; an attribute is a CEL expression over `claims`, and ownership and roles see it as `control.<name>`. For an even tighter pin, map `job_workflow_ref` and compare it to the one publishing workflow file; the claim comes from GitHub's token, not from this repository, so confirm it against GitHub's documentation.)
+
+**Why pull requests check offline, not against the cluster.** The ownership rule and the viewer role are evaluated with only `control` and `now`: neither can tell a `check` from a `push`, and both endpoints run the same ownership step. So any rule that lets a pull request's token check against the cluster also lets it push. With the rule above a pull request's token (its `ref` is `refs/pull/<n>/merge`) is refused on both, which is the safe outcome. Pull-request jobs therefore run `ostrel contract check --offline --config ostrel.yaml ...`: it needs no token and no cluster, applies every step except ownership and the breaking-change check, and uses a copy of the cluster's config the operator provides (policy, caps and servability depend on it). Run the full cluster `check` and the `push` only from the default branch. Pinning the rule for the check job as well is the choice; loosening it to admit pull requests is not (untested by the project; derived from how ownership is evaluated).
 
 **Workflow** (the repository `acme/orders-service` publishes `acme.orders.v1`):
 
 ```yaml
-name: publish-contract
+name: contract
 on:
+  pull_request:
+    paths: ["proto/**"]
   push:
     branches: [main]
     paths: ["proto/**"]
 permissions:
   contents: read
-  id-token: write            # lets the job request a GitHub OIDC token
 jobs:
-  contract:
+  check-offline:                 # pull requests: no token, no cluster
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    env:
+      OSTREL_VERSION: "<the deployed Ostrel version, for example the tag of the image>"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ostrel
+        run: |
+          base=https://github.com/naharoo/ostrel/releases/download/v${OSTREL_VERSION}
+          curl -fsSLO "$base/ostrel-x86_64-unknown-linux-musl"
+          curl -fsSLO "$base/SHA256SUMS"
+          grep ' ostrel-x86_64-unknown-linux-musl$' SHA256SUMS | sha256sum -c -
+          install -m 0755 ostrel-x86_64-unknown-linux-musl /usr/local/bin/ostrel
+      - run: ostrel contract check --offline --config ci/ostrel.yaml --package acme.orders.v1 -I proto -I vendor proto/acme/orders/v1/orders.proto
+  publish:                       # the default branch: check against the cluster, then push
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write            # lets the job request a GitHub OIDC token
     env:
       OSTREL_VERSION: "<the deployed Ostrel version, for example the tag of the image>"
       OSTREL_CONTROL_URL: ${{ vars.OSTREL_CONTROL_URL }}   # the control port; must be an https address reachable from the runner
@@ -212,20 +243,16 @@ jobs:
           curl -fsSLO "$base/SHA256SUMS"
           grep ' ostrel-x86_64-unknown-linux-musl$' SHA256SUMS | sha256sum -c -
           install -m 0755 ostrel-x86_64-unknown-linux-musl /usr/local/bin/ostrel
-      - name: Check the contract against the cluster
+      - name: Check against the cluster, then push
         run: |
           token=$(curl -fsSL -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=ostrel-control" | jq -r .value)
           echo "::add-mask::$token"
           export OSTREL_TOKEN=$token
           ostrel contract check --package acme.orders.v1 -I proto -I vendor proto/acme/orders/v1/orders.proto
-      - name: Push
-        run: |
-          token=$(curl -fsSL -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=ostrel-control" | jq -r .value)
-          echo "::add-mask::$token"
-          export OSTREL_TOKEN=$token
-          ostrel contract push --package acme.orders.v1 -I proto -I vendor proto/acme/orders/v1/orders.proto
+          ostrel contract push  --package acme.orders.v1 -I proto -I vendor proto/acme/orders/v1/orders.proto
 ```
 
-Notes: the `audience` of the requested token must be one of the issuer's `audiences`; the `repository` attribute comes from the `repository` claim of the GitHub token; the contract file layout (`proto/acme/orders/v1/orders.proto` with `import "ostrel/options.proto"` resolved through `vendor/ostrel/options.proto`) mirrors the package path; pin the `ostrel` binary to the deployed version so the compiled-in rules match the cluster's. On pull requests run only the **check** step (a fork's token cannot push, and review should see check results). The control port is normally internal: if runners cannot reach it, ask the operator for a path (self-hosted runner, VPN, or a proxy that terminates TLS in front of the control port; the port itself is plaintext). `OSTREL_CONTROL_URL` must therefore be an `https://` address: the CLI refuses to send a token over `http://` to a host that is not this machine unless `--insecure-http` is given, and CI should not use that flag. Everything on the cluster side is the operator's to apply: the ops skill `ostrel-ops` covers `auth.control` and `registry.ownership` in full.
+The one token is minted on `main` (its `ref` is `refs/heads/main`) and serves both commands; the pull-request job has no `id-token` permission at all.
+
+Notes: the `audience` of the requested token must be one of the issuer's `audiences`; each attribute comes from the claim of the same name in the GitHub token; the contract file layout (`proto/acme/orders/v1/orders.proto` with `import "ostrel/options.proto"` resolved through `vendor/ostrel/options.proto`) mirrors the package path; pin the `ostrel` binary to the deployed version so the compiled-in rules match the cluster's. On pull requests run only the offline check (above). The control port is normally internal: if runners cannot reach it, ask the operator for a path (self-hosted runner, VPN, or a proxy that terminates TLS in front of the control port; the port itself is plaintext). `OSTREL_CONTROL_URL` must therefore be an `https://` address: the CLI refuses to send a token over `http://` to a host that is not this machine unless `--insecure-http` is given, and CI should not use that flag. Everything on the cluster side is the operator's to apply: the ops skill `ostrel-ops` covers `auth.control` and `registry.ownership` in full.
