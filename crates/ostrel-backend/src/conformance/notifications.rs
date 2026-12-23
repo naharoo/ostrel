@@ -16,8 +16,8 @@ use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
 use crate::types::{
-    AttemptProgress, AttemptResult, CallSelector, CallState, CancelRequest, Channel, Event,
-    EventStream, NewCall, Next, QueueGroup, Registration, ReportedProgress, Seq, StoredResult,
+    AttemptProgress, AttemptResult, CallSelector, CallState, CancelRequest, Channel, Delivery,
+    Event, EventStream, INBOX_CAPACITY, NewCall, Next, QueueGroup, Registration, ReportedProgress, Seq, StoredResult,
     SweepKind,
 };
 use crate::{Backend, BackendError};
@@ -430,6 +430,45 @@ pub async fn f204_a_dropped_subscription_leaves_the_other_subscriptions_of_its_c
         next_event(&mut later).await?,
         call_changed(call_id, CallState::Completed),
         "a channel whose subscriptions all dropped delivers to the next one"
+    );
+    Ok(())
+}
+
+pub async fn f472_a_subscription_whose_inbox_dropped_events_ends_what_it_kept_with_resumed<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let mut unread = backend.subscribe(&[Channel::Contracts]).await?;
+    let mut witness = backend.subscribe(&[Channel::Contracts]).await?;
+    let kept = u64::try_from(INBOX_CAPACITY).map_err(|_too_large| ConformanceError::Setup {
+        what: "the inbox capacity fits a sequence number",
+    })?;
+    let last = kept + 2;
+
+    for number in 1..=last {
+        backend
+            .notify(
+                Channel::Contracts,
+                Event::ContractsChanged { seq: seq(number) },
+            )
+            .await?;
+    }
+    await_event(&mut witness, &Event::ContractsChanged { seq: seq(last) }).await?;
+
+    for number in 3..=last {
+        assert_eq!(
+            next_event(&mut unread).await?,
+            Event::ContractsChanged { seq: seq(number) },
+            "an inbox that overflowed keeps the newest events, oldest first"
+        );
+    }
+    assert_eq!(
+        next_event(&mut unread).await?,
+        Event::Delivery(Delivery::Resumed),
+        "an inbox that dropped events ends what it kept with Resumed, so its holder reads again"
     );
     Ok(())
 }

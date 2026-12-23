@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Wake;
 
-use ostrel_backend::types::Seq;
+use ostrel_backend::types::{Delivery, Seq};
 use ostrel_gateway_proto::identifiers::OpId;
 
 use super::*;
@@ -108,6 +108,42 @@ fn a_full_inbox_drops_its_oldest_event() {
     }
 
     assert_eq!(next(&mut events), Poll::Ready(Some(changed(1))));
+}
+
+#[test]
+fn an_inbox_that_dropped_events_ends_what_it_kept_with_resumed_and_then_says_nothing_more() {
+    let mut notifications = NotificationsState::default();
+    let mut events = notifications.subscribe(&[Channel::Contracts]).unwrap();
+    let kept = u64::try_from(INBOX_CAPACITY).unwrap();
+
+    for seq in 0..=kept {
+        notifications.publish(&Channel::Contracts, &changed(seq));
+    }
+    for seq in 1..=kept {
+        assert_eq!(next(&mut events), Poll::Ready(Some(changed(seq))));
+    }
+
+    assert_eq!(
+        next(&mut events),
+        Poll::Ready(Some(Event::Delivery(Delivery::Resumed)))
+    );
+    assert_eq!(next(&mut events), Poll::Pending);
+}
+
+#[test]
+fn an_inbox_that_dropped_nothing_tells_no_delivery_notice() {
+    let mut notifications = NotificationsState::default();
+    let mut events = notifications.subscribe(&[Channel::Contracts]).unwrap();
+    let kept = u64::try_from(INBOX_CAPACITY).unwrap();
+
+    for seq in 1..=kept {
+        notifications.publish(&Channel::Contracts, &changed(seq));
+    }
+    for seq in 1..=kept {
+        assert_eq!(next(&mut events), Poll::Ready(Some(changed(seq))));
+    }
+
+    assert_eq!(next(&mut events), Poll::Pending);
 }
 
 #[test]
