@@ -294,9 +294,12 @@ async fn config_check_leaves_the_backend_alone_unless_it_is_asked_to_reach_it() 
 
     assert_eq!(left_alone.exit, Exit::Ok);
     assert_eq!(reached.exit, Exit::Failed);
-    assert_eq!(
-        reached.err,
-        "the backend cannot be reached: cannot connect to Redis\n"
+    assert!(
+        reached
+            .err
+            .starts_with("the backend cannot be reached: cannot connect to Redis: "),
+        "{}",
+        reached.err
     );
     Ok(())
 }
@@ -341,6 +344,7 @@ async fn migrate_writes_the_layout_and_says_so_every_time_it_runs() -> Ok {
 async fn migrate_fails_when_the_backend_cannot_be_reached() -> Ok {
     let path = config_file("migrate-unreachable", UNREACHABLE_REDIS)?;
     let (_held, address) = refusing::refusing()?;
+    tokio::time::pause();
 
     let ran = ostrel(
         &["--config", &path.display().to_string(), "migrate"],
@@ -352,9 +356,11 @@ async fn migrate_fails_when_the_backend_cannot_be_reached() -> Ok {
 
     assert_eq!(ran.exit, Exit::Failed);
     assert_eq!(ran.out, "");
-    assert_eq!(
-        ran.err,
-        "the backend cannot be reached: cannot connect to Redis\n"
+    assert!(
+        ran.err
+            .starts_with("the backend cannot be reached: cannot connect to Redis: "),
+        "{}",
+        ran.err
     );
     Ok(())
 }

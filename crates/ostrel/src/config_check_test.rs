@@ -472,9 +472,11 @@ auth:
         .await
         .expect_err("nothing listens there");
 
-    assert_eq!(
-        problem.to_string(),
-        "the backend cannot be reached: cannot connect to Redis"
+    assert!(
+        problem
+            .to_string()
+            .starts_with("the backend cannot be reached: cannot connect to Redis: "),
+        "{problem}"
     );
 }
 
