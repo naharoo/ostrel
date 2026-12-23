@@ -1737,7 +1737,7 @@ fn every_problem_has_its_own_message() {
         ),
         (
             Problem::LeavesSkill("../x".to_owned()),
-            "link ../x leaves the skill directory; an installed skill is copied out of the repository",
+            "link ../x leaves the skill directory; an installed skill is copied out of the repository (links in code blocks and code spans are not checked)",
         ),
     ];
 

@@ -115,7 +115,7 @@ impl fmt::Display for Report {
 
 /// The lines of a Markdown text outside fenced code blocks, with their 1-based numbers. A fence closes with its own
 /// character in at least its own length; one left open runs to the end of the text.
-fn prose_lines(markdown: &str) -> impl Iterator<Item = (usize, &str)> {
+pub(crate) fn prose_lines(markdown: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut open: Option<(char, usize)> = None;
     markdown
         .lines()
@@ -315,7 +315,7 @@ pub(crate) fn links(markdown: &str, exempt: &[&str]) -> Vec<Link> {
 
 /// The line without its inline code spans: a run of backticks opens a span that the next run of the same length
 /// closes, and a run that closes nothing is ordinary text.
-fn without_code_spans(line: &str) -> String {
+pub(crate) fn without_code_spans(line: &str) -> String {
     let chars: Vec<char> = line.chars().collect();
     let run_at = |start: usize| chars.iter().skip(start).take_while(|c| **c == '`').count();
     let mut kept = String::new();
@@ -406,7 +406,7 @@ fn parse_target(rest: &str) -> Option<(&str, &str)> {
     Some((target, after_title.trim_start().strip_prefix(')')?))
 }
 
-fn is_external(target: &str) -> bool {
+pub(crate) fn is_external(target: &str) -> bool {
     let Some((scheme, _)) = target.split_once(':') else {
         return false;
     };
