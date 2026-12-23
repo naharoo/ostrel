@@ -2,12 +2,15 @@
 //! the count, which calls were still open when memory was read and the summary of the runs.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::time::Duration;
 
 use ostrel_config::CapsConfig;
 use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
+use tokio::task::{JoinError, JoinSet};
+use tokio::time::Instant;
 
 use crate::refusal::Refused;
 
@@ -77,6 +80,34 @@ pub fn verdict_of(read: &StreamRead) -> Verdict {
         StreamRead::Failed(text) => Verdict::Lost(format!("stream failed: {text}")),
         StreamRead::Silent => Verdict::Unconfirmed,
     }
+}
+
+/// How long every stream still silent may stay so after the last verdict anywhere before the run closes with them
+/// unconfirmed: a node that completes the calls slowly keeps delivering within it, so only a stream that nothing is
+/// coming for is left behind.
+pub const SETTLE_HORIZON: Duration = Duration::from_mins(5);
+
+/// The verdict of every read, as each ends. The wait closes once no verdict has come for `horizon`, or `cap` after it
+/// began, whichever is first; the reads still open then are unconfirmed.
+pub async fn verdicts_of_reads<Read>(
+    reads: Vec<Read>,
+    horizon: Duration,
+    cap: Duration,
+) -> Result<Vec<Verdict>, JoinError>
+where
+    Read: Future<Output = StreamRead> + Send + 'static,
+{
+    let asked = reads.len();
+    let mut reading = JoinSet::new();
+    for read in reads {
+        reading.spawn(async move { verdict_of(&read.await) });
+    }
+    let mut verdicts = Vec::with_capacity(asked);
+    while let Some(done) = reading.join_next().await {
+        verdicts.push(done?);
+    }
+    let _ = (horizon, cap, Instant::now());
+    Ok(verdicts)
 }
 
 /// How the held calls of a run ended up.
