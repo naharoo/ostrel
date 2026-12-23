@@ -1304,6 +1304,62 @@ async fn each_read_that_finds_the_call_idle_while_its_notifications_are_delivere
     );
 }
 
+/// A watch opened on `backend` as a node opens it, on a node clock that stands still.
+fn opened_on(backend: crate::test_backend::FakeBackend) -> crate::call_use_cases::WatchCall {
+    let backend = Arc::new(backend);
+    let clock = crate::test_support::local_clock();
+    Arc::new(move |call_id| {
+        let (backend, clock) = (Arc::clone(&backend), Arc::clone(&clock));
+        Box::pin(async move { CallWatch::open(backend.as_ref(), &*clock, call_id).await })
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn on_a_backend_that_publishes_notifications_the_idle_reads_count_one_more_each_time_through_the_real_watch()
+ {
+    let backend = crate::test_backend::FakeBackend::new(crate::test_support::backend_clock());
+    backend.notifying();
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.watch = opened_on(backend);
+    calls.poll = idling(SECOND, 5, &reads, |_| {});
+
+    let events = converse_plainly(&calls, CallId::generate()).await;
+
+    assert_eq!(events, vec![Event::Finished(ok())]);
+    assert_eq!(
+        recorded(&reads)
+            .iter()
+            .map(|(idle, _)| *idle)
+            .collect::<Vec<_>>(),
+        [0, 0, 1, 2, 3, 4]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn on_a_backend_that_publishes_nothing_no_read_is_told_of_idle_reads_and_each_wait_is_the_poll_interval()
+ {
+    let backend = crate::test_backend::FakeBackend::new(crate::test_support::backend_clock());
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.watch = opened_on(backend);
+    calls.poll = idling(SECOND, 5, &reads, |_| {});
+
+    let events = converse_plainly(&calls, CallId::generate()).await;
+
+    assert_eq!(events, vec![Event::Finished(ok())]);
+    let reads = recorded(&reads);
+    assert_eq!(
+        reads.iter().map(|(idle, _)| *idle).collect::<Vec<_>>(),
+        [0, 0, 0, 0, 0, 0]
+    );
+    let waits: Vec<Duration> = reads[1..]
+        .windows(2)
+        .map(|pair| pair[1].1 - pair[0].1)
+        .collect();
+    assert_eq!(waits, [SECOND; 4]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_change_of_the_call_reads_it_at_once_and_counts_idle_reads_from_none_again() {
     let call_id = CallId::generate();
