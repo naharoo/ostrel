@@ -28,7 +28,7 @@ const PGBOUNCER: (&str, &str) = ("edoburu/pgbouncer", "v1.25.1-p0");
 
 const POSTGRES_PORT: u16 = 5432;
 const SUPERUSER_PASSWORD: &str = "ostrel-superuser";
-const SERVING_ROLE: &str = "ostrel_serving";
+pub(crate) const SERVING_ROLE: &str = "ostrel_serving";
 const SERVING_PASSWORD: &str = "ostrel-serving";
 const TLS_DIR: &str = "/tls";
 const CA_FILE: &str = "/etc/ostrel/postgres-ca.pem";
@@ -277,6 +277,21 @@ pub(crate) async fn administer(url: &str, sql: &str) -> Result<(), BoxError> {
     drop(client);
     drop(driver.await);
     Ok(ran?)
+}
+
+/// The first column of the first row `sql` answers, as text, asked straight at the server as the superuser.
+pub(crate) async fn ask(url: &str, sql: &str) -> Result<String, BoxError> {
+    let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls).await?;
+    let driver = tokio::spawn(connection);
+    let answered = client.simple_query(sql).await;
+    drop(client);
+    drop(driver.await);
+    for message in answered? {
+        if let tokio_postgres::SimpleQueryMessage::Row(row) = message {
+            return Ok(row.get(0).ok_or("the answer is null")?.to_owned());
+        }
+    }
+    Err("the query returned no row".into())
 }
 
 /// A service that said it is ready is taken as accepting once a connection to it is answered, which is not

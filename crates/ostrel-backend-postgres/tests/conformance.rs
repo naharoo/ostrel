@@ -7,6 +7,7 @@
 
 mod migrate;
 mod support;
+mod variants;
 
 use std::sync::Arc;
 
