@@ -1677,7 +1677,7 @@ async fn an_admitted_call_is_not_counted_until_it_ends() {
     assert_eq!(series(&metrics.render(), "ostrel_calls_total", &[]), None);
 }
 
-fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupInfo {
+pub(super) fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupInfo {
     GroupInfo {
         group: name.parse().unwrap(),
         live_registrations,
@@ -4636,7 +4636,7 @@ service Limits {
 "#;
 
 /// A request of the limits contract for `op` that carries `payload`, from a caller that lists `streams`.
-async fn limits_fixture(op: &str, payload: Option<Vec<u8>>) -> Fixture {
+pub(super) async fn limits_fixture(op: &str, payload: Option<Vec<u8>>) -> Fixture {
     let mut fixture = keyed_fixture_of(LIMITS_CONTRACT, "Create", Vec::new()).await;
     fixture.request.op = format!("acme.orders.v1.Limits/{op}");
     fixture.request.streams = StreamsCapability::Listed;
@@ -4645,7 +4645,7 @@ async fn limits_fixture(op: &str, payload: Option<Vec<u8>>) -> Fixture {
 }
 
 /// An encoded `Req` of exactly `total` bytes.
-fn item_of(total: usize) -> Vec<u8> {
+pub(super) fn item_of(total: usize) -> Vec<u8> {
     let Some(id) = total.checked_sub(2).filter(|id| *id > 0) else {
         return Vec::new();
     };
