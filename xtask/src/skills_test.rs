@@ -414,6 +414,116 @@ fn an_escaped_quote_and_a_doubled_quote_count_as_one_character_each() {
     );
 }
 
+// ---- the frontmatter's shape
+
+#[test]
+fn an_indented_line_after_the_metadata_block_has_left_it_and_is_refused() {
+    let text = front(
+        &[
+            "name: ops",
+            "description: Does a thing.",
+            "metadata:",
+            "  version: \"1.2.3\"",
+            "license: Apache-2.0",
+            "  stray: 1",
+        ],
+        "",
+    );
+
+    assert_eq!(ops(&text), [at(OPS, Some(7), Problem::MalformedLine)]);
+}
+
+#[test]
+fn text_after_the_closing_quote_of_a_value_is_refused() {
+    for value in ["\"a\" b", "\"a\" \"b\"", "'a' b"] {
+        assert_eq!(
+            ops(&with_description(&format!(" {value}"))),
+            [
+                at(OPS, Some(3), Problem::MalformedLine),
+                at(OPS, None, Problem::MissingKey("description")),
+            ],
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn a_backslash_that_ends_a_double_quoted_value_is_refused() {
+    assert_eq!(
+        ops(&with_description(" \"abc\\")),
+        [
+            at(OPS, Some(3), Problem::MalformedLine),
+            at(OPS, None, Problem::MissingKey("description")),
+        ]
+    );
+}
+
+#[test]
+fn an_escaped_backslash_counts_as_one_character() {
+    let quoted = format!("\"{}\\\\\"", "a".repeat(1023));
+
+    assert_eq!(
+        ops(&md("ops", &quoted, "Apache-2.0", VERSION, "")),
+        [],
+        "1023 letters and one escaped backslash are 1024 characters"
+    );
+}
+
+#[test]
+fn a_key_must_be_followed_by_a_space_or_end_the_line() {
+    assert_eq!(
+        ops(&with_description("Does a thing.")),
+        [
+            at(OPS, Some(3), Problem::MalformedLine),
+            at(OPS, None, Problem::MissingKey("description")),
+        ]
+    );
+}
+
+#[test]
+fn a_key_that_holds_whitespace_is_malformed_and_not_an_unknown_key() {
+    let text = front(
+        &[
+            "name: ops",
+            "description: Does a thing.",
+            "my key: v",
+            "license: Apache-2.0",
+            "metadata:",
+            "  version: \"1.2.3\"",
+        ],
+        "",
+    );
+
+    assert_eq!(ops(&text), [at(OPS, Some(4), Problem::MalformedLine)]);
+}
+
+#[test]
+fn every_block_scalar_header_is_refused_with_its_key() {
+    for header in ["|", ">", "|-", ">-", "|+", ">+"] {
+        assert_eq!(
+            ops(&with_description(&format!(" {header}"))),
+            [
+                at(OPS, Some(3), Problem::BlockScalar("description".to_owned())),
+                at(OPS, None, Problem::MissingKey("description")),
+            ],
+            "{header}"
+        );
+    }
+}
+
+#[test]
+fn a_byte_order_mark_before_the_fence_is_no_frontmatter() {
+    assert_eq!(
+        ops(&format!("\u{feff}{}", valid("ops"))),
+        [at(OPS, Some(1), Problem::NoFrontmatter)]
+    );
+}
+
+#[test]
+fn carriage_return_line_endings_are_accepted() {
+    assert_eq!(ops(&valid("ops").replace('\n', "\r\n")), []);
+}
+
 // ---- what YAML would refuse
 
 fn with_description(value: &str) -> String {
