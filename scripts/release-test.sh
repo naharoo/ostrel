@@ -123,6 +123,20 @@ expect "moves: the TypeScript usage check matches ^0.2.0" grep -qxF 'export cons
 expect "moves: the migration job of the deployment examples runs the image of 0.2.0" grep -qxF '          image: ghcr.io/naharoo/ostrel:0.2.0' "$root/deploy/examples/30-migrate-job.yaml"
 expect "moves: the node of the deployment examples runs the image of 0.2.0" grep -qxF '          image: ghcr.io/naharoo/ostrel:0.2.0' "$root/deploy/examples/40-node.yaml"
 
+# Each skill row: the version it declares, the release it says it was written for and every pinned URL move, and
+# nothing of the old version is left in the file. The clients skill pins two URLs, so a rewrite that moves one of them
+# leaves a line at 0.1.0.
+for skill in ostrel-ops ostrel-clients; do
+    file="$root/skills/$skill/SKILL.md"
+    expect "moves: $skill declares metadata.version 0.2.0" grep -qxF '  version: "0.2.0"' "$file"
+    expect "moves: $skill says it was written for Ostrel v0.2.0" grep -qxF '**Written for Ostrel v0.2.0.**' "$file"
+    expect "moves: $skill holds no line of 0.1.0" equals "$(grep -cF 0.1.0 "$file")" 0
+done
+expect "moves: ostrel-ops pins the deployment guide at v0.2.0" grep -qxF 'https://raw.githubusercontent.com/naharoo/ostrel/v0.2.0/docs/guide/deployment.md' "$root/skills/ostrel-ops/SKILL.md"
+expect "moves: ostrel-clients pins the deployment guide at v0.2.0" grep -qxF 'https://raw.githubusercontent.com/naharoo/ostrel/v0.2.0/docs/guide/deployment.md' "$root/skills/ostrel-clients/SKILL.md"
+expect "moves: ostrel-clients pins the options proto at v0.2.0" grep -qxF 'https://raw.githubusercontent.com/naharoo/ostrel/v0.2.0/crates/ostrel-gateway-proto/proto/ostrel/options.proto' "$root/skills/ostrel-clients/SKILL.md"
+expect "moves: ostrel-clients holds exactly its two pinned URLs at v0.2.0" equals "$(grep -cF 'naharoo/ostrel/v0.2.0/' "$root/skills/ostrel-clients/SKILL.md")" 2
+
 # A leading v is the tag's spelling of the same version.
 fixture v_prefixed 0.1.0
 run v_prefixed v0.2.0 0

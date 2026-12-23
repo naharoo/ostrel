@@ -2,7 +2,7 @@
 # Sourced by sdk-versions-test.sh and release-test.sh: writes into a fixture tree, at the paths of this repository,
 # the source lines that carry a version the manifests do not: the SDK_VERSION a runtime announces, the range the
 # TypeScript surface check admits, the range every generated stub declares, the image a deployment example runs and
-# the release each skill says it was written for.
+# the release each skill says it was written for (the clients skill pins two URLs, as the real file does).
 
 # write_version_lines <root> <version>
 write_version_lines() {
@@ -31,4 +31,6 @@ write_version_lines() {
         printf '  version: "%s"\n**Written for Ostrel v%s.**\nhttps://raw.githubusercontent.com/naharoo/ostrel/v%s/docs/guide/deployment.md\n' \
             "$version" "$version" "$version" > "$root/skills/$skill/SKILL.md"
     done
+    printf 'https://raw.githubusercontent.com/naharoo/ostrel/v%s/crates/ostrel-gateway-proto/proto/ostrel/options.proto\n' \
+        "$version" >> "$root/skills/ostrel-clients/SKILL.md"
 }

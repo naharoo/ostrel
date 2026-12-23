@@ -172,6 +172,25 @@ check version_file_missing 1 "sdk-versions: sdks/python/src/ostrel/_version.py d
 fixture prerelease_constants 0.2.0-rc.1 0.2.0-rc.1 0.2.0-rc.1 0.2.0-rc.1 0.2.0-rc.1 0.2.0-rc.1
 check prerelease_constants 0 "sdk-versions: every SDK manifest is at 0.2.0-rc.1"
 
+# The skills: each line a release moves must be at the version of the workspace.
+fixture skill_declares_another_version 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0
+printf '  version: "0.1.0"\n**Written for Ostrel v0.2.0.**\nhttps://raw.githubusercontent.com/naharoo/ostrel/v0.2.0/docs/guide/deployment.md\n' > "$work/skill_declares_another_version/skills/ostrel-ops/SKILL.md"
+check skill_declares_another_version 1 'sdk-versions: skills/ostrel-ops/SKILL.md does not hold   version: "0.2.0"'
+
+fixture skill_written_for_another_release 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0
+printf '  version: "0.2.0"\n**Written for Ostrel v0.1.0.**\nhttps://raw.githubusercontent.com/naharoo/ostrel/v0.2.0/docs/guide/deployment.md\n' > "$work/skill_written_for_another_release/skills/ostrel-clients/SKILL.md"
+check skill_written_for_another_release 1 'sdk-versions: skills/ostrel-clients/SKILL.md does not hold **Written for Ostrel v0.2.0.**'
+
+fixture skill_pins_another_release 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0
+printf '  version: "0.2.0"\n**Written for Ostrel v0.2.0.**\nhttps://raw.githubusercontent.com/naharoo/ostrel/v0.1.0/docs/guide/deployment.md\n' > "$work/skill_pins_another_release/skills/ostrel-ops/SKILL.md"
+check skill_pins_another_release 1 'sdk-versions: skills/ostrel-ops/SKILL.md does not hold naharoo/ostrel/v0.2.0/'
+
+fixture skill_missing 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0 0.2.0
+rm "$work/skill_missing/skills/ostrel-clients/SKILL.md"
+check skill_missing 1 'sdk-versions: skills/ostrel-clients/SKILL.md does not exist
+sdk-versions: skills/ostrel-clients/SKILL.md does not exist
+sdk-versions: skills/ostrel-clients/SKILL.md does not exist'
+
 if [ "$failures" != 0 ]; then
     echo "sdk-versions-test: $failures of $cases cases failed" >&2
     exit 1
