@@ -3,10 +3,12 @@ harness takes as its only artefact source (ADR 1082), so that a consumer built f
 registries serve and from nowhere else.
 
 Nothing here is a resolver. A package manager answers a version from its cache, a lock file, a mirror or a local
-build before it asks the registry; this script asks the registry itself, once per file, with no cache, no retry and
-no fallback, and every file is compared with the digest the registry publishes beside it. A registry that does not
-know the version, or answers anything but the file, fails the run naming the registry, the address and what it
-said.
+build before it asks the registry; this script asks the registry itself, once per file, with no cache and no fallback,
+and every file is compared with the digest the registry publishes beside it. It retries one thing: Maven Central's CDN
+serves a version up to an hour after accepting it, so with --maven-polls N a 404 from Maven Central is asked again,
+N polls in all, --maven-poll-interval seconds apart; any other refusal, a mismatching digest included, ends the run at
+once. A registry that does not know the version, or answers anything but the file, fails the run naming the registry,
+the address and what it said.
 
 Only a file whose digest was compared is written, and each run begins by removing what an earlier run wrote into the
 four directories, so that a directory holds this run's files and no other. A Maven file is written with its signature
@@ -14,6 +16,7 @@ and every digest file Central lists for it, because the staged repository of a r
 
 Usage: fetch_published.py <output directory> --version V [--crates-url U] [--crates-index-url U] [--npm-url U]
                           [--pypi-url U] [--maven-url U]
+                          [--maven-polls N] [--maven-poll-interval SECONDS]
 Writes <output>/crates, <output>/npm, <output>/python and <output>/maven.
 """
 
@@ -25,6 +28,7 @@ import http.client
 import json
 import shutil
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -51,6 +55,10 @@ class Refused(Exception):
     pass
 
 
+class NotServed(Refused):
+    """The registry answered 404: it may not serve the file yet, which is the only refusal a wait is for."""
+
+
 def get(registry, url):
     request = urllib.request.Request(url, headers={"User-Agent": GENERIC_CLIENT, "Cache-Control": "no-cache"})
     try:
@@ -58,7 +66,8 @@ def get(registry, url):
             return response.read()
     except urllib.error.HTTPError as error:
         said = error.read(300).decode("utf-8", "replace").strip().replace("\n", " ")
-        raise Refused(f"{registry} refused {url}: HTTP {error.code} {error.reason}: {said}") from None
+        refusal = NotServed if error.code == 404 else Refused
+        raise refusal(f"{registry} refused {url}: HTTP {error.code} {error.reason}: {said}") from None
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
         raise Refused(f"{registry} did not answer {url}: {error}") from None
 
@@ -135,6 +144,18 @@ class Links(html.parser.HTMLParser):
             self.hrefs += [value for key, value in attrs if key == "href" and value]
 
 
+def fetch_maven_waiting(out, version, base, polls, interval):
+    """Central's CDN serves a version minutes to an hour after it accepted it, so a 404 is asked again, up to
+    `polls` times in all; any other refusal, a digest that does not match included, ends the wait at once."""
+    for poll in range(1, polls + 1):
+        try:
+            return fetch_maven(out, version, base)
+        except NotServed as refusal:
+            if poll == polls:
+                raise NotServed(f"{refusal} (after {polls} polls)" if polls > 1 else str(refusal)) from None
+            time.sleep(interval)
+
+
 def fetch_maven(out, version, base):
     for artifact in MAVEN:
         directory = f"{base}/{MAVEN_GROUP}/{artifact}/{version}/"
@@ -145,7 +166,7 @@ def fetch_maven(out, version, base):
         files = [name for name in names if name not in sidecars]
         artefacts = [name for name in files if not name.endswith(".asc")]
         if not any(name == f"{artifact}-{version}.jar" for name in files):
-            raise Refused(f"Maven Central lists no {artifact}-{version}.jar at {directory}")
+            raise NotServed(f"Maven Central lists no {artifact}-{version}.jar at {directory}")
         target = out / "maven" / MAVEN_GROUP / artifact / version
         for name in artefacts:
             data = get("Maven Central", directory + name)
@@ -175,6 +196,8 @@ def main(argv):
     parser.add_argument("--npm-url", default=DEFAULTS["npm"])
     parser.add_argument("--pypi-url", default=DEFAULTS["pypi"])
     parser.add_argument("--maven-url", default=DEFAULTS["maven"])
+    parser.add_argument("--maven-polls", type=int, default=1, help="how many times Maven Central is asked for a 404 file")
+    parser.add_argument("--maven-poll-interval", type=float, default=60, help="seconds between two such polls")
     args = parser.parse_args(argv)
     try:
         clear(args.out)
@@ -182,7 +205,7 @@ def main(argv):
             ("crates.io index", "crates.io", lambda: fetch_crates(args.out, args.version, args.crates_url.rstrip("/"), args.crates_index_url.rstrip("/"))),
             ("npm", "npm", lambda: fetch_npm(args.out, args.version, args.npm_url.rstrip("/"))),
             ("PyPI", "PyPI", lambda: fetch_pypi(args.out, args.version, args.pypi_url.rstrip("/"))),
-            ("Maven Central", "Maven Central", lambda: fetch_maven(args.out, args.version, args.maven_url.rstrip("/"))),
+            ("Maven Central", "Maven Central", lambda: fetch_maven_waiting(args.out, args.version, args.maven_url.rstrip("/"), args.maven_polls, args.maven_poll_interval)),
         ):  # fmt: skip
             try:
                 fetch()

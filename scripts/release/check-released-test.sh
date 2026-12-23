@@ -147,6 +147,16 @@ consume-ts $work/out/npm OSTREL_IMAGE=ghcr.io/naharoo/ostrel:9.9.9 OSTREL_BIN=un
 consume-java $work/out/maven OSTREL_IMAGE=ghcr.io/naharoo/ostrel:9.9.9 OSTREL_BIN=unset" consumers "$work/out"
 unset OSTREL_RELEASE_VERSION
 
+export OSTREL_MAVEN_POLLS=90
+run 'the polls Maven Central is given are passed to the fetch' 0 "$pull
+$inspect
+fetch $work/out --version 7.8.9 --maven-polls 90
+consume-rust $work/out/crates OSTREL_IMAGE=$image OSTREL_BIN=unset
+consume-python $work/out/python OSTREL_IMAGE=$image OSTREL_BIN=unset
+consume-ts $work/out/npm OSTREL_IMAGE=$image OSTREL_BIN=unset
+consume-java $work/out/maven OSTREL_IMAGE=$image OSTREL_BIN=unset" consumers "$work/out"
+unset OSTREL_MAVEN_POLLS
+
 if [ "$failures" -ne 0 ]; then
     echo "check-released-test: $failures of $cases checks failed" >&2
     exit 1
