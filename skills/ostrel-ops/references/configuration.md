@@ -521,11 +521,13 @@ auth:
         audiences: [ostrel-control]
         attributes: { subject: "claims.sub", repository: "claims.repository" }
     roles:
-      viewer: "has(control.subject)"
+      viewer: "has(control.email) || (has(control.repository) && control.repository == 'acme/orders-service')"
       operator: "has(control.groups) && 'ostrel-operators' in control.groups"
       admin: "has(control.groups) && 'ostrel-admins' in control.groups"
     ui: { issuer: corp, client_id: ostrel-ui, client_secret_env: OSTREL_UI_CLIENT_SECRET, scopes: [openid, email, groups], redirect_path: /ui/auth/callback }
     cli: { issuer: corp, client_id: ostrel-cli }
+    # Never grant a role on mere presence of a claim from a shared public issuer: every GitHub OIDC token
+    # carries `sub`. Pin the repository (or subject prefix), as the viewer expression above does.
   authz:
     default_call: "false"            # deny when an op defines no rule
     default_serve: "false"
