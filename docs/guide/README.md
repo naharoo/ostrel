@@ -22,7 +22,7 @@ ostrel dev
 Push a contract and call an op over plain HTTP:
 
 ```sh
-ostrel contract push orders.proto
+ostrel contract push --package acme.orders.v1 orders.proto
 curl -X POST http://localhost:7710/v1/ops/acme.orders.v1.Orders/Create \
   -H 'Content-Type: application/json' \
   -d '{"orderId": "o-1", "tenantId": "t-1"}'

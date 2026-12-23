@@ -122,9 +122,9 @@ Things to notice:
 ### Checking and pushing
 
 ```sh
-ostrel contract check orders.proto          # dry run against the cluster (Admin API)
-ostrel contract check --offline orders.proto # local-only: no breaking-change check
-ostrel contract push orders.proto
+ostrel contract check --package acme.orders.v1 orders.proto # dry run against the cluster (Admin API)
+ostrel contract check --offline --package acme.orders.v1 orders.proto # local-only: no breaking-change check
+ostrel contract push --package acme.orders.v1 orders.proto
 ```
 
 A push runs the whole pipeline — parse and link, ownership, naming, options, semantic rules, CEL compilation, caps, servability, breaking-change check — and stops at the first failure, reporting each violation with a stable rule code and element path (`acme.orders.v1.Orders/Create#ostrel.op.retry.retry_on`). Within a major version, breaking changes are refused; a breaking change means a new package (`v2`), which is an unrelated contract served side by side. Who may push which packages is governed by `registry.ownership` rules in the cluster config — a CI identity (e.g. a GitHub Actions OIDC token) can be allowed to push exactly its own packages.
