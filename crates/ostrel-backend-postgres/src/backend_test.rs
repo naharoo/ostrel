@@ -121,7 +121,11 @@ async fn nothing_the_backend_does_leaves_state_in_the_session_that_a_pooler_woul
         .unwrap();
     let row = rows.first().unwrap();
     assert_eq!(row.get::<_, String>(0), "\"$user\", public", "search_path");
-    assert_eq!(row.get::<_, String>(1), "0", "statement_timeout");
+    assert_eq!(
+        row.get::<_, String>(1),
+        "0",
+        "the command timeout of 5s is the value a session-level SET would have left behind"
+    );
     assert_eq!(
         row.get::<_, i64>(2),
         0,
