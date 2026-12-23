@@ -64,7 +64,7 @@ Cleaning up after M10, two containers were found still running an Ostrel node el
 
 ## The contract options as a buf module
 
-The agent skill for contract authors teaches vendoring `ostrel/options.proto` into the contract repository from the pinned release tag, and ships a snapshot of the file as an offline fallback; `buf.yaml` and a module on the Buf Schema Registry do not exist.
+A contract repository vendors `ostrel/options.proto` from the release tag it targets, fetched raw from `https://raw.githubusercontent.com/naharoo/ostrel/v<X.Y.Z>/crates/ostrel-gateway-proto/proto/ostrel/options.proto` (the `proto/ostrel/options.proto` path of the repository root is a symlink, which a raw fetch returns as its link text); `buf.yaml` and a module on the Buf Schema Registry do not exist.
 
 | What is missing | Why it waits | Who takes it | What waiting costs |
 |---|---|---|---|
