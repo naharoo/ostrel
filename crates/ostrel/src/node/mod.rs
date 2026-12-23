@@ -570,6 +570,7 @@ async fn starting(
                 node_id,
             )
             .measured_by(Arc::clone(&metrics))
+            .saying_refusals_by(refusal_log(start.local_clock()))
             .describing_admissions_by(AdmitSpans::new(
                 Arc::clone(&span_sink),
                 span_detail.clone(),

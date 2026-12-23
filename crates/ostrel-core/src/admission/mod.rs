@@ -418,6 +418,7 @@ impl<'a> AdmissionPipeline<'a> {
                         },
                     );
                 }
+                self.backend_refusal_observed(&refusal);
                 self.refusal_observed(&request, trail.resolved, &refusal, took);
                 return Err(refusal);
             }
@@ -469,6 +470,26 @@ impl<'a> AdmissionPipeline<'a> {
             (Err(error), _) | (_, Err(error)) => {
                 tracing::warn!(%error, "an admission is not described: Backend time is out of range");
             }
+        }
+    }
+
+    /// Counts an admission the Backend did not confirm, and says in the log, at most once in the interval of the
+    /// node's refusal log, that this node refuses admissions because it does not.
+    fn backend_refusal_observed(&self, refusal: &AdmissionError) {
+        if !matches!(
+            refusal,
+            AdmissionError::Unavailable | AdmissionError::BackendAmbiguous { .. }
+        ) {
+            return;
+        }
+        if let (Some(metrics), AdmissionError::BackendAmbiguous { .. }) = (&self.metrics, refusal) {
+            metrics.admission_unconfirmed();
+        }
+        if let Some(refusals_not_said) = self.refusals.backend_unconfirmed() {
+            tracing::warn!(
+                refusals_not_said,
+                "admissions are refused: the Backend does not confirm them"
+            );
         }
     }
 
