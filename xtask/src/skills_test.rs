@@ -898,6 +898,154 @@ fn the_same_form_twice_on_one_line_is_also_refused() {
     );
 }
 
+// ---- versions only in the forms the release moves
+
+fn unmovable(occurrence: &str, line: usize) -> (String, Option<usize>, Problem) {
+    at(
+        OPS,
+        Some(line),
+        Problem::UnmovableVersion {
+            occurrence: occurrence.to_owned(),
+        },
+    )
+}
+
+#[test]
+fn the_guard_accepts_exactly_the_forms_the_release_moves_in_a_skill() {
+    let tsv = include_str!("../../scripts/version-lines.tsv");
+    let rows: BTreeSet<&str> = tsv
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(file, _)| file.starts_with("skills/"))
+        .map(|(_, template)| template)
+        .collect();
+
+    assert_eq!(rows, BTreeSet::from(MOVABLE_FORMS));
+}
+
+#[test]
+fn the_workspace_version_in_each_movable_form_is_accepted_in_a_skill_file() {
+    let body = "**Written for Ostrel v1.2.3.**\n\
+        https://raw.githubusercontent.com/naharoo/ostrel/v1.2.3/docs/a.md\n\
+        `https://raw.githubusercontent.com/naharoo/ostrel/v1.2.3/docs/b.md`\n";
+
+    assert_eq!(ops(&with_body(body)), []);
+}
+
+#[test]
+fn a_version_in_a_form_the_release_does_not_move_is_refused_with_its_line() {
+    for (body, occurrence) in [
+        (
+            "image ghcr.io/naharoo/ostrel:1.2.3 runs\n",
+            "naharoo/ostrel:1.2.3",
+        ),
+        ("written since Ostrel v1.2.3\n", "Ostrel v1.2.3"),
+        ("Written for Ostrel v1.2.3.\n", "Ostrel v1.2.3"),
+        ("**Written for Ostrel v1.2.3**\n", "Ostrel v1.2.3"),
+        (
+            "https://raw.githubusercontent.com/naharoo/ostrel/v1.2.3\n",
+            "naharoo/ostrel/v1.2.3",
+        ),
+        (
+            "https://raw.githubusercontent.com/naharoo/ostrel/1.2.3/docs/a.md\n",
+            "naharoo/ostrel/1.2.3",
+        ),
+    ] {
+        let text = with_body(body);
+
+        assert_eq!(
+            ops(&text),
+            [unmovable(occurrence, body_line(&text))],
+            "{body:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unmovable_form_naming_another_version_is_refused_as_unmovable() {
+    let text = with_body("image ghcr.io/naharoo/ostrel:1.2.2 runs\n");
+
+    assert_eq!(
+        ops(&text),
+        [unmovable("naharoo/ostrel:1.2.2", body_line(&text))]
+    );
+}
+
+#[test]
+fn a_movable_form_naming_another_version_is_stale() {
+    let text = with_body("**Written for Ostrel v1.2.2.**\n");
+
+    assert_eq!(
+        ops(&text),
+        [at(
+            OPS,
+            Some(body_line(&text)),
+            Problem::StaleVersion {
+                occurrence: "Ostrel v1.2.2".to_owned(),
+                expected: VERSION.to_owned()
+            }
+        )]
+    );
+}
+
+#[test]
+fn an_unmovable_version_message_names_the_movable_forms() {
+    assert_eq!(
+        Problem::UnmovableVersion {
+            occurrence: "Ostrel v1.0.0".to_owned()
+        }
+        .to_string(),
+        "`Ostrel v1.0.0` is a version the release does not move; a SKILL.md names a version only as `  version: \"X.Y.Z\"`, `**Written for Ostrel vX.Y.Z.**` or `naharoo/ostrel/vX.Y.Z/`"
+    );
+}
+
+fn with_version_line(line: &str) -> String {
+    front(
+        &[
+            "name: ops",
+            "description: Does a thing.",
+            "license: Apache-2.0",
+            "metadata:",
+            line,
+        ],
+        "",
+    )
+}
+
+#[test]
+fn a_metadata_version_not_written_as_the_release_moves_it_is_refused() {
+    for line in ["  version: '1.2.3'", "  version: 1.2.3"] {
+        assert_eq!(
+            ops(&with_version_line(line)),
+            [at(
+                OPS,
+                Some(6),
+                Problem::MetadataVersionNotMovable {
+                    expected: VERSION.to_owned()
+                }
+            )],
+            "{line:?}"
+        );
+    }
+}
+
+#[test]
+fn a_metadata_version_in_the_movable_form_is_accepted() {
+    assert_eq!(ops(&with_version_line("  version: \"1.2.3\"")), []);
+}
+
+#[test]
+fn a_metadata_version_message_names_the_movable_form() {
+    assert_eq!(
+        Problem::MetadataVersionNotMovable {
+            expected: "1.2.3".to_owned()
+        }
+        .to_string(),
+        "metadata.version must be written as `  version: \"1.2.3\"` (two spaces, double quotes), the only form the release moves"
+    );
+}
+
 // ---- links that stay inside the skill
 
 fn linking(target: &str) -> Vec<(String, Option<usize>, Problem)> {
