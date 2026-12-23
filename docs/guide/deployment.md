@@ -29,9 +29,35 @@ ostrel serve --config /etc/ostrel/ostrel.yaml   # backend.kind: memory
 
 Real config, real auth, no external dependencies — suitable for a staging box or an appliance-style install where losing in-flight state on restart is acceptable. **Exactly one replica**: the in-memory Backend is private to the process, so a second replica would be a second, unrelated cluster. The node logs a warning saying so at startup and every ten minutes ([§5.3](../spec/05-binary-subcommands.md)).
 
-## 3. A cluster — Redis Backend on Kubernetes
+## 3. A cluster on any platform — the invariants
 
-The production shape: N stateless nodes sharing a Redis Backend (standalone or Sentinel). Nodes scale horizontally; calls survive any single node's death because call state, queues, leases and stream items live in the Backend, and every node runs the reapers that recover work from a dead peer ([§22](../spec/22-clustering-reapers.md)).
+The production shape is N stateless nodes sharing a Redis Backend. What follows holds on Kubernetes, ECS, VMs and bare metal alike; each statement is stated once here, with its reason, and the next section shows them as Kubernetes objects.
+
+- **Stateless nodes.** All shared state — call state, queues, leases, stream items — lives in the Backend, and every node runs the reapers that recover work from a dead peer ([§22](../spec/22-clustering-reapers.md)). So any node can be killed at any time without losing a unary call, and capacity is added by adding identical replicas. A node's clock does not matter to correctness: the Backend's time rules.
+- **One binary.** Run the static musl binary (`ostrel-x86_64-unknown-linux-musl`, `ostrel-aarch64-unknown-linux-musl`, with `SHA256SUMS`) or the distroless image `ghcr.io/naharoo/ostrel:X.Y.Z` (linux/amd64 and linux/arm64, user 65532, entrypoint `/usr/local/bin/ostrel`, no shell). Pin the version: there is no `latest` tag ([what a release contains](operations.md#what-a-release-contains)).
+- **Migrate before every rollout, once.** `ostrel migrate --config <file>` initialises or upgrades the Backend's layout, is idempotent, and exits 0 on success ([§5](../spec/05-binary-subcommands.md)). Run it as one run to completion per new version, before any node of that version starts, never once per node: a node refuses to start on a layout older than it requires or newer than it supports. The Kubernetes Job is that one run (`deploy/examples/30-migrate-job.yaml`, awaited before `40-node.yaml` is applied); [Upgrading](operations.md#upgrading) has the sequence.
+- **One config file, read once.** The YAML file is the only source besides the built-in defaults, read once at startup; every change is a rolling restart ([§7.1](../spec/07-configuration.md)). Secrets never appear in it: a secret field `foo` is given as `foo_env` (the name of an environment variable) or `foo_file` (a path), exactly one of them. Run `ostrel config check --config <file>` before applying any config; `--with-backend` also reaches the Backend, and `--no-secrets` skips resolving the references.
+- **Listeners.** The ports are configurable in `serve`; their roles are not:
+
+  | Port | Role | Expose |
+  |---|---|---|
+  | 7700 | gRPC data (SDKs; also `/oauth2/token` and `/.well-known/*`) | to Callers and Responders |
+  | 7710 | HTTP+SSE data | to HTTP Callers, typically behind an ingress or load balancer |
+  | 7790 | control: Admin API, UI, MCP | internal only (operators) |
+  | 9090 | ops: `/livez`, `/readyz`, `/metrics`, `/prestop` | internal only (probes, scraping) |
+
+- **Probes.** Point the platform's liveness check at `/livez` and its readiness (load-balancer health) check at `/readyz`, both on the ops port. `/readyz` is 200 only when the Backend answers, contracts are loaded, keys are present and the node is not draining; `/livez` never depends on the Backend, so a Backend outage does not make the platform kill every node ([§6.3](../spec/06-deployment-runtime.md)).
+- **Graceful drain.** On SIGTERM a node turns `/readyz` to 503 and moves its connections, Sessions and Callers elsewhere; unary calls are unaffected, streaming calls on the node end with `STREAM_INTERRUPTED` ([rollouts and graceful drain](#rollouts-and-graceful-drain)). The platform must therefore grant a termination grace of at least `node.drain_timeout` (30 s by default) plus 5 s, and should take a node out of the load balancer before it is stopped (the example's `/prestop?seconds=5` wait on the ops port, 0 to 60 s, exists for platforms with no shell to sleep in).
+- **TLS from disk.** A listener with `tls: { cert_file, key_file }` terminates TLS itself and rereads both files every 5 seconds, so certificate rotation is replacing the two files together (a symlink swap does): no restart, open connections untouched. Omit `tls` where a mesh or load balancer terminates it.
+- **Backend requirements.** Redis OSS 7.0+ or Valkey 7.2+, standalone or Sentinel-managed; Redis Cluster is not supported. `maxmemory-policy` must be `noeviction` (a node refuses to start on any other where it can read the policy). Persistence is the operator's choice: AOF with `appendfsync everysec` is recommended. A managed Redis or Valkey (ElastiCache, Memorystore and the like) is fine when it meets these; where the node's user may not run `CONFIG`, the node cannot check the policy, so set it yourself. Details: [Redis](operations.md#redis).
+- **Size for load, keep a floor.** The example HPA scales on CPU (target 70 %, 3 to 10 replicas) and its PodDisruptionBudget lets one node be unavailable at a time; the rollout strategy keeps old nodes serving while new ones start (`maxUnavailable: 0`). Platform-neutrally: scale on load, and never take down more than one node at a time, whether for maintenance or a rollout. A node needs at least two CPUs ([rolling restarts](operations.md#rolling-restarts)).
+- **Proxies in the path** must not impose a request timeout shorter than `caps.max_timeout`, and idle timeouts must exceed the keepalive intervals ([service mesh and load balancers](#service-mesh-and-load-balancers)).
+
+To deploy somewhere else, map each invariant to the platform's primitive: an ECS task definition with a one-off migrate task run before the service is updated, or a systemd unit whose pre-start step runs `ostrel migrate`, a health check on `/readyz`, a stop timeout covering the drain. The project tests Kubernetes only; any other mapping is derived from these invariants and is the operator's to verify.
+
+## 4. A cluster on Kubernetes — the worked example
+
+The invariants above, as Kubernetes objects. Nodes scale horizontally; calls survive any single node's death because call state, queues, leases and stream items live in the Backend.
 
 Ostrel v1 is exactly these Kubernetes objects — no StatefulSets, DaemonSets or CronJobs, and no Helm chart; example manifests live in `deploy/examples/`:
 
