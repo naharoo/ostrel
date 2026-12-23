@@ -26,7 +26,9 @@ pub struct CallWatch {
     mark: Option<Box<dyn Send>>,
     /// The wake this node gives when it completes the call itself, beside what the Backend announces.
     local: Option<LocalWake>,
-    /// Whether the Backend said its delivery is interrupted: what it publishes while so may never arrive.
+    /// Whether the Backend said its delivery is interrupted: what it publishes while so may never arrive. One flag
+    /// is the whole state because a watch holds one channel, the call's, so a notice about its delivery is about
+    /// all of it; a watch of several channels would need one per channel.
     interrupted: bool,
 }
 
