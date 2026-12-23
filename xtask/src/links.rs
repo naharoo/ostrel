@@ -85,7 +85,7 @@ impl Report {
     }
 }
 
-fn plural(count: usize, noun: &str) -> String {
+pub(crate) fn plural(count: usize, noun: &str) -> String {
     if count == 1 {
         format!("{count} {noun}")
     } else {
@@ -417,7 +417,7 @@ fn is_external(target: &str) -> bool {
 }
 
 /// The path and the fragment of a target, the query dropped, neither percent-decoded.
-fn split_target(target: &str) -> (&str, &str) {
+pub(crate) fn split_target(target: &str) -> (&str, &str) {
     let (path, fragment) = target.split_once('#').unwrap_or((target, ""));
     (
         path.split_once('?').map_or(path, |(path, _)| path),
@@ -425,7 +425,7 @@ fn split_target(target: &str) -> (&str, &str) {
     )
 }
 
-fn percent_decode(text: &str) -> String {
+pub(crate) fn percent_decode(text: &str) -> String {
     let mut bytes = text.bytes();
     let mut decoded = Vec::with_capacity(text.len());
     while let Some(byte) = bytes.next() {

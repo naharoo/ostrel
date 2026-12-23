@@ -1,3 +1,676 @@
+//! The check over the user-facing agent skills under `skills/`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::Context;
+
+use crate::links;
+
+const SKILLS_DIR: &str = "skills";
+const SKILL_FILE: &str = "SKILL.md";
+const EVALS_FILE: &str = "EVALS.md";
+const LICENSE: &str = "Apache-2.0";
+const TOP_LEVEL_KEYS: [&str; 4] = ["name", "description", "license", "metadata"];
+const MAX_NAME: usize = 64;
+const MAX_DESCRIPTION: usize = 1024;
+const MAX_LINES: usize = 500;
+
+/// The texts after which a version of the workspace is named. `scripts/version-lines.tsv` rewrites the lines that
+/// hold them at a release, so the guard matches the same forms and nothing else is trusted to be moved.
+const VERSION_PREFIXES: [&str; 3] = ["naharoo/ostrel/v", "Ostrel v", "naharoo/ostrel:"];
+
+/// Files a file manager leaves behind at any depth.
+const IGNORED_FILES: [&str; 1] = [".DS_Store"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Problem {
+    NoSkills,
+    NoSkillFile,
+    StrayFile,
+    Symlink,
+    NoFrontmatter,
+    UnclosedFrontmatter,
+    MalformedLine,
+    BlockScalar(String),
+    DuplicateKey(String),
+    UnknownKey(String),
+    MissingKey(&'static str),
+    NameDirectoryMismatch {
+        name: String,
+        directory: String,
+    },
+    BadName(String),
+    NameTooLong(usize),
+    EmptyDescription,
+    DescriptionTooLong(usize),
+    WrongLicense(String),
+    WrongVersion {
+        found: String,
+        expected: String,
+    },
+    TooLong,
+    VersionOutsideSkillFile {
+        occurrence: String,
+    },
+    StaleVersion {
+        occurrence: String,
+        expected: String,
+    },
+    SeveralVersionsOnALine,
+    LeavesSkill(String),
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSkills => f.write_str("holds no skill directory"),
+            Self::NoSkillFile => write!(f, "has no {SKILL_FILE}"),
+            Self::StrayFile => write!(
+                f,
+                "is not a skill directory; only {EVALS_FILE} may sit directly under {SKILLS_DIR}/"
+            ),
+            Self::Symlink => {
+                f.write_str("is a symbolic link; an installed skill is copied as plain files")
+            }
+            Self::NoFrontmatter => f.write_str("does not start with a --- frontmatter fence"),
+            Self::UnclosedFrontmatter => {
+                f.write_str("the frontmatter fence opened on line 1 is never closed")
+            }
+            Self::MalformedLine => f.write_str(
+                "frontmatter line is not `key: value`, an indented `key: value` of metadata, or a comment",
+            ),
+            Self::BlockScalar(key) => {
+                write!(f, "`{key}` is a block scalar; write the value on one line")
+            }
+            Self::DuplicateKey(key) => write!(f, "`{key}` is set twice"),
+            Self::UnknownKey(key) => write!(
+                f,
+                "unknown frontmatter key `{key}`; the allowed keys are {}",
+                TOP_LEVEL_KEYS.join(", ")
+            ),
+            Self::MissingKey(key) => write!(f, "`{key}` is missing"),
+            Self::NameDirectoryMismatch { name, directory } => {
+                write!(f, "name `{name}` differs from the directory name `{directory}`")
+            }
+            Self::BadName(name) => write!(
+                f,
+                "name `{name}` is not lowercase letters and digits in groups joined by single hyphens"
+            ),
+            Self::NameTooLong(length) => {
+                write!(f, "name is {length} characters; the limit is {MAX_NAME}")
+            }
+            Self::EmptyDescription => f.write_str("description is empty"),
+            Self::DescriptionTooLong(length) => write!(
+                f,
+                "description is {length} characters; the limit is {MAX_DESCRIPTION}"
+            ),
+            Self::WrongLicense(found) => {
+                write!(f, "license is `{found}`; it must be {LICENSE}")
+            }
+            Self::WrongVersion { found, expected } => write!(
+                f,
+                "metadata.version is `{found}`; the workspace version is {expected}"
+            ),
+            Self::TooLong => write!(f, "{SKILL_FILE} is longer than {MAX_LINES} lines"),
+            Self::VersionOutsideSkillFile { occurrence } => write!(
+                f,
+                "`{occurrence}` carries a version outside a {SKILL_FILE}; the release moves only the lines version-lines.tsv names, all in {SKILL_FILE} files"
+            ),
+            Self::StaleVersion {
+                occurrence,
+                expected,
+            } => write!(f, "`{occurrence}` is not the workspace version {expected}"),
+            Self::SeveralVersionsOnALine => f.write_str(
+                "more than one version on this line; the release moves only the first of a line",
+            ),
+            Self::LeavesSkill(target) => write!(
+                f,
+                "link {target} leaves the skill directory; an installed skill is copied out of the repository"
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Violation {
+    pub(crate) file: PathBuf,
+    pub(crate) line: Option<usize>,
+    pub(crate) problem: Problem,
+}
+
+impl fmt::Display for Violation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.line {
+            Some(line) => write!(f, "{}:{line}: {}", self.file.display(), self.problem),
+            None => write!(f, "{}: {}", self.file.display(), self.problem),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Report {
+    pub(crate) version: String,
+    pub(crate) skills: usize,
+    pub(crate) files: usize,
+    pub(crate) violations: Vec<Violation>,
+}
+
+impl Report {
+    pub(crate) fn is_ok(&self) -> bool {
+        self.violations.is_empty()
+    }
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for violation in &self.violations {
+            writeln!(f, "{violation}")?;
+        }
+        if self.is_ok() {
+            write!(
+                f,
+                "{}, {}: every rule holds at version {}",
+                links::plural(self.skills, "skill"),
+                links::plural(self.files, "file"),
+                self.version
+            )
+        } else {
+            f.write_str(&links::plural(self.violations.len(), "violation"))
+        }
+    }
+}
+
+/// What `skills/` carries, keyed by path relative to the repository root: its directories, the text of its files
+/// and the symbolic links it holds.
+#[derive(Debug, Default)]
+pub(crate) struct Tree {
+    pub(crate) dirs: BTreeSet<PathBuf>,
+    pub(crate) files: BTreeMap<PathBuf, String>,
+    pub(crate) symlinks: BTreeSet<PathBuf>,
+}
+
+/// One frontmatter entry and the 1-based line it is on.
+struct Entry {
+    key: String,
+    value: String,
+    line: usize,
+}
+
+struct Frontmatter {
+    top: Vec<Entry>,
+    metadata: Vec<Entry>,
+    problems: Vec<(usize, Problem)>,
+}
+
+impl Frontmatter {
+    fn top(&self, key: &str) -> Option<&Entry> {
+        self.top.iter().find(|entry| entry.key == key)
+    }
+
+    fn metadata(&self, key: &str) -> Option<&Entry> {
+        self.metadata.iter().find(|entry| entry.key == key)
+    }
+}
+
+enum Scalar {
+    Value(String),
+    Block,
+    Malformed,
+}
+
+/// The value written after a key: plain, double-quoted (`\"` and `\\` escape) or single-quoted (`''` is a quote).
+fn scalar(raw: &str) -> Scalar {
+    let text = raw.trim();
+    if matches!(text, ">" | "|" | ">-" | "|-" | ">+" | "|+") {
+        return Scalar::Block;
+    }
+    let Some(quote) = text.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+        return Scalar::Value(text.to_owned());
+    };
+    let mut value = String::new();
+    let mut chars = text.chars().skip(1);
+    while let Some(c) = chars.next() {
+        match (c, quote) {
+            ('\\', '"') => match chars.next() {
+                Some(escaped @ ('"' | '\\')) => value.push(escaped),
+                Some(other) => {
+                    value.push('\\');
+                    value.push(other);
+                }
+                None => return Scalar::Malformed,
+            },
+            (c, quote) if c == quote => {
+                if quote == '\'' && chars.clone().next() == Some('\'') {
+                    chars.next();
+                    value.push('\'');
+                } else {
+                    return if chars.all(char::is_whitespace) {
+                        Scalar::Value(value)
+                    } else {
+                        Scalar::Malformed
+                    };
+                }
+            }
+            (c, _) => value.push(c),
+        }
+    }
+    Scalar::Malformed
+}
+
+/// The `key` and the text after it of a `key: value` line: the first colon that ends the line or is followed by
+/// whitespace.
+fn key_value(line: &str) -> Option<(&str, &str)> {
+    let (key, rest) = line.split_once(':')?;
+    let key = key.trim();
+    let separated = rest.is_empty() || rest.starts_with(char::is_whitespace);
+    (separated && !key.is_empty() && !key.contains(char::is_whitespace)).then_some((key, rest))
+}
+
+fn parse_frontmatter(text: &str) -> Result<Frontmatter, Problem> {
+    let mut lines = text.lines().enumerate();
+    if lines.next().map(|(_, line)| line.trim_end()) != Some("---") {
+        return Err(Problem::NoFrontmatter);
+    }
+    let mut body = Vec::new();
+    let mut closed = false;
+    for (index, line) in lines {
+        if line.trim_end() == "---" {
+            closed = true;
+            break;
+        }
+        body.push((index + 1, line));
+    }
+    if !closed {
+        return Err(Problem::UnclosedFrontmatter);
+    }
+    let mut parsed = Frontmatter {
+        top: Vec::new(),
+        metadata: Vec::new(),
+        problems: Vec::new(),
+    };
+    let mut in_metadata = false;
+    for (line, text) in body {
+        let trimmed = text.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indented = text.starts_with([' ', '\t']);
+        let Some((key, rest)) = key_value(trimmed) else {
+            parsed.problems.push((line, Problem::MalformedLine));
+            continue;
+        };
+        if indented && !in_metadata {
+            parsed.problems.push((line, Problem::MalformedLine));
+            continue;
+        }
+        if !indented {
+            in_metadata = key == "metadata" && rest.trim().is_empty();
+            if key == "metadata" && !in_metadata {
+                parsed.problems.push((line, Problem::MalformedLine));
+                continue;
+            }
+        }
+        let value = match scalar(rest) {
+            Scalar::Value(value) => value,
+            Scalar::Block => {
+                parsed
+                    .problems
+                    .push((line, Problem::BlockScalar(key.to_owned())));
+                continue;
+            }
+            Scalar::Malformed => {
+                parsed.problems.push((line, Problem::MalformedLine));
+                continue;
+            }
+        };
+        let entries = if indented {
+            &mut parsed.metadata
+        } else {
+            &mut parsed.top
+        };
+        if entries.iter().any(|entry| entry.key == key) {
+            parsed
+                .problems
+                .push((line, Problem::DuplicateKey(key.to_owned())));
+        } else {
+            entries.push(Entry {
+                key: key.to_owned(),
+                value,
+                line,
+            });
+        }
+    }
+    Ok(parsed)
+}
+
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('-').all(|word| {
+            !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+}
+
+fn check_frontmatter(
+    directory: &str,
+    version: &str,
+    frontmatter: &Frontmatter,
+    mut report: impl FnMut(Option<usize>, Problem),
+) {
+    for (line, problem) in &frontmatter.problems {
+        report(Some(*line), problem.clone());
+    }
+    for entry in &frontmatter.top {
+        if !TOP_LEVEL_KEYS.contains(&entry.key.as_str()) {
+            report(Some(entry.line), Problem::UnknownKey(entry.key.clone()));
+        }
+    }
+    match frontmatter.top("name") {
+        None => report(None, Problem::MissingKey("name")),
+        Some(name) => {
+            let length = name.value.chars().count();
+            if !is_name(&name.value) {
+                report(Some(name.line), Problem::BadName(name.value.clone()));
+            }
+            if length > MAX_NAME {
+                report(Some(name.line), Problem::NameTooLong(length));
+            }
+            if name.value != directory {
+                report(
+                    Some(name.line),
+                    Problem::NameDirectoryMismatch {
+                        name: name.value.clone(),
+                        directory: directory.to_owned(),
+                    },
+                );
+            }
+        }
+    }
+    match frontmatter.top("description") {
+        None => report(None, Problem::MissingKey("description")),
+        Some(description) => {
+            let length = description.value.chars().count();
+            if length == 0 {
+                report(Some(description.line), Problem::EmptyDescription);
+            } else if length > MAX_DESCRIPTION {
+                report(Some(description.line), Problem::DescriptionTooLong(length));
+            }
+        }
+    }
+    match frontmatter.top("license") {
+        None => report(None, Problem::MissingKey("license")),
+        Some(license) if license.value != LICENSE => {
+            report(
+                Some(license.line),
+                Problem::WrongLicense(license.value.clone()),
+            );
+        }
+        Some(_) => {}
+    }
+    match frontmatter.metadata("version") {
+        None => report(None, Problem::MissingKey("metadata.version")),
+        Some(found) if found.value != version => report(
+            Some(found.line),
+            Problem::WrongVersion {
+                found: found.value.clone(),
+                expected: version.to_owned(),
+            },
+        ),
+        Some(_) => {}
+    }
+}
+
+/// The three-component version at the start of `text`, with its pre-release if it has one, and no trailing `.` or
+/// `-` of the sentence it ends.
+fn semver_token(text: &str) -> Option<&str> {
+    let mut rest = text;
+    for part in 0..3 {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        rest = rest.get(digits..)?;
+        if part < 2 {
+            rest = rest.strip_prefix('.')?;
+        }
+    }
+    if let Some(tail) = rest.strip_prefix('-') {
+        let length = tail
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            .count();
+        rest = tail.get(length..)?;
+    }
+    Some(text.strip_suffix(rest)?.trim_end_matches(['.', '-']))
+}
+
+/// Every version a line names, in the order it names them: the whole occurrence and the version alone.
+fn versions_on(line: &str) -> Vec<(String, &str)> {
+    let mut found: Vec<(usize, String, &str)> = VERSION_PREFIXES
+        .iter()
+        .flat_map(|prefix| {
+            line.match_indices(prefix).filter_map(move |(at, _)| {
+                let after = line.get(at + prefix.len()..)?;
+                let token = semver_token(after)?;
+                Some((at, format!("{prefix}{token}"), token))
+            })
+        })
+        .collect();
+    found.sort_by_key(|(at, _, _)| *at);
+    found
+        .into_iter()
+        .map(|(_, occurrence, token)| (occurrence, token))
+        .collect()
+}
+
+/// Whether `target`, written in a file at `from` below the skill root, climbs out of the skill directory.
+fn leaves_skill(from: &Path, target: &str) -> bool {
+    if target.starts_with('/') {
+        return true;
+    }
+    let mut depth = from.parent().map_or(0, |dir| dir.components().count());
+    for component in Path::new(target).components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir => match depth.checked_sub(1) {
+                Some(shallower) => depth = shallower,
+                None => return true,
+            },
+            Component::CurDir => {}
+            Component::RootDir | Component::Prefix(_) => return true,
+        }
+    }
+    false
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
+
+/// Checks `tree` against every rule of the skills, at the workspace `version`.
+pub(crate) fn check(version: &str, tree: &Tree) -> Report {
+    let root = Path::new(SKILLS_DIR);
+    let mut violations = Vec::new();
+    let mut add = |file: &Path, line: Option<usize>, problem: Problem| {
+        violations.push(Violation {
+            file: file.to_path_buf(),
+            line,
+            problem,
+        });
+    };
+
+    let skill_dirs: Vec<&PathBuf> = tree
+        .dirs
+        .iter()
+        .filter(|dir| dir.parent() == Some(root))
+        .collect();
+    if skill_dirs.is_empty() {
+        add(root, None, Problem::NoSkills);
+    }
+    for file in tree.files.keys().filter(|file| file.parent() == Some(root)) {
+        if name_of(file) != EVALS_FILE {
+            add(file, None, Problem::StrayFile);
+        }
+    }
+    for link in &tree.symlinks {
+        add(link, None, Problem::Symlink);
+    }
+
+    for dir in &skill_dirs {
+        let skill_file = dir.join(SKILL_FILE);
+        let Some(text) = tree.files.get(&skill_file) else {
+            add(dir, None, Problem::NoSkillFile);
+            continue;
+        };
+        match parse_frontmatter(text) {
+            Err(problem) => add(&skill_file, Some(1), problem),
+            Ok(frontmatter) => {
+                check_frontmatter(&name_of(dir), version, &frontmatter, |line, problem| {
+                    add(&skill_file, line, problem);
+                });
+            }
+        }
+        if text.lines().count() > MAX_LINES {
+            add(&skill_file, Some(MAX_LINES + 1), Problem::TooLong);
+        }
+    }
+
+    for (file, text) in &tree.files {
+        let is_skill_file =
+            file.parent().and_then(Path::parent) == Some(root) && name_of(file) == SKILL_FILE;
+        for (index, line) in text.lines().enumerate() {
+            let named = versions_on(line);
+            for (occurrence, token) in &named {
+                if !is_skill_file {
+                    add(
+                        file,
+                        Some(index + 1),
+                        Problem::VersionOutsideSkillFile {
+                            occurrence: occurrence.clone(),
+                        },
+                    );
+                } else if *token != version {
+                    add(
+                        file,
+                        Some(index + 1),
+                        Problem::StaleVersion {
+                            occurrence: occurrence.clone(),
+                            expected: version.to_owned(),
+                        },
+                    );
+                }
+            }
+            if is_skill_file && named.len() > 1 {
+                add(file, Some(index + 1), Problem::SeveralVersionsOnALine);
+            }
+        }
+    }
+
+    for (file, text) in &tree.files {
+        let skill_dir = file
+            .ancestors()
+            .skip(1)
+            .find(|dir| dir.parent() == Some(root));
+        let within = skill_dir.and_then(|dir| file.strip_prefix(dir).ok());
+        let is_markdown = file.extension().is_some_and(|extension| extension == "md");
+        let (true, Some(within)) = (is_markdown, within) else {
+            continue;
+        };
+        for link in links::links(text, &[]) {
+            let (path, _) = links::split_target(&link.target);
+            let path = links::percent_decode(path);
+            if !path.is_empty() && leaves_skill(within, &path) {
+                add(file, Some(link.line), Problem::LeavesSkill(link.target));
+            }
+        }
+    }
+
+    violations
+        .sort_by_key(|violation| (violation.file.clone(), violation.line.unwrap_or(usize::MAX)));
+    Report {
+        version: version.to_owned(),
+        skills: skill_dirs.len(),
+        files: tree.files.len(),
+        violations,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VersionError {
+    Unreadable,
+    Absent,
+}
+
+impl fmt::Display for VersionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unreadable => "the root Cargo.toml is not valid TOML",
+            Self::Absent => "the root Cargo.toml has no [workspace.package] version",
+        })
+    }
+}
+
+impl std::error::Error for VersionError {}
+
+/// The `version` of `[workspace.package]` in the text of the root manifest.
+pub(crate) fn workspace_version(manifest: &str) -> Result<String, VersionError> {
+    let manifest: toml::Table =
+        toml::from_str(manifest).map_err(|_unreadable| VersionError::Unreadable)?;
+    manifest
+        .get("workspace")
+        .and_then(|workspace| workspace.get("package"))
+        .and_then(|package| package.get("version"))
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned)
+        .ok_or(VersionError::Absent)
+}
+
+/// Walks `root/skills`. Symbolic links are recorded and never followed; a file that is not text is carried as its
+/// lossy text, which holds no version.
+pub(crate) fn collect(root: &Path) -> io::Result<Tree> {
+    let mut tree = Tree::default();
+    tree.dirs.insert(PathBuf::from(SKILLS_DIR));
+    walk(root, Path::new(SKILLS_DIR), &mut tree)?;
+    Ok(tree)
+}
+
+fn walk(root: &Path, relative: &Path, tree: &mut Tree) -> io::Result<()> {
+    for entry in fs::read_dir(root.join(relative))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let path = relative.join(&name);
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            tree.symlinks.insert(path);
+        } else if kind.is_dir() {
+            tree.dirs.insert(path.clone());
+            walk(root, &path, tree)?;
+        } else if !IGNORED_FILES.contains(&name.to_string_lossy().as_ref()) {
+            let text = String::from_utf8_lossy(&fs::read(root.join(&path))?).into_owned();
+            tree.files.insert(path, text);
+        }
+    }
+    Ok(())
+}
+
+/// Checks the skills under `root` against the version of its root manifest.
+pub(crate) fn run(root: &Path) -> anyhow::Result<Report> {
+    let manifest = root.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest)
+        .with_context(|| format!("cannot read {}", manifest.display()))?;
+    let version = workspace_version(&text)?;
+    let tree = collect(root)
+        .with_context(|| format!("cannot read the skills under {}", root.display()))?;
+    Ok(check(&version, &tree))
+}
+
 #[cfg(test)]
 #[path = "skills_test.rs"]
 mod skills_test;
