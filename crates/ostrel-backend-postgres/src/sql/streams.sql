@@ -48,7 +48,7 @@ $$;
 
 CREATE OR REPLACE FUNCTION {schema}.publish_stream_activity(p_call_id text, p_direction text) RETURNS void
 LANGUAGE sql AS $$
-    SELECT {schema}.publish_event('call:' || p_call_id, concat_ws(E'\t', 'StreamActivity', p_call_id, p_direction))
+    SELECT {schema}.publish_event('call:' || p_call_id, {schema}.notice_record('StreamActivity', p_call_id, p_direction))
 $$;
 
 -- Raises the credit of a channel to the cumulative values given: a grant never lowers either. A call that ended
