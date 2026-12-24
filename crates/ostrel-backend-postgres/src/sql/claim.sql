@@ -120,8 +120,9 @@ $$;
 
 -- The oldest invocation of one queue of an op (p_queue: a group's own or the unassigned one) that a registration of
 -- p_group may claim, read from after a position, passing over at most p_bound invocations of that queue: the stale
--- ones are deleted where they are found, the call row of every one read is locked without waiting, and one whose
--- call another transaction holds is passed. r_reading says why it stopped: open with a head, ended or bound.
+-- ones, whose call is gone or has moved on, are deleted where they are found. It locks no call row, so a claim that
+-- only passes an invocation over keeps no one else from it; the claim that takes the head locks its call. r_reading
+-- says why it stopped: open with a head, ended or bound.
 CREATE OR REPLACE FUNCTION {schema}.claim_scan(
     p_op text, p_queue text, p_group text, p_session text, p_names text[], p_values text[], p_now bigint,
     p_pos_at bigint, p_pos_id bigint, p_passed integer, p_bound integer
@@ -149,8 +150,8 @@ BEGIN
           AND (v_pos_at IS NULL OR (i.enqueued_at, i.inv_id) > (v_pos_at, v_pos_id))
         ORDER BY i.enqueued_at, i.inv_id
     LOOP
-        v_stale := false;
-        SELECT * INTO v_call FROM {schema}.calls WHERE call_id = v_row.call_id FOR UPDATE SKIP LOCKED;
+        SELECT * INTO v_call FROM {schema}.calls WHERE call_id = v_row.call_id;
+        v_stale := NOT FOUND;
         IF FOUND THEN
             SELECT b.state, b.current_attempt INTO v_state, v_current
             FROM {schema}.call_branches b WHERE b.call_id = v_row.call_id AND b.branch = v_row.branch;
@@ -177,9 +178,12 @@ BEGIN
             RETURN;
         END IF;
         IF v_stale THEN
-            DELETE FROM {schema}.invocations WHERE inv_id = v_row.inv_id;
-            DELETE FROM {schema}.expiry
-            WHERE kind = 'Queue' AND subject = v_row.call_id || '|' || v_row.branch || '|' || v_row.attempt;
+            PERFORM FROM {schema}.invocations WHERE inv_id = v_row.inv_id FOR UPDATE SKIP LOCKED;
+            IF FOUND THEN
+                DELETE FROM {schema}.invocations WHERE inv_id = v_row.inv_id;
+                DELETE FROM {schema}.expiry
+                WHERE kind = 'Queue' AND subject = v_row.call_id || '|' || v_row.branch || '|' || v_row.attempt;
+            END IF;
         END IF;
         v_passed := v_passed + 1;
         v_pos_at := v_row.enqueued_at;
@@ -227,6 +231,9 @@ DECLARE
     v_next text := '';
     v_best integer;
     v_took boolean;
+    v_takeable boolean;
+    v_state text;
+    v_current integer;
     v_found boolean;
     v_stopped boolean := false;
     v_q jsonb;
@@ -346,9 +353,28 @@ BEGIN
                 END LOOP;
                 EXIT WHEN v_best IS NULL;
                 SELECT * INTO v_row FROM {schema}.invocations WHERE inv_id = v_head_id[v_best];
-                SELECT * INTO v_call FROM {schema}.calls WHERE call_id = v_row.call_id;
+                v_takeable := FOUND;
                 v_head_id[v_best] := NULL;
-                IF NOT {schema}.group_has_room(v_call, v_reg.grp, v_now) THEN
+                IF v_takeable THEN
+                    SELECT * INTO v_call FROM {schema}.calls WHERE call_id = v_row.call_id;
+                    v_takeable := {schema}.group_has_room(v_call, v_reg.grp, v_now);
+                END IF;
+                IF v_takeable THEN
+                    SELECT * INTO v_call FROM {schema}.calls WHERE call_id = v_row.call_id FOR UPDATE SKIP LOCKED;
+                    v_takeable := FOUND;
+                END IF;
+                IF v_takeable THEN
+                    SELECT b.state, b.current_attempt INTO v_state, v_current
+                    FROM {schema}.call_branches b WHERE b.call_id = v_row.call_id AND b.branch = v_row.branch;
+                    IF v_state IS DISTINCT FROM 'QUEUED' OR v_current IS DISTINCT FROM v_row.attempt
+                        OR (v_call.expires_at IS NOT NULL AND v_call.expires_at <= v_now) THEN
+                        DELETE FROM {schema}.invocations WHERE inv_id = v_row.inv_id;
+                        DELETE FROM {schema}.expiry
+                        WHERE kind = 'Queue' AND subject = v_row.call_id || '|' || v_row.branch || '|' || v_row.attempt;
+                        v_takeable := false;
+                    END IF;
+                END IF;
+                IF NOT v_takeable THEN
                     v_passed[v_best] := v_passed[v_best] + 1;
                     CONTINUE;
                 END IF;
