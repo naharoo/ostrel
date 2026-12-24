@@ -138,7 +138,6 @@ async fn a_breaking_push_is_rejected_a_forced_one_needs_an_admin_and_a_request_w
     let original = Contract::of(DESCRIPTOR_SET)?;
     let additive = original.clone().with_rpc("Invoices", "Archive")?;
     let breaking = original.with_request_type("Invoices", "Issue", ".acme.billing.v1.Invoice")?;
-    let owner_token = cluster.issuer.token(OWNER)?;
 
     let owner_breaks = push_as(&cluster, OWNER, &breaking, false).await?;
     let owner_forces = push_as(&cluster, OWNER, &breaking, true).await?;
@@ -166,7 +165,7 @@ async fn a_breaking_push_is_rejected_a_forced_one_needs_an_admin_and_a_request_w
     let not_in_the_set = cluster
         .push_with(
             0,
-            Some(&owner_token),
+            Some(&cluster.admin_token()?),
             "acme.nothing.v1",
             &additive.descriptor_set,
             false,
