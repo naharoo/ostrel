@@ -389,8 +389,57 @@ fn the_release_workflow_can_be_run_by_hand() {
     assert!(RELEASE.contains("\n  workflow_dispatch:"));
 }
 
-/// The push of a version tag is the approval of a release: no job waits for a click, so nothing runs in an
-/// environment with required reviewers and `preflight` waits for the builds alone.
+/// The jobs `preflight` waits for: every build and dry run, and nothing that publishes.
+const PREFLIGHT_WAITS_FOR: [&str; 7] = [
+    "binaries",
+    "image-test",
+    "package-image",
+    "package-crates",
+    "package-maven",
+    "package-npm",
+    "package-python",
+];
+
+#[test]
+fn preflight_waits_for_exactly_the_builds_and_dry_runs() -> Result<(), Box<dyn Error>> {
+    let (_, jobs) = jobs_of(RELEASE)?;
+    let mut waited_for: Vec<&str> = jobs
+        .get("preflight")
+        .and_then(|job| job.get("needs"))
+        .and_then(Value::as_array)
+        .ok_or("preflight has no list of needs")?
+        .iter()
+        .map(|need| need.as_str().ok_or("a need of preflight is not a name"))
+        .collect::<Result<_, _>>()?;
+    waited_for.sort_unstable();
+    let mut expected = PREFLIGHT_WAITS_FOR;
+    expected.sort_unstable();
+    assert_eq!(waited_for, expected);
+    Ok(())
+}
+
+/// Required reviewers live in the repository settings, which no test of the YAML can see: this pins the workflow
+/// side, that the only environment a job names is `release`.
+#[test]
+fn every_job_that_names_an_environment_names_release() -> Result<(), Box<dyn Error>> {
+    let (_, jobs) = jobs_of(RELEASE)?;
+    let named: Vec<(&str, &str)> = jobs
+        .iter()
+        .filter_map(|(name, job)| {
+            let environment = job.get("environment")?;
+            Some((
+                name.as_str(),
+                environment.as_str().unwrap_or("not a plain name"),
+            ))
+        })
+        .filter(|(_, environment)| *environment != "release")
+        .collect();
+    assert_eq!(named, Vec::<(&str, &str)>::new());
+    Ok(())
+}
+
+/// The push of a version tag is the approval of a release: no job waits for a click, so the workflow has no
+/// `approve` job, `preflight` does not wait for one and the retired environment is not named.
 #[test]
 fn the_push_of_a_tag_is_the_only_approval_of_a_release() -> Result<(), Box<dyn Error>> {
     let (_, jobs) = jobs_of(RELEASE)?;
