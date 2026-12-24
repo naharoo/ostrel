@@ -239,7 +239,7 @@ Start with the [user guide](docs/guide/README.md): the [feature set](docs/guide/
 - [Architecture](docs/ARCHITECTURE.md) — crates, layers and the dependency rule.
 - [Benchmarks](docs/benchmarks) — measured records, methodology included.
 - [Testing](docs/TESTING.md) and [code style](docs/CODESTYLE.md) — how code is written here.
-- [Deferred work](docs/DEFERRED.md) — what was left out on purpose, and who takes it.
+- [Deferred work](docs/DEFERRED.md) — what was left out on purpose, and who takes it, tracked as GitHub issues labelled `deferred`.
 - [Implementation record](docs/milestones/README.md) — how the work was planned and delivered.
 
 ## Development

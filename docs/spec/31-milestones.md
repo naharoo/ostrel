@@ -83,7 +83,7 @@ Acceptance:
 3. The waiter pass's Redis time per waiter falls against the baseline.
 4. Locally, one node holds 20 000 calls to the end with none lost or unconfirmed, and a burst beyond what it takes is refused `executed: NO` with no running call lost.
 5. The AWS record of three nodes on `cache.m7g.large` states each target of ADR 0028 met or missed, with its condition.
-6. The decision on a thinner Backend port is written, as a Proposed ADR with a milestone's plan or as a `DEFERRED.md` row with its measurements.
+6. The decision on a thinner Backend port is written, as a Proposed ADR with a milestone's plan or as a `deferred` issue ([`DEFERRED.md`](../DEFERRED.md)) with its measurements.
 
 Not in M13: sharding the Backend or Redis Cluster; a node owning a call's state; a generic commit or compare-and-set in the `Backend` trait; a change to the targets; any protocol, frame or SDK behaviour; compatibility with nodes of an earlier layout; an agent applying or destroying infrastructure.
 

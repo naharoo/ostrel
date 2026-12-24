@@ -1,0 +1,42 @@
+name: Deferred work
+description: Something left out on purpose, for a later change to pick up
+title: "deferred: <what is missing>"
+labels: ["deferred"]
+assignees:
+  - naharoo
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Deferred work is tracked as issues labelled `deferred`, one per item, each also carrying one
+        `area:*` label. The change that defers something opens the issue in the same change; the change
+        that does the work closes it (`Closes #n`). Every issue names an owner that exists: a person, a
+        change, or a milestone that is planned.
+  - type: textarea
+    id: what
+    attributes:
+      label: What is missing
+      description: The thing that was left out, precisely enough that the change that does it knows when it is done.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it waits
+      description: What doing it now would have needed, and why that was not part of the deferring change.
+    validations:
+      required: true
+  - type: textarea
+    id: who
+    attributes:
+      label: Who takes it
+      description: A person, a change, or a planned milestone. Mirror it in the assignee.
+    validations:
+      required: true
+  - type: textarea
+    id: cost
+    attributes:
+      label: What waiting costs
+      description: The defect or gap that stays open while this waits, and who would hit it first.
+    validations:
+      required: true
