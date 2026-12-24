@@ -12,6 +12,7 @@ mod contention;
 mod lapses;
 mod leases;
 mod migrate;
+mod plans;
 mod queues;
 mod readmission;
 mod records;
