@@ -1,6 +1,8 @@
 //! A Postgres implementation of the Backend port.
 
+mod admission;
 mod backend;
+mod call_record;
 mod connection;
 mod contracts;
 mod counts;

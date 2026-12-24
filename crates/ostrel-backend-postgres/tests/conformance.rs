@@ -5,6 +5,7 @@
 //! The list of tests grows with the methods the adapter implements; what is listed here is what the adapter
 //! implements so far.
 
+mod admission;
 mod contention;
 mod lapses;
 mod leases;

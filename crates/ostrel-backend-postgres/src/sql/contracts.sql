@@ -110,6 +110,10 @@ BEGIN
         SELECT FROM {schema}.registration_ops ro
         JOIN {schema}.registrations r ON r.reg_id = ro.reg_id
         WHERE ro.op = served AND r.expires_at > {schema}.backend_now()
+    ) OR EXISTS (
+        SELECT FROM {schema}.calls c
+        WHERE c.op = served AND c.state <> 'COMPLETED'
+          AND (c.expires_at IS NULL OR c.expires_at > {schema}.backend_now())
     );
     IF cardinality(v_in_use) > 0 THEN
         RETURN QUERY SELECT 'in_use'::text, NULL::bigint, NULL::bigint, v_in_use;

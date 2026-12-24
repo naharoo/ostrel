@@ -1,0 +1,299 @@
+CREATE TABLE IF NOT EXISTS {schema}.calls (
+    call_id text PRIMARY KEY,
+    op text NOT NULL,
+    init bytea NOT NULL,
+    forwarded_token bytea,
+    admitted_at bigint NOT NULL,
+    deadline bigint NOT NULL,
+    dispatch_grace bigint NOT NULL,
+    state text NOT NULL,
+    expires_at bigint,
+    span_id text NOT NULL,
+    tenant text NOT NULL,
+    scope text NOT NULL,
+    client_id text NOT NULL,
+    exchange_pattern integer NOT NULL,
+    timeout_ms bigint NOT NULL,
+    encrypt_payloads boolean NOT NULL,
+    attempt_timeout bigint,
+    progress_interval bigint,
+    stop_grace bigint,
+    stream_idle bigint,
+    result_retention bigint NOT NULL,
+    caller_node text NOT NULL,
+    broadcast boolean NOT NULL,
+    group_limit_default bigint,
+    group_limit_groups text[] NOT NULL,
+    group_limit_values bigint[] NOT NULL,
+    dedup text,
+    request_hash text,
+    dedup_window bigint,
+    max_cached bigint,
+    sampled boolean NOT NULL,
+    trace_id text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS calls_by_op ON {schema}.calls (op) WHERE state <> 'COMPLETED';
+
+CREATE TABLE IF NOT EXISTS {schema}.call_branches (
+    call_id text NOT NULL,
+    branch text NOT NULL,
+    state text NOT NULL,
+    current_attempt integer NOT NULL,
+    retries integer NOT NULL,
+    redeliveries integer NOT NULL,
+    PRIMARY KEY (call_id, branch)
+);
+
+CREATE TABLE IF NOT EXISTS {schema}.dedup_records (
+    name text PRIMARY KEY,
+    call_id text NOT NULL,
+    request_hash text NOT NULL,
+    state text NOT NULL,
+    cached boolean NOT NULL,
+    admitted_at bigint NOT NULL,
+    expires_at bigint
+);
+
+CREATE TABLE IF NOT EXISTS {schema}.admit_answers (
+    call_id text PRIMARY KEY,
+    kind text NOT NULL,
+    original_call_id text NOT NULL,
+    state text NOT NULL,
+    cached boolean NOT NULL,
+    init bytea NOT NULL,
+    deadline bigint NOT NULL,
+    dispatch_grace bigint NOT NULL,
+    request_hash text NOT NULL,
+    expires_at bigint NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS {schema}.quota_rates (
+    key text PRIMARY KEY,
+    tat bigint NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS {schema}.quota_slots (
+    key text NOT NULL,
+    call_id text NOT NULL,
+    taken_at bigint NOT NULL,
+    PRIMARY KEY (key, call_id)
+);
+
+-- Locks the keys of the quotas of a call, rates and slots alike, in the order of their hashes, so that two
+-- admissions that share keys take them in one order whatever order their quotas list them in.
+CREATE OR REPLACE FUNCTION {schema}.lock_quota_keys(p_kinds text[], p_keys text[]) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_key bigint;
+BEGIN
+    FOR v_key IN
+        SELECT DISTINCT hashtextextended('{schema}.quota:' || q.kind || ':' || q.key, 0) AS key
+        FROM unnest(p_kinds, p_keys) AS q(kind, key) ORDER BY key
+    LOOP
+        PERFORM pg_advisory_xact_lock(v_key);
+    END LOOP;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION {schema}.holds_slot(p_call_id text, p_now bigint) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+    SELECT EXISTS (
+        SELECT FROM {schema}.calls c
+        WHERE c.call_id = p_call_id AND c.state <> 'COMPLETED' AND (c.expires_at IS NULL OR c.expires_at > p_now)
+    )
+$$;
+
+-- The first rate quota that refuses a call at p_now (its name and the microseconds to wait), or none.
+CREATE OR REPLACE FUNCTION {schema}.throttling_rate(
+    p_now bigint, p_kinds text[], p_names text[], p_keys text[], p_intervals bigint[], p_tolerances bigint[]
+) RETURNS TABLE (r_quota text, r_retry_after bigint)
+LANGUAGE sql STABLE AS $$
+    SELECT q.name, greatest(coalesce(r.tat, p_now), p_now) - q.tolerance - p_now
+    FROM unnest(p_kinds, p_names, p_keys, p_intervals, p_tolerances) WITH ORDINALITY
+         AS q(kind, name, key, interval, tolerance, position)
+    LEFT JOIN {schema}.quota_rates r ON r.key = q.key
+    WHERE q.kind = 'rate' AND p_now < greatest(coalesce(r.tat, p_now), p_now) - q.tolerance
+    ORDER BY q.position
+    LIMIT 1
+$$;
+
+CREATE OR REPLACE FUNCTION {schema}.consume_rates(
+    p_now bigint, p_kinds text[], p_keys text[], p_intervals bigint[]
+) RETURNS void
+LANGUAGE sql AS $$
+    INSERT INTO {schema}.quota_rates (key, tat)
+    SELECT q.key, greatest(coalesce(r.tat, p_now), p_now) + q.interval
+    FROM unnest(p_kinds, p_keys, p_intervals) AS q(kind, key, interval)
+    LEFT JOIN {schema}.quota_rates r ON r.key = q.key
+    WHERE q.kind = 'rate'
+    ON CONFLICT (key) DO UPDATE SET tat = EXCLUDED.tat
+$$;
+
+CREATE OR REPLACE FUNCTION {schema}.admit(
+    p_call_id text, p_op text, p_init bytea, p_deadline bigint, p_dispatch_grace bigint,
+    p_attempt_timeout bigint, p_progress_interval bigint, p_stop_grace bigint, p_result_retention bigint,
+    p_tenant text, p_scope text, p_client_id text,
+    p_dedup text, p_request_hash text, p_dedup_window bigint, p_max_cached bigint,
+    p_group_limit_default bigint, p_group_limit_groups text[], p_group_limit_values bigint[], p_broadcast boolean, p_exchange_pattern integer, p_span_id text, p_stream_idle bigint,
+    p_caller_node text,
+    p_quota_kinds text[], p_quota_names text[], p_quota_keys text[], p_quota_firsts bigint[], p_quota_seconds bigint[],
+    p_forwarded_token bytea, p_sampled boolean, p_trace_id text, p_timeout_ms bigint, p_encrypt boolean
+) RETURNS TABLE (
+    r_tag text, r_call_id text, r_state text, r_cached boolean, r_quota text, r_number bigint,
+    r_init bytea, r_deadline bigint, r_dispatch_grace bigint, r_dedup text, r_request_hash text
+)
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_now bigint := {schema}.backend_now();
+    v_stored {schema}.calls%ROWTYPE;
+    v_answer {schema}.admit_answers%ROWTYPE;
+    v_held {schema}.dedup_records%ROWTYPE;
+    v_throttle record;
+    v_due bigint;
+    v_kind text;
+    v_intervals bigint[];
+    v_tolerances bigint[];
+    v_slot record;
+    v_held_count bigint;
+BEGIN
+    PERFORM {schema}.lock_ops(ARRAY[p_op], false);
+    PERFORM pg_advisory_xact_lock(hashtextextended('{schema}.call:' || p_call_id, 0));
+    IF p_dedup IS NOT NULL THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended('{schema}.dedup:' || p_dedup, 0));
+    END IF;
+    PERFORM {schema}.lock_quota_keys(p_quota_kinds, p_quota_keys);
+
+    SELECT * INTO v_stored FROM {schema}.calls WHERE call_id = p_call_id;
+    IF FOUND AND (v_stored.expires_at IS NULL OR v_stored.expires_at > v_now) THEN
+        RETURN QUERY SELECT 'exists'::text, NULL::text, NULL::text, NULL::boolean, NULL::text, NULL::bigint,
+            v_stored.init, v_stored.deadline, v_stored.dispatch_grace, v_stored.dedup, v_stored.request_hash;
+        RETURN;
+    END IF;
+    SELECT * INTO v_answer FROM {schema}.admit_answers WHERE call_id = p_call_id;
+    IF FOUND AND v_answer.expires_at > v_now THEN
+        RETURN QUERY SELECT 'answered'::text, v_answer.original_call_id, v_answer.state, v_answer.cached,
+            v_answer.kind, NULL::bigint, v_answer.init, v_answer.deadline, v_answer.dispatch_grace, NULL::text,
+            v_answer.request_hash;
+        RETURN;
+    END IF;
+
+    v_intervals := p_quota_firsts;
+    v_tolerances := p_quota_seconds;
+    SELECT * INTO v_throttle FROM {schema}.throttling_rate(
+        v_now, p_quota_kinds, p_quota_names, p_quota_keys, v_intervals, v_tolerances);
+    IF FOUND THEN
+        RETURN QUERY SELECT 'throttled'::text, NULL::text, NULL::text, NULL::boolean, v_throttle.r_quota,
+            v_throttle.r_retry_after, NULL::bytea, NULL::bigint, NULL::bigint, NULL::text, NULL::text;
+        RETURN;
+    END IF;
+
+    IF p_dedup IS NOT NULL THEN
+        IF {schema}.lease_end(v_now, p_dedup_window) IS NULL THEN
+            RETURN QUERY SELECT 'dedup_window_beyond_time_range'::text, NULL::text, NULL::text, NULL::boolean,
+                NULL::text, v_now, NULL::bytea, NULL::bigint, NULL::bigint, NULL::text, NULL::text;
+            RETURN;
+        END IF;
+        SELECT d.* INTO v_held FROM {schema}.dedup_records d
+        WHERE d.name = p_dedup AND (d.expires_at IS NULL OR d.expires_at > v_now)
+          AND (d.state <> 'IN_FLIGHT' OR EXISTS (SELECT FROM {schema}.calls c WHERE c.call_id = d.call_id));
+        IF FOUND THEN
+            v_kind := CASE WHEN v_held.request_hash = p_request_hash THEN 'attached' ELSE 'conflict' END;
+            INSERT INTO {schema}.admit_answers (
+                call_id, kind, original_call_id, state, cached, init, deadline, dispatch_grace, request_hash, expires_at
+            ) VALUES (
+                p_call_id, v_kind, v_held.call_id, v_held.state, v_held.cached, p_init, p_deadline, p_dispatch_grace,
+                p_request_hash, p_deadline
+            ) ON CONFLICT (call_id) DO UPDATE SET
+                kind = EXCLUDED.kind, original_call_id = EXCLUDED.original_call_id, state = EXCLUDED.state,
+                cached = EXCLUDED.cached, init = EXCLUDED.init, deadline = EXCLUDED.deadline,
+                dispatch_grace = EXCLUDED.dispatch_grace, request_hash = EXCLUDED.request_hash,
+                expires_at = EXCLUDED.expires_at;
+            PERFORM {schema}.consume_rates(v_now, p_quota_kinds, p_quota_keys, v_intervals);
+            RETURN QUERY SELECT v_kind, v_held.call_id, v_held.state, v_held.cached, NULL::text, NULL::bigint,
+                NULL::bytea, NULL::bigint, NULL::bigint, NULL::text, NULL::text;
+            RETURN;
+        END IF;
+    END IF;
+
+    v_due := {schema}.lease_end(v_now, p_dispatch_grace);
+    IF v_due IS NULL THEN
+        RETURN QUERY SELECT 'beyond_time_range'::text, NULL::text, NULL::text, NULL::boolean, NULL::text, v_now,
+            NULL::bytea, NULL::bigint, NULL::bigint, NULL::text, NULL::text;
+        RETURN;
+    END IF;
+    FOR v_slot IN
+        SELECT q.name, q.key, q.first FROM unnest(p_quota_kinds, p_quota_names, p_quota_keys, p_quota_firsts)
+            WITH ORDINALITY AS q(kind, name, key, first, position)
+        WHERE q.kind = 'slots' ORDER BY q.position
+    LOOP
+        DELETE FROM {schema}.quota_slots s WHERE s.key = v_slot.key AND NOT {schema}.holds_slot(s.call_id, v_now);
+        SELECT count(*) INTO v_held_count FROM {schema}.quota_slots s WHERE s.key = v_slot.key;
+        IF v_held_count >= v_slot.first THEN
+            RETURN QUERY SELECT 'throttled'::text, NULL::text, NULL::text, NULL::boolean, v_slot.name, 0::bigint,
+                NULL::bytea, NULL::bigint, NULL::bigint, NULL::text, NULL::text;
+            RETURN;
+        END IF;
+    END LOOP;
+
+    DELETE FROM {schema}.call_branches WHERE call_id = p_call_id;
+    INSERT INTO {schema}.calls (
+        call_id, op, init, forwarded_token, admitted_at, deadline, dispatch_grace, state, expires_at, span_id,
+        tenant, scope, client_id, exchange_pattern, timeout_ms, encrypt_payloads, attempt_timeout,
+        progress_interval, stop_grace, stream_idle, result_retention, caller_node, broadcast,
+        group_limit_default, group_limit_groups, group_limit_values, dedup, request_hash, dedup_window, max_cached, sampled, trace_id
+    ) VALUES (
+        p_call_id, p_op, p_init, p_forwarded_token, v_now, p_deadline, p_dispatch_grace, 'ADMITTED', NULL, p_span_id,
+        p_tenant, p_scope, p_client_id, p_exchange_pattern, p_timeout_ms, p_encrypt, p_attempt_timeout,
+        p_progress_interval, p_stop_grace, p_stream_idle, p_result_retention, p_caller_node, p_broadcast,
+        p_group_limit_default, p_group_limit_groups, p_group_limit_values, p_dedup, p_request_hash, p_dedup_window, p_max_cached, p_sampled, p_trace_id
+    ) ON CONFLICT (call_id) DO UPDATE SET
+        op = EXCLUDED.op, init = EXCLUDED.init, forwarded_token = EXCLUDED.forwarded_token,
+        admitted_at = EXCLUDED.admitted_at, deadline = EXCLUDED.deadline,
+        dispatch_grace = EXCLUDED.dispatch_grace, state = EXCLUDED.state, expires_at = EXCLUDED.expires_at,
+        span_id = EXCLUDED.span_id, tenant = EXCLUDED.tenant, scope = EXCLUDED.scope,
+        client_id = EXCLUDED.client_id, exchange_pattern = EXCLUDED.exchange_pattern,
+        timeout_ms = EXCLUDED.timeout_ms, encrypt_payloads = EXCLUDED.encrypt_payloads,
+        attempt_timeout = EXCLUDED.attempt_timeout, progress_interval = EXCLUDED.progress_interval,
+        stop_grace = EXCLUDED.stop_grace, stream_idle = EXCLUDED.stream_idle,
+        result_retention = EXCLUDED.result_retention, caller_node = EXCLUDED.caller_node,
+        broadcast = EXCLUDED.broadcast, group_limit_default = EXCLUDED.group_limit_default,
+        group_limit_groups = EXCLUDED.group_limit_groups, group_limit_values = EXCLUDED.group_limit_values,
+        dedup = EXCLUDED.dedup,
+        request_hash = EXCLUDED.request_hash, dedup_window = EXCLUDED.dedup_window,
+        max_cached = EXCLUDED.max_cached, sampled = EXCLUDED.sampled, trace_id = EXCLUDED.trace_id;
+    INSERT INTO {schema}.call_branches (call_id, branch, state, current_attempt, retries, redeliveries)
+    VALUES (p_call_id, '', 'ADMITTED', 1, 0, 0);
+    IF p_dedup IS NOT NULL THEN
+        INSERT INTO {schema}.dedup_records (name, call_id, request_hash, state, cached, admitted_at, expires_at)
+        VALUES (p_dedup, p_call_id, p_request_hash, 'IN_FLIGHT', false, v_now, NULL)
+        ON CONFLICT (name) DO UPDATE SET
+            call_id = EXCLUDED.call_id, request_hash = EXCLUDED.request_hash, state = EXCLUDED.state,
+            cached = EXCLUDED.cached, admitted_at = EXCLUDED.admitted_at, expires_at = EXCLUDED.expires_at;
+    END IF;
+    INSERT INTO {schema}.expiry (kind, subject, due_at) VALUES ('Dispatch', p_call_id, v_due)
+    ON CONFLICT (kind, subject) DO UPDATE SET due_at = EXCLUDED.due_at, claim_id = NULL, held_until = NULL;
+    INSERT INTO {schema}.expiry (kind, subject, due_at) VALUES ('CallDeadline', p_call_id, p_deadline)
+    ON CONFLICT (kind, subject) DO UPDATE SET due_at = EXCLUDED.due_at, claim_id = NULL, held_until = NULL;
+    PERFORM {schema}.consume_rates(v_now, p_quota_kinds, p_quota_keys, v_intervals);
+    INSERT INTO {schema}.quota_slots (key, call_id, taken_at)
+    SELECT q.key, p_call_id, v_now FROM unnest(p_quota_kinds, p_quota_keys) AS q(kind, key) WHERE q.kind = 'slots'
+    ON CONFLICT (key, call_id) DO NOTHING;
+    RETURN QUERY SELECT 'admitted'::text, NULL::text, NULL::text, NULL::boolean, NULL::text, NULL::bigint,
+        NULL::bytea, NULL::bigint, NULL::bigint, NULL::text, NULL::text;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION {schema}.call_record(p_call_id text)
+RETURNS TABLE (
+    r_init bytea, r_admitted_at bigint, r_deadline bigint, r_state text, r_dedup text, r_expires_at bigint,
+    r_span_id text, r_forwarded_token bytea, r_branch text, r_branch_state text, r_current_attempt integer,
+    r_retries integer, r_redeliveries integer
+)
+LANGUAGE sql STABLE AS $$
+    SELECT c.init, c.admitted_at, c.deadline, c.state, c.dedup, c.expires_at, c.span_id, c.forwarded_token,
+           b.branch, b.state, b.current_attempt, b.retries, b.redeliveries
+    FROM {schema}.calls c
+    JOIN {schema}.call_branches b ON b.call_id = c.call_id
+    WHERE c.call_id = p_call_id AND (c.expires_at IS NULL OR c.expires_at > {schema}.backend_now())
+    ORDER BY b.branch
+$$;

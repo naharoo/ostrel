@@ -308,8 +308,8 @@ impl Backend for PostgresBackend {
         self.list_registrations(f, page).await
     }
 
-    async fn admit(&self, _c: NewCall) -> Result<Admission> {
-        Err(PostgresBackendError::NotImplemented { method: "admit" }.into())
+    async fn admit(&self, c: NewCall) -> Result<Admission> {
+        self.admit_call(&c).await
     }
 
     async fn wait(
@@ -365,8 +365,8 @@ impl Backend for PostgresBackend {
         Err(PostgresBackendError::NotImplemented { method: "cancel" }.into())
     }
 
-    async fn call(&self, _id: &CallId) -> Result<Option<CallRecord>> {
-        Err(PostgresBackendError::NotImplemented { method: "call" }.into())
+    async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
+        self.stored_call(id).await
     }
 
     async fn call_status(&self, _id: &CallId) -> Result<Option<CallStatus>> {

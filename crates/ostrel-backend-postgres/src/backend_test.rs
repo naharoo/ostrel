@@ -9,8 +9,11 @@ use ostrel_backend::types::{
     Capabilities, NodeInfo, Page, RegFilter, RegRenewal, Registration, RevisionNumber,
     RevisionWrite, Seq, SessionId, SweepKind,
 };
-use ostrel_gateway_proto::identifiers::{ContractPackage, OpId, RegId};
-use ostrel_values::NodeId;
+use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, OpId, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_gateway_proto::ostrel::{Delivery, Dispatch};
+use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+use ostrel_values::{NodeId, Ts};
 
 use super::*;
 use crate::error::PostgresBackendError;
@@ -102,6 +105,34 @@ async fn a_method_no_stage_has_built_says_which_one_it_is() {
     );
 }
 
+fn a_call(op: &OpId, now: Ts) -> ostrel_backend::types::NewCall {
+    let call_id = CallId::generate();
+    ostrel_backend::types::NewCall {
+        call_id,
+        op: op.clone(),
+        record: CallRecordInit {
+            call_id: call_id.to_string(),
+            op_id: op.to_string(),
+            contract: op.package().to_string(),
+            revision: 1,
+            exchange_pattern: ExchangePattern::RequestResponse.into(),
+            policy: Some(PolicySnapshot {
+                dispatch: Dispatch::Unicast.into(),
+                delivery: Delivery::AtMostOnce.into(),
+                timeout_ms: 60_000,
+                ..PolicySnapshot::default()
+            }),
+            ..CallRecordInit::default()
+        },
+        forwarded_token: None,
+        deadline: Ts::try_from(now.unix_micros() + 60_000_000).unwrap(),
+        dispatch_grace: Duration::from_secs(5),
+        dedup: None,
+        quotas: Vec::new(),
+        span_id: ostrel_backend::types::SpanId::try_from([1_u8; 8]).unwrap(),
+    }
+}
+
 /// One call of each method of the groups that are built, so that a session-level setting any of them left behind
 /// is seen by the test that reads the session after them.
 async fn use_every_group_built(backend: &PostgresBackend) {
@@ -160,9 +191,12 @@ async fn use_every_group_built(backend: &PostgresBackend) {
     backend.cluster_counts().await.unwrap();
     backend.deregister(&registration.reg_id).await.unwrap();
     backend
-        .delete_contract(&package, Seq::from(1), &BTreeSet::from([op]))
+        .delete_contract(&package, Seq::from(1), &BTreeSet::from([op.clone()]))
         .await
         .unwrap();
+    let admitted = a_call(&op, backend.now().await.unwrap());
+    backend.admit(admitted.clone()).await.unwrap();
+    backend.call(&admitted.call_id).await.unwrap();
     backend
         .node_heartbeat(
             &NodeInfo {
