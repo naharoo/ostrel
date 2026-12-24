@@ -538,9 +538,7 @@ fn a_postgres_whose_schema_is_not_an_identifier_is_refused() {
         read_file: &|_| Err(io::Error::other("no secret files in these tests")),
     };
 
-    let error = postgres_settings(&config, &secrets)
-        .err()
-        .expect("the schema is refused");
+    let error = postgres_settings(&config, &secrets).expect_err("the schema is refused");
 
     assert_eq!(
         error.to_string(),
