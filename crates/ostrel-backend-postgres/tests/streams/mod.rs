@@ -678,9 +678,9 @@ async fn hold_audit_event(rig: &Rig, seq: i64) -> Result<Gate, BoxError> {
     Ok(gate)
 }
 
-/// How many rows of `table` that match `condition` the holder `gate` locks when it goes on to take rows in the
-/// opposite order of the writer that passed it.
-async fn locks_in_opposite_order(
+/// How many rows of `table` that match `condition` are left for the holder `gate` once the writer that passed it
+/// has committed: the rows that writer deleted are gone for the holder.
+async fn rows_left_for_the_holder(
     gate: &Gate,
     table: &str,
     condition: &str,
@@ -707,15 +707,15 @@ async fn a_sweep_of_audit_events_passes_an_event_a_writer_holds_and_the_writer_t
         backend.sweep(SweepKind::Audit, 10).await
     })
     .await??;
-    let found_in_opposite_order =
-        locks_in_opposite_order(&gate, &format!("\"{}\".audit", rig.schema), "seq = 1").await?;
+    let left_for_the_holder =
+        rows_left_for_the_holder(&gate, &format!("\"{}\".audit", rig.schema), "seq = 1").await?;
     gate.client.batch_execute("ROLLBACK").await?;
     let released = rig.backend.sweep(SweepKind::Audit, 10).await?;
 
     assert_eq!(swept, 2, "the events another transaction does not hold");
     assert_eq!(
-        found_in_opposite_order, 0,
-        "a writer that holds the last event and goes on to the first finds it gone, and waits for no one"
+        left_for_the_holder, 0,
+        "the writer that passed the holder committed, and the first event it deleted is gone for the holder"
     );
     assert_eq!(released, 1);
     assert_eq!(audit_rows(&rig).await?, 0);
@@ -735,11 +735,11 @@ async fn an_append_of_an_audit_event_passes_an_event_a_writer_holds_and_the_writ
         backend.append_audit(audit_event("a4", at)).await
     })
     .await??;
-    let found_in_opposite_order =
-        locks_in_opposite_order(&gate, &format!("\"{}\".audit", rig.schema), "seq = 1").await?;
+    let left_for_the_holder =
+        rows_left_for_the_holder(&gate, &format!("\"{}\".audit", rig.schema), "seq = 1").await?;
     gate.client.batch_execute("ROLLBACK").await?;
 
-    assert_eq!(found_in_opposite_order, 0);
+    assert_eq!(left_for_the_holder, 0);
     assert_eq!(
         audit_rows(&rig).await?,
         2,
@@ -770,6 +770,33 @@ async fn a_negative_audit_cursor_is_a_cursor_the_listing_did_not_hand_out() -> R
     assert!(
         matches!(&refused, Err(ostrel_backend::BackendError::Invalid { detail })
             if detail == "the audit listing did not hand out cursor audit:-1"),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_negative_zero_audit_cursor_is_a_cursor_the_listing_did_not_hand_out()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    rig.backend
+        .append_audit(audit_event("a1", rig.clock.now().unix_micros()))
+        .await?;
+
+    let refused = rig
+        .backend
+        .audit(
+            AuditFilter::default(),
+            Page {
+                after: Some(Cursor::try_from("audit:-0")?),
+                limit: NonZeroU32::new(10).ok_or("ten")?,
+            },
+        )
+        .await;
+
+    assert!(
+        matches!(&refused, Err(ostrel_backend::BackendError::Invalid { detail })
+            if detail == "the audit listing did not hand out cursor audit:-0"),
         "{refused:?}"
     );
     Ok(())
@@ -810,7 +837,7 @@ async fn a_read_passes_an_entry_another_reader_is_trimming_and_the_holder_then_f
         backend.read(&reading, 3, 10).await
     })
     .await??;
-    let found_in_opposite_order = locks_in_opposite_order(
+    let left_for_the_holder = rows_left_for_the_holder(
         &gate,
         &format!("\"{}\".stream_items", rig.schema),
         &format!("call_id = '{}' AND seq = 1", stream.call_id),
@@ -821,7 +848,7 @@ async fn a_read_passes_an_entry_another_reader_is_trimming_and_the_holder_then_f
     rig.backend.read(&stream, 3, 10).await?;
 
     assert_eq!(read, Vec::new());
-    assert_eq!(found_in_opposite_order, 0);
+    assert_eq!(left_for_the_holder, 0);
     assert_eq!(
         while_held, 1,
         "the entry the other transaction holds is left to it"
