@@ -454,7 +454,6 @@ DECLARE
     v_reg {schema}.registrations%ROWTYPE;
     v_call {schema}.calls%ROWTYPE;
     v_unicast {schema}.call_branches%ROWTYPE;
-    v_op text;
     v_left text;
     v_because text := NULL;
     v_op_served text;
@@ -493,11 +492,7 @@ BEGIN
         RETURN;
     END IF;
 
-    SELECT op INTO v_op FROM {schema}.calls WHERE call_id = p_call_id;
     SELECT * INTO v_reg FROM {schema}.registrations WHERE reg_id = p_reg_id FOR UPDATE;
-    IF v_op IS NOT NULL THEN
-        PERFORM {schema}.lock_groups(ARRAY[v_op], p_group);
-    END IF;
     SELECT * INTO v_call FROM {schema}.calls
     WHERE call_id = p_call_id AND (expires_at IS NULL OR expires_at > v_now) FOR UPDATE;
     IF NOT FOUND THEN
@@ -506,6 +501,7 @@ BEGIN
             NULL::text, NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;
         RETURN;
     END IF;
+    PERFORM {schema}.lock_groups(ARRAY[v_call.op], p_group);
     SELECT * INTO v_unicast FROM {schema}.call_branches WHERE call_id = p_call_id AND branch = '';
     IF NOT FOUND OR v_now >= v_call.deadline THEN
         RETURN QUERY SELECT 'dispatched'::text, 'call_not_admitted'::text, 'stale'::text, NULL::text, NULL::text,

@@ -33,28 +33,40 @@ A function takes the locks it needs in this order, and only ever later ones afte
 4. The registration rows, in the order of their ids (`renew` several, a claim one, `delete_contract` those of its
    ops, which it locks before it judges whether any is live): a claim and a step of
    `dispatch_and_claim` lock their registration at their start, because they raise its `claimed` count at their end.
-5. The group locks (`group:<op>:<group>`), in the order of their hashes, taken by a claim for every op of its
-   registration and by a step for its op: claimers of one group count the attempts running in it one at a time, so
-   the group limit of a call holds exactly.
-6. The advisory lock of the call (`call:<id>`), then of the dedup record (`dedup:<name>`), then the keys of the quotas
+5. The advisory lock of the call (`call:<id>`), then of the dedup record (`dedup:<name>`), then the keys of the quotas
    of the call in the order of their hashes: `admit` only.
-7. The rows of calls, `FOR UPDATE`: `wait`, `dispatch` and the step wait for them; a claim takes them with
-   `SKIP LOCKED` and passes a call another transaction holds.
-8. The rows of the queues, attempts, expiry entries and counters a transition writes after the call row.
+6. The rows of calls, `FOR UPDATE`: `wait`, `dispatch` and the step wait for them, and `admit` deletes the row of an
+   expired call it admits again; a claim takes the row of an invocation it is about to take with `SKIP LOCKED`
+   and passes the call if another transaction holds it.
+7. The group locks (`group:<op>:<group>`), in the order of their hashes, taken by a claim for every op of its
+   registration and by a step for its op, after the step holds its call row: claimers of one group count the
+   attempts running in it one at a time, so the group limit of a call holds exactly.
+8. The rows of the queues, attempts, expiry entries and counters a transition writes after the call row, and the
+   rows of an expired call that `admit` deletes after its call row.
 
 Why none of the feared deadlocks can arise: a lock is waited for only when it is of a later class than every lock
 the waiter holds, or of the same class taken in the one sorted order, so a wait never points to a holder that waits
-for something the waiter holds. The only reads of a later class before an earlier one are not waits: the call rows a
-claim reads while it holds the group locks are `SKIP LOCKED`, and the registration row a claim updates at its end is
-one it locked at its start. A claim therefore never waits for a dispatch, and a dispatch never waits for a claim's
-queue rows, because the dispatch holds the call row and only inserts. Two claimers that find the same invocation
-cannot share it, because the call row of an invocation is held by the first and the second passes it.
+for something the waiter holds. The only locks taken against the order are not waits: a claim takes the call row of
+the invocation it takes, which is of an earlier class than the group locks it holds, with `SKIP LOCKED`, and an
+invocation it finds stale it deletes behind a row lock taken without waiting; the registration row a claim updates at
+its end is one it locked at its start. A claim therefore never waits for a call row, and a step, which holds its call
+row before it waits for the group lock, never keeps a claim waiting behind a wait of its own: the claim waits for the
+group lock only while a step or a claim is at work in the group, and neither of them waits while it holds it. A claim
+never waits for a dispatch, and a dispatch never waits for a claim's queue rows, because the dispatch holds the call
+row and only inserts. Two claimers that find the same invocation cannot both take it: the call row is locked by the
+first for the rest of its transaction, and the second either does not get it or finds the branch no longer queued
+at that attempt and passes the invocation.
+
+A claim reads the calls of the invocations it passes over without a lock, so a call it passes over (one it is kept
+from, one its group may not claim, one its group has no room for) is not kept from a claimer for whom the invocation
+is claimable while the first claim is still open.
 
 ## Consequences
 
 Claimers of one group and op serialise on the group lock for the length of their transaction; that is the price of an
-exact limit without a counter row, and a claim reads a queue at most `CLAIM_PASS_BOUND` entries deep. A claim does
-not give oldest-first order across concurrent claimers: a call another claim holds is passed, not waited for. A
+exact limit without a counter row, and a claim reads each queue of an op, the group's own and the unassigned one, at
+most `CLAIM_PASS_BOUND` entries deep. A claim does not give oldest-first order across concurrent claimers: a call another claim holds is passed, not waited
+for, and so are the other branches of a Broadcast call while a claim that took one of them has not ended. A
 later function takes the next class it needs from this list; a function that needs a lock of an earlier class than
 one it holds is the defect the order exists to find. The deterministic tests of the queues hold each contested point
 open on a second connection.
