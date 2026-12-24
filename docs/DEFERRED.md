@@ -39,11 +39,11 @@ The Java build is not hermetic: `gradlePluginPortal()` and `mavenCentral()` are 
 
 ## Deleting `docs/milestones/` when the roadmap is delivered
 
-[ADR 0040](adr/0040-delivery-workflow.md) deletes `docs/milestones/` when the roadmap is delivered, and the roadmap now ends with [M11](milestones/M11.md) ([ADR 1200](adr/1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md)), so the deletion falls due when M11 is delivered, not when M10 is.
+[ADR 0040](adr/0040-delivery-workflow.md) deletes `docs/milestones/` when the roadmap is delivered, and the roadmap now ends with [M13](milestones/M13.md) ([ADR 1200](adr/1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md), [ADR 1400](adr/1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md)), so the deletion falls due when M13 is delivered, not when M11 is.
 
 | What is missing | Why it waits | Who takes it | What waiting costs |
 |---|---|---|---|
-| **A way to delete `docs/milestones/` without voiding the citations of accepted ADRs.** 33 files outside the directory link into it: 28 accepted ADRs, which are immutable except their Status line, and five documents (`README.md`, `docs/guide/README.md`, `docs/design/ui/README.md`, `docs/spec/00-how-to-read.md`, `docs/spec/31-milestones.md`). Deleting the directory makes `cargo xtask links` fail the gate on each of them. | The deletion is not due before M11 is delivered, and how to keep 28 immutable ADRs true when what they cite is gone (point them at the commit that last held the files, move what they cite, or keep the directory) is the maintainer's to rule; an agent cannot rewrite an accepted ADR. | M11, the milestone whose delivery makes the deletion fall due. | Nothing is wrong while the directory stays. If the deletion is done without this, the link check fails on 33 files, or the ADRs are edited past their Status line, which the ADR rules forbid. |
+| **A way to delete `docs/milestones/` without voiding the citations of accepted ADRs.** 33 files outside the directory link into it: 28 accepted ADRs, which are immutable except their Status line, and five documents (`README.md`, `docs/guide/README.md`, `docs/design/ui/README.md`, `docs/spec/00-how-to-read.md`, `docs/spec/31-milestones.md`). Deleting the directory makes `cargo xtask links` fail the gate on each of them. | The deletion is not due before M13 is delivered, and how to keep 28 immutable ADRs true when what they cite is gone (point them at the commit that last held the files, move what they cite, or keep the directory) is the maintainer's to rule; an agent cannot rewrite an accepted ADR. | M13, the milestone whose delivery makes the deletion fall due. | Nothing is wrong while the directory stays. If the deletion is done without this, the link check fails on 33 files, or the ADRs are edited past their Status line, which the ADR rules forbid. |
 
 ## The reset and the in-process benchmarks on the deployed environment (M11a)
 
@@ -69,3 +69,11 @@ A contract repository vendors `ostrel/options.proto` from the release tag it tar
 | What is missing | Why it waits | Who takes it | What waiting costs |
 |---|---|---|---|
 | **`ostrel/options.proto` published as a buf module (BSR)**, so that a contract repository declares a dependency on it instead of vendoring the file. | Publishing needs a Buf organisation and a push step in the release pipeline, both outside the repository; vendoring from a release tag works with `protoc` and `buf` alike. | The maintainer, as a change of its own to the release pipeline; nothing is scheduled. | Each contract repository carries its own copy of the options file and updates it by hand when it moves to a newer release. |
+
+## More than one Backend engine thread
+
+Every node of a cluster sends its Backend work to one Redis or Valkey primary, whose commands run on one engine thread; the records of [aws-2026-12-23](benchmarks/aws-2026-12-23.md) found that thread saturated first in every cell. [M13](milestones/M13.md) lowers the cost of each call on it and does not add a second ([ADR 1400](adr/1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md)).
+
+| What is missing | Why it waits | Who takes it | What waiting costs |
+|---|---|---|---|
+| **A Backend spread over more than one engine thread**: sharding calls across several primaries, or Redis Cluster, which [§21](spec/21-backend-redis.md) does not support. | Every atomic step of a call assumes one primary holds all of the call's keys and the cross-call sets (queues, group places, quotas, dedup); spreading them needs a placement of keys by call or by op and a rule for the steps that read across calls. It is the next lever only if M13's measurements show the single thread still keeps unary throughput from the target. | The maintainer, after M13's AWS record and its decision on a thinner Backend port. | Unary throughput of a whole cluster stays bounded by one engine thread, whatever the number of nodes: about 1 000 calls/s on `cache.m7g.large` as last measured. |
