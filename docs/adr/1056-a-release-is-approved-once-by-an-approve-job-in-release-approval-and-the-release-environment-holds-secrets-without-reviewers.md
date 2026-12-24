@@ -1,6 +1,6 @@
 # 1056. A release is approved once, by an `approve` job in `release-approval`, and the `release` environment holds secrets without reviewers
 
-- Status: Accepted. Amends [0907](0907-publishing-secrets-live-in-a-protected-release-environment-and-oidc-replaces-a-secret-wherever-a-registry-allows-it.md): the required reviewers move off the `release` environment
+- Status: Accepted. Amends [0907](0907-publishing-secrets-live-in-a-protected-release-environment-and-oidc-replaces-a-secret-wherever-a-registry-allows-it.md): the required reviewers move off the `release` environment. Amended by [1402](1402-the-push-of-a-version-tag-is-the-approval-of-a-release-and-the-approve-job-is-dropped.md)
 - Date: 2026-12-21
 
 ## Context
