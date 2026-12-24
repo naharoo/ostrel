@@ -58,14 +58,14 @@ pub(crate) const NEED_A_SUBSCRIPTION: &[&str] = &[
     "f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded",
     "f82_a_grant_is_published_and_stream_state_reflects_it_at_once",
     "f88_a_cancel_or_the_deadline_while_the_next_attempt_waits_leaves_the_call_running_until_the_stopping_attempt_ends",
-]; 
+];
 
 /// Whether the test `test` is not run on a Backend that does (`publishes_notifications`) or does not publish
 /// notifications.
 #[doc(hidden)]
 #[must_use]
-pub fn skips(_publishes_notifications: bool, _test: &str) -> bool {
-    false
+pub fn skips(publishes_notifications: bool, test: &str) -> bool {
+    !publishes_notifications && NEED_A_SUBSCRIPTION.contains(&test)
 }
 
 #[cfg(test)]

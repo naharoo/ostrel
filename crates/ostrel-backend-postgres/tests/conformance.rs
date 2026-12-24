@@ -67,6 +67,10 @@ impl BackendFactory for PostgresFactory {
         Ok(backend)
     }
 
+    fn publishes_notifications(&self) -> bool {
+        self.variant != Variant::PgBouncer
+    }
+
     async fn create_unmigrated(
         &self,
         clock: Arc<ManualClock>,

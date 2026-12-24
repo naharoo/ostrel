@@ -23,6 +23,12 @@ pub trait BackendFactory: Sync {
         clock: Arc<ManualClock>,
     ) -> impl Future<Output = Result<Self::Backend, BoxError>> + Send;
 
+    /// Whether the Backends this makes publish notifications. The tests that hold a subscription are not run on
+    /// one that does not.
+    fn publishes_notifications(&self) -> bool {
+        true
+    }
+
     /// A new Backend like [`Self::create`]'s whose storage was never set up, for the one test that sets it up
     /// itself. A factory whose Backends have no storage to set up gives what `create` gives.
     fn create_unmigrated(
