@@ -408,7 +408,7 @@ async fn a_reaper_pass_that_panics_holding_a_claim_leaves_its_entries_to_come_du
         .faults()
         .panic_after_claim_of(ExpiryKind::NodeLease, 1);
 
-    let (panicked_at, handled_at) = world
+    world
         .running(async {
             world
                 .moving_until(|world| {
@@ -421,7 +421,6 @@ async fn a_reaper_pass_that_panics_holding_a_claim_leaves_its_entries_to_come_du
                 .await;
             // A loaded machine shows the panic to the test some clock seconds after the claim was made.
             world.clock.advance(SLIP).expect("the clock advances");
-            let panicked_at = world.clock.now();
             assert_eq!(
                 world.backend_calls("ack_expired"),
                 0.0,
@@ -436,13 +435,22 @@ async fn a_reaper_pass_that_panics_holding_a_claim_leaves_its_entries_to_come_du
                     tokio::task::yield_now().await;
                 }
             }
-            (panicked_at, world.clock.now())
         })
         .await;
 
     assert_eq!(world.readiness.failing(), Vec::new());
+    let claimed_at = world
+        .faulty
+        .faults()
+        .claimed_at_of(ExpiryKind::NodeLease)
+        .expect("the claim that panicked took its entries");
+    let handled_at = world
+        .faulty
+        .faults()
+        .acked_at_of(ExpiryKind::NodeLease)
+        .expect("the entry of the lost node was acknowledged");
     let held_for = Duration::from_micros(
-        u64::try_from(handled_at.unix_micros() - panicked_at.unix_micros())
+        u64::try_from(handled_at.unix_micros() - claimed_at.unix_micros())
             .expect("time moved forward"),
     );
     assert!(
