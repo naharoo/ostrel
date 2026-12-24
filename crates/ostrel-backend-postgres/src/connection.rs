@@ -5,7 +5,7 @@ use deadpool_postgres::{
     Client, Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime, Transaction,
 };
 use ostrel_backend::BackendError;
-use tokio_postgres::NoTls;
+use tokio_postgres::{IsolationLevel, NoTls};
 
 use crate::error::{
     ConnectError, command_failed, connect_error, connection_unavailable, failed_before_any_write,
@@ -74,13 +74,17 @@ impl CommandPool {
     }
 
     /// A transaction on `connection` whose statements the server cancels after the command timeout:
-    /// `SET LOCAL`, so that no session state outlives it and a pooler may hand the connection on.
+    /// `SET LOCAL`, so that no session state outlives it and a pooler may hand the connection on. The isolation is
+    /// READ COMMITTED whatever the database or role defaults to: the lock order of the functions reads again
+    /// after a wait, which a stricter level turns into a serialization failure.
     pub(crate) async fn bounded_transaction<'a>(
         &self,
         connection: &'a mut Client,
     ) -> Result<Transaction<'a>, BackendError> {
         let transaction = connection
-            .transaction()
+            .build_transaction()
+            .isolation_level(IsolationLevel::ReadCommitted)
+            .start()
             .await
             .map_err(failed_before_any_write)?;
         transaction
