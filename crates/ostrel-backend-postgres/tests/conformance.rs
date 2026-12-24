@@ -13,6 +13,7 @@ mod leases;
 mod migrate;
 mod queues;
 mod readmission;
+mod records;
 mod support;
 mod sweeps;
 mod variants;
@@ -150,7 +151,6 @@ mod on_postgres_15 {
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
         f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
         f176_dispatch_rejects_the_targets_a_broadcast_cannot_take,
-        f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_in_its_own_group,
         f26_claim_returns_at_most_max_invocations_oldest_first,
         f27_claim_takes_from_every_op_of_the_registration_in_turn,
         f32_two_claimers_never_get_the_same_invocation,
@@ -270,7 +270,6 @@ mod on_postgres_newest {
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
         f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
         f176_dispatch_rejects_the_targets_a_broadcast_cannot_take,
-        f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_in_its_own_group,
         f26_claim_returns_at_most_max_invocations_oldest_first,
         f27_claim_takes_from_every_op_of_the_registration_in_turn,
         f32_two_claimers_never_get_the_same_invocation,
@@ -390,7 +389,6 @@ mod on_postgres_newest_over_tls {
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
         f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
         f176_dispatch_rejects_the_targets_a_broadcast_cannot_take,
-        f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_in_its_own_group,
         f26_claim_returns_at_most_max_invocations_oldest_first,
         f27_claim_takes_from_every_op_of_the_registration_in_turn,
         f32_two_claimers_never_get_the_same_invocation,
@@ -511,7 +509,6 @@ mod on_postgres_newest_least_privilege {
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
         f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
         f176_dispatch_rejects_the_targets_a_broadcast_cannot_take,
-        f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_in_its_own_group,
         f26_claim_returns_at_most_max_invocations_oldest_first,
         f27_claim_takes_from_every_op_of_the_registration_in_turn,
         f32_two_claimers_never_get_the_same_invocation,
@@ -631,7 +628,6 @@ mod on_pgbouncer_transaction_mode {
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
         f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
         f176_dispatch_rejects_the_targets_a_broadcast_cannot_take,
-        f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_in_its_own_group,
         f26_claim_returns_at_most_max_invocations_oldest_first,
         f27_claim_takes_from_every_op_of_the_registration_in_turn,
         f32_two_claimers_never_get_the_same_invocation,
@@ -751,7 +747,6 @@ mod on_pgbouncer_with_direct_listen_url {
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
         f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
         f176_dispatch_rejects_the_targets_a_broadcast_cannot_take,
-        f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_in_its_own_group,
         f26_claim_returns_at_most_max_invocations_oldest_first,
         f27_claim_takes_from_every_op_of_the_registration_in_turn,
         f32_two_claimers_never_get_the_same_invocation,

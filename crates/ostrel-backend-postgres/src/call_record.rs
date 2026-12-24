@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 
 use ostrel_backend::Result;
 use ostrel_backend::types::{
@@ -105,8 +106,19 @@ pub(crate) fn collect_text(rule: CollectRule) -> String {
 }
 
 /// The Collect Policy a stored text names.
-pub(crate) fn collect_rule(_stored: &str) -> Result<CollectRule> {
-    Err(unexpected("call_record", "a Collect Policy"))
+pub(crate) fn collect_rule(stored: &str) -> Result<CollectRule> {
+    let refused = || unexpected("call_record", "a Collect Policy");
+    match stored {
+        "ALL" => Ok(CollectRule::All),
+        "FIRST_OK" => Ok(CollectRule::FirstOk),
+        _ => {
+            let votes = stored.strip_prefix("QUORUM:").ok_or_else(refused)?;
+            let votes: u32 = votes.parse().map_err(|_unreadable| refused())?;
+            NonZeroU32::new(votes)
+                .map(CollectRule::Quorum)
+                .ok_or_else(refused)
+        }
+    }
 }
 
 /// The scope and key hashes a Dedup Record's name ends with: `<op>:<scope hex>:<key hex>`.
