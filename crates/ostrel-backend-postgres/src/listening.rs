@@ -207,22 +207,25 @@ impl Drop for Session {
 }
 
 impl Session {
-    /// Opens the connection, listens on the channels it owns and runs the self-test.
+    /// Opens the connection, listens on the channels it owns and runs the self-test. Each step that waits on the
+    /// server is bounded by the command timeout, so that a server that accepts the connection and then goes
+    /// silent fails the open instead of holding it forever.
     async fn open(index: usize, shared: &Shared) -> Result<Self, ConnectError> {
         let target = &shared.settings.target;
+        let limit = shared.settings.timeout;
         let mut config = target.config.clone();
         config.application_name(LISTEN_APPLICATION_NAME);
         let (sender, received) = mpsc::unbounded_channel();
-        let (client, driver) = if let Some(tls) = &target.tls {
-            let (client, connection) = config
-                .connect(tls.connector())
-                .await
-                .map_err(connect_error)?;
-            (client, drive(connection, sender))
-        } else {
-            let (client, connection) = config.connect(NoTls).await.map_err(connect_error)?;
-            (client, drive(connection, sender))
-        };
+        let (client, driver) = bounded(limit, connect_error, async {
+            if let Some(tls) = &target.tls {
+                let (client, connection) = config.connect(tls.connector()).await?;
+                Ok((client, drive(connection, sender)))
+            } else {
+                let (client, connection) = config.connect(NoTls).await?;
+                Ok((client, drive(connection, sender)))
+            }
+        })
+        .await?;
         let mut session = Self {
             client,
             received,
@@ -242,10 +245,16 @@ impl Session {
                 )
             })
             .collect();
-        self.client
-            .batch_execute(&statements.join("; "))
-            .await
-            .map_err(|source| ConnectError::Listen { source })
+        self.execute(shared, &statements.join("; ")).await
+    }
+
+    async fn execute(&self, shared: &Shared, statements: &str) -> Result<(), ConnectError> {
+        bounded(
+            shared.settings.timeout,
+            |source| ConnectError::Listen { source },
+            self.client.batch_execute(statements),
+        )
+        .await
     }
 
     /// Listens on a channel drawn for the test, has a command connection send a notice on it, and waits for the
@@ -256,10 +265,8 @@ impl Session {
             "ostrel_probe_{:016x}",
             RandomState::new().build_hasher().finish()
         );
-        self.client
-            .batch_execute(&format!("LISTEN \"{probe}\""))
-            .await
-            .map_err(|source| ConnectError::Listen { source })?;
+        self.execute(shared, &format!("LISTEN \"{probe}\""))
+            .await?;
         shared.pool.notify(&probe, &probe).await?;
         let arrived = async {
             while let Some((channel, payload)) = self.received.recv().await {
@@ -279,10 +286,8 @@ impl Session {
                 });
             }
         }
-        self.client
-            .batch_execute(&format!("UNLISTEN \"{probe}\""))
+        self.execute(shared, &format!("UNLISTEN \"{probe}\""))
             .await
-            .map_err(|source| ConnectError::Listen { source })
     }
 
     /// Asks the server a query: it sends the notices this session has been signalled before the answer, and the
@@ -338,6 +343,18 @@ impl Session {
                 }
             }
         }
+    }
+}
+
+/// Runs `step`, which fails with `failed` of what went wrong, for no longer than `limit`.
+async fn bounded<T, E>(
+    limit: Duration,
+    failed: impl FnOnce(E) -> ConnectError,
+    step: impl Future<Output = Result<T, E>>,
+) -> Result<T, ConnectError> {
+    match tokio::time::timeout(limit, step).await {
+        Ok(done) => done.map_err(failed),
+        Err(_elapsed) => Err(ConnectError::ListenUnanswered { within: limit }),
     }
 }
 

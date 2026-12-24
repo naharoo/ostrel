@@ -76,6 +76,10 @@ pub enum ConnectError {
         "a notice sent on a Postgres connection did not arrive on a connection that listens within {within:?}; LISTEN does not work through a transaction pooler or on another database: set backend.postgres.notifications.enabled to false, or give backend.postgres.notifications.url a URL that reaches the server directly"
     )]
     NoticeNotReceived { within: std::time::Duration },
+    #[error(
+        "a connection that listens for notices answered nothing within {within:?}; check that backend.postgres.notifications.url reaches the server directly, or set backend.postgres.notifications.enabled to false"
+    )]
+    ListenUnanswered { within: std::time::Duration },
     #[error("a connection that listens for notices ended before the start finished")]
     ListenEnded,
 }
