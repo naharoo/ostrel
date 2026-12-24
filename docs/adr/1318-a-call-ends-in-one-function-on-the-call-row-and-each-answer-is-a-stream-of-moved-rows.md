@@ -41,7 +41,8 @@ expiry rows.
   decision is stored on the call, the branches the policy no longer needs are stopped, and the call completes with its
   last branch. A Broadcast dispatched after a back-off hands its retry log to its first branch.
 - **A call that ends writes its `expires_at`** from its result retention, no sooner than the Dedup Record it completes
-  and its window, and an end of an attempt nobody claimed is recorded on the call.
+  and its window (only when the call still owns an in-flight record its end completes, as the Redis Backend does; the
+  memory Backend floors by the window whether or not it found one, and the catalogue is silent on the difference), and an end of an attempt nobody claimed is recorded on the call.
 - **`purge_call` deletes the invocations before the expiry entries and includes the stop-grace entries**, as the
   lock order puts an invocation before its `Queue` entry; 1316 states that order and why no other is written among
   the rows a transition writes under the call row.
