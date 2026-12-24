@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use ostrel_backend::conformance::BackendFactory;
 use ostrel_backend::types::{
-    CallFilter, ClaimId, ClaimRequest, DispatchSpec, LocalClaim, NodeInfo, Page, RegFilter,
-    RegRenewal, Registration, RevisionNumber, Seq, SpanId, SweepKind, Target,
+    AttemptProgress, AttemptResult, CallFilter, CallSelector, CancelRequest, ClaimId, ClaimRequest,
+    DispatchSpec, DispatchedClaim, LocalClaim, Next, NodeInfo, Page, RegFilter, RegRenewal,
+    Registration, Resolve, ResolveReason, ResolveTarget, RevisionNumber, Seq, SpanId, SweepKind,
+    Target,
 };
 use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, ManualClock};
 use ostrel_backend_postgres::PostgresBackend;
@@ -214,7 +216,7 @@ async fn use_every_call_method(
     let queued = admitted()?;
     backend.admit(queued.clone()).await?;
     backend.dispatch(&queued.call_id, to_group(2)?).await?;
-    backend
+    let claimed = backend
         .claim_invocations(ClaimRequest {
             claim_id: ClaimId::try_from("claim-1")?,
             reg_id: responder.reg_id,
@@ -225,9 +227,36 @@ async fn use_every_call_method(
             continuation: None,
         })
         .await?;
+    for invocation in &claimed.invocations {
+        backend
+            .progress(&[AttemptProgress {
+                attempt_ref: invocation.attempt_ref.clone(),
+                session_id: responder.session_id.clone(),
+                node_id: responder.node_id,
+                lease_ttl: Duration::from_secs(30),
+                progress: None,
+            }])
+            .await?;
+        backend
+            .resolve(Resolve {
+                reason: ResolveReason::Deadline,
+                target: ResolveTarget::Call(invocation.attempt_ref.call_id),
+                next: Next::Final,
+            })
+            .await?;
+        backend
+            .complete(
+                &invocation.attempt_ref,
+                AttemptResult::Ok {
+                    result: bytes::Bytes::from_static(b"done"),
+                },
+                Next::Final,
+            )
+            .await?;
+    }
     let stepped = admitted()?;
     backend.admit(stepped.clone()).await?;
-    backend
+    let stepped_claim = backend
         .dispatch_and_claim(
             &stepped.call_id,
             to_group(3)?,
@@ -240,6 +269,17 @@ async fn use_every_call_method(
             },
         )
         .await?;
+    if let DispatchedClaim::Claimed { invocation, .. } = &stepped_claim {
+        backend
+            .cancel(
+                CallSelector::CallId(invocation.attempt_ref.call_id),
+                CancelRequest {
+                    reason: "no longer wanted".to_owned(),
+                    by: "test".to_owned(),
+                },
+            )
+            .await?;
+    }
     backend.call(&stepped.call_id).await?;
     backend
         .calls(
