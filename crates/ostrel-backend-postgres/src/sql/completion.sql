@@ -866,6 +866,12 @@ BEGIN
 END
 $$;
 
+-- Forgets what the last step of the call led to, as a step that applies starts from nothing.
+CREATE OR REPLACE FUNCTION {schema}.clear_led(p_call_id text) RETURNS void
+LANGUAGE sql AS $$
+    UPDATE {schema}.call_branches SET led = NULL WHERE call_id = p_call_id
+$$;
+
 CREATE OR REPLACE FUNCTION {schema}.resolve_call(
     p_kind text, p_call_id text, p_branch text, p_attempt integer, p_code text, p_details bytea,
     p_attempt_executed text, p_reason text, p_upon text, p_at bigint, p_span text, p_group text, p_queue_expires bigint
@@ -902,7 +908,6 @@ BEGIN
     v_dispatched := v_call.collect IS NOT NULL;
     v_before := {schema}.observe(p_call_id);
     v_before_ended := {schema}.completed_branches(p_call_id);
-    UPDATE {schema}.call_branches SET led = NULL WHERE call_id = p_call_id;
     v_unclaimed := v_view.state IN ('ADMITTED', 'WAITING', 'BACKOFF');
 
     IF p_kind IN ('stream_idle', 'stream_interrupted', 'stream_violated') THEN
@@ -923,6 +928,7 @@ BEGIN
                 RETURN;
             END IF;
         END IF;
+        PERFORM {schema}.clear_led(p_call_id);
         DELETE FROM {schema}.expiry WHERE kind = 'StreamIdle' AND subject = p_call_id;
         PERFORM {schema}.end_branch_or_stop(p_call_id, p_branch, v_source, false, true, p_reason, v_now);
         RETURN QUERY SELECT * FROM {schema}.step_rows('applied', p_call_id, p_branch, v_before, v_before_ended, v_now,
@@ -940,6 +946,7 @@ BEGIN
                 RETURN NEXT {schema}.non_move('stale');
                 RETURN;
             END IF;
+            PERFORM {schema}.clear_led(p_call_id);
             UPDATE {schema}.calls SET deadline_applied = true WHERE call_id = p_call_id;
             DELETE FROM {schema}.expiry WHERE kind = 'CallDeadline' AND subject = p_call_id;
             FOR v_branch IN SELECT b.branch FROM {schema}.broadcast_branches(p_call_id) b WHERE b.state <> 'COMPLETED'
@@ -958,6 +965,7 @@ BEGIN
                 v_now, NULL, 'INCOMPLETE');
             RETURN;
         END IF;
+        PERFORM {schema}.clear_led(p_call_id);
         IF v_call.broadcast THEN
             v_source := ROW('INCOMPLETE', NULL, NULL, p_details)::{schema}.outcome_t;
         END IF;
@@ -979,6 +987,7 @@ BEGIN
             RETURN NEXT {schema}.non_move('stale');
             RETURN;
         END IF;
+        PERFORM {schema}.clear_led(p_call_id);
         IF p_upon = 'retry' THEN
             PERFORM {schema}.back_off(p_call_id, p_branch, p_at, v_source, v_now);
         ELSE
@@ -995,11 +1004,12 @@ BEGIN
             RETURN NEXT {schema}.non_move('stale');
             RETURN;
         END IF;
+        IF p_upon = 'retry' AND NOT v_unclaimed THEN
+            RETURN NEXT {schema}.non_move('stale');
+            RETURN;
+        END IF;
+        PERFORM {schema}.clear_led(p_call_id);
         IF p_upon = 'retry' THEN
-            IF NOT v_unclaimed THEN
-                RETURN NEXT {schema}.non_move('stale');
-                RETURN;
-            END IF;
             PERFORM {schema}.back_off(p_call_id, p_branch, p_at, v_source, v_now);
         ELSE
             PERFORM {schema}.end_branch_or_stop(p_call_id, p_branch, v_source, false, true, p_reason, v_now);
@@ -1017,6 +1027,7 @@ BEGIN
             RETURN NEXT {schema}.non_move('stale');
             RETURN;
         END IF;
+        PERFORM {schema}.clear_led(p_call_id);
         IF p_upon = 'retry' THEN
             PERFORM {schema}.back_off(p_call_id, p_branch, p_at, v_source, v_now);
         ELSE
@@ -1034,6 +1045,7 @@ BEGIN
             RETURN NEXT {schema}.non_move('stale');
             RETURN;
         END IF;
+        PERFORM {schema}.clear_led(p_call_id);
         IF p_upon = 'retry' THEN
             PERFORM {schema}.dequeue(p_call_id, p_branch, v_source, v_now);
             PERFORM {schema}.back_off(p_call_id, p_branch, p_at, v_source, v_now);
@@ -1061,6 +1073,7 @@ BEGIN
             RETURN NEXT {schema}.non_move('invalid', 'the invocation already waits in the queue of group ' || p_group);
             RETURN;
         END IF;
+        PERFORM {schema}.clear_led(p_call_id);
         DELETE FROM {schema}.invocations WHERE inv_id = v_inv.inv_id;
         INSERT INTO {schema}.invocations (
             op, grp, call_id, branch, attempt, enqueued_at, expires_at, avoid_session, allowed_groups, prefer_labels,
@@ -1084,6 +1097,7 @@ BEGIN
             RETURN NEXT {schema}.non_move('stale');
             RETURN;
         END IF;
+        PERFORM {schema}.clear_led(p_call_id);
         IF p_upon = 'retry' THEN
             PERFORM {schema}.back_off(p_call_id, p_branch, p_at, v_source, v_now);
         ELSE
@@ -1114,6 +1128,7 @@ BEGIN
             v_source := CASE WHEN (v_view.pending).code IS NOT NULL THEN v_view.pending
                 ELSE {schema}.stop_grace_outcome(v_live.stop_reason) END;
         END IF;
+        PERFORM {schema}.clear_led(p_call_id);
         v_ended := ROW((v_source).code, p_attempt_executed, NULL, (v_source).details)::{schema}.outcome_t;
         PERFORM {schema}.end_attempt_and_call(p_call_id, p_branch, p_attempt, v_ended, v_source, false, v_now, NULL, NULL,
             p_upon, p_at, p_span);
@@ -1134,6 +1149,7 @@ BEGIN
             RETURN NEXT {schema}.non_move('stale');
             RETURN;
         END IF;
+        PERFORM {schema}.clear_led(p_call_id);
         IF p_upon = 'stop_retry' THEN
             PERFORM {schema}.stop_one(p_call_id, p_branch, p_attempt, p_reason, v_now);
             PERFORM {schema}.back_off(p_call_id, p_branch, p_at, {schema}.stop_grace_outcome(p_reason), v_now);
