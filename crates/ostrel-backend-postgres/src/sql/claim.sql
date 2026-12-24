@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS {schema}.claims (
     continuation text NOT NULL,
     passed_over boolean NOT NULL
 );
+-- The sweep of calls deletes the claims past the replay window, oldest first.
+CREATE INDEX IF NOT EXISTS claims_by_time ON {schema}.claims (claimed_at);
 
 -- How many attempts of an op run in a group: those whose lease has not passed and whose call has not ended.
 CREATE OR REPLACE FUNCTION {schema}.group_running_attempts(p_op text, p_group text, p_now bigint) RETURNS bigint

@@ -72,11 +72,15 @@ CREATE TABLE IF NOT EXISTS {schema}.calls (
     progress_at bigint,
     result bytea,
     result_size bigint,
-    completed_at bigint
+    completed_at bigint,
+    result_dropped boolean NOT NULL DEFAULT false
 );
 CREATE INDEX IF NOT EXISTS calls_by_op ON {schema}.calls (op) WHERE state <> 'COMPLETED';
 -- The listing of calls reads the ids in byte order, which the primary key's collation does not give.
 CREATE INDEX IF NOT EXISTS calls_by_id_bytes ON {schema}.calls (call_id COLLATE "C");
+-- The sweeps read the calls that have expired, oldest first: all of them, and those whose result is not dropped yet.
+CREATE INDEX IF NOT EXISTS calls_by_expiry ON {schema}.calls (expires_at) WHERE expires_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS calls_results_due ON {schema}.calls (expires_at) WHERE expires_at IS NOT NULL AND NOT result_dropped;
 
 CREATE TABLE IF NOT EXISTS {schema}.call_branches (
     call_id text NOT NULL,
@@ -104,6 +108,10 @@ CREATE TABLE IF NOT EXISTS {schema}.call_branches (
     PRIMARY KEY (call_id, branch)
 );
 
+-- The order in which the sweep of Dedup Records looks at the records of calls in flight: the oldest looked at
+-- first, and a record of a call that lives goes to the back by taking the next number.
+CREATE SEQUENCE IF NOT EXISTS {schema}.dedup_looks;
+
 CREATE TABLE IF NOT EXISTS {schema}.dedup_records (
     name text PRIMARY KEY,
     call_id text NOT NULL,
@@ -111,8 +119,11 @@ CREATE TABLE IF NOT EXISTS {schema}.dedup_records (
     state text NOT NULL,
     cached boolean NOT NULL,
     admitted_at bigint NOT NULL,
-    expires_at bigint
+    expires_at bigint,
+    looked_at bigint NOT NULL DEFAULT nextval('{schema}.dedup_looks')
 );
+CREATE INDEX IF NOT EXISTS dedup_by_expiry ON {schema}.dedup_records (expires_at) WHERE expires_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS dedup_in_flight ON {schema}.dedup_records (looked_at) WHERE state = 'IN_FLIGHT';
 
 CREATE TABLE IF NOT EXISTS {schema}.admit_answers (
     call_id text PRIMARY KEY,
@@ -126,11 +137,13 @@ CREATE TABLE IF NOT EXISTS {schema}.admit_answers (
     request_hash text NOT NULL,
     expires_at bigint NOT NULL
 );
+CREATE INDEX IF NOT EXISTS admit_answers_by_expiry ON {schema}.admit_answers (expires_at);
 
 CREATE TABLE IF NOT EXISTS {schema}.quota_rates (
     key text PRIMARY KEY,
     tat bigint NOT NULL
 );
+CREATE INDEX IF NOT EXISTS quota_rates_by_arrival ON {schema}.quota_rates (tat);
 
 CREATE TABLE IF NOT EXISTS {schema}.quota_slots (
     key text NOT NULL,
@@ -408,7 +421,8 @@ BEGIN
         VALUES (p_dedup, p_call_id, p_request_hash, 'IN_FLIGHT', false, v_now, NULL)
         ON CONFLICT (name) DO UPDATE SET
             call_id = EXCLUDED.call_id, request_hash = EXCLUDED.request_hash, state = EXCLUDED.state,
-            cached = EXCLUDED.cached, admitted_at = EXCLUDED.admitted_at, expires_at = EXCLUDED.expires_at;
+            cached = EXCLUDED.cached, admitted_at = EXCLUDED.admitted_at, expires_at = EXCLUDED.expires_at,
+            looked_at = nextval('{schema}.dedup_looks');
     END IF;
     INSERT INTO {schema}.expiry (kind, subject, due_at) VALUES ('Dispatch', p_call_id, v_due)
     ON CONFLICT (kind, subject) DO UPDATE SET due_at = EXCLUDED.due_at, claim_id = NULL, held_until = NULL;

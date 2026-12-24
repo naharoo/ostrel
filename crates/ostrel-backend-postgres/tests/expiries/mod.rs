@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::admission::{START, at, call};
 use crate::contention::{Gate, Rig, done, registration, rig};
-use crate::queues::{admitted, claiming, queued};
+use crate::queues::{admitted, claiming, queued, to_group};
 use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptResult, CallSelector, CancelRequest, ClaimId, DedupSpec, Expired, ExpiryId, ExpiryKind,
@@ -23,11 +23,12 @@ const CLAIM_TTL: Duration = Duration::from_secs(30);
 const CLAIM_TTL_MICROS: i64 = 30_000_000;
 const PAST_THE_DISPATCH_GRACE: Duration = Duration::from_secs(6);
 const PAST_THE_RESULT_RETENTION: Duration = Duration::from_secs(86_401);
+const ONE_SECOND_BEFORE_THE_RESULT_EXPIRES: Duration = Duration::from_secs(86_399);
 const REPLAY_WINDOW: Duration = Duration::from_secs(60);
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 
-fn claim_id(text: &str) -> ClaimId {
-    ClaimId::try_from(text).unwrap()
+fn claim_id(text: &str) -> Result<ClaimId, BoxError> {
+    Ok(ClaimId::try_from(text)?)
 }
 
 fn subjects(entries: &[Expired]) -> Vec<ExpirySubject> {
@@ -60,10 +61,11 @@ fn sorted(mut calls: Vec<CallId>) -> Vec<CallId> {
     calls
 }
 
-async fn claim_dispatches(rig: &Rig, claim: &str) -> Result<Vec<Expired>, BackendError> {
-    rig.backend
-        .claim_expired(claim_id(claim), ExpiryKind::Dispatch, 10, CLAIM_TTL)
-        .await
+async fn claim_dispatches(rig: &Rig, claim: &str) -> Result<Vec<Expired>, BoxError> {
+    Ok(rig
+        .backend
+        .claim_expired(claim_id(claim)?, ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await?)
 }
 
 async fn lock_entry(gate: &Gate, rig: &Rig, kind: &str, subject: &str) -> Result<(), BoxError> {
@@ -137,7 +139,11 @@ async fn an_acknowledgement_passes_an_entry_a_transition_holds_and_that_entry_co
         .unwrap();
 
     rig.backend
-        .ack_expired(ExpiryKind::Dispatch, &claim_id("reaper-a"), &ids(&claimed))
+        .ack_expired(
+            ExpiryKind::Dispatch,
+            &claim_id("reaper-a").unwrap(),
+            &ids(&claimed),
+        )
         .await
         .unwrap();
     let left_while_held = entries(&rig, "Dispatch").await.unwrap();
@@ -170,7 +176,12 @@ async fn a_claim_that_meets_a_bring_forward_in_flight_sees_the_entry_as_it_was_a
     rig.clock.advance(Duration::from_secs(16)).unwrap();
     let held = rig
         .backend
-        .claim_expired(claim_id("reaper-a"), ExpiryKind::NodeLease, 10, CLAIM_TTL)
+        .claim_expired(
+            claim_id("reaper-a").unwrap(),
+            ExpiryKind::NodeLease,
+            10,
+            CLAIM_TTL,
+        )
         .await
         .unwrap();
     let gate = rig.gate().await.unwrap();
@@ -184,17 +195,31 @@ async fn a_claim_that_meets_a_bring_forward_in_flight_sees_the_entry_as_it_was_a
 
     let while_leaving = rig
         .backend
-        .claim_expired(claim_id("reaper-b"), ExpiryKind::NodeLease, 10, CLAIM_TTL)
+        .claim_expired(
+            claim_id("reaper-b").unwrap(),
+            ExpiryKind::NodeLease,
+            10,
+            CLAIM_TTL,
+        )
         .await
         .unwrap();
     gate.client.batch_execute("COMMIT").await.unwrap();
     rig.backend
-        .ack_expired(ExpiryKind::NodeLease, &claim_id("reaper-a"), &ids(&held))
+        .ack_expired(
+            ExpiryKind::NodeLease,
+            &claim_id("reaper-a").unwrap(),
+            &ids(&held),
+        )
         .await
         .unwrap();
     let after = rig
         .backend
-        .claim_expired(claim_id("reaper-c"), ExpiryKind::NodeLease, 10, CLAIM_TTL)
+        .claim_expired(
+            claim_id("reaper-c").unwrap(),
+            ExpiryKind::NodeLease,
+            10,
+            CLAIM_TTL,
+        )
         .await
         .unwrap();
 
@@ -265,7 +290,7 @@ async fn a_sweep_of_calls_that_meets_a_claim_in_flight_waits_for_it_and_leaves_n
     rig.backend
         .ack_expired(
             ExpiryKind::Dispatch,
-            &claim_id("reaper-a"),
+            &claim_id("reaper-a").unwrap(),
             &[ExpiryId::try_from(call_id.to_string()).unwrap()],
         )
         .await
@@ -296,7 +321,12 @@ async fn a_claim_sent_again_while_the_first_is_in_flight_waits_for_it_and_answer
         let backend = Arc::clone(&rig.backend);
         tokio::spawn(async move {
             backend
-                .claim_expired(claim_id("reaper-a"), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(
+                    claim_id("reaper-a").unwrap(),
+                    ExpiryKind::Dispatch,
+                    10,
+                    CLAIM_TTL,
+                )
                 .await
         })
     };
@@ -318,17 +348,7 @@ async fn a_claim_sent_again_while_the_first_is_in_flight_waits_for_it_and_answer
 #[tokio::test]
 async fn a_sweep_of_dedup_passes_a_record_another_transaction_holds_and_takes_it_once_released() {
     let rig = rig(Duration::from_secs(5)).await.unwrap();
-    let mut keyed = call(None).unwrap();
-    keyed.dedup = Some(DedupSpec::of("client-a", "key-1", [1; 32]));
-    rig.backend.admit(keyed.clone()).await.unwrap();
-    rig.backend
-        .cancel(
-            CallSelector::CallId(keyed.call_id),
-            CancelRequest {
-                reason: "no longer wanted".to_owned(),
-                by: "test".to_owned(),
-            },
-        )
+    completed(&rig, Some(DedupSpec::of("client-a", "key-1", [1; 32])))
         .await
         .unwrap();
     rig.clock.advance(PAST_THE_RESULT_RETENTION).unwrap();
@@ -369,7 +389,9 @@ async fn three_claims(rig: &Rig) -> Result<(), BoxError> {
 async fn a_sweep_of_calls_deletes_the_claim_rows_past_the_replay_window_and_counts_calls_only() {
     let rig = rig(Duration::from_secs(5)).await.unwrap();
     three_claims(&rig).await.unwrap();
-    rig.clock.advance(REPLAY_WINDOW - ONE_MICROSECOND).unwrap();
+    rig.clock
+        .advance(REPLAY_WINDOW.checked_sub(ONE_MICROSECOND).unwrap())
+        .unwrap();
 
     let within = rig.backend.sweep(SweepKind::Calls, 10).await.unwrap();
     let kept = rows(&rig, "claims").await.unwrap();
@@ -396,27 +418,9 @@ async fn a_sweep_of_calls_deletes_the_claim_rows_past_the_replay_window_and_coun
 async fn a_sweep_of_results_drops_the_result_of_an_expired_call_and_a_sweep_of_calls_every_row_of_it()
  {
     let rig = rig(Duration::from_secs(5)).await.unwrap();
-    let responder = registration(NodeId::generate()).unwrap();
-    rig.backend.register(responder.clone()).await.unwrap();
-    let call_id = queued(&rig, 1).await.unwrap();
-    let claimed = rig
-        .backend
-        .claim_invocations(claiming(&responder, "claim-1", 1).unwrap())
-        .await
-        .unwrap();
-    let attempt = claimed.invocations[0].attempt_ref.clone();
-    rig.backend
-        .complete(
-            &attempt,
-            AttemptResult::Ok {
-                result: Bytes::from_static(b"done"),
-            },
-            Next::Final,
-        )
-        .await
-        .unwrap();
+    let call_id = completed(&rig, None).await.unwrap();
     rig.clock
-        .advance(PAST_THE_RESULT_RETENTION - Duration::from_secs(2))
+        .advance(ONE_SECOND_BEFORE_THE_RESULT_EXPIRES)
         .unwrap();
     let results_kept = rows_with_result(&rig).await.unwrap();
     let early = rig.backend.sweep(SweepKind::Results, 10).await.unwrap();
@@ -461,6 +465,38 @@ async fn a_sweep_of_results_drops_the_result_of_an_expired_call_and_a_sweep_of_c
     );
 }
 
+/// A call that a responder completed with a result, whose retention then runs.
+async fn completed(rig: &Rig, dedup: Option<DedupSpec>) -> Result<CallId, BoxError> {
+    let responder = registration(NodeId::generate())?;
+    rig.backend.register(responder.clone()).await?;
+    let mut new = call(None)?;
+    new.dedup = dedup;
+    rig.backend.admit(new.clone()).await?;
+    rig.backend
+        .dispatch(&new.call_id, to_group("default", 1)?)
+        .await?;
+    let claimed = rig
+        .backend
+        .claim_invocations(claiming(&responder, "claim-1", 1)?)
+        .await?;
+    let attempt = claimed
+        .invocations
+        .first()
+        .ok_or("the claim took no invocation")?
+        .attempt_ref
+        .clone();
+    rig.backend
+        .complete(
+            &attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await?;
+    Ok(new.call_id)
+}
+
 async fn rows_with_result(rig: &Rig) -> Result<i64, BoxError> {
     rig.count(&format!(
         "SELECT count(*) FROM \"{}\".calls WHERE result IS NOT NULL",
@@ -482,7 +518,7 @@ async fn a_claim_deletes_the_claim_records_whose_hold_has_lapsed_and_a_release_d
     claim_dispatches(&rig, "reaper-c").await.unwrap();
     let after_lapse = rows(&rig, "expiry_claims").await.unwrap();
     rig.backend
-        .release_expired(ExpiryKind::Dispatch, &claim_id("reaper-c"))
+        .release_expired(ExpiryKind::Dispatch, &claim_id("reaper-c").unwrap())
         .await
         .unwrap();
     let after_release = rows(&rig, "expiry_claims").await.unwrap();

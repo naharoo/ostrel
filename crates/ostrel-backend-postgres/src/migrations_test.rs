@@ -45,6 +45,7 @@ fn every_part_is_idempotent_and_never_relies_on_the_search_path() {
         {
             assert!(
                 statement.starts_with("create table if not exists")
+                    || statement.starts_with("create sequence if not exists")
                     || statement.starts_with("create index if not exists")
                     || statement.starts_with("create or replace function")
                     || statement.starts_with("create unique index if not exists")

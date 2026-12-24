@@ -22,6 +22,7 @@ const PARTS: &[&str] = &[
     include_str!("sql/completion.sql"),
     include_str!("sql/listing.sql"),
     include_str!("sql/counts.sql"),
+    include_str!("sql/expiring.sql"),
 ];
 
 /// The function that reads Backend time, for a Backend whose time comes from the database, and for one whose

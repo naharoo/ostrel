@@ -99,7 +99,11 @@ async fn a_method_no_stage_has_built_says_which_one_it_is() {
         Some("streaming_calls_of")
     );
     assert_eq!(
-        unbuilt(&backend.sweep(SweepKind::Calls, 1).await.unwrap_err()),
+        unbuilt(&backend.sweep(SweepKind::Streams, 1).await.unwrap_err()),
+        Some("sweep")
+    );
+    assert_eq!(
+        unbuilt(&backend.sweep(SweepKind::Deks, 1).await.unwrap_err()),
         Some("sweep")
     );
     assert_eq!(

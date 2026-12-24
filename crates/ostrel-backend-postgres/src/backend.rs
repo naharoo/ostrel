@@ -24,6 +24,7 @@ use postgres_types::Type;
 
 use crate::connection::CommandPool;
 use crate::error::{ConnectError, PostgresBackendError, command_failed};
+use crate::expiring::positive_batch;
 use crate::layout::{LayoutAction, check_migration_target, layout_action, parse_layout};
 use crate::migrations::{ensure_schema, lock_statement, parts, read_layout, record_layout};
 use crate::schema::SchemaName;
@@ -413,48 +414,39 @@ impl Backend for PostgresBackend {
 
     async fn claim_expired(
         &self,
-        _claim_id: ClaimId,
-        _kind: ExpiryKind,
-        _batch: u32,
-        _claim_ttl: Duration,
+        claim_id: ClaimId,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "claim_expired",
-        }
-        .into())
+        self.claim_due_entries(&claim_id, kind, batch, claim_ttl)
+            .await
     }
 
-    async fn release_expired(&self, _kind: ExpiryKind, _claim_id: &ClaimId) -> Result<()> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "release_expired",
-        }
-        .into())
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
+        self.release_claim(kind, claim_id).await
     }
 
     async fn ack_expired(
         &self,
-        _kind: ExpiryKind,
-        _claim_id: &ClaimId,
-        _ids: &[ExpiryId],
+        kind: ExpiryKind,
+        claim_id: &ClaimId,
+        ids: &[ExpiryId],
     ) -> Result<()> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "ack_expired",
-        }
-        .into())
+        self.acknowledge_entries(kind, claim_id, ids).await
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
+        positive_batch(batch, "a sweep")?;
         match kind {
             SweepKind::Revisions => self.sweep_revisions(batch).await,
             SweepKind::Registrations => self.sweep_registrations(batch).await,
             SweepKind::Nodes => self.sweep_nodes(batch).await,
-            SweepKind::Calls
-            | SweepKind::Results
-            | SweepKind::Dedup
-            | SweepKind::Streams
-            | SweepKind::Deks
-            | SweepKind::Audit
-            | SweepKind::Quotas => {
+            SweepKind::Calls => self.sweep_calls(batch).await,
+            SweepKind::Results => self.sweep_results(batch).await,
+            SweepKind::Dedup => self.sweep_dedup(batch).await,
+            SweepKind::Quotas => self.sweep_quotas(batch).await,
+            SweepKind::Streams | SweepKind::Deks | SweepKind::Audit => {
                 Err(PostgresBackendError::NotImplemented { method: "sweep" }.into())
             }
         }
