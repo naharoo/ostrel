@@ -326,13 +326,13 @@ impl Faults {
         self.plan().claim_panics.get(&kind).copied().unwrap_or(0)
     }
 
-    /// The Backend's time right after the latest claim of `kind` that panicked once it had taken its entries,
-    /// which is when the claim ttl of those entries began; none before such a claim.
+    /// The Backend's time at the latest claim of `kind` that panicked once it had taken its entries, which is when
+    /// the claim ttl of those entries began; none before such a claim.
     pub fn claimed_at_of(&self, kind: ExpiryKind) -> Option<Ts> {
         self.plan().claimed_at.get(&kind).copied()
     }
 
-    /// The Backend's time right after the first `ack_expired` of `kind` that followed a claim of `kind` that
+    /// The Backend's time at the first `ack_expired` of `kind` that followed a claim of `kind` that
     /// panicked once it had taken its entries; none before such an acknowledgement.
     pub fn acked_at_of(&self, kind: ExpiryKind) -> Option<Ts> {
         self.plan().acked_at.get(&kind).copied()
@@ -344,8 +344,13 @@ impl Faults {
         plan.claimed_at.contains_key(&kind) && !plan.acked_at.contains_key(&kind)
     }
 
+    /// Keeps `at` as the ack time of `kind` when a claim of it panicked and no ack was timed since: the check and
+    /// the write are one step, so that of two acks racing for it the one that gets here first stays.
     pub(crate) fn record_acked_at(&self, kind: ExpiryKind, at: Ts) {
-        let _replaced = self.plan().acked_at.insert(kind, at);
+        let mut plan = self.plan();
+        if plan.claimed_at.contains_key(&kind) {
+            let _kept = plan.acked_at.entry(kind).or_insert(at);
+        }
     }
 
     pub(crate) fn record_claimed_at(&self, kind: ExpiryKind, at: Ts) {

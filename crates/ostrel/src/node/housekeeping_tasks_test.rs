@@ -247,10 +247,16 @@ impl World {
         outcome
     }
 
+    /// Moves the clock while no timed claim or acknowledgement is between its work and the reading of its time.
+    async fn advance(&self, by: Duration) {
+        let _still = self.faulty.faults().hold_clock_still().await;
+        self.clock.advance(by).expect("the clock advances");
+    }
+
     /// Moves the clock a second at a time, giving the loops the workers' time between the moves, until `done`.
     async fn moving_until(&self, done: impl Fn(&Self) -> bool) {
         while !done(self) {
-            self.clock.advance(SECOND).expect("the clock advances");
+            self.advance(SECOND).await;
             for _ in 0..100 {
                 tokio::task::yield_now().await;
             }
@@ -420,7 +426,7 @@ async fn a_reaper_pass_that_panics_holding_a_claim_leaves_its_entries_to_come_du
                 })
                 .await;
             // A loaded machine shows the panic to the test some clock seconds after the claim was made.
-            world.clock.advance(SLIP).expect("the clock advances");
+            world.advance(SLIP).await;
             assert_eq!(
                 world.backend_calls("ack_expired"),
                 0.0,
@@ -430,7 +436,7 @@ async fn a_reaper_pass_that_panics_holding_a_claim_leaves_its_entries_to_come_du
                 if world.backend_calls("ack_expired") > 0.0 {
                     break;
                 }
-                world.clock.advance(SECOND).expect("the clock advances");
+                world.advance(SECOND).await;
                 for _ in 0..100 {
                     tokio::task::yield_now().await;
                 }
