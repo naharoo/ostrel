@@ -299,6 +299,28 @@ fn rejects_zero_listen_connections_alone() {
 }
 
 #[test]
+fn rejects_more_listen_connections_than_postgres_channels() {
+    let config = postgres_backend(postgres(
+        "{ url_env: U, notifications: { connections: 17 } }",
+    ));
+    assert_eq!(
+        violations(&config),
+        violation(
+            "backend.postgres.notifications.connections",
+            ViolationKind::TooLarge { limit: 16 }
+        )
+    );
+}
+
+#[test]
+fn as_many_listen_connections_as_postgres_channels_are_valid() {
+    let config = postgres_backend(postgres(
+        "{ url_env: U, notifications: { connections: 16 } }",
+    ));
+    assert_eq!(violations(&config), []);
+}
+
+#[test]
 fn one_pool_connection_and_one_listen_connection_are_valid() {
     let config = postgres_backend(postgres(
         "{ url_env: U, pool_size: 1, notifications: { connections: 1 } }",
