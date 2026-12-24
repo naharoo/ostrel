@@ -106,8 +106,8 @@ BEGIN
         UPDATE {schema}.call_branches SET state = 'COMPLETED' WHERE call_id = p_call_id AND branch = '';
         UPDATE {schema}.calls SET collect = p_collect WHERE call_id = p_call_id;
         FOR v_index IN 1 .. cardinality(p_names) LOOP
-            INSERT INTO {schema}.call_branches (call_id, branch, state, current_attempt, retries, redeliveries)
-            VALUES (p_call_id, p_names[v_index], 'QUEUED', p_attempt, p_attempt - 1, 0);
+            INSERT INTO {schema}.call_branches (call_id, branch, state, current_attempt, retries, redeliveries, position)
+            VALUES (p_call_id, p_names[v_index], 'QUEUED', p_attempt, p_attempt - 1, 0, v_index);
             PERFORM {schema}.enqueue_invocation(v_call, p_names[v_index], p_names[v_index], p_attempt,
                 p_queue_expires_at, v_now, p_avoid, NULL, p_spans[v_index], NULL, NULL);
         END LOOP;
