@@ -64,7 +64,8 @@ pub(crate) fn seq_after(cursor: &Cursor) -> Result<i64, AuditError> {
     cursor
         .as_str()
         .strip_prefix(CURSOR_PREFIX)
-        .and_then(|seq| seq.parse().ok())
+        .and_then(|seq| seq.parse::<u64>().ok())
+        .and_then(|seq| i64::try_from(seq).ok())
         .ok_or_else(|| AuditError::ForeignCursor {
             cursor: cursor.clone(),
         })
