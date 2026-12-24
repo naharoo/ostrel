@@ -12,6 +12,7 @@ mod contention;
 mod lapses;
 mod lock_families;
 mod leases;
+mod listing;
 mod migrate;
 mod plans;
 mod queues;
@@ -154,6 +155,8 @@ mod on_postgres_15 {
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
         f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
         f176_dispatch_rejects_the_targets_a_broadcast_cannot_take,
+        f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,
+        f368_calls_since_a_time_lists_the_calls_admitted_at_or_after_it_and_no_earlier_one,
         f26_claim_returns_at_most_max_invocations_oldest_first,
         f27_claim_takes_from_every_op_of_the_registration_in_turn,
         f32_two_claimers_never_get_the_same_invocation,
@@ -273,6 +276,8 @@ mod on_postgres_newest {
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
         f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
         f176_dispatch_rejects_the_targets_a_broadcast_cannot_take,
+        f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,
+        f368_calls_since_a_time_lists_the_calls_admitted_at_or_after_it_and_no_earlier_one,
         f26_claim_returns_at_most_max_invocations_oldest_first,
         f27_claim_takes_from_every_op_of_the_registration_in_turn,
         f32_two_claimers_never_get_the_same_invocation,
@@ -392,6 +397,8 @@ mod on_postgres_newest_over_tls {
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
         f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
         f176_dispatch_rejects_the_targets_a_broadcast_cannot_take,
+        f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,
+        f368_calls_since_a_time_lists_the_calls_admitted_at_or_after_it_and_no_earlier_one,
         f26_claim_returns_at_most_max_invocations_oldest_first,
         f27_claim_takes_from_every_op_of_the_registration_in_turn,
         f32_two_claimers_never_get_the_same_invocation,
@@ -512,6 +519,8 @@ mod on_postgres_newest_least_privilege {
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
         f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
         f176_dispatch_rejects_the_targets_a_broadcast_cannot_take,
+        f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,
+        f368_calls_since_a_time_lists_the_calls_admitted_at_or_after_it_and_no_earlier_one,
         f26_claim_returns_at_most_max_invocations_oldest_first,
         f27_claim_takes_from_every_op_of_the_registration_in_turn,
         f32_two_claimers_never_get_the_same_invocation,
@@ -631,6 +640,8 @@ mod on_pgbouncer_transaction_mode {
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
         f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
         f176_dispatch_rejects_the_targets_a_broadcast_cannot_take,
+        f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,
+        f368_calls_since_a_time_lists_the_calls_admitted_at_or_after_it_and_no_earlier_one,
         f26_claim_returns_at_most_max_invocations_oldest_first,
         f27_claim_takes_from_every_op_of_the_registration_in_turn,
         f32_two_claimers_never_get_the_same_invocation,
@@ -750,6 +761,8 @@ mod on_pgbouncer_with_direct_listen_url {
         f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
         f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
         f176_dispatch_rejects_the_targets_a_broadcast_cannot_take,
+        f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,
+        f368_calls_since_a_time_lists_the_calls_admitted_at_or_after_it_and_no_earlier_one,
         f26_claim_returns_at_most_max_invocations_oldest_first,
         f27_claim_takes_from_every_op_of_the_registration_in_turn,
         f32_two_claimers_never_get_the_same_invocation,
