@@ -58,7 +58,7 @@ impl Proxy {
 
     /// Where the connections made from now on go.
     pub(crate) fn retarget(&self, upstream: &str) {
-        *locked(&self.state.upstream) = upstream.to_owned();
+        upstream.clone_into(&mut locked(&self.state.upstream));
     }
 
     /// Closes every connection through the proxy now.

@@ -43,10 +43,10 @@ async fn everything_held(events: &mut EventStream) -> Vec<Event> {
 }
 
 fn invalid(error: BackendError) -> String {
-    match error {
-        BackendError::Invalid { detail } => detail,
-        other => panic!("expected Invalid, got {other:?}"),
-    }
+    let BackendError::Invalid { detail } = error else {
+        panic!("expected Invalid, got {error:?}");
+    };
+    detail
 }
 
 #[test]

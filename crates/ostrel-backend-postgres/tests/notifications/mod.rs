@@ -454,12 +454,14 @@ async fn several_listen_connections_deliver_every_channel_and_each_channel_in_or
     arrived.sort_by_key(|event| format!("{event:?}"));
     let mut expected: Vec<Event> = queues
         .iter()
-        .map(|channel| match channel {
-            Channel::Queue { op, group } => Event::Enqueued {
+        .map(|channel| {
+            let Channel::Queue { op, group } = channel else {
+                unreachable!("{channel:?}");
+            };
+            Event::Enqueued {
                 op: op.clone(),
                 group: group.clone(),
-            },
-            other => unreachable!("{other:?}"),
+            }
         })
         .collect();
     expected.sort_by_key(|event| format!("{event:?}"));
