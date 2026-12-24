@@ -26,9 +26,9 @@ A function takes the locks it needs in this order, and only ever later ones afte
 1. The advisory lock of the claim id (`claim:<id>`), by `claim_invocations` and `dispatch_and_claim` alone, so a step
    sent twice at once is one step and a lost reply is answered by the repeat. Nothing else takes it, so nothing can
    wait for it while holding a later lock.
-   The advisory lock of an expiry claim (`expiry_claim:<kind>:<id>`), by `claim_expired` alone, is of the same class: it
-   is taken first, before any row, and nothing takes it after a lock or a row, so two sends of one claim id are one
-   claim and nothing waits for it while holding a later lock.
+   The advisory lock of an expiry claim (`expiry_claim:<kind>:<id>`), by `claim_expired` and `release_expired` alone,
+   is of the same class: it is taken first, before any row, and nothing takes it after a lock or a row, so two sends
+   of one claim id are one claim and nothing waits for it while holding a later lock.
 2. The contract sequence row, by the pushes and deletions of contracts.
 3. The advisory lock of the registration (`reg:<id>`), by `register` and `deregister` alone, before any op lock, so
    two registrations of one id never interleave. Nothing takes it after an op lock or a row, so nothing waits for it
