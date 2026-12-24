@@ -940,7 +940,8 @@ async fn a_clock_step_between_an_acknowledgement_and_the_reading_of_its_time_doe
 }
 
 #[tokio::test]
-async fn a_successful_acknowledgement_after_a_claim_that_panicked_records_the_time_it_took_effect() {
+async fn a_successful_acknowledgement_after_a_claim_that_panicked_records_the_time_it_took_effect()
+{
     let (backend, clock) = gated(7_000_000);
     panicking_claim(&backend, ExpiryKind::Queue).await;
     step(&backend, &clock, Duration::from_secs(5)).await;
@@ -956,7 +957,8 @@ async fn a_successful_acknowledgement_after_a_claim_that_panicked_records_the_ti
 }
 
 #[tokio::test]
-async fn an_acknowledgement_before_any_claim_panicked_records_no_time_and_neither_does_one_of_another_kind() {
+async fn an_acknowledgement_before_any_claim_panicked_records_no_time_and_neither_does_one_of_another_kind()
+ {
     let (backend, clock) = gated(7_000_000);
     ack(&backend, ExpiryKind::Queue)
         .await
