@@ -4,8 +4,12 @@ use std::time::Duration;
 
 use crate::admission::{START, at, call};
 use crate::contention::{OP, Rig, registration, rig};
-use crate::queues::{calls_of, claiming};
-use ostrel_backend::types::{ClaimContinuation, DispatchSpec, Registration, SessionId, SpanId, Target};
+use crate::queues::{admitted, calls_of, claiming, lock_call, queued, to_group};
+use std::sync::Arc;
+
+use ostrel_backend::types::{
+    ClaimContinuation, ClaimId, DispatchSpec, DispatchedClaim, LocalClaim, Registration, SessionId, SpanId, Target,
+};
 use ostrel_backend::{Backend, BackendError, BoxError};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName, RegId};
 use ostrel_values::NodeId;
@@ -172,5 +176,51 @@ async fn a_claim_that_was_kept_from_an_invocation_by_its_session_does_not_keep_a
     gate.client.batch_execute("ROLLBACK").await?;
 
     assert_eq!(calls_of(&taken), vec![avoiding]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_claim_of_a_group_does_not_wait_behind_a_step_that_waits_for_its_call() -> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let stepping = registered_in("default", "session-a")?;
+    let claimer = registered_in("default", "session-b")?;
+    rig.backend.register(stepping.clone()).await?;
+    rig.backend.register(claimer.clone()).await?;
+    let waiting = admitted(&rig).await?;
+    let queued_call = queued(&rig, 1).await?;
+    let gate = rig.gate().await?;
+    let watcher = rig.watcher().await?;
+    lock_call(&gate, &rig, &waiting).await?;
+    let mut step = {
+        let backend = Arc::clone(&rig.backend);
+        let spec = to_group("default", 2)?;
+        let local = LocalClaim {
+            claim_id: ClaimId::try_from("step-1")?,
+            reg_id: stepping.reg_id,
+            session_id: stepping.session_id.clone(),
+            node_id: stepping.node_id,
+            lease_ttl: Duration::from_secs(30),
+        };
+        tokio::spawn(async move { backend.dispatch_and_claim(&waiting, spec, local).await })
+    };
+    rig.until_waiting_in(&watcher, "dispatch_and_claim", &mut step).await?;
+    let claim = {
+        let backend = Arc::clone(&rig.backend);
+        let request = claiming(&claimer, "claim-1", 1)?;
+        tokio::spawn(async move { backend.claim_invocations(request).await })
+    };
+
+    rig.until_waiting_or_ended(&watcher, "claim_invocations", &claim).await?;
+    let ended_without_waiting = claim.is_finished();
+    gate.client.batch_execute("ROLLBACK").await?;
+
+    assert!(
+        ended_without_waiting,
+        "the claim waited for a lock while the step waited for its call"
+    );
+    let claimed = crate::contention::done(claim).await??;
+    assert_eq!(calls_of(&claimed), vec![queued_call]);
+    let stepped = crate::contention::done(step).await??;
+    assert!(matches!(stepped, DispatchedClaim::Claimed { .. }), "{stepped:?}");
     Ok(())
 }

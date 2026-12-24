@@ -58,13 +58,13 @@ pub(crate) fn calls_of(claimed: &Claimed) -> Vec<CallId> {
         .collect()
 }
 
-async fn admitted(rig: &Rig) -> Result<CallId, BoxError> {
+pub(crate) async fn admitted(rig: &Rig) -> Result<CallId, BoxError> {
     let new = call(None)?;
     rig.backend.admit(new.clone()).await?;
     Ok(new.call_id)
 }
 
-async fn queued(rig: &Rig, span: u8) -> Result<CallId, BoxError> {
+pub(crate) async fn queued(rig: &Rig, span: u8) -> Result<CallId, BoxError> {
     let call_id = admitted(rig).await?;
     let dispatched = rig
         .backend
@@ -77,7 +77,7 @@ async fn queued(rig: &Rig, span: u8) -> Result<CallId, BoxError> {
     Ok(call_id)
 }
 
-async fn lock_call(
+pub(crate) async fn lock_call(
     gate: &crate::contention::Gate,
     rig: &Rig,
     call_id: &CallId,
