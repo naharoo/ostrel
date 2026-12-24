@@ -1,5 +1,9 @@
-use ostrel_e2e::raw_client::{RawClient, RawError, call_header};
+use ostrel_e2e::raw_client::RawError;
+#[cfg(target_os = "linux")]
+use ostrel_e2e::raw_client::{RawClient, call_header};
+#[cfg(target_os = "linux")]
 use ostrel_e2e::wait::GRACE;
+#[cfg(target_os = "linux")]
 use ostrel_gateway_proto::ostrel::gateway::v1::{InvokeClientFrame, invoke_client_frame};
 use tonic::{Code, Status};
 
