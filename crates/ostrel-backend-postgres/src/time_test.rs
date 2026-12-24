@@ -57,3 +57,58 @@ fn an_injected_clock_is_the_time_source_and_stands_still_with_it() {
     assert_eq!(source.injected(), Some(ts(1_005)));
     assert_eq!(TimeSource::Database.injected(), None);
 }
+
+#[cfg(feature = "test-clock")]
+mod process_clock {
+    use std::sync::{Mutex, PoisonError};
+
+    use ostrel_backend::Clock;
+
+    use super::*;
+
+    static PROCESS_CLOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_connection_reads_the_database_when_no_process_clock_is_installed() {
+        let _held = PROCESS_CLOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        remove_process_clock();
+
+        let source = TimeSource::for_connection();
+
+        assert_eq!(source.injected(), None);
+    }
+
+    #[test]
+    fn a_connection_reads_the_process_clock_when_one_is_installed() {
+        let _held = PROCESS_CLOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let clock = Arc::new(ManualClock::new(ts(1_000)));
+        install_process_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+
+        let source = TimeSource::for_connection();
+        remove_process_clock();
+
+        assert_eq!(source.injected(), Some(ts(1_000)));
+        clock.advance(std::time::Duration::from_micros(5)).unwrap();
+        assert_eq!(source.injected(), Some(ts(1_005)));
+    }
+
+    #[test]
+    fn installing_a_process_clock_replaces_the_one_before_it() {
+        let _held = PROCESS_CLOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        install_process_clock(Arc::new(ManualClock::new(ts(1_000))));
+        install_process_clock(Arc::new(ManualClock::new(ts(2_000))));
+
+        let source = TimeSource::for_connection();
+        remove_process_clock();
+
+        assert_eq!(source.injected(), Some(ts(2_000)));
+    }
+}
+
+#[test]
+fn the_crate_reports_whether_it_was_built_with_the_test_clock() {
+    assert_eq!(
+        crate::COMPILED_WITH_TEST_CLOCK,
+        cfg!(feature = "test-clock")
+    );
+}
