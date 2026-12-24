@@ -12,6 +12,7 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, BackendError, BoxError};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName, RegId};
+use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
 use ostrel_values::NodeId;
 
 async fn claims_written(rig: &Rig) -> Result<i64, BoxError> {
@@ -223,4 +224,94 @@ async fn a_claim_of_a_group_does_not_wait_behind_a_step_that_waits_for_its_call(
     let stepped = crate::contention::done(step).await??;
     assert!(matches!(stepped, DispatchedClaim::Claimed { .. }), "{stepped:?}");
     Ok(())
+}
+
+fn limited_to_one() -> Result<ostrel_backend::types::NewCall, BoxError> {
+    let mut limited = call(None)?;
+    if let Some(policy) = limited.record.policy.as_mut() {
+        policy.group_max_in_flight = Some(GroupLimits {
+            default_limit: Some(1),
+            per_group: std::collections::HashMap::new(),
+        });
+    }
+    Ok(limited)
+}
+
+#[tokio::test]
+async fn a_claim_that_finds_a_head_in_each_queue_of_an_op_takes_only_as_many_as_the_group_limit_leaves_room_for()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let claimer = registered_in("default", "session-a")?;
+    rig.backend.register(claimer.clone()).await?;
+    let in_the_group = limited_to_one()?;
+    let in_the_unassigned = limited_to_one()?;
+    for (new, spec) in [
+        (&in_the_group, to_group("default", 1)?),
+        (&in_the_unassigned, to_unassigned(None, None)?),
+    ] {
+        rig.backend.admit(new.clone()).await?;
+        rig.backend.dispatch(&new.call_id, spec).await?;
+    }
+
+    let claimed = rig
+        .backend
+        .claim_invocations(claiming(&claimer, "claim-1", 2)?)
+        .await?;
+
+    assert_eq!(
+        calls_of(&claimed),
+        vec![in_the_group.call_id],
+        "the second head had room when the claim read it and none once the first was taken"
+    );
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT count(*) FROM \"{}\".invocations WHERE call_id = '{}'",
+            rig.schema, in_the_unassigned.call_id
+        ))
+        .await?,
+        1,
+        "and it stays queued for a claim that has room"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_invocation_whose_call_is_gone_is_dropped_with_its_timer_by_the_claim_that_finds_it()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let claimer = registered_in("default", "session-a")?;
+    rig.backend.register(claimer.clone()).await?;
+    let lost = queued(&rig, 1).await?;
+    let kept = queued(&rig, 2).await?;
+    let admin = rig.connection().await?;
+    admin
+        .client
+        .batch_execute(&format!(
+            "DELETE FROM \"{}\".calls WHERE call_id = '{lost}'",
+            rig.schema
+        ))
+        .await?;
+    let timers = format!(
+        "SELECT count(*) FROM \"{}\".expiry WHERE kind = 'Queue' AND starts_with(subject, '{lost}|')",
+        rig.schema
+    );
+    assert_eq!(rig.count(&timers).await?, 1, "the lost call's invocation has its queue timer");
+
+    let claimed = rig
+        .backend
+        .claim_invocations(claiming(&claimer, "claim-1", 2)?)
+        .await?;
+
+    assert_eq!(calls_of(&claimed), vec![kept]);
+    assert_eq!(rows_of(&rig, "invocations", &lost).await?, 0);
+    assert_eq!(rig.count(&timers).await?, 0);
+    Ok(())
+}
+
+async fn rows_of(rig: &Rig, table: &str, call_id: &CallId) -> Result<i64, BoxError> {
+    rig.count(&format!(
+        "SELECT count(*) FROM \"{}\".{table} WHERE call_id = '{call_id}'",
+        rig.schema
+    ))
+    .await
 }
