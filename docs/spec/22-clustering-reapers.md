@@ -64,7 +64,7 @@ Expiry and deadline checks are evaluated in the backend ([§19.1](19-backend-abs
 | Notification loss | Polling converges ([§22.4](22-clustering-reapers.md)). |
 | Backend briefly unavailable | Admission → `UNAVAILABLE` (retry-safe, executed `NO`) only if provably not executed, else `INTERNAL/BACKEND_AMBIGUOUS` with call_id; once its recent attempts went unconfirmed a node refuses most admissions at once with `UNAVAILABLE/BACKEND_NOT_CONFIRMING`, before any Backend command ([§11.1](11-call-lifecycle.md)); readiness fails after 5 s; reapers pause; results from responders are retried by SDKs (`ResultAck{retry:true}`); heartbeats fail ⇒ leases may expire during long outages ⇒ `RESPONDER_LOST`/redelivery once back (documented). |
 | Redis failover (Sentinel, async replication) | Recently acknowledged writes may be lost: calls may vanish (re-attach → `NOT_FOUND`), dedup records may vanish (duplicate execution possible), quotas reset. Documented limitation; AOF + `min-replicas-to-write` reduce the window. |
-| Node clock skew | No effect on correctness (backend time). |
+| Node clock skew | No effect on call-state correctness (backend time). Token validation runs on the node's clock with only the leeway of [§25](25-auth.md) (issuer tokens: `clock_skew`, default 30 s; a client assertion's `iat`: 10 s): keep node clocks synchronised. |
 | Two nodes reap the same entry | Visibility timeout + stale checks ⇒ one effective transition. |
 | Node dies between `admit` and `dispatch` | `Dispatch` watchdog dispatches within `dispatch_grace` + reaper interval. |
 | Handler ignores cancel / keeps heartbeating after deadline | Call stays stopping until the handler ends (strict L32/L33), or until `stop_grace` if configured ([§11.11](11-call-lifecycle.md)). |
