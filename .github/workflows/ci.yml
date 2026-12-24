@@ -29,6 +29,10 @@ jobs:
   ready:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # The conformance run of the Postgres Backend is the `conformance-postgres` job's, in shards; `just test`
+      # leaves it out where this is set, and runs it where it is not, as it does on a developer's machine.
+      OSTREL_POSTGRES_CONFORMANCE_IN_SHARDS: "1"
     steps:
       - uses: actions/checkout@v7
       - name: Free runner disk
@@ -44,6 +48,36 @@ jobs:
         if: always()
         with:
           name: junit-ready
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+
+  # The conformance run of the Postgres Backend, split into as many shards as the matrix lists: each starts its own
+  # Postgres containers and plays its share of the tests the `conformance` binary of `ostrel-backend-postgres` holds.
+  # The shard count is the second argument of the recipe and the length of the matrix; keep them one number.
+  conformance-postgres:
+    name: conformance-postgres (${{ matrix.shard }}/6)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: conformance-postgres
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-nextest
+      - run: just conformance-postgres-shard ${{ matrix.shard }} 6
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: junit-conformance-postgres-${{ matrix.shard }}
           path: target/nextest/ci/junit.xml
           if-no-files-found: ignore
 

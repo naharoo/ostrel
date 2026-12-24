@@ -152,6 +152,7 @@ All through `just` (the same recipes run in CI):
 | `just test` | All unit, integration, conformance and doc tests except `ostrel-e2e` |
 | `just test-crate <crate>` | The tests of one crate |
 | `just conformance` | Only the Backend conformance tests |
+| `just conformance-postgres-shard <n> <of>` | One shard of the Postgres Backend's conformance run, as the `conformance-postgres` jobs of CI play it. CI leaves that run out of `just test` (where `OSTREL_POSTGRES_CONFORMANCE_IN_SHARDS` is set, as in its `ready` job); on a developer's machine `just test` and `just ready` run it whole |
 | `just e2e` | End-to-end and acceptance tests (needs Docker); arguments go to nextest, so `just e2e --partition count:1/3` runs the first third. CI runs the three thirds as the jobs `e2e (1)` to `e2e (3)`, each at two test threads ([ADR 0189](adr/0189-the-end-to-end-job-runs-in-three-shards-of-nextests-count-partition.md)), and the demos in the first |
 | `just coverage` | Coverage report (informational) |
 | `just bench` | Benchmarks |
