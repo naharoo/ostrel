@@ -8,6 +8,7 @@ use ostrel_gateway_proto::identifiers::CallId;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::admin_api::test_support::assert_refused_for_want_of_a_role;
 use crate::admin_api::test_support::{
     CapturedLog, Queries, admin_token, app_over, get_json, operator_token, scripted_read,
     unreachable_reads, viewer_token,
@@ -587,4 +588,13 @@ async fn a_branch_that_cannot_be_read_is_refused_before_the_read_and_audited_as_
             "{case}: {audited}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_token_that_grants_no_role_is_refused_the_payload_and_nothing_is_read() {
+    let (app, asked) = inspecting(never);
+
+    assert_refused_for_want_of_a_role(app, &path("?part=request")).await;
+
+    assert_eq!(asked.received(), Vec::new());
 }

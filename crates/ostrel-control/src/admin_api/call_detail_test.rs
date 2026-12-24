@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::*;
+use crate::admin_api::test_support::assert_refused_for_want_of_a_role;
 use crate::admin_api::test_support::{
     Queries, control_auth, now, scripted_check, scripted_push, scripted_read, unreachable_reads,
     unreachable_writes, viewer_token,
@@ -444,4 +445,13 @@ async fn a_unicast_branch_names_no_branch_and_a_broadcast_branch_names_its_group
     let (_, body) = get(unicast_app, &format!("/api/v1/calls/{CALL}")).await;
     let body: Value = serde_json::from_str(&body).unwrap();
     assert!(body["branches"][0].get("branch").is_none());
+}
+
+#[tokio::test]
+async fn a_token_that_grants_no_role_is_refused_the_call_and_nothing_is_read() {
+    let (app, queries) = app(|| Ok(None));
+
+    assert_refused_for_want_of_a_role(app, &format!("/api/v1/calls/{CALL}")).await;
+
+    assert_eq!(queries.received(), Vec::new());
 }
