@@ -27,13 +27,13 @@ fn attempt_number(value: i32, function: &'static str) -> Result<AttemptNumber> {
         .map_err(|_zero| unexpected(function, "an attempt number above zero"))
 }
 
-fn dispatched(row: &Row, call_id: &str) -> Result<(Branch, DispatchedAttempt)> {
+fn dispatched(row: &Row) -> Result<(Branch, DispatchedAttempt)> {
     let function = "call_record";
     let unclaimed_end = field::<Option<i64>>(row, "r_unc_at")?
         .map(|at| {
             Ok::<_, ostrel_backend::BackendError>(UnclaimedEnd {
                 at: instant(at)?,
-                outcome: outcome_named(row, "r_unc", call_id, function)?
+                outcome: outcome_named(row, "r_unc", "", function)?
                     .ok_or_else(|| unexpected(function, "the outcome of an unclaimed attempt"))?,
                 group: field::<Option<String>>(row, "r_unc_group")?
                     .map(|group| parse_stored::<GroupName>(&group, function))
@@ -279,7 +279,7 @@ impl PostgresBackend {
         }
         for row in &rows {
             let (owner, kind) = match column::<String>(row, 14)?.as_str() {
-                "dispatched" => (dispatched(row, &id.to_string())?.0, Some(true)),
+                "dispatched" => (dispatched(row)?.0, Some(true)),
                 "attempt" => (attempt(row)?.0, Some(false)),
                 _ => (Branch::Unicast, None),
             };
@@ -290,7 +290,7 @@ impl PostgresBackend {
                 continue;
             };
             match kind {
-                Some(true) => target.dispatched.push(dispatched(row, &id.to_string())?.1),
+                Some(true) => target.dispatched.push(dispatched(row)?.1),
                 Some(false) => target.attempts.push(attempt(row)?.1),
                 None => {}
             }
