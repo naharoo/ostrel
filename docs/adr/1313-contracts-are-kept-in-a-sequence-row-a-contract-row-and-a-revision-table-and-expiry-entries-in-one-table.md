@@ -26,7 +26,8 @@ schema leaves open whether an expiry entry is a column of its record or a table 
   the end of the hold; its index serves the claim of due entries by kind. This is the representation the appendix
   asks for. The node lease writes `NodeLease` entries now; the stages that own the other kinds write theirs into
   the same table, and the stage that claims entries reads it.
-- **Time** is `backend_now()`, read once at the start of a function from `clock_timestamp()`, never from a node.
+- **Time** is `backend_now()`, which reads `now()`, the start of the transaction, so a function and every row it
+  filters see one instant ([ADR 1315](1315-time-is-one-sql-function-whose-body-the-build-chooses-and-a-test-clock-sets-it-through-a-transaction-local-setting.md)), never a node's.
 
 ## Consequences
 
