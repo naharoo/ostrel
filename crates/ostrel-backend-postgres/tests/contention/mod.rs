@@ -514,6 +514,71 @@ async fn a_serialization_failure_in_a_push_rolled_it_back_and_leaves_it_not_exec
     );
 }
 
+#[tokio::test]
+async fn a_database_whose_default_isolation_is_repeatable_read_does_not_change_what_a_waiting_push_reads() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    support::administer(
+        running.admin_url(),
+        "ALTER DATABASE postgres SET default_transaction_isolation = 'repeatable read'",
+    )
+    .await
+    .unwrap();
+    let schema = format!("contention_{}", uuid::Uuid::now_v7().simple());
+    let clock = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let backend = Arc::new(
+        PostgresBackend::connect_with_clock(
+            running
+                .settings_within(&schema, Duration::from_secs(30))
+                .unwrap(),
+            Arc::clone(&clock),
+        )
+        .await
+        .unwrap(),
+    );
+    backend.migrate(LAYOUT_VERSION).await.unwrap();
+    let rig = Rig {
+        running,
+        schema,
+        clock,
+        backend,
+    };
+    let gate = rig.gate().await.unwrap();
+    let watcher = rig.watcher().await.unwrap();
+    gate.client
+        .batch_execute(&format!(
+            "SELECT seq FROM \"{}\".contract_seq FOR UPDATE",
+            rig.schema
+        ))
+        .await
+        .unwrap();
+    let mut push = {
+        let backend = Arc::clone(&rig.backend);
+        tokio::spawn(async move { backend.put_revision(write(1).unwrap(), Seq::from(0)).await })
+    };
+    rig.until_waiting_in(&watcher, "put_revision", &mut push)
+        .await
+        .unwrap();
+    gate.client
+        .batch_execute(&format!(
+            "UPDATE \"{}\".contract_seq SET seq = 1; COMMIT",
+            rig.schema
+        ))
+        .await
+        .unwrap();
+
+    let answer = done(push).await.unwrap().unwrap();
+
+    assert_eq!(
+        answer,
+        PutRevision::SeqMismatch {
+            current: Seq::from(1)
+        },
+        "the push read the sequence again after its wait, as READ COMMITTED does, and did not fail to serialize"
+    );
+}
+
 fn internal_error(error: BackendError) -> Option<PostgresBackendError> {
     let BackendError::Internal { source } = error else {
         return None;
