@@ -3,6 +3,7 @@
 //! state never wait for it, a sweep passes a channel an append holds, and a key put while another is uncommitted
 //! leaves the first.
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,8 +12,9 @@ use crate::contention::{CONDITION_WITHIN, Gate, Rig, done, registration, rig};
 use crate::queues::{claiming, to_group};
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AppendResult, AttemptResult, AuditEvent, CallSelector, CancelRequest, Next, Retention,
-    StreamDirection, StreamItem, StreamRef, StreamState, SweepKind, WrappedDek,
+    AppendResult, AttemptResult, AuditEvent, AuditFilter, CallSelector, CancelRequest, Cursor,
+    Next, Page, Retention, StreamDirection, StreamItem, StreamRef, StreamState, SweepKind,
+    WrappedDek,
 };
 use ostrel_backend::{Backend, BoxError, Clock};
 use ostrel_gateway_proto::identifiers::CallId;
@@ -453,8 +455,16 @@ async fn an_append_deletes_the_events_whose_retention_ends_at_that_microsecond_a
 }
 
 async fn expired_key(rig: &Rig, lifetime: Duration) -> Result<WrappedDek, BoxError> {
+    expired_key_named(rig, DekId::generate(), lifetime).await
+}
+
+async fn expired_key_named(
+    rig: &Rig,
+    id: DekId,
+    lifetime: Duration,
+) -> Result<WrappedDek, BoxError> {
     let dek = WrappedDek {
-        dek_id: DekId::generate().to_string(),
+        dek_id: id.to_string(),
         expires_at_unix_us: rig.clock.now().unix_micros()
             + i64::try_from(lifetime.as_micros()).unwrap_or(i64::MAX),
         ..WrappedDek::default()
@@ -463,28 +473,53 @@ async fn expired_key(rig: &Rig, lifetime: Duration) -> Result<WrappedDek, BoxErr
     Ok(dek)
 }
 
+/// How many of the keys `ids` the table holds.
+async fn deks_held(rig: &Rig, ids: &[&WrappedDek]) -> Result<i64, BoxError> {
+    let list: Vec<String> = ids.iter().map(|dek| format!("'{}'", dek.dek_id)).collect();
+    rig.count(&format!(
+        "SELECT count(*) FROM \"{}\".deks WHERE dek_id IN ({})",
+        rig.schema,
+        list.join(", ")
+    ))
+    .await
+}
+
+/// Three ids in the descending order of their bytes, for keys that expire in the order they are named, so that an
+/// order by id alone is not the order by expiry.
+fn ids_against_expiry() -> [DekId; 3] {
+    let mut ids = [DekId::generate(), DekId::generate(), DekId::generate()];
+    ids.sort_by_key(|id| std::cmp::Reverse(id.to_string()));
+    ids
+}
+
 #[tokio::test]
 async fn the_sweep_of_keys_deletes_only_those_past_their_expiry_up_to_its_batch_oldest_first()
 -> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
-    let first = expired_key(&rig, Duration::from_secs(10)).await?;
-    let second = expired_key(&rig, Duration::from_secs(20)).await?;
-    let third = expired_key(&rig, Duration::from_secs(30)).await?;
+    let [id_1, id_2, id_3] = ids_against_expiry();
+    let first = expired_key_named(&rig, id_1, Duration::from_secs(10)).await?;
+    let second = expired_key_named(&rig, id_2, Duration::from_secs(20)).await?;
+    let third = expired_key_named(&rig, id_3, Duration::from_secs(30)).await?;
     let kept = expired_key(&rig, Duration::from_secs(3_600)).await?;
 
     let early = rig.backend.sweep(SweepKind::Deks, 10).await?;
     rig.clock.advance(Duration::from_secs(30))?;
     let batched = rig.backend.sweep(SweepKind::Deks, 2).await?;
+    let after_batch = (
+        deks_held(&rig, &[&first, &second]).await?,
+        deks_held(&rig, &[&third, &kept]).await?,
+    );
     let rest = rig.backend.sweep(SweepKind::Deks, 2).await?;
     let none = rig.backend.sweep(SweepKind::Deks, 2).await?;
 
     assert_eq!((early, batched, rest, none), (0, 2, 1, 0));
     assert_eq!(
-        rig.count(&format!(
-            "SELECT count(*) FROM \"{}\".deks WHERE dek_id = '{}'",
-            rig.schema, kept.dek_id
-        ))
-        .await?,
+        after_batch,
+        (0, 2),
+        "the two that expired first are the ones the batch took, whatever their ids"
+    );
+    assert_eq!(
+        deks_held(&rig, &[&kept]).await?,
         1,
         "the key still within its expiry is kept"
     );
@@ -493,7 +528,77 @@ async fn the_sweep_of_keys_deletes_only_those_past_their_expiry_up_to_its_batch_
             .await?,
         1
     );
-    drop((first, second, third));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_sweep_of_keys_takes_keys_that_expired_at_one_instant_in_the_byte_order_of_their_ids()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let gate = rig.gate().await?;
+    gate.client
+        .batch_execute(&format!(
+            "ALTER TABLE \"{}\".deks ALTER COLUMN dek_id TYPE text COLLATE \"en-US-x-icu\"",
+            rig.schema
+        ))
+        .await?;
+    for id in ["B", "a-b", "a_b", "ab"].iter().rev() {
+        gate.client
+            .batch_execute(&format!(
+                "INSERT INTO \"{}\".deks (dek_id, payload, expires_at) VALUES ('{id}', '\\x', 1)",
+                rig.schema
+            ))
+            .await?;
+    }
+    gate.client
+        .batch_execute(&format!("SELECT \"{}\".sweep_deks(1)", rig.schema))
+        .await?;
+    let left = gate
+        .client
+        .query_typed(
+            &format!(
+                "SELECT dek_id FROM \"{}\".deks ORDER BY dek_id COLLATE \"C\"",
+                rig.schema
+            ),
+            &[],
+        )
+        .await?;
+    gate.client.batch_execute("ROLLBACK").await?;
+
+    let left: Vec<String> = left.iter().map(|row| row.get::<_, String>(0)).collect();
+    assert_eq!(
+        left,
+        ["a-b", "a_b", "ab"],
+        "of keys that expired together the sweep takes the smallest by bytes first"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_sweep_of_keys_passes_a_key_a_put_holds_and_takes_it_once_it_is_released()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let held = expired_key(&rig, Duration::from_secs(10)).await?;
+    let free = expired_key(&rig, Duration::from_secs(10)).await?;
+    rig.clock.advance(Duration::from_secs(30))?;
+    let gate = rig.gate().await?;
+    gate.client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".deks WHERE dek_id = '{}' FOR UPDATE",
+            rig.schema, held.dek_id
+        ))
+        .await?;
+
+    let backend = Arc::clone(&rig.backend);
+    let while_held = passing(&rig, "sweep_deks", async move {
+        backend.sweep(SweepKind::Deks, 10).await
+    })
+    .await??;
+    gate.client.batch_execute("ROLLBACK").await?;
+    let released = rig.backend.sweep(SweepKind::Deks, 10).await?;
+
+    assert_eq!((while_held, released), (1, 1));
+    assert_eq!(deks_held(&rig, &[&held, &free]).await?, 0);
     Ok(())
 }
 
@@ -546,5 +651,319 @@ async fn a_node_whose_attempt_ended_for_a_retry_holds_no_party_of_the_call_but_t
         vec![new.call_id],
         "the caller's node holds the call until it ends"
     );
+    Ok(())
+}
+
+/// Appends three audit events and ages them past their retention, so that all three are due for a sweep.
+async fn expired_audit_events(rig: &Rig) -> Result<(), BoxError> {
+    for id in ["a1", "a2", "a3"] {
+        rig.backend
+            .append_audit(audit_event(id, rig.clock.now().unix_micros()))
+            .await?;
+    }
+    rig.clock
+        .advance(Retention::default().audit + Duration::from_secs(1))?;
+    Ok(())
+}
+
+/// Holds the audit event at `seq` on a second connection, as a writer that works on it.
+async fn hold_audit_event(rig: &Rig, seq: i64) -> Result<Gate, BoxError> {
+    let gate = rig.gate().await?;
+    gate.client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".audit WHERE seq = {seq} FOR UPDATE",
+            rig.schema
+        ))
+        .await?;
+    Ok(gate)
+}
+
+/// How many rows of `table` that match `condition` the holder `gate` locks when it goes on to take rows in the
+/// opposite order of the writer that passed it.
+async fn locks_in_opposite_order(
+    gate: &Gate,
+    table: &str,
+    condition: &str,
+) -> Result<usize, BoxError> {
+    Ok(gate
+        .client
+        .query_typed(
+            &format!("SELECT 1 FROM {table} WHERE {condition} FOR UPDATE"),
+            &[],
+        )
+        .await?
+        .len())
+}
+
+#[tokio::test]
+async fn a_sweep_of_audit_events_passes_an_event_a_writer_holds_and_the_writer_then_finds_the_others_gone()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    expired_audit_events(&rig).await?;
+    let gate = hold_audit_event(&rig, 3).await?;
+
+    let backend = Arc::clone(&rig.backend);
+    let swept = passing(&rig, "sweep_audit", async move {
+        backend.sweep(SweepKind::Audit, 10).await
+    })
+    .await??;
+    let found_in_opposite_order =
+        locks_in_opposite_order(&gate, &format!("\"{}\".audit", rig.schema), "seq = 1").await?;
+    gate.client.batch_execute("ROLLBACK").await?;
+    let released = rig.backend.sweep(SweepKind::Audit, 10).await?;
+
+    assert_eq!(swept, 2, "the events another transaction does not hold");
+    assert_eq!(
+        found_in_opposite_order, 0,
+        "a writer that holds the last event and goes on to the first finds it gone, and waits for no one"
+    );
+    assert_eq!(released, 1);
+    assert_eq!(audit_rows(&rig).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_append_of_an_audit_event_passes_an_event_a_writer_holds_and_the_writer_then_finds_the_others_gone()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    expired_audit_events(&rig).await?;
+    let gate = hold_audit_event(&rig, 3).await?;
+
+    let backend = Arc::clone(&rig.backend);
+    let at = rig.clock.now().unix_micros();
+    passing(&rig, "append_audit", async move {
+        backend.append_audit(audit_event("a4", at)).await
+    })
+    .await??;
+    let found_in_opposite_order =
+        locks_in_opposite_order(&gate, &format!("\"{}\".audit", rig.schema), "seq = 1").await?;
+    gate.client.batch_execute("ROLLBACK").await?;
+
+    assert_eq!(found_in_opposite_order, 0);
+    assert_eq!(
+        audit_rows(&rig).await?,
+        2,
+        "the held event stays for its holder and the new one is kept"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_negative_audit_cursor_is_a_cursor_the_listing_did_not_hand_out() -> Result<(), BoxError>
+{
+    let rig = rig(Duration::from_secs(60)).await?;
+    rig.backend
+        .append_audit(audit_event("a1", rig.clock.now().unix_micros()))
+        .await?;
+
+    let refused = rig
+        .backend
+        .audit(
+            AuditFilter::default(),
+            Page {
+                after: Some(Cursor::try_from("audit:-1")?),
+                limit: NonZeroU32::new(10).ok_or("ten")?,
+            },
+        )
+        .await;
+
+    assert!(
+        matches!(&refused, Err(ostrel_backend::BackendError::Invalid { detail })
+            if detail == "the audit listing did not hand out cursor audit:-1"),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A channel call whose up channel took two items, of which no reader has read any.
+async fn two_items_on(rig: &Rig) -> Result<StreamRef, BoxError> {
+    let stream = channel_call(rig).await?;
+    rig.backend.append(&stream, item(1, "abc")).await?;
+    rig.backend.append(&stream, item(2, "abc")).await?;
+    Ok(stream)
+}
+
+async fn stored_items(rig: &Rig) -> Result<i64, BoxError> {
+    rig.count(&format!(
+        "SELECT count(*) FROM \"{}\".stream_items",
+        rig.schema
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn a_read_passes_an_entry_another_reader_is_trimming_and_the_holder_then_finds_the_others_gone()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let stream = two_items_on(&rig).await?;
+    let gate = rig.gate().await?;
+    gate.client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".stream_items WHERE call_id = '{}' AND seq = 2 FOR UPDATE",
+            rig.schema, stream.call_id
+        ))
+        .await?;
+
+    let backend = Arc::clone(&rig.backend);
+    let reading = stream.clone();
+    let read = passing(&rig, "stream_read", async move {
+        backend.read(&reading, 3, 10).await
+    })
+    .await??;
+    let found_in_opposite_order = locks_in_opposite_order(
+        &gate,
+        &format!("\"{}\".stream_items", rig.schema),
+        &format!("call_id = '{}' AND seq = 1", stream.call_id),
+    )
+    .await?;
+    let while_held = stored_items(&rig).await?;
+    gate.client.batch_execute("ROLLBACK").await?;
+    rig.backend.read(&stream, 3, 10).await?;
+
+    assert_eq!(read, Vec::new());
+    assert_eq!(found_in_opposite_order, 0);
+    assert_eq!(
+        while_held, 1,
+        "the entry the other transaction holds is left to it"
+    );
+    assert_eq!(stored_items(&rig).await?, 0, "and trimmed by the next read");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sweep_of_channels_waits_for_the_entries_a_reader_holds_and_deletes_the_channel_whole()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let stream = two_items_on(&rig).await?;
+    rig.backend
+        .cancel(
+            CallSelector::CallId(stream.call_id),
+            CancelRequest {
+                reason: "no longer wanted".to_owned(),
+                by: "test".to_owned(),
+            },
+        )
+        .await?;
+    rig.clock.advance(ONE_MINUTE_AND_A_SECOND)?;
+    let watcher = rig.watcher().await?;
+    let gate = rig.gate().await?;
+    gate.client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".stream_items WHERE call_id = '{}' AND seq = 2 FOR UPDATE",
+            rig.schema, stream.call_id
+        ))
+        .await?;
+
+    let backend = Arc::clone(&rig.backend);
+    let sweep = tokio::spawn(async move { backend.sweep(SweepKind::Streams, 10).await });
+    until_waiting(&rig, &watcher, "sweep_streams", 1).await?;
+    gate.client.batch_execute("ROLLBACK").await?;
+
+    assert_eq!(done(sweep).await??, 1);
+    assert_eq!(
+        stored_items(&rig).await?,
+        0,
+        "no entry is left without its channel"
+    );
+    Ok(())
+}
+
+/// The 2^63 a number the database holds is one short of.
+const BEYOND_THE_DATABASE: u64 = 9_223_372_036_854_775_808;
+const LARGEST_STORED: u64 = 9_223_372_036_854_775_807;
+
+fn beyond(what: &str) -> String {
+    format!(
+        "{what} {BEYOND_THE_DATABASE} is beyond what the Postgres backend holds, {LARGEST_STORED}"
+    )
+}
+
+fn invalid(result: Result<impl std::fmt::Debug, ostrel_backend::BackendError>) -> String {
+    match result {
+        Err(ostrel_backend::BackendError::Invalid { detail }) => detail,
+        other => format!("not refused as invalid: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_grant_an_append_and_a_read_beyond_what_the_database_holds_are_invalid_and_write_nothing()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let stream = channel_call(&rig).await?;
+    let before = state_of(&rig, &stream).await?;
+
+    let grant_seq = rig.backend.grant(&stream, BEYOND_THE_DATABASE, 10).await;
+    let grant_bytes = rig.backend.grant(&stream, 2, BEYOND_THE_DATABASE).await;
+    let append_seq = rig
+        .backend
+        .append(
+            &stream,
+            StreamItem::End {
+                seq: BEYOND_THE_DATABASE,
+            },
+        )
+        .await;
+    let append_charge = rig
+        .backend
+        .append(
+            &stream,
+            StreamItem::Item {
+                seq: 1,
+                payload: Bytes::from_static(b"abc"),
+                charged: BEYOND_THE_DATABASE,
+            },
+        )
+        .await;
+    let read = rig.backend.read(&stream, BEYOND_THE_DATABASE, 10).await;
+
+    assert_eq!(invalid(grant_seq), beyond("a granted seq"));
+    assert_eq!(invalid(grant_bytes), beyond("granted bytes"));
+    assert_eq!(invalid(append_seq), beyond("a seq"));
+    assert_eq!(invalid(append_charge), beyond("a charge"));
+    assert_eq!(invalid(read), beyond("a seq"));
+    assert_eq!(
+        state_of(&rig, &stream).await?,
+        before,
+        "nothing was written"
+    );
+    assert_eq!(stored_items(&rig).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_largest_number_the_database_holds_is_accepted_by_a_grant_an_append_and_a_read()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let stream = channel_call(&rig).await?;
+
+    rig.backend
+        .grant(&stream, LARGEST_STORED, LARGEST_STORED)
+        .await?;
+    let append_seq = rig
+        .backend
+        .append(
+            &stream,
+            StreamItem::End {
+                seq: LARGEST_STORED,
+            },
+        )
+        .await?;
+    let append_charge = rig
+        .backend
+        .append(
+            &stream,
+            StreamItem::Item {
+                seq: 1,
+                payload: Bytes::from_static(b"abc"),
+                charged: LARGEST_STORED,
+            },
+        )
+        .await?;
+    let read = rig.backend.read(&stream, LARGEST_STORED, 10).await?;
+
+    assert_eq!(append_seq, AppendResult::SeqConflict);
+    assert_eq!(append_charge, AppendResult::Ok);
+    assert_eq!(read, Vec::new());
+    assert_eq!(state_of(&rig, &stream).await?.granted_seq, LARGEST_STORED);
     Ok(())
 }
