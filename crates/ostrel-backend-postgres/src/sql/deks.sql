@@ -1,4 +1,4 @@
--- The wrapped data encryption keys, each kept as stored until its own expiry.
+-- The wrapped DEKs, each kept as stored until its own expiry.
 CREATE TABLE IF NOT EXISTS {schema}.deks (
     dek_id text PRIMARY KEY,
     payload bytea NOT NULL,
@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS {schema}.deks (
 );
 CREATE INDEX IF NOT EXISTS deks_by_expiry ON {schema}.deks (expires_at);
 
--- Keeps the key unless one of its id is kept already and has not expired, in which case the kept one stays: of two
+-- Keeps the DEK unless one of its id is kept already and has not expired, in which case the kept one stays: of two
 -- puts at once the one that reaches the row second finds it committed and changes nothing.
 CREATE OR REPLACE FUNCTION {schema}.put_dek(p_dek_id text, p_expires_at bigint, p_payload bytea) RETURNS text
 LANGUAGE plpgsql AS $$
@@ -28,7 +28,7 @@ LANGUAGE sql STABLE AS $$
     SELECT payload FROM {schema}.deks WHERE dek_id = p_dek_id AND expires_at > {schema}.backend_now()
 $$;
 
--- Deletes up to p_batch keys past their expiry, passing one a put holds; answers how many.
+-- Deletes up to p_batch DEKs past their expiry, passing one a put holds; answers how many.
 CREATE OR REPLACE FUNCTION {schema}.sweep_deks(p_batch bigint) RETURNS bigint
 LANGUAGE plpgsql AS $$
 DECLARE

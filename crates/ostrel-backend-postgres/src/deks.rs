@@ -7,7 +7,7 @@ use prost::Message as _;
 use crate::backend::PostgresBackend;
 use crate::functions::{column, only_row, unexpected, within};
 
-/// Why a key is refused, before it is kept.
+/// Why a DEK is refused, before it is kept.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum DekError {
     #[error("{dek_id:?} is not a DEK id")]

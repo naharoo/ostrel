@@ -1,6 +1,6 @@
-//! The stream channels, the keys and the audit log against a real server, each contested point held open on a second
+//! The stream channels, the DEKs and the audit log against a real server, each contested point held open on a second
 //! connection: an append and a grant wait for the call row and decide on what they find after the wait, a read and a
-//! state never wait for it, a sweep passes a channel an append holds, and a key put while another is uncommitted
+//! state never wait for it, a sweep passes a channel an append holds, and a DEK put while another is uncommitted
 //! leaves the first.
 
 use std::num::NonZeroU32;
@@ -320,7 +320,7 @@ async fn a_sweep_passes_a_channel_an_append_holds_and_deletes_it_once_it_is_rele
 }
 
 #[tokio::test]
-async fn a_put_of_a_key_that_waited_for_an_uncommitted_one_leaves_the_one_that_committed()
+async fn a_put_of_a_dek_that_waited_for_an_uncommitted_one_leaves_the_one_that_committed()
 -> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
     let id = DekId::generate();
@@ -349,7 +349,7 @@ async fn a_put_of_a_key_that_waited_for_an_uncommitted_one_leaves_the_one_that_c
     assert_eq!(
         rig.backend.dek(&id).await?,
         Some(WrappedDek::default()),
-        "the key that committed first is kept whole, and the put that waited for it changed nothing"
+        "the DEK that committed first is kept whole, and the put that waited for it changed nothing"
     );
     Ok(())
 }
@@ -454,11 +454,11 @@ async fn an_append_deletes_the_events_whose_retention_ends_at_that_microsecond_a
     Ok(())
 }
 
-async fn expired_key(rig: &Rig, lifetime: Duration) -> Result<WrappedDek, BoxError> {
-    expired_key_named(rig, DekId::generate(), lifetime).await
+async fn expired_dek(rig: &Rig, lifetime: Duration) -> Result<WrappedDek, BoxError> {
+    expired_dek_named(rig, DekId::generate(), lifetime).await
 }
 
-async fn expired_key_named(
+async fn expired_dek_named(
     rig: &Rig,
     id: DekId,
     lifetime: Duration,
@@ -473,7 +473,7 @@ async fn expired_key_named(
     Ok(dek)
 }
 
-/// How many of the keys `ids` the table holds.
+/// How many of the DEKs the table holds.
 async fn deks_held(rig: &Rig, ids: &[&WrappedDek]) -> Result<i64, BoxError> {
     let list: Vec<String> = ids.iter().map(|dek| format!("'{}'", dek.dek_id)).collect();
     rig.count(&format!(
@@ -484,7 +484,7 @@ async fn deks_held(rig: &Rig, ids: &[&WrappedDek]) -> Result<i64, BoxError> {
     .await
 }
 
-/// Three ids in the descending order of their bytes, for keys that expire in the order they are named, so that an
+/// Three ids in the descending order of their bytes, for DEKs that expire in the order they are named, so that an
 /// order by id alone is not the order by expiry.
 fn ids_against_expiry() -> [DekId; 3] {
     let mut ids = [DekId::generate(), DekId::generate(), DekId::generate()];
@@ -493,14 +493,14 @@ fn ids_against_expiry() -> [DekId; 3] {
 }
 
 #[tokio::test]
-async fn the_sweep_of_keys_deletes_only_those_past_their_expiry_up_to_its_batch_oldest_first()
+async fn the_sweep_of_deks_deletes_only_those_past_their_expiry_up_to_its_batch_oldest_first()
 -> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
     let [id_1, id_2, id_3] = ids_against_expiry();
-    let first = expired_key_named(&rig, id_1, Duration::from_secs(10)).await?;
-    let second = expired_key_named(&rig, id_2, Duration::from_secs(20)).await?;
-    let third = expired_key_named(&rig, id_3, Duration::from_secs(30)).await?;
-    let kept = expired_key(&rig, Duration::from_secs(3_600)).await?;
+    let first = expired_dek_named(&rig, id_1, Duration::from_secs(10)).await?;
+    let second = expired_dek_named(&rig, id_2, Duration::from_secs(20)).await?;
+    let third = expired_dek_named(&rig, id_3, Duration::from_secs(30)).await?;
+    let kept = expired_dek(&rig, Duration::from_secs(3_600)).await?;
 
     let early = rig.backend.sweep(SweepKind::Deks, 10).await?;
     rig.clock.advance(Duration::from_secs(30))?;
@@ -521,7 +521,7 @@ async fn the_sweep_of_keys_deletes_only_those_past_their_expiry_up_to_its_batch_
     assert_eq!(
         deks_held(&rig, &[&kept]).await?,
         1,
-        "the key still within its expiry is kept"
+        "the DEK still within its expiry is kept"
     );
     assert_eq!(
         rig.count(&format!("SELECT count(*) FROM \"{}\".deks", rig.schema))
@@ -532,7 +532,7 @@ async fn the_sweep_of_keys_deletes_only_those_past_their_expiry_up_to_its_batch_
 }
 
 #[tokio::test]
-async fn the_sweep_of_keys_takes_keys_that_expired_at_one_instant_in_the_byte_order_of_their_ids()
+async fn the_sweep_of_deks_takes_deks_that_expired_at_one_instant_in_the_byte_order_of_their_ids()
 -> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
     let gate = rig.gate().await?;
@@ -569,17 +569,17 @@ async fn the_sweep_of_keys_takes_keys_that_expired_at_one_instant_in_the_byte_or
     assert_eq!(
         left,
         ["a-b", "a_b", "ab"],
-        "of keys that expired together the sweep takes the smallest by bytes first"
+        "of DEKs that expired together the sweep takes the smallest by bytes first"
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn the_sweep_of_keys_passes_a_key_a_put_holds_and_takes_it_once_it_is_released()
+async fn the_sweep_of_deks_passes_a_dek_a_put_holds_and_takes_it_once_it_is_released()
 -> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
-    let held = expired_key(&rig, Duration::from_secs(10)).await?;
-    let free = expired_key(&rig, Duration::from_secs(10)).await?;
+    let held = expired_dek(&rig, Duration::from_secs(10)).await?;
+    let free = expired_dek(&rig, Duration::from_secs(10)).await?;
     rig.clock.advance(Duration::from_secs(30))?;
     let gate = rig.gate().await?;
     gate.client

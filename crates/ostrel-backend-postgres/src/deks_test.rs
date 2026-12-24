@@ -3,7 +3,7 @@ use ostrel_backend::BackendError;
 use super::DekError;
 
 #[test]
-fn a_refused_key_is_invalid_and_names_the_key_and_what_is_wrong() {
+fn a_refused_dek_is_invalid_and_names_the_dek_and_what_is_wrong() {
     let not_an_id: BackendError = DekError::NotAnId {
         dek_id: "nope".to_owned(),
     }
