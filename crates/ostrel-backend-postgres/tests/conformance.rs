@@ -10,6 +10,7 @@ mod contention;
 mod lapses;
 mod leases;
 mod migrate;
+mod queues;
 mod support;
 mod variants;
 

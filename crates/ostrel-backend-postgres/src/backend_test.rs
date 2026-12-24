@@ -6,10 +6,13 @@ use ostrel_backend::BackendError;
 use std::collections::BTreeSet;
 
 use ostrel_backend::types::{
-    Capabilities, NewCall, NodeInfo, Page, RegFilter, RegRenewal, Registration, RevisionNumber,
-    RevisionWrite, Seq, SessionId, SweepKind,
+    CallFilter, Capabilities, ClaimId, ClaimRequest, DispatchSpec, LocalClaim, NewCall, NodeInfo,
+    Page, RegFilter, RegRenewal, Registration, RevisionNumber, RevisionWrite, Seq, SessionId, SpanId,
+    SweepKind, Target,
 };
-use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{
+    AttemptNumber, Branch, CallId, ContractPackage, GroupName, OpId, RegId,
+};
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_gateway_proto::ostrel::{Delivery, Dispatch};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
@@ -129,7 +132,7 @@ fn a_call(op: &OpId, now: Ts) -> NewCall {
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
-        span_id: ostrel_backend::types::SpanId::try_from([1_u8; 8]).unwrap(),
+        span_id: SpanId::try_from([1_u8; 8]).unwrap(),
     }
 }
 
@@ -217,6 +220,7 @@ async fn use_every_group_built(backend: &PostgresBackend) {
         .unwrap();
     backend.release_sampler(&node).await.unwrap();
     backend.node_leave(&node).await.unwrap();
+    use_the_call_path(backend, &op).await;
     for kind in [
         SweepKind::Revisions,
         SweepKind::Registrations,
@@ -224,6 +228,103 @@ async fn use_every_group_built(backend: &PostgresBackend) {
     ] {
         backend.sweep(kind, 1).await.unwrap();
     }
+}
+
+/// The methods that wait for responders, dispatch, claim and list calls, on a registration that is live.
+async fn use_the_call_path(backend: &PostgresBackend, op: &OpId) {
+    let now = backend.now().await.unwrap();
+    let group: GroupName = "default".parse().unwrap();
+    let session = SessionId::try_from("session-b").unwrap();
+    let node = NodeId::generate();
+    let registration = Registration {
+        reg_id: RegId::generate(),
+        client_id: "client-b".to_owned(),
+        session_id: session.clone(),
+        node_id: node,
+        group: group.clone(),
+        ops: vec![op.clone()],
+        capacity: 4,
+        labels: std::collections::BTreeMap::new(),
+        lease_ttl: Duration::from_secs(30),
+        sdk: None,
+    };
+    backend.register(registration.clone()).await.unwrap();
+    backend
+        .renew(
+            &session,
+            &[RegRenewal {
+                reg_id: registration.reg_id,
+                advertised_credits: 4,
+            }],
+        )
+        .await
+        .unwrap();
+    let to_group = |span: u8| DispatchSpec {
+        target: Target::Group {
+            branch: Branch::Unicast,
+            group: group.clone(),
+            span_id: SpanId::try_from([span; 8]).unwrap(),
+        },
+        attempt: AttemptNumber::try_from(1).unwrap(),
+        queue_expires_at: Ts::try_from(now.unix_micros() + 30_000_000).unwrap(),
+        avoid_session: None,
+        collect: None,
+        prefer: None,
+    };
+    let waiting = a_call(op, now);
+    backend.admit(waiting.clone()).await.unwrap();
+    backend
+        .wait(
+            &waiting.call_id,
+            Ts::try_from(now.unix_micros() + 1_000_000).unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    let queued = a_call(op, now);
+    backend.admit(queued.clone()).await.unwrap();
+    backend.dispatch(&queued.call_id, to_group(2)).await.unwrap();
+    backend
+        .claim_invocations(ClaimRequest {
+            claim_id: ClaimId::try_from("claim-1").unwrap(),
+            reg_id: registration.reg_id,
+            session_id: session.clone(),
+            node_id: node,
+            max: 1,
+            lease_ttl: Duration::from_secs(30),
+            continuation: None,
+        })
+        .await
+        .unwrap();
+    let stepped = a_call(op, now);
+    backend.admit(stepped.clone()).await.unwrap();
+    backend
+        .dispatch_and_claim(
+            &stepped.call_id,
+            to_group(3),
+            LocalClaim {
+                claim_id: ClaimId::try_from("claim-2").unwrap(),
+                reg_id: registration.reg_id,
+                session_id: session,
+                node_id: node,
+                lease_ttl: Duration::from_secs(30),
+            },
+        )
+        .await
+        .unwrap();
+    backend
+        .calls(
+            CallFilter::default(),
+            Page {
+                after: None,
+                limit: NonZeroU32::MIN,
+            },
+        )
+        .await
+        .unwrap();
+    backend.dedup_record(op, "client-a", "key-1").await.unwrap();
+    backend.cluster_counts().await.unwrap();
+    backend.deregister(&registration.reg_id).await.unwrap();
 }
 
 #[tokio::test]

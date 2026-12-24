@@ -19,14 +19,14 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use ostrel_values::Ts;
 
 const OP: &str = "acme.orders.v1.Orders/Create";
-const START: i64 = 1_700_000_000_000_000;
+pub(crate) const START: i64 = 1_700_000_000_000_000;
 const GRACE: Duration = Duration::from_secs(5);
 
-fn at(micros: i64) -> Result<Ts, BoxError> {
+pub(crate) fn at(micros: i64) -> Result<Ts, BoxError> {
     Ok(Ts::try_from(micros)?)
 }
 
-fn call(token: Option<&'static [u8]>) -> Result<NewCall, BoxError> {
+pub(crate) fn call(token: Option<&'static [u8]>) -> Result<NewCall, BoxError> {
     let call_id = CallId::generate();
     let op: OpId = OP.parse()?;
     Ok(NewCall {

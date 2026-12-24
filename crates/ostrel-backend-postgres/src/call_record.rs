@@ -17,7 +17,7 @@ use crate::functions::{column, parse_stored, unexpected, within};
 use crate::ttl::instant;
 
 /// The group the unassigned queue of an op is stored under.
-const UNASSIGNED_QUEUE: &str = "*";
+pub(crate) const UNASSIGNED_QUEUE: &str = "*";
 
 fn attempt_number(value: i32, function: &'static str) -> Result<AttemptNumber> {
     AttemptNumber::try_from(within::<u32>(i64::from(value), function)?)

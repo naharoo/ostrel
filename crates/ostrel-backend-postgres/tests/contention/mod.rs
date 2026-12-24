@@ -19,19 +19,19 @@ use tokio::task::JoinHandle;
 use tokio_postgres::{Client, NoTls};
 
 /// How long a condition of the server is waited for before the test is called hung.
-const CONDITION_WITHIN: Duration = Duration::from_secs(60);
+pub(crate) const CONDITION_WITHIN: Duration = Duration::from_secs(60);
 const PACKAGE: &str = "acme.orders.v1";
-const OP: &str = "acme.orders.v1.Orders/Create";
+pub(crate) const OP: &str = "acme.orders.v1.Orders/Create";
 
-fn package() -> Result<ContractPackage, BoxError> {
+pub(crate) fn package() -> Result<ContractPackage, BoxError> {
     Ok(PACKAGE.parse()?)
 }
 
-fn op() -> Result<OpId, BoxError> {
+pub(crate) fn op() -> Result<OpId, BoxError> {
     Ok(OP.parse()?)
 }
 
-fn write(content: u64) -> Result<RevisionWrite, BoxError> {
+pub(crate) fn write(content: u64) -> Result<RevisionWrite, BoxError> {
     Ok(RevisionWrite {
         package: package()?,
         content_hash: format!("sha256:{content:064x}").parse()?,
@@ -42,7 +42,7 @@ fn write(content: u64) -> Result<RevisionWrite, BoxError> {
     })
 }
 
-fn registration(node_id: NodeId) -> Result<Registration, BoxError> {
+pub(crate) fn registration(node_id: NodeId) -> Result<Registration, BoxError> {
     Ok(Registration {
         reg_id: RegId::generate(),
         client_id: "client-a".to_owned(),
@@ -84,15 +84,15 @@ pub(crate) async fn rig(command_timeout: Duration) -> Result<Rig, BoxError> {
 }
 
 /// A connection of the administrator, whose open transaction holds a point of the transition open.
-struct Gate {
-    pid: i32,
-    client: Client,
+pub(crate) struct Gate {
+    pub(crate) pid: i32,
+    pub(crate) client: Client,
     _driver: JoinHandle<()>,
 }
 
 impl Rig {
     /// A connection of the administrator whose open transaction holds a point of the transition open.
-    async fn gate(&self) -> Result<Gate, BoxError> {
+    pub(crate) async fn gate(&self) -> Result<Gate, BoxError> {
         let gate = self.connection().await?;
         gate.client
             .batch_execute(&format!(
@@ -106,11 +106,11 @@ impl Rig {
 
     /// A connection of the administrator that never opens a transaction: the server snapshots the activity view
     /// once for each transaction, so a watcher inside one would read the first state it saw for ever.
-    async fn watcher(&self) -> Result<Gate, BoxError> {
+    pub(crate) async fn watcher(&self) -> Result<Gate, BoxError> {
         self.connection().await
     }
 
-    async fn connection(&self) -> Result<Gate, BoxError> {
+    pub(crate) async fn connection(&self) -> Result<Gate, BoxError> {
         let (client, connection) = tokio_postgres::connect(self.running.admin_url(), NoTls).await?;
         let driver = tokio::spawn(async move {
             drop(connection.await);
@@ -129,7 +129,7 @@ impl Rig {
     }
 
     /// The number of sessions of the server that wait for a lock in a call of `function`.
-    async fn waiting_in(&self, admin: &Gate, function: &str) -> Result<i64, BoxError> {
+    pub(crate) async fn waiting_in(&self, admin: &Gate, function: &str) -> Result<i64, BoxError> {
         let rows = admin
             .client
             .query_typed(
@@ -143,7 +143,7 @@ impl Rig {
         Ok(rows.first().ok_or("no row")?.get::<_, i64>(0))
     }
 
-    async fn until_waiting_in<T: std::fmt::Debug>(
+    pub(crate) async fn until_waiting_in<T: std::fmt::Debug>(
         &self,
         watcher: &Gate,
         function: &str,
@@ -191,7 +191,7 @@ impl Rig {
     }
 }
 
-async fn done<T>(task: JoinHandle<T>) -> Result<T, BoxError> {
+pub(crate) async fn done<T>(task: JoinHandle<T>) -> Result<T, BoxError> {
     Ok(tokio::time::timeout(CONDITION_WITHIN, task).await??)
 }
 
