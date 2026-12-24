@@ -51,8 +51,18 @@ fn app(check: ContractCheck, push: ContractPush) -> Router {
 }
 
 fn app_counting(check: ContractCheck, push: ContractPush, failures: &AuthFailures) -> Router {
+    app_limited(check, push, failures, 1_000)
+}
+
+/// An app whose client source may send `burst` refusals before it is limited.
+fn app_limited(
+    check: ContractCheck,
+    push: ContractPush,
+    failures: &AuthFailures,
+    burst: u32,
+) -> Router {
     router(AdminApiState {
-        source: test_support::source(1_000, &[]),
+        source: test_support::source(burst, &[]),
         failures: failures.clone(),
         auth: Arc::new(control_auth()),
         check,
@@ -867,6 +877,32 @@ async fn a_valid_token_without_a_role_and_a_valid_token_count_no_failure() {
     nothing_else_counted(&failures, &[]);
 }
 
+#[tokio::test]
+async fn a_token_without_a_role_refused_by_ownership_counts_no_failure_and_spends_no_refusal_of_its_source()
+ {
+    let failures = AuthFailures::default();
+    let token = roleless_token();
+    let (check, calls) = scripted_check(|| Err(not_owner()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let app = app_limited(check, push, &failures, 1);
+    for attempt in 1..=3 {
+        let answer = send(
+            app.clone(),
+            authorized(CHECK_PATH, &json_body(), token.expose()),
+        )
+        .await;
+
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "attempt {attempt}");
+        assert_eq!(
+            answer.body["errors"],
+            not_owner_errors(),
+            "attempt {attempt}"
+        );
+    }
+    assert_eq!(calls.calls().len(), 3);
+    nothing_else_counted(&failures, &[]);
+}
+
 fn get(path: &str, token: &str) -> Request<Body> {
     Request::builder()
         .method(Method::GET)
@@ -975,6 +1011,11 @@ async fn a_check_the_ownership_rule_denies_is_refused_the_same_for_a_token_with_
         };
 
         assert_eq!(answer.status, StatusCode::FORBIDDEN, "{subject}");
+        assert_eq!(
+            answer.body["type"], "urn:ostrel:control:forbidden",
+            "{subject}"
+        );
+        assert_eq!(answer.body["status"], 403, "{subject}");
         assert_eq!(answer.body["errors"], not_owner_errors(), "{subject}");
         assert!(
             log.text().contains("action=contract.ownership_denied"),
@@ -1006,6 +1047,11 @@ async fn a_push_the_ownership_rule_denies_is_refused_the_same_for_a_token_with_a
         };
 
         assert_eq!(answer.status, StatusCode::FORBIDDEN, "{subject}");
+        assert_eq!(
+            answer.body["type"], "urn:ostrel:control:forbidden",
+            "{subject}"
+        );
+        assert_eq!(answer.body["status"], 403, "{subject}");
         assert_eq!(answer.body["errors"], not_owner_errors(), "{subject}");
         assert!(
             log.text().contains("action=contract.ownership_denied"),
@@ -1031,14 +1077,27 @@ async fn a_forced_push_of_a_token_that_grants_no_role_is_asked_of_the_pipeline_a
         ))
     });
     let token = roleless_token();
+    let log = CapturedLog::default();
 
-    let answer = send(
-        app(check, push),
-        authorized(PUSH_PATH, &forced_json_body(), token.expose()),
-    )
-    .await;
+    let answer = {
+        let _guard = log.guard();
+        send(
+            app(check, push),
+            authorized(PUSH_PATH, &forced_json_body(), token.expose()),
+        )
+        .await
+    };
 
     assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert_eq!(answer.body["type"], "urn:ostrel:control:forbidden");
+    assert_eq!(answer.body["status"], 403);
+    let audited = log.text();
+    assert!(
+        audited.contains("action=contract.ownership_denied"),
+        "{audited}"
+    );
+    assert!(audited.contains("subject=sam"), "{audited}");
+    assert!(audited.contains("target=acme.orders.v1"), "{audited}");
     assert_eq!(
         answer.body["errors"],
         json!([{
