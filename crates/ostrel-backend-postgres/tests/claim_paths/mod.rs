@@ -69,6 +69,40 @@ async fn a_continuation_with_a_position_beyond_what_a_bigint_holds_is_invalid_an
     Ok(())
 }
 
+#[tokio::test]
+async fn a_continuation_position_of_eighteen_digits_is_read_and_one_of_nineteen_is_refused_though_a_bigint_holds_it()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let registered = registration(NodeId::generate())?;
+    rig.backend.register(registered.clone()).await?;
+
+    let mut too_long = claiming(&registered, "claim-1", 1)?;
+    too_long.continuation = Some(continuation(registered.reg_id, "1000000000000000000", "1")?);
+    let refused = rig.backend.claim_invocations(too_long).await;
+    let mut longest = claiming(&registered, "claim-1", 1)?;
+    longest.continuation = Some(continuation(
+        registered.reg_id,
+        "999999999999999999",
+        "999999999999999999",
+    )?);
+    let accepted = rig.backend.claim_invocations(longest).await?;
+
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        (accepted.invocations.len(), accepted.continuation),
+        (0, None)
+    );
+    assert_eq!(
+        claims_written(&rig).await?,
+        1,
+        "only the accepted claim wrote"
+    );
+    Ok(())
+}
+
 pub(crate) fn to_unassigned(
     allowed_groups: Option<Vec<GroupName>>,
     avoid_session: Option<SessionId>,

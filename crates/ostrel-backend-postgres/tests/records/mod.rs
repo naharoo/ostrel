@@ -84,13 +84,22 @@ async fn a_broadcast_record_reports_the_collect_policy_it_was_dispatched_with_wh
 #[tokio::test]
 async fn the_branches_of_a_broadcast_record_are_in_the_order_the_dispatch_named_their_groups()
 -> Result<(), BoxError> {
+    branches_are_read_back_in_dispatch_order(&["us", "ap", "eu"]).await
+}
+
+#[tokio::test]
+async fn the_branches_of_a_broadcast_whose_names_sort_differently_by_byte_and_by_collation_are_read_in_dispatch_order()
+-> Result<(), BoxError> {
+    branches_are_read_back_in_dispatch_order(&["a_b", "a-b", "a.b", "a0b", "b-a", "a1"]).await
+}
+
+async fn branches_are_read_back_in_dispatch_order(names: &[&str]) -> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(30)).await?;
     let new = broadcast()?;
     rig.backend.admit(new.clone()).await?;
-    let names = ["us", "ap", "eu"];
 
     rig.backend
-        .dispatch(&new.call_id, to_groups(&names, CollectRule::All)?)
+        .dispatch(&new.call_id, to_groups(names, CollectRule::All)?)
         .await?;
 
     let record = rig.backend.call(&new.call_id).await?.ok_or("no record")?;
