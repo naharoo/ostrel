@@ -109,6 +109,7 @@ pub struct UnservableOp {
 /// The step that rejected a check or push, with what it found.
 #[derive(Debug, thiserror::Error)]
 pub enum PipelineError {
+    /// The upload does not parse, which is refused before ownership, or does not link, which is refused after it.
     #[error("parse and link: {0}")]
     Link(#[from] LinkError),
     #[error("ownership: {0}")]
@@ -230,7 +231,7 @@ impl ContractPipeline {
         }
     }
 
-    /// The steps that need no Backend: parse and link through servability.
+    /// The steps that need no Backend, in order: parse, ownership, then link through servability.
     fn validate(
         &self,
         principal: &ControlPrincipal,
