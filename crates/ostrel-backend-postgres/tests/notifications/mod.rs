@@ -637,3 +637,49 @@ async fn a_notice_of_exactly_the_most_bytes_postgres_takes_arrives_and_one_byte_
         "backend rejected the request as invalid: a notice of 8000 bytes is longer than the 7999 bytes Postgres takes"
     );
 }
+
+#[tokio::test]
+async fn losing_two_of_three_listen_connections_at_once_interrupts_once_and_resumes_once_when_both_are_back()
+ {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let proxy = Proxy::start(address_of(running.admin_url()).unwrap())
+        .await
+        .unwrap();
+    let backend = node(
+        settings_listening_through(&running, &proxy, &schema_name())
+            .unwrap()
+            .with_listen_connections(NonZeroU32::new(3).unwrap())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let mut events = backend
+        .subscribe(&[Channel::Contracts, Channel::Membership])
+        .await
+        .unwrap();
+
+    proxy.refuse(true);
+    let before = proxy.accepted();
+    support::administer(
+        running.admin_url(),
+        "SELECT pg_terminate_backend(pid) FROM (SELECT pid FROM pg_stat_activity \
+         WHERE application_name = 'ostrel-listen' ORDER BY backend_start LIMIT 2) AS two",
+    )
+    .await
+    .unwrap();
+    let told_down = next(&mut events).await.unwrap();
+    until_accepted(&proxy, before + 2).await.unwrap();
+    let held_while_both_are_down = held(&mut events).await;
+    proxy.refuse(false);
+    let told_up = next(&mut events).await.unwrap();
+    backend
+        .notify(Channel::Contracts, changed(7))
+        .await
+        .unwrap();
+
+    assert_eq!(told_down, interrupted());
+    assert_eq!(held_while_both_are_down, None);
+    assert_eq!(told_up, resumed());
+    assert_eq!(next(&mut events).await.unwrap(), changed(7));
+    assert_eq!(held(&mut events).await, None);
+}
