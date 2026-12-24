@@ -78,6 +78,18 @@ impl PostgresBackend {
         Self::connect_with_time(settings, TimeSource::Database).await
     }
 
+    /// Connects as a node that only migrates: no listen connection is opened and no self-test runs, whatever the
+    /// settings say about notifications, since nothing is served that a notice could reach.
+    ///
+    /// # Errors
+    ///
+    /// As [`PostgresBackend::connect`], bar the errors of the listen connections.
+    pub async fn connect_for_migration(
+        settings: PostgresSettings,
+    ) -> std::result::Result<Self, ConnectError> {
+        Self::connect(settings.without_notifications()).await
+    }
+
     /// Like [`PostgresBackend::connect`], but Backend time is `clock`'s, so tests control it.
     ///
     /// # Errors
