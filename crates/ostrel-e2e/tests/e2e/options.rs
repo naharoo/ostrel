@@ -10,7 +10,7 @@ use ostrel_e2e::config_options::{
 };
 use ostrel_e2e::node_config::{CLIENT_ID, Extra};
 use ostrel_sdk::{Executed, OutcomeCode, RejectReason};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::support::{Test, cluster_with, failed, issue_call, options};
 
@@ -206,6 +206,24 @@ async fn a_control_principal_of_a_lesser_role_is_refused_a_push_and_a_second_adm
     assert_eq!(viewer.status, 403, "{:?}", viewer.body);
     assert_eq!(second_admin.status, 200, "{:?}", second_admin.body);
     assert_eq!(stranger.status, 403, "{:?}", stranger.body);
+    let ownership_refusal = json!([{
+        "path": example_contract::PACKAGE,
+        "code": "ADMIN_ONLY",
+        "message": format!(
+            "no registry.ownership prefix matches {}, so only an admin may push it",
+            example_contract::PACKAGE
+        ),
+    }]);
+    assert_eq!(
+        viewer.body["errors"], ownership_refusal,
+        "{:?}",
+        viewer.body
+    );
+    assert_eq!(
+        stranger.body["errors"], ownership_refusal,
+        "{:?}",
+        stranger.body
+    );
     Ok(())
 }
 
