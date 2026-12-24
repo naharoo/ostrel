@@ -10,6 +10,25 @@ use crate::functions::unexpected;
 use crate::listing::record_name_of;
 use crate::moved::{call_id_of, finished_outcome, moved, tag_of};
 
+fn valid_reason(request: &CancelRequest) -> Result<CancelReason> {
+    CancelReason::try_from(request.reason.as_str()).map_err(|error: CancelReasonError| {
+        ostrel_backend::BackendError::Invalid {
+            detail: error.to_string(),
+        }
+    })
+}
+
+/// What `cancel_call` is told to look the call up by: the kind of selector, and the call id or the name of the
+/// Dedup Record.
+fn selected(selector: &CallSelector) -> (&'static str, String) {
+    match selector {
+        CallSelector::CallId(call_id) => ("call", call_id.to_string()),
+        CallSelector::IdempotencyKey { op, scope, key } => {
+            ("record", record_name_of(op, scope, key))
+        }
+    }
+}
+
 impl PostgresBackend {
     pub(crate) async fn cancel_call(
         &self,
@@ -17,17 +36,8 @@ impl PostgresBackend {
         request: &CancelRequest,
     ) -> Result<CancelResult> {
         let function = "cancel_call";
-        let reason = CancelReason::try_from(request.reason.as_str()).map_err(
-            |error: CancelReasonError| ostrel_backend::BackendError::Invalid {
-                detail: error.to_string(),
-            },
-        )?;
-        let (kind, target) = match selector {
-            CallSelector::CallId(call_id) => ("call", call_id.to_string()),
-            CallSelector::IdempotencyKey { op, scope, key } => {
-                ("record", record_name_of(op, scope, key))
-            }
-        };
+        let reason = valid_reason(request)?;
+        let (kind, target) = selected(selector);
         let rows = self
             .mutate(
                 function,
@@ -55,3 +65,7 @@ impl PostgresBackend {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "cancellation_test.rs"]
+mod cancellation_test;

@@ -115,3 +115,7 @@ pub(crate) fn moved(rows: &[Row], function: &'static str) -> Result<Moved> {
         attempts,
     })
 }
+
+#[cfg(test)]
+#[path = "moved_test.rs"]
+mod moved_test;

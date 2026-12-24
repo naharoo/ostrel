@@ -6,12 +6,48 @@ use crate::backend::PostgresBackend;
 use crate::functions::{column, unexpected};
 use crate::ttl::{beyond_range, ttl_micros};
 
+const FUNCTION: &str = "progress_attempts";
+
+/// The position of the entry whose lease reaches beyond the time range (counting from one), and the time it was
+/// measured at, from the detail the function answers.
+fn beyond_range_at(detail: &str) -> Result<(usize, i64)> {
+    let (position, now) = detail
+        .split_once(':')
+        .ok_or_else(|| unexpected(FUNCTION, "the position and time of a lease"))?;
+    let position = position
+        .parse()
+        .map_err(|_unreadable| unexpected(FUNCTION, "the position of a lease"))?;
+    let now = now
+        .parse()
+        .map_err(|_unreadable| unexpected(FUNCTION, "the time of a lease"))?;
+    Ok((position, now))
+}
+
+fn one_state_per_entry(rows: usize, entries: usize) -> Result<()> {
+    if rows == entries {
+        Ok(())
+    } else {
+        Err(unexpected(FUNCTION, "one state per heartbeat entry"))
+    }
+}
+
+fn attempt_state(tag: &str, reason: Option<String>) -> Result<AttemptState> {
+    match tag {
+        "running" => Ok(AttemptState::Running),
+        "cancel_requested" => Ok(AttemptState::CancelRequested {
+            reason: reason.unwrap_or_default(),
+        }),
+        "gone" => Ok(AttemptState::Gone),
+        _ => Err(unexpected(FUNCTION, "a known attempt state")),
+    }
+}
+
 impl PostgresBackend {
     pub(crate) async fn renew_attempts(
         &self,
         entries: &[AttemptProgress],
     ) -> Result<Vec<AttemptState>> {
-        let function = "progress_attempts";
+        let function = FUNCTION;
         let mut call_ids = Vec::with_capacity(entries.len());
         let mut branches = Vec::with_capacity(entries.len());
         let mut numbers = Vec::with_capacity(entries.len());
@@ -76,15 +112,7 @@ impl PostgresBackend {
             && column::<String>(first, 0)? == "beyond_time_range"
         {
             let detail: String = column(first, 1)?;
-            let (position, now) = detail
-                .split_once(':')
-                .ok_or_else(|| unexpected(function, "the position and time of a lease"))?;
-            let position: usize = position
-                .parse()
-                .map_err(|_unreadable| unexpected(function, "the position of a lease"))?;
-            let now = now
-                .parse()
-                .map_err(|_unreadable| unexpected(function, "the time of a lease"))?;
+            let (position, now) = beyond_range_at(&detail)?;
             let lease_ttl = position
                 .checked_sub(1)
                 .and_then(|index| entries.get(index))
@@ -92,18 +120,18 @@ impl PostgresBackend {
                 .ok_or_else(|| unexpected(function, "the position of an entry"))?;
             return Err(beyond_range(now, lease_ttl)?);
         }
-        if rows.len() != entries.len() {
-            return Err(unexpected(function, "one state per heartbeat entry"));
-        }
+        one_state_per_entry(rows.len(), entries.len())?;
         rows.iter()
-            .map(|row| match column::<String>(row, 0)?.as_str() {
-                "running" => Ok(AttemptState::Running),
-                "cancel_requested" => Ok(AttemptState::CancelRequested {
-                    reason: column::<Option<String>>(row, 1)?.unwrap_or_default(),
-                }),
-                "gone" => Ok(AttemptState::Gone),
-                _ => Err(unexpected(function, "a known attempt state")),
+            .map(|row| {
+                attempt_state(
+                    &column::<String>(row, 0)?,
+                    column::<Option<String>>(row, 1)?,
+                )
             })
             .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "attempt_progress_test.rs"]
+mod attempt_progress_test;

@@ -471,7 +471,8 @@ async fn a_claim_that_meets_a_call_a_heartbeat_batch_holds_passes_it_over_and_ta
 }
 
 #[tokio::test]
-async fn a_resolution_that_finds_its_call_stale_takes_no_lock_on_the_branches() -> Result<(), BoxError> {
+async fn a_resolution_that_finds_its_call_stale_takes_no_lock_on_the_branches()
+-> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
     let call_id = crate::queues::queued(&rig, 1).await?;
     let gate = rig.gate().await?;

@@ -124,3 +124,46 @@ async fn the_end_of_an_attempt_nobody_claimed_names_no_call_in_the_record() -> R
     assert_eq!(ends[0].call_id, "");
     Ok(())
 }
+
+/// The positions the adapter reads a moved row's columns at, each with the column the database declares there.
+const MOVED_COLUMNS: [(usize, &str); 12] = [
+    (0, "tag"),
+    (3, "call_id"),
+    (4, "left_state"),
+    (11, "out_code"),
+    (15, "led_kind"),
+    (20, "led_attempt"),
+    (22, "led_group"),
+    (23, "is_final"),
+    (24, "detail"),
+    (25, "branch"),
+    (28, "phase_left"),
+    (33, "a_details"),
+];
+
+/// The attributes of the composite type of a moved row, as a query over the catalogue.
+fn moved_attributes(rig: &crate::contention::Rig, condition: &str) -> String {
+    format!(
+        "SELECT {condition} FROM pg_attribute a JOIN pg_type t ON t.typrelid = a.attrelid \
+         JOIN pg_namespace n ON n.oid = t.typnamespace \
+         WHERE n.nspname = '{}' AND t.typname = 'moved_t' AND a.attnum > 0 AND NOT a.attisdropped",
+        rig.schema
+    )
+}
+
+#[tokio::test]
+async fn the_columns_of_a_moved_row_stand_where_the_adapter_reads_them() -> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+
+    for (position, name) in MOVED_COLUMNS {
+        let at = rig
+            .count(&format!(
+                "{} AND a.attname = '{name}'",
+                moved_attributes(&rig, "(a.attnum - 1)::bigint")
+            ))
+            .await?;
+        assert_eq!(at, i64::try_from(position)?, "{name}");
+    }
+    assert_eq!(rig.count(&moved_attributes(&rig, "count(*)")).await?, 34);
+    Ok(())
+}
