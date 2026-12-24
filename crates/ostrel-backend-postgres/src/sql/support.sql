@@ -10,6 +10,8 @@ BEGIN
 END
 $$;
 
+-- Every function takes its locks in the order the ADR "Locks are taken in one written order, and a claim never waits
+-- for a call row" writes down: claim, contract sequence, ops, registrations, groups, call keys, call rows, queues.
 CREATE OR REPLACE FUNCTION {schema}.lock_ops(p_ops text[], p_exclusive boolean) RETURNS void
 LANGUAGE plpgsql AS $$
 DECLARE
