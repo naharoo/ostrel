@@ -214,6 +214,13 @@ async fn a_layout_that_is_not_a_number_is_unreadable() {
     );
 }
 
+/// A connection that never opens a transaction, for what must be read from outside the one a test holds open: the
+/// server snapshots the activity view once for each transaction, so a watcher inside one would read the sessions
+/// it saw first for ever.
+async fn watching_connection(running: &Running) -> Result<Admin, BoxError> {
+    admin(running).await
+}
+
 /// How many sessions wait for an advisory lock right now.
 async fn waiting_for_an_advisory_lock(admin: &Admin) -> Result<i64, BoxError> {
     admin
@@ -253,6 +260,7 @@ async fn a_migration_that_waits_for_a_lock_nobody_releases_gives_up_after_the_co
         .unwrap(),
     );
     let admin = admin(&running).await.unwrap();
+    let watcher = watching_connection(&running).await.unwrap();
     admin.client.batch_execute("BEGIN").await.unwrap();
     admin
         .client
@@ -265,7 +273,7 @@ async fn a_migration_that_waits_for_a_lock_nobody_releases_gives_up_after_the_co
         let node = Arc::clone(&node);
         tokio::spawn(async move { node.migrate(LAYOUT_VERSION).await })
     };
-    until_sessions_wait_for_an_advisory_lock(&admin, 1)
+    until_sessions_wait_for_an_advisory_lock(&watcher, 1)
         .await
         .unwrap();
 
@@ -285,7 +293,7 @@ async fn a_migration_that_waits_for_a_lock_nobody_releases_gives_up_after_the_co
         Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
     );
     assert_eq!(
-        admin
+        watcher
             .count(&format!(
                 "SELECT count(*) FROM pg_namespace WHERE nspname = '{schema}'"
             ))
@@ -306,6 +314,7 @@ async fn nodes_that_migrate_at_once_wait_for_one_transaction_scoped_lock_and_lea
         Arc::new(connect(&running, &schema).await.unwrap()),
     ];
     let admin = admin(&running).await.unwrap();
+    let watcher = watching_connection(&running).await.unwrap();
     admin.client.batch_execute("BEGIN").await.unwrap();
     admin
         .client
@@ -322,10 +331,10 @@ async fn nodes_that_migrate_at_once_wait_for_one_transaction_scoped_lock_and_lea
         })
         .collect();
 
-    until_sessions_wait_for_an_advisory_lock(&admin, 2)
+    until_sessions_wait_for_an_advisory_lock(&watcher, 2)
         .await
         .unwrap();
-    let before = admin
+    let before = watcher
         .count(&format!(
             "SELECT count(*) FROM pg_namespace WHERE nspname = '{schema}'"
         ))
