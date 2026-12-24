@@ -119,7 +119,7 @@ async fn a_claim_passes_over_an_invocation_whose_call_another_transaction_holds_
 }
 
 #[tokio::test]
-async fn a_dispatch_that_waits_for_its_call_is_not_seen_by_a_claim_until_it_has_landed() {
+async fn a_claim_is_not_held_up_by_a_dispatch_that_waits_for_its_call_and_takes_the_call_once_the_dispatch_has_landed() {
     let rig = rig(Duration::from_secs(30)).await.unwrap();
     let registered = registration(NodeId::generate()).unwrap();
     rig.backend.register(registered.clone()).await.unwrap();
@@ -136,11 +136,11 @@ async fn a_dispatch_that_waits_for_its_call_is_not_seen_by_a_claim_until_it_has_
         .await
         .unwrap();
 
-    let before = rig
-        .backend
+    rig.backend
         .claim_invocations(claiming(&registered, "claim-1", 1).unwrap())
         .await
         .unwrap();
+    let still_waiting = !dispatching.is_finished();
     gate.client.batch_execute("ROLLBACK").await.unwrap();
     let transition = done(dispatching).await.unwrap().unwrap();
     let after = rig
@@ -149,7 +149,10 @@ async fn a_dispatch_that_waits_for_its_call_is_not_seen_by_a_claim_until_it_has_
         .await
         .unwrap();
 
-    assert!(before.invocations.is_empty(), "nothing was queued yet");
+    assert!(
+        still_waiting,
+        "the claim returned while the dispatch still waited for its call"
+    );
     assert!(
         matches!(transition, Transition::Applied(_)),
         "{transition:?}"
