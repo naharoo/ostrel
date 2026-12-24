@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::admission::call;
 use crate::contention::{OP, Rig, done, registration, rig};
-use crate::queues::claiming;
+use crate::queues::{claiming, queued};
 use ostrel_backend::types::{Admission, DedupSpec, Made, NewCall, QuotaCheck, quota_key_hash};
 use ostrel_backend::{Backend, BackendError, BoxError};
 use ostrel_values::NodeId;
@@ -256,6 +256,81 @@ async fn quota_keys_are_locked_in_the_order_of_their_hashes_whatever_order_the_c
             call_id: new.call_id,
             made: Made::New
         }
+    );
+    Ok(())
+}
+
+/// Calls the purge of a call on its own connection, which the task keeps until the purge ended.
+async fn purging(rig: &Rig, call_id: &str) -> Result<JoinHandle<Result<(), BoxError>>, BoxError> {
+    let statement = format!("SELECT \"{}\".purge_call('{call_id}')", rig.schema);
+    let session = rig.connection().await?;
+    Ok(tokio::spawn(async move {
+        session.client.batch_execute(&statement).await?;
+        Ok(())
+    }))
+}
+
+#[tokio::test]
+async fn a_purge_waits_for_the_invocation_a_claim_holds_before_it_touches_any_entry_of_the_call()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let call_id = queued(&rig, 1).await?;
+    let gate = rig.gate().await?;
+    let watcher = rig.watcher().await?;
+    gate.client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".invocations WHERE call_id = '{call_id}' FOR UPDATE",
+            rig.schema
+        ))
+        .await?;
+
+    let mut purge = purging(&rig, &call_id.to_string()).await?;
+    let waiting = rig.until_waiting_in(&watcher, "purge_call", &mut purge).await;
+    let entry_is_free = watcher
+        .client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".expiry WHERE kind = 'Queue' AND starts_with(subject, '{call_id}|') \
+             FOR UPDATE NOWAIT",
+            rig.schema
+        ))
+        .await;
+    gate.client.batch_execute("ROLLBACK").await?;
+    waiting?;
+    done(purge).await??;
+
+    entry_is_free?;
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT count(*) FROM \"{}\".expiry WHERE starts_with(subject, '{call_id}|')",
+            rig.schema
+        ))
+        .await?,
+        0
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_purge_removes_the_stop_grace_entry_of_an_attempt_of_the_call() -> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let call_id = queued(&rig, 1).await?;
+    let gate = rig.connection().await?;
+    gate.client
+        .batch_execute(&format!(
+            "INSERT INTO \"{}\".expiry (kind, subject, due_at) VALUES ('StopGrace', '{call_id}||1', 1)",
+            rig.schema
+        ))
+        .await?;
+
+    done(purging(&rig, &call_id.to_string()).await?).await??;
+
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT count(*) FROM \"{}\".expiry WHERE kind = 'StopGrace'",
+            rig.schema
+        ))
+        .await?,
+        0
     );
     Ok(())
 }
