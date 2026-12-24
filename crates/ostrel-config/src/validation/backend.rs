@@ -1,6 +1,10 @@
 use super::{Condition, Report, ViolationKind};
 use crate::{BackendConfig, BackendKind, PostgresConfig, RedisConfig, RedisMode};
 
+/// The most listen connections of a Postgres deployment: the Postgres channels its notices travel on are sixteen, and
+/// a connection past the last would listen on nothing.
+pub const MAX_POSTGRES_LISTEN_CONNECTIONS: u32 = 16;
+
 pub(super) fn check(backend: &BackendConfig, report: &mut Report) {
     check_section(
         backend.kind,
@@ -123,6 +127,14 @@ fn check_postgres(postgres: &PostgresConfig, report: &mut Report) {
     if notifications.enabled {
         if let Some(connections) = notifications.connections {
             report.positive("backend.postgres.notifications.connections", connections);
+            if connections > MAX_POSTGRES_LISTEN_CONNECTIONS {
+                report.push(
+                    "backend.postgres.notifications.connections",
+                    ViolationKind::TooLarge {
+                        limit: u64::from(MAX_POSTGRES_LISTEN_CONNECTIONS),
+                    },
+                );
+            }
         }
     } else {
         let notifications_disabled = ViolationKind::NotAllowed {

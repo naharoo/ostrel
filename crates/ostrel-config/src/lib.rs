@@ -44,7 +44,7 @@ pub use secret::{
     SecretRef, SecretReferenceError, SecretResolutionError, SecretSource, SecretValue,
 };
 pub use validation::{
-    Condition, ConfigViolations, MAX_TOKEN_BURST, MAX_TOKEN_BURST_SECONDS,
+    Condition, ConfigViolations, MAX_POSTGRES_LISTEN_CONNECTIONS, MAX_TOKEN_BURST, MAX_TOKEN_BURST_SECONDS,
     MAX_TOKEN_RATE_PER_SECOND, OPERATOR_BY_PREFIX, SEALED_PAYLOAD_OVERHEAD_BYTES, UserTokens,
     Violation, ViolationKind, least_message_bytes, redirect_path_is_servable,
     token_limit_violations,

@@ -74,7 +74,7 @@ backend:
     notifications:
       enabled: bool                  # true ; false = polling only, no LISTEN, capabilities say notifications: false
       url_env | url_file: string     # optional; a direct URL for the LISTEN connections alone (a pooled main URL keeps notifications on behind a transaction pooler)
-      connections: int               # 1 ; LISTEN connections
+      connections: int               # 1 ; LISTEN connections, 1 to 16 (the Postgres channels of a deployment)
 
 listeners:                           # REQUIRED, ≥1 data listener
   - name: string                     # unique

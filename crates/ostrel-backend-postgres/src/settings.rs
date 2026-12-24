@@ -4,10 +4,11 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use ostrel_backend::types::Retention;
-use ostrel_config::{ClusterConfig, SecretRef, SecretResolutionError, SecretSource};
+use ostrel_config::{
+    ClusterConfig, MAX_POSTGRES_LISTEN_CONNECTIONS, SecretRef, SecretResolutionError, SecretSource,
+};
 use tokio_postgres::config::{Host, SslMode};
 
-use crate::notices::NOTICE_CHANNELS;
 use crate::schema::{SchemaName, SchemaNameError};
 use crate::tls::{InvalidPem, PostgresTls, Transport};
 
@@ -121,9 +122,9 @@ pub enum SettingsError {
 /// A number of listen connections: one or more, and no more than there are Postgres channels to share among them,
 /// since a connection past the last channel would listen on nothing and still be tested and reported lost.
 fn listen_connections(count: u32) -> Result<NonZeroU32, SettingsError> {
-    if count > NOTICE_CHANNELS {
+    if count > MAX_POSTGRES_LISTEN_CONNECTIONS {
         return Err(SettingsError::TooManyListenConnections {
-            most: NOTICE_CHANNELS,
+            most: MAX_POSTGRES_LISTEN_CONNECTIONS,
         });
     }
     NonZeroU32::new(count).ok_or(SettingsError::ZeroListenConnections)

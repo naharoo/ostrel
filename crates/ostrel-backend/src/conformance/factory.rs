@@ -29,8 +29,8 @@ pub trait BackendFactory: Sync {
         true
     }
 
-    /// A new Backend like [`Self::create`]'s whose storage was never set up, for the one test that sets it up
-    /// itself. A factory whose Backends have no storage to set up gives what `create` gives.
+    /// A new Backend like [`Self::create`]'s whose layout was never set up, for the one test that sets it up
+    /// itself. A factory whose Backends have no layout to set up gives what `create` gives.
     fn create_unmigrated(
         &self,
         clock: Arc<ManualClock>,

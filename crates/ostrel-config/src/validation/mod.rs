@@ -15,6 +15,7 @@ mod timing;
 pub use auth::{
     MAX_TOKEN_BURST, MAX_TOKEN_BURST_SECONDS, MAX_TOKEN_RATE_PER_SECOND, token_limit_violations,
 };
+pub use backend::MAX_POSTGRES_LISTEN_CONNECTIONS;
 pub use control::redirect_path_is_servable;
 
 use std::collections::HashMap;
