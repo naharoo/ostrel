@@ -665,9 +665,9 @@ async fn a_sweep_of_quotas_deletes_no_more_than_its_batch_across_the_rates_and_t
     assert_eq!(rows(&rig, "quota_rates").await.unwrap(), 0);
 }
 
-fn assert_invalid<T: std::fmt::Debug>(answer: Result<T, BackendError>, expected: &str) {
+fn assert_invalid<T: std::fmt::Debug>(answer: &Result<T, BackendError>, expected: &str) {
     assert!(
-        matches!(&answer, Err(BackendError::Invalid { detail }) if detail == expected),
+        matches!(answer, Err(BackendError::Invalid { detail }) if detail == expected),
         "{answer:?} is not Invalid with {expected:?}"
     );
 }
@@ -710,11 +710,11 @@ async fn a_claim_of_no_entries_a_sweep_of_no_records_and_a_hold_beyond_the_time_
     }
 
     assert_invalid(
-        none,
+        &none,
         "a claim of expired entries needs a batch of at least one",
     );
     assert_invalid(
-        too_long,
+        &too_long,
         &TtlError::EndsBeyondRange {
             from: rig.clock.now(),
             ttl: beyond,
@@ -722,7 +722,7 @@ async fn a_claim_of_no_entries_a_sweep_of_no_records_and_a_hold_beyond_the_time_
         .to_string(),
     );
     for swept in sweeps {
-        assert_invalid(swept, "a sweep needs a batch of at least one");
+        assert_invalid(&swept, "a sweep needs a batch of at least one");
     }
     assert_eq!(rows(&rig, "expiry_claims").await.unwrap(), 0);
     assert_eq!(entries(&rig, "Dispatch").await.unwrap(), 1);
