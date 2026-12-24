@@ -683,3 +683,75 @@ async fn losing_two_of_three_listen_connections_at_once_interrupts_once_and_resu
     assert_eq!(next(&mut events).await.unwrap(), changed(7));
     assert_eq!(held(&mut events).await, None);
 }
+
+/// The message of the server's refusal, if it refuses, when `sql` is run as the superuser.
+async fn refusal_of(running: &Running, sql: &str) -> Option<String> {
+    let error = support::administer(running.admin_url(), sql)
+        .await
+        .err()?;
+    let refusal = error
+        .downcast_ref::<tokio_postgres::Error>()?
+        .as_db_error()?
+        .message()
+        .to_owned();
+    Some(refusal)
+}
+
+#[tokio::test]
+async fn a_notice_with_a_null_field_or_channel_is_refused_by_the_server_and_never_sent_with_its_fields_shifted()
+ {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let schema = schema_name();
+    let backend = plain_node(&running, &schema).await.unwrap();
+    let mut events = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+    let field = |event: &str| Some(format!("the {event} notice has a NULL field"));
+    let cases = [
+        (
+            "publish_contracts_changed(NULL)",
+            field("ContractsChanged"),
+        ),
+        (
+            "publish_membership_changed(NULL)",
+            field("MembershipChanged"),
+        ),
+        ("publish_enqueued(NULL, 'default')", field("Enqueued")),
+        ("publish_enqueued('acme', NULL)", field("Enqueued")),
+        ("publish_call_changed(NULL, 'Running')", field("CallChanged")),
+        ("publish_call_changed('c', NULL)", field("CallChanged")),
+        ("publish_stream_activity(NULL, 'up')", field("StreamActivity")),
+        ("publish_stream_activity('c', NULL)", field("StreamActivity")),
+        (
+            "publish_cancel_attempt('n', NULL, '', 1, 'r')",
+            field("CancelAttempt"),
+        ),
+        (
+            "publish_cancel_attempt('n', 'c', NULL, 1, 'r')",
+            field("CancelAttempt"),
+        ),
+        (
+            "publish_cancel_attempt('n', 'c', '', NULL, 'r')",
+            field("CancelAttempt"),
+        ),
+        (
+            "publish_cancel_attempt('n', 'c', '', 1, NULL)",
+            field("CancelAttempt"),
+        ),
+        (
+            "publish_cancel_attempt(NULL, 'c', '', 1, 'r')",
+            Some("a notice has a NULL channel".to_owned()),
+        ),
+    ];
+
+    let mut refusals = Vec::new();
+    for (call, _expected) in &cases {
+        refusals.push(refusal_of(&running, &format!("SELECT {schema}.{call}")).await);
+    }
+    backend
+        .notify(Channel::Contracts, changed(8))
+        .await
+        .unwrap();
+
+    let expected: Vec<Option<String>> = cases.into_iter().map(|(_call, expected)| expected).collect();
+    assert_eq!(refusals, expected);
+    assert_eq!(next(&mut events).await.unwrap(), changed(8));
+}
