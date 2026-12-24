@@ -45,7 +45,8 @@ impl From<StreamsError> for BackendError {
 }
 
 /// Both directions of a stream channel.
-pub(crate) const STREAM_DIRECTIONS: [StreamDirection; 2] = [StreamDirection::Up, StreamDirection::Down];
+pub(crate) const STREAM_DIRECTIONS: [StreamDirection; 2] =
+    [StreamDirection::Up, StreamDirection::Down];
 
 /// The text a direction is stored and sent as.
 pub(crate) const fn direction_text(direction: StreamDirection) -> &'static str {

@@ -25,9 +25,7 @@ fn settings(server: &TestServer, schema: &str) -> PostgresSettings {
 }
 
 async fn listening(server: &TestServer) -> i64 {
-    let (client, connection) = tokio_postgres::connect(&server.url, NoTls)
-        .await
-        .unwrap();
+    let (client, connection) = tokio_postgres::connect(&server.url, NoTls).await.unwrap();
     let driver = tokio::spawn(connection);
     let rows = client.query_typed(LISTEN_CONNECTIONS, &[]).await.unwrap();
     drop(client);
@@ -36,7 +34,8 @@ async fn listening(server: &TestServer) -> i64 {
 }
 
 #[tokio::test]
-async fn a_node_opens_the_listen_connections_it_was_asked_for_under_the_name_an_operator_finds_them_by() {
+async fn a_node_opens_the_listen_connections_it_was_asked_for_under_the_name_an_operator_finds_them_by()
+ {
     let server = TestServer::start("15-alpine").await.unwrap();
 
     let backend = PostgresBackend::connect(
@@ -88,17 +87,22 @@ async fn a_start_on_an_unreachable_listen_url_is_refused_as_unreachable() {
 }
 
 #[tokio::test]
-async fn a_start_whose_listen_url_names_another_database_is_refused_because_its_notice_never_arrives() {
+async fn a_start_whose_listen_url_names_another_database_is_refused_because_its_notice_never_arrives()
+ {
     let server = TestServer::start("15-alpine").await.unwrap();
     let other = {
-        let (client, connection) = tokio_postgres::connect(&server.url, NoTls)
+        let (client, connection) = tokio_postgres::connect(&server.url, NoTls).await.unwrap();
+        let driver = tokio::spawn(connection);
+        client
+            .batch_execute("CREATE DATABASE elsewhere")
             .await
             .unwrap();
-        let driver = tokio::spawn(connection);
-        client.batch_execute("CREATE DATABASE elsewhere").await.unwrap();
         drop(client);
         drop(driver.await);
-        format!("{}/elsewhere", server.url.strip_suffix("/postgres").unwrap())
+        format!(
+            "{}/elsewhere",
+            server.url.strip_suffix("/postgres").unwrap()
+        )
     };
 
     let refused = PostgresBackend::connect(
@@ -125,11 +129,17 @@ async fn a_node_on_the_oldest_server_publishes_and_hears_its_own_notice() {
     let backend = PostgresBackend::connect(settings(&server, "ostrel"))
         .await
         .unwrap();
-    backend.migrate(ostrel_backend::LAYOUT_VERSION).await.unwrap();
+    backend
+        .migrate(ostrel_backend::LAYOUT_VERSION)
+        .await
+        .unwrap();
     let mut events = backend.subscribe(&[Channel::Contracts]).await.unwrap();
     let event = Event::ContractsChanged { seq: Seq::from(3) };
 
-    backend.notify(Channel::Contracts, event.clone()).await.unwrap();
+    backend
+        .notify(Channel::Contracts, event.clone())
+        .await
+        .unwrap();
 
     let arrived = tokio::time::timeout(
         Duration::from_secs(30),

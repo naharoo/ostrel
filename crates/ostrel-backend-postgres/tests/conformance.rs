@@ -103,26 +103,44 @@ impl BackendFactory for PostgresFactory {
 }
 
 mod on_postgres_15 {
-    ostrel_backend::run_conformance!(super::PostgresFactory::new(super::Variant::Plain, super::OLDEST));
+    ostrel_backend::run_conformance!(super::PostgresFactory::new(
+        super::Variant::Plain,
+        super::OLDEST
+    ));
 }
 
 mod on_postgres_newest {
-    ostrel_backend::run_conformance!(super::PostgresFactory::new(super::Variant::Plain, super::NEWEST));
+    ostrel_backend::run_conformance!(super::PostgresFactory::new(
+        super::Variant::Plain,
+        super::NEWEST
+    ));
 }
 
 mod on_postgres_newest_over_tls {
-    ostrel_backend::run_conformance!(super::PostgresFactory::new(super::Variant::Tls, super::NEWEST));
+    ostrel_backend::run_conformance!(super::PostgresFactory::new(
+        super::Variant::Tls,
+        super::NEWEST
+    ));
 }
 
 /// The role the operations guide gives the nodes: the owner of its schema, with no privilege on the database.
 mod on_postgres_newest_least_privilege {
-    ostrel_backend::run_conformance!(super::PostgresFactory::new(super::Variant::LeastPrivilege, super::NEWEST));
+    ostrel_backend::run_conformance!(super::PostgresFactory::new(
+        super::Variant::LeastPrivilege,
+        super::NEWEST
+    ));
 }
 
 mod on_pgbouncer_transaction_mode {
-    ostrel_backend::run_conformance!(super::PostgresFactory::new(super::Variant::PgBouncer, super::NEWEST));
+    ostrel_backend::run_conformance!(super::PostgresFactory::new(
+        super::Variant::PgBouncer,
+        super::NEWEST
+    ));
 }
 
 mod on_pgbouncer_with_direct_listen_url {
-    ostrel_backend::run_conformance!(super::PostgresFactory::new(super::Variant::PgBouncerWithDirectListenUrl, super::NEWEST));
+    ostrel_backend::run_conformance!(super::PostgresFactory::new(
+        super::Variant::PgBouncerWithDirectListenUrl,
+        super::NEWEST
+    ));
 }

@@ -25,10 +25,10 @@ use postgres_types::Type;
 use crate::connection::CommandPool;
 use crate::error::{ConnectError, PostgresBackendError, command_failed};
 use crate::expiring::positive_batch;
-use crate::listening::{ListenSettings, Listeners};
-use crate::notices::{notice_prefix, record};
 use crate::layout::{LayoutAction, check_migration_target, layout_action, parse_layout};
+use crate::listening::{ListenSettings, Listeners};
 use crate::migrations::{ensure_schema, lock_statement, parts, read_layout, record_layout};
+use crate::notices::{notice_prefix, record};
 use crate::schema::SchemaName;
 use crate::settings::PostgresSettings;
 use crate::time::{NonDecreasing, TimeSource, ts_from_micros};
@@ -475,9 +475,12 @@ impl Backend for PostgresBackend {
 
     async fn notify(&self, channel: Channel, event: Event) -> Result<()> {
         let (name, record) = record(&channel, &event)?;
-        self.mutate("publish_event", &[(&name, Type::TEXT), (&record, Type::TEXT)])
-            .await
-            .map(drop)
+        self.mutate(
+            "publish_event",
+            &[(&name, Type::TEXT), (&record, Type::TEXT)],
+        )
+        .await
+        .map(drop)
     }
 
     async fn put_dek(&self, dek: WrappedDek) -> Result<()> {

@@ -150,11 +150,9 @@ async fn deployments_in_one_database_do_not_hear_each_other() {
 async fn a_node_whose_notifications_are_off_subscribes_to_nothing_and_publishes_for_the_others() {
     let running = support::start(Variant::Plain, NEWEST).await.unwrap();
     let schema = schema_name();
-    let off = node(
-        running.settings(&schema).unwrap().without_notifications(),
-    )
-    .await
-    .unwrap();
+    let off = node(running.settings(&schema).unwrap().without_notifications())
+        .await
+        .unwrap();
     let on = plain_node(&running, &schema).await.unwrap();
     let mut events = on.subscribe(&[Channel::Contracts]).await.unwrap();
 

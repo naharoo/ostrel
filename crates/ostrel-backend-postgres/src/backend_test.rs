@@ -5,10 +5,10 @@ use ostrel_backend::Backend;
 use std::collections::BTreeSet;
 
 use ostrel_backend::types::{
-    AuditEvent, AuditFilter, CallFilter, Capabilities, ClaimId, ClaimRequest,
-    DispatchSpec, LocalClaim, NewCall, NodeInfo, Page, RegFilter, RegRenewal, Registration,
-    RevisionNumber, RevisionWrite, Seq, SessionId, SpanId, StreamDirection, StreamItem, StreamRef,
-    SweepKind, Target, WrappedDek,
+    AuditEvent, AuditFilter, CallFilter, Capabilities, ClaimId, ClaimRequest, DispatchSpec,
+    LocalClaim, NewCall, NodeInfo, Page, RegFilter, RegRenewal, Registration, RevisionNumber,
+    RevisionWrite, Seq, SessionId, SpanId, StreamDirection, StreamItem, StreamRef, SweepKind,
+    Target, WrappedDek,
 };
 use ostrel_gateway_proto::identifiers::{
     AttemptNumber, Branch, CallId, ContractPackage, GroupName, OpId, RegId,

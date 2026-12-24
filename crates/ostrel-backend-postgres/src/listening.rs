@@ -89,7 +89,9 @@ impl Listeners {
             tasks,
         };
         for ready in started {
-            ready.await.map_err(|_task_ended| ConnectError::ListenEnded)??;
+            ready
+                .await
+                .map_err(|_task_ended| ConnectError::ListenEnded)??;
         }
         Ok(listeners)
     }
@@ -158,7 +160,10 @@ async fn keep_listening(
                     Some(first) => drop(first.send(Ok(()))),
                     None => {
                         shared.hub.connection_restored(index);
-                        tracing::info!(connection = index, "reopened the Postgres listen connection");
+                        tracing::info!(
+                            connection = index,
+                            "reopened the Postgres listen connection"
+                        );
                     }
                 }
                 session.until_lost(&shared, &mut settles).await;
@@ -251,7 +256,10 @@ impl Session {
     /// notice for no longer than the command timeout. Notices of the deployment that arrive meanwhile are
     /// delivered as they would be.
     async fn test(&mut self, shared: &Shared) -> Result<(), ConnectError> {
-        let probe = format!("ostrel_probe_{:016x}", RandomState::new().build_hasher().finish());
+        let probe = format!(
+            "ostrel_probe_{:016x}",
+            RandomState::new().build_hasher().finish()
+        );
         self.client
             .batch_execute(&format!("LISTEN \"{probe}\""))
             .await

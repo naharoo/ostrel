@@ -60,7 +60,8 @@ pub(crate) fn listen_indexes(
     connections: NonZeroU32,
 ) -> impl Iterator<Item = u32> {
     let count = usize::try_from(connections.get()).unwrap_or(usize::MAX);
-    (0..NOTICE_CHANNELS).filter(move |index| usize::try_from(*index).unwrap_or(usize::MAX) % count == connection)
+    (0..NOTICE_CHANNELS)
+        .filter(move |index| usize::try_from(*index).unwrap_or(usize::MAX) % count == connection)
 }
 
 /// An event a node sends that cannot be sent.
