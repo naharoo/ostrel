@@ -11,8 +11,9 @@ use crate::contention::{Gate, Rig, done, registration, rig};
 use crate::queues::{claiming, lock_call, to_group};
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AttemptResult, CallSelector, CallState, CancelRequest, CancelResult, Completion, DispatchSpec,
-    Next, Registration, Resolve, ResolveReason, ResolveTarget, SpanId, Target, Transition,
+    AttemptProgress, AttemptResult, AttemptState, CallSelector, CallState, CancelRequest,
+    CancelResult, Completion, DispatchSpec, Next, Registration, Resolve, ResolveReason,
+    ResolveTarget, SpanId, Target, Transition,
 };
 use ostrel_backend::{Backend, BackendError, BoxError, Clock};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName};
@@ -31,6 +32,10 @@ struct Scene {
 
 /// A running attempt of a call that times its attempts out.
 async fn running(rig: &Rig) -> Result<Scene, BoxError> {
+    running_claimed_as(rig, "claim-1").await
+}
+
+async fn running_claimed_as(rig: &Rig, claim_id: &str) -> Result<Scene, BoxError> {
     let responder = registration(ostrel_values::NodeId::generate())?;
     rig.backend.register(responder.clone()).await?;
     let mut new = call(None)?;
@@ -45,7 +50,7 @@ async fn running(rig: &Rig) -> Result<Scene, BoxError> {
         .await?;
     let claimed = rig
         .backend
-        .claim_invocations(claiming(&responder, "claim-1", 1)?)
+        .claim_invocations(claiming(&responder, claim_id, 1)?)
         .await?;
     let attempt = claimed
         .invocations
@@ -375,5 +380,129 @@ async fn a_cancel_that_takes_the_call_row_after_a_completion_finds_the_call_fini
         return Err(format!("{cancelled:?}").into());
     };
     assert_eq!(outcome.code(), OutcomeCode::Ok);
+    Ok(())
+}
+
+/// Two running calls, the first by call id the one a heartbeat batch locks first: its first attempt stops for its
+/// timeout and it backs off, and its second attempt waits in the queue of its group.
+async fn a_queued_retry_ahead_of_another_running_call(
+    rig: &Rig,
+) -> Result<(Scene, Scene), BoxError> {
+    let one = running_claimed_as(rig, "claim-1").await?;
+    let other = running_claimed_as(rig, "claim-other").await?;
+    let (first, last) = if one.call_id.to_string() < other.call_id.to_string() {
+        (one, other)
+    } else {
+        (other, one)
+    };
+    rig.clock
+        .advance(Duration::from_millis(ATTEMPT_TIMEOUT_MS + 1_000))?;
+    let due = micros(rig, Duration::from_secs(1))?;
+    let stopped = rig
+        .backend
+        .resolve(Resolve {
+            reason: ResolveReason::AttemptTimedOut,
+            target: ResolveTarget::Attempt(first.attempt.clone()),
+            next: Next::StopAndRetryAt(due),
+        })
+        .await?;
+    assert!(matches!(stopped, Transition::Applied(_)), "{stopped:?}");
+    rig.clock.advance(Duration::from_secs(2))?;
+    let dispatched = rig
+        .backend
+        .dispatch(&first.call_id, second_attempt(rig)?)
+        .await?;
+    assert!(
+        matches!(dispatched, Transition::Applied(_)),
+        "{dispatched:?}"
+    );
+    Ok((first, last))
+}
+
+fn heartbeat_of(scene: &Scene) -> AttemptProgress {
+    AttemptProgress {
+        attempt_ref: scene.attempt.clone(),
+        session_id: scene.responder.session_id.clone(),
+        node_id: scene.responder.node_id,
+        lease_ttl: Duration::from_secs(30),
+        progress: None,
+    }
+}
+
+#[tokio::test]
+async fn a_claim_that_meets_a_call_a_heartbeat_batch_holds_passes_it_over_and_takes_it_on_the_next_claim()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let (first, last) = a_queued_retry_ahead_of_another_running_call(&rig).await?;
+    let (gate, watcher) = holding(&rig, &last.call_id).await?;
+    let backend = Arc::clone(&rig.backend);
+    let batch = vec![heartbeat_of(&first), heartbeat_of(&last)];
+    let mut heartbeat = tokio::spawn(async move { backend.progress(&batch).await });
+    rig.until_waiting_in(&watcher, "progress_attempts", &mut heartbeat)
+        .await?;
+
+    let while_held = rig
+        .backend
+        .claim_invocations(claiming(&first.responder, "claim-2", 1)?)
+        .await?;
+    gate.client.batch_execute("ROLLBACK").await?;
+    let states = done(heartbeat).await??;
+    let after = rig
+        .backend
+        .claim_invocations(claiming(&first.responder, "claim-3", 1)?)
+        .await?;
+
+    assert_eq!(
+        while_held.invocations.len(),
+        0,
+        "the call the batch locked while it waited for the next one is passed over"
+    );
+    assert_eq!(
+        states,
+        vec![
+            AttemptState::CancelRequested {
+                reason: "ATTEMPT_TIMEOUT".to_owned()
+            },
+            AttemptState::Running
+        ]
+    );
+    assert_eq!(after.invocations.len(), 1, "the next claim takes it");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_resolution_that_finds_its_call_stale_takes_no_lock_on_the_branches() -> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let call_id = crate::queues::queued(&rig, 1).await?;
+    let gate = rig.gate().await?;
+    gate.client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".call_branches WHERE call_id = '{call_id}' FOR UPDATE",
+            rig.schema
+        ))
+        .await?;
+    let watcher = rig.watcher().await?;
+    let backend = Arc::clone(&rig.backend);
+    let resolution = tokio::spawn(async move {
+        backend
+            .resolve(Resolve {
+                reason: ResolveReason::WaitExpired,
+                target: ResolveTarget::Call(call_id),
+                next: Next::Final,
+            })
+            .await
+    });
+
+    rig.until_waiting_or_ended(&watcher, "resolve_call", &resolution)
+        .await?;
+    let finished_unwaiting = resolution.is_finished();
+    gate.client.batch_execute("ROLLBACK").await?;
+    let answered = done(resolution).await??;
+
+    assert!(
+        finished_unwaiting,
+        "the resolution waited for the rows of the branches before it found the call stale"
+    );
+    assert_eq!(answered, Transition::Stale);
     Ok(())
 }
