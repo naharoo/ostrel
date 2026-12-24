@@ -196,7 +196,7 @@ pub(super) async fn callback(state: UiState, request: Request) -> Response {
         Err(cause) => return refused(&state, source, cause),
     };
     let principal = match state.auth.principal_of(&verified.attributes, now) {
-        Ok(principal) => principal,
+        Ok((principal, _role)) => principal,
         Err(ControlAuthError::NoRole { subject }) => {
             return no_role(&state, &request, &subject);
         }

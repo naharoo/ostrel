@@ -232,8 +232,12 @@ fn a_session_of_stored_attributes_holds_the_role_the_rules_give_them_now() {
     );
 
     assert_eq!(
-        principal.map(|principal| (principal.subject, principal.role)),
-        Ok(("ann".to_owned(), Some(ControlRole::Admin)))
+        principal.map(|(principal, role)| (principal.subject, role, principal.role)),
+        Ok((
+            "ann".to_owned(),
+            ControlRole::Admin,
+            Some(ControlRole::Admin)
+        ))
     );
     assert_eq!(
         auth.principal_of(
@@ -244,16 +248,16 @@ fn a_session_of_stored_attributes_holds_the_role_the_rules_give_them_now() {
             ),
             at(NOW)
         )
-        .map(|principal| principal.role),
-        Ok(Some(ControlRole::Operator))
+        .map(|(principal, role)| (principal.role, role)),
+        Ok((Some(ControlRole::Operator), ControlRole::Operator))
     );
     assert_eq!(
         auth.principal_of(
             &attributes_of(Some("vic"), Some(&[]), Some("v@acme.com")),
             at(NOW)
         )
-        .map(|principal| principal.role),
-        Ok(Some(ControlRole::Viewer))
+        .map(|(principal, role)| (principal.role, role)),
+        Ok((Some(ControlRole::Viewer), ControlRole::Viewer))
     );
 }
 
@@ -288,11 +292,14 @@ fn stored_attributes_without_a_string_subject_are_refused() {
 fn an_open_control_auth_makes_the_dev_admin_of_any_stored_attributes() {
     assert_eq!(
         ControlAuth::open_to_anyone().principal_of(&Attributes::default(), at(NOW)),
-        Ok(ControlPrincipal {
-            subject: "dev".to_owned(),
-            control: Attributes::default(),
-            role: Some(ControlRole::Admin),
-        })
+        Ok((
+            ControlPrincipal {
+                subject: "dev".to_owned(),
+                control: Attributes::default(),
+                role: Some(ControlRole::Admin),
+            },
+            ControlRole::Admin
+        ))
     );
 }
 

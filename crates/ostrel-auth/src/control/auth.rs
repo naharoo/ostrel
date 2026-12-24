@@ -86,24 +86,24 @@ impl ControlAuth {
         Self::principal(roles, control, now)
     }
 
-    /// The principal a session of stored `control` attributes is now: the roles are evaluated again, so a change
-    /// of `auth.control.roles` reaches a session that began before it. A session needs a role, which a bearer
-    /// token does not.
+    /// The principal a session of stored `control` attributes is now, with the role it holds: the roles are
+    /// evaluated again, so a change of `auth.control.roles` reaches a session that began before it. A session
+    /// needs a role, which a bearer token does not.
     pub fn principal_of(
         &self,
         control: &Attributes,
         now: SystemTime,
-    ) -> Result<ControlPrincipal, ControlAuthError> {
+    ) -> Result<(ControlPrincipal, ControlRole), ControlAuthError> {
         let Who::Issuers { roles, .. } = &self.who else {
-            return Ok(Self::open_principal());
+            return Ok((Self::open_principal(), ControlRole::Admin));
         };
         let principal = Self::principal(roles, control.clone(), now)?;
-        if principal.role.is_none() {
+        let Some(role) = principal.role else {
             return Err(ControlAuthError::NoRole {
                 subject: principal.subject,
             });
-        }
-        Ok(principal)
+        };
+        Ok((principal, role))
     }
 
     /// Verifies the ID token of a UI login, issued by the control issuer named `issuer_name` to `audience`.
