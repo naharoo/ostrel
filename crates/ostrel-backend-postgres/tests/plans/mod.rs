@@ -78,8 +78,8 @@ async fn a_claim_reads_one_queue_in_order_from_the_index_and_from_its_position_w
     .replace("v_min", "(-9223372036854775807 - 1)")
     .replace("p_op", "$1")
     .replace("p_queue", "$2")
-    .replace("v_pos_at", "$3")
-    .replace("v_pos_id", "$4");
+    .replace("v_from_at", "$3")
+    .replace("v_from_id", "$4");
 
     let planned = plan(
         &rig,

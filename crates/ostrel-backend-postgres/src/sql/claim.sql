@@ -122,12 +122,14 @@ $$;
 -- p_group may claim, read from after a position, passing over at most p_bound invocations of that queue: the stale
 -- ones, whose call is gone or has moved on, are deleted where they are found. It locks no call row, so a claim that
 -- only passes an invocation over keeps no one else from it; the claim that takes the head locks its call. r_reading
--- says why it stopped: open with a head, ended or bound.
+-- says why it stopped: open with a head, ended or bound. r_last_* is the last entry this call passed over, which is
+-- where a continuation leaves the queue: never the head it found, which the claim may not take.
 CREATE OR REPLACE FUNCTION {schema}.claim_scan(
     p_op text, p_queue text, p_group text, p_session text, p_names text[], p_values text[], p_now bigint,
-    p_pos_at bigint, p_pos_id bigint, p_passed integer, p_bound integer
+    p_from_at bigint, p_from_id bigint, p_passed integer, p_bound integer
 ) RETURNS TABLE (
-    r_inv_id bigint, r_at bigint, r_pos_at bigint, r_pos_id bigint, r_passed integer, r_reading text, r_kept boolean
+    r_inv_id bigint, r_at bigint, r_last_at bigint, r_last_id bigint, r_passed integer, r_reading text,
+    r_kept boolean
 )
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -135,8 +137,10 @@ DECLARE
     v_call {schema}.calls%ROWTYPE;
     v_state text;
     v_current integer;
-    v_pos_at bigint := p_pos_at;
-    v_pos_id bigint := p_pos_id;
+    v_from_at bigint := p_from_at;
+    v_from_id bigint := p_from_id;
+    v_last_at bigint;
+    v_last_id bigint;
     v_passed integer := p_passed;
     v_kept boolean := false;
     v_allowed boolean;
@@ -151,7 +155,7 @@ BEGIN
         FOR v_row IN
             SELECT * FROM {schema}.invocations i
             WHERE i.op = p_op AND i.grp = p_queue
-              AND (i.enqueued_at, i.inv_id) > (coalesce(v_pos_at, v_min), coalesce(v_pos_id, v_min))
+              AND (i.enqueued_at, i.inv_id) > (coalesce(v_from_at, v_min), coalesce(v_from_id, v_min))
             ORDER BY i.enqueued_at, i.inv_id
             LIMIT 64
         LOOP
@@ -170,7 +174,7 @@ BEGIN
                         AND p_now < v_row.enqueued_at + coalesce(v_row.prefer_wait, 0);
                     IF v_row.expires_at > p_now AND v_allowed AND NOT v_avoided AND NOT v_deferred
                         AND {schema}.group_has_room(v_call, p_group, p_now) THEN
-                        RETURN QUERY SELECT v_row.inv_id, v_row.enqueued_at, v_row.enqueued_at, v_row.inv_id, v_passed,
+                        RETURN QUERY SELECT v_row.inv_id, v_row.enqueued_at, v_last_at, v_last_id, v_passed,
                             'open'::text, v_kept;
                         RETURN;
                     END IF;
@@ -180,7 +184,7 @@ BEGIN
                 END IF;
             END IF;
             IF v_passed >= p_bound THEN
-                RETURN QUERY SELECT NULL::bigint, NULL::bigint, v_pos_at, v_pos_id, v_passed, 'bound'::text, v_kept;
+                RETURN QUERY SELECT NULL::bigint, NULL::bigint, v_last_at, v_last_id, v_passed, 'bound'::text, v_kept;
                 RETURN;
             END IF;
             IF v_stale THEN
@@ -192,12 +196,14 @@ BEGIN
                 END IF;
             END IF;
             v_passed := v_passed + 1;
-            v_pos_at := v_row.enqueued_at;
-            v_pos_id := v_row.inv_id;
+            v_from_at := v_row.enqueued_at;
+            v_from_id := v_row.inv_id;
+            v_last_at := v_row.enqueued_at;
+            v_last_id := v_row.inv_id;
         END LOOP;
         EXIT WHEN v_seen < 64;
     END LOOP;
-    RETURN QUERY SELECT NULL::bigint, NULL::bigint, v_pos_at, v_pos_id, v_passed, 'ended'::text, v_kept;
+    RETURN QUERY SELECT NULL::bigint, NULL::bigint, v_last_at, v_last_id, v_passed, 'ended'::text, v_kept;
 END
 $$;
 
@@ -228,6 +234,8 @@ DECLARE
     v_position jsonb;
     v_pos_at bigint[];
     v_pos_id bigint[];
+    v_from_at bigint[];
+    v_from_id bigint[];
     v_passed integer[];
     v_reading text[];
     v_head_id bigint[];
@@ -237,12 +245,15 @@ DECLARE
     v_claimed_branches text[] := '{}';
     v_claimed_attempts integer[] := '{}';
     v_next text := '';
+    v_offer integer[];
     v_best integer;
-    v_took boolean;
+    v_slot integer;
+    v_head bigint;
+    v_older integer;
     v_takeable boolean;
+    v_gone boolean;
     v_state text;
     v_current integer;
-    v_found boolean;
     v_stopped boolean := false;
     v_q jsonb;
     v_op_q jsonb;
@@ -305,6 +316,8 @@ BEGIN
         v_slots := v_count * 2;
         v_pos_at := array_fill(NULL::bigint, ARRAY[v_slots]);
         v_pos_id := array_fill(NULL::bigint, ARRAY[v_slots]);
+        v_from_at := array_fill(NULL::bigint, ARRAY[v_slots]);
+        v_from_id := array_fill(NULL::bigint, ARRAY[v_slots]);
         v_head_id := array_fill(NULL::bigint, ARRAY[v_slots]);
         v_head_at := array_fill(NULL::bigint, ARRAY[v_slots]);
         v_passed := array_fill(0, ARRAY[v_slots]);
@@ -325,6 +338,8 @@ BEGIN
                 ELSIF v_position IS NOT NULL THEN
                     v_pos_at[v_i] := (v_position->>0)::bigint;
                     v_pos_id[v_i] := (v_position->>1)::bigint;
+                    v_from_at[v_i] := v_pos_at[v_i];
+                    v_from_id[v_i] := v_pos_id[v_i];
                 END IF;
             END LOOP;
         END IF;
@@ -332,37 +347,60 @@ BEGIN
 
         LOOP
             EXIT WHEN cardinality(v_claimed_calls) >= p_max;
-            v_found := false;
             FOR v_i IN 1 .. v_slots LOOP
                 CONTINUE WHEN v_head_id[v_i] IS NOT NULL OR v_reading[v_i] <> 'open';
                 SELECT * INTO v_scan FROM {schema}.claim_scan(
-                    v_ops[(v_i + 1) / 2], CASE v_i % 2 WHEN 1 THEN v_reg.grp ELSE '*' END, v_reg.grp, p_session, v_reg.label_names, v_reg.label_values, v_now,
-                    v_pos_at[v_i], v_pos_id[v_i], v_passed[v_i], p_pass_bound);
-                v_pos_at[v_i] := v_scan.r_pos_at;
-                v_pos_id[v_i] := v_scan.r_pos_id;
+                    v_ops[(v_i + 1) / 2], CASE v_i % 2 WHEN 1 THEN v_reg.grp ELSE '*' END, v_reg.grp, p_session,
+                    v_reg.label_names, v_reg.label_values, v_now, v_from_at[v_i], v_from_id[v_i], v_passed[v_i],
+                    p_pass_bound);
+                IF v_scan.r_last_id IS NOT NULL THEN
+                    v_pos_at[v_i] := v_scan.r_last_at;
+                    v_pos_id[v_i] := v_scan.r_last_id;
+                END IF;
                 v_passed[v_i] := v_scan.r_passed;
                 v_reading[v_i] := v_scan.r_reading;
                 v_kept := v_kept OR v_scan.r_kept;
                 IF v_scan.r_inv_id IS NOT NULL THEN
                     v_head_id[v_i] := v_scan.r_inv_id;
                     v_head_at[v_i] := v_scan.r_at;
-                    v_found := true;
+                    v_from_at[v_i] := v_scan.r_at;
+                    v_from_id[v_i] := v_scan.r_inv_id;
                 END IF;
             END LOOP;
-            v_took := false;
+
+            v_offer := array_fill(NULL::integer, ARRAY[v_count]);
+            FOR v_op_at IN 1 .. v_count LOOP
+                v_older := v_op_at * 2 - 1;
+                IF v_head_id[v_older] IS NULL
+                    OR (v_head_id[v_op_at * 2] IS NOT NULL
+                        AND (v_head_at[v_op_at * 2], v_head_id[v_op_at * 2])
+                            < (v_head_at[v_older], v_head_id[v_older])) THEN
+                    v_older := v_op_at * 2;
+                END IF;
+                IF v_head_id[v_older] IS NOT NULL THEN
+                    v_offer[v_op_at] := v_older;
+                END IF;
+            END LOOP;
+            EXIT WHEN NOT EXISTS (SELECT FROM unnest(v_offer) AS o WHERE o IS NOT NULL);
+
             LOOP
                 EXIT WHEN cardinality(v_claimed_calls) >= p_max;
                 v_best := NULL;
-                FOR v_i IN 1 .. v_slots LOOP
-                    IF v_head_id[v_i] IS NOT NULL AND (v_best IS NULL
-                        OR (v_head_at[v_i], v_head_id[v_i]) < (v_head_at[v_best], v_head_id[v_best])) THEN
-                        v_best := v_i;
+                FOR v_op_at IN 1 .. v_count LOOP
+                    IF v_offer[v_op_at] IS NOT NULL AND (v_best IS NULL
+                        OR (v_head_at[v_offer[v_op_at]], v_head_id[v_offer[v_op_at]])
+                            < (v_head_at[v_offer[v_best]], v_head_id[v_offer[v_best]])) THEN
+                        v_best := v_op_at;
                     END IF;
                 END LOOP;
                 EXIT WHEN v_best IS NULL;
-                SELECT * INTO v_row FROM {schema}.invocations WHERE inv_id = v_head_id[v_best];
+                v_slot := v_offer[v_best];
+                v_offer[v_best] := NULL;
+                v_head := v_head_id[v_slot];
+                v_head_id[v_slot] := NULL;
+                SELECT * INTO v_row FROM {schema}.invocations WHERE inv_id = v_head;
                 v_takeable := FOUND;
-                v_head_id[v_best] := NULL;
+                v_gone := false;
                 IF v_takeable THEN
                     SELECT * INTO v_call FROM {schema}.calls WHERE call_id = v_row.call_id;
                     v_takeable := {schema}.group_has_room(v_call, v_reg.grp, v_now);
@@ -374,16 +412,23 @@ BEGIN
                 IF v_takeable THEN
                     SELECT b.state, b.current_attempt INTO v_state, v_current
                     FROM {schema}.call_branches b WHERE b.call_id = v_row.call_id AND b.branch = v_row.branch;
-                    IF v_state IS DISTINCT FROM 'QUEUED' OR v_current IS DISTINCT FROM v_row.attempt
-                        OR (v_call.expires_at IS NOT NULL AND v_call.expires_at <= v_now) THEN
+                    v_gone := v_state IS DISTINCT FROM 'QUEUED' OR v_current IS DISTINCT FROM v_row.attempt
+                        OR (v_call.expires_at IS NOT NULL AND v_call.expires_at <= v_now);
+                    v_takeable := NOT v_gone;
+                END IF;
+                IF NOT v_takeable THEN
+                    IF v_passed[v_slot] >= p_pass_bound THEN
+                        v_reading[v_slot] := 'bound';
+                        CONTINUE;
+                    END IF;
+                    IF v_gone THEN
                         DELETE FROM {schema}.invocations WHERE inv_id = v_row.inv_id;
                         DELETE FROM {schema}.expiry
                         WHERE kind = 'Queue' AND subject = v_row.call_id || '|' || v_row.branch || '|' || v_row.attempt;
-                        v_takeable := false;
                     END IF;
-                END IF;
-                IF NOT v_takeable THEN
-                    v_passed[v_best] := v_passed[v_best] + 1;
+                    v_passed[v_slot] := v_passed[v_slot] + 1;
+                    v_pos_at[v_slot] := v_head_at[v_slot];
+                    v_pos_id[v_slot] := v_head;
                     CONTINUE;
                 END IF;
                 DELETE FROM {schema}.invocations WHERE inv_id = v_row.inv_id;
@@ -393,9 +438,9 @@ BEGIN
                 v_claimed_calls := v_claimed_calls || v_row.call_id;
                 v_claimed_branches := v_claimed_branches || v_row.branch;
                 v_claimed_attempts := v_claimed_attempts || v_row.attempt;
-                v_took := true;
+                v_pos_at[v_slot] := v_head_at[v_slot];
+                v_pos_id[v_slot] := v_row.inv_id;
             END LOOP;
-            EXIT WHEN NOT v_found AND NOT v_took;
         END LOOP;
 
         v_stopped := 'bound' = ANY (v_reading);

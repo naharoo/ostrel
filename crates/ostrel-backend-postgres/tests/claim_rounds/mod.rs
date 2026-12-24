@@ -150,13 +150,6 @@ async fn is_json(rig: &Rig, got: &str, expected: &str) -> Result<bool, BoxError>
         == "true")
 }
 
-fn in_one_queue(registered: &Registration, op: &str, queue: &str, position: &str) -> String {
-    format!(
-        r#"{{"r":"{}","q":{{"{op}":{{"{queue}":{position}}}}}}}"#,
-        registered.reg_id
-    )
-}
-
 #[tokio::test]
 async fn a_round_offers_one_head_of_an_op_the_older_of_its_two_queues_so_that_another_op_is_not_starved()
 -> Result<(), BoxError> {
@@ -245,7 +238,10 @@ async fn a_head_that_cannot_be_taken_is_a_pass_that_the_bound_counts_and_the_cla
         Vec::<CallId>::new(),
         "the one pass the bound allows was spent on the stale entry"
     );
-    let expected = in_one_queue(&claimer, CREATE, "default", &stale_at);
+    let expected = format!(
+        r#"{{"r":"{}","q":{{"{CREATE}":{{"default":{stale_at},"*":"e"}}}}}}"#,
+        claimer.reg_id
+    );
     assert!(
         is_json(&rig, &while_held.continuation, &expected).await?,
         "{} is not {expected}",

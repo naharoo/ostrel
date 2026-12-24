@@ -76,9 +76,12 @@ async fn a_continuation_position_of_eighteen_digits_is_read_and_one_of_nineteen_
     let registered = registration(NodeId::generate())?;
     rig.backend.register(registered.clone()).await?;
 
-    let mut too_long = claiming(&registered, "claim-1", 1)?;
-    too_long.continuation = Some(continuation(registered.reg_id, "1000000000000000000", "1")?);
-    let refused = rig.backend.claim_invocations(too_long).await;
+    let mut refused = Vec::new();
+    for (enqueued_at, inv_id) in [("1000000000000000000", "1"), ("1", "1000000000000000000")] {
+        let mut too_long = claiming(&registered, "claim-1", 1)?;
+        too_long.continuation = Some(continuation(registered.reg_id, enqueued_at, inv_id)?);
+        refused.push(rig.backend.claim_invocations(too_long).await);
+    }
     let mut longest = claiming(&registered, "claim-1", 1)?;
     longest.continuation = Some(continuation(
         registered.reg_id,
@@ -87,10 +90,12 @@ async fn a_continuation_position_of_eighteen_digits_is_read_and_one_of_nineteen_
     )?);
     let accepted = rig.backend.claim_invocations(longest).await?;
 
-    assert!(
-        matches!(refused, Err(BackendError::Invalid { .. })),
-        "{refused:?}"
-    );
+    for answer in &refused {
+        assert!(
+            matches!(answer, Err(BackendError::Invalid { .. })),
+            "{answer:?}"
+        );
+    }
     assert_eq!(
         (accepted.invocations.len(), accepted.continuation),
         (0, None)

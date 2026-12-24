@@ -27,21 +27,24 @@ A function takes the locks it needs in this order, and only ever later ones afte
    sent twice at once is one step and a lost reply is answered by the repeat. Nothing else takes it, so nothing can
    wait for it while holding a later lock.
 2. The contract sequence row, by the pushes and deletions of contracts.
-3. The advisory locks of the ops, in the order of their hashes: shared by `admit`, `register` and `renew`, exclusive
+3. The advisory lock of the registration (`reg:<id>`), by `register` and `deregister` alone, before any op lock, so
+   two registrations of one id never interleave. Nothing takes it after an op lock or a row, so nothing waits for it
+   while holding a later one.
+4. The advisory locks of the ops, in the order of their hashes: shared by `admit`, `register` and `renew`, exclusive
    by `delete_contract`. This is what makes a deletion's check for a registration or a call that uses the op atomic
    with the creation of one.
-4. The registration rows, in the order of their ids (`renew` several, a claim one, `delete_contract` those of its
+5. The registration rows, in the order of their ids (`renew` several, a claim one, `delete_contract` those of its
    ops, which it locks before it judges whether any is live): a claim and a step of
    `dispatch_and_claim` lock their registration at their start, because they raise its `claimed` count at their end.
-5. The advisory lock of the call (`call:<id>`), then of the dedup record (`dedup:<name>`), then the keys of the quotas
+6. The advisory lock of the call (`call:<id>`), then of the dedup record (`dedup:<name>`), then the keys of the quotas
    of the call in the order of their hashes: `admit` only.
-6. The rows of calls, `FOR UPDATE`: `wait`, `dispatch` and the step wait for them, and `admit` deletes the row of an
+7. The rows of calls, `FOR UPDATE`: `wait`, `dispatch` and the step wait for them, and `admit` deletes the row of an
    expired call it admits again; a claim takes the row of an invocation it is about to take with `SKIP LOCKED`
    and passes the call if another transaction holds it.
-7. The group locks (`group:<op>:<group>`), in the order of their hashes, taken by a claim for every op of its
+8. The group locks (`group:<op>:<group>`), in the order of their hashes, taken by a claim for every op of its
    registration and by a step for its op, after the step holds its call row: claimers of one group count the
    attempts running in it one at a time, so the group limit of a call holds exactly.
-8. The rows of the queues, attempts, expiry entries and counters a transition writes after the call row, and the
+9. The rows of the queues, attempts, expiry entries and counters a transition writes after the call row, and the
    rows of an expired call that `admit` deletes after its call row.
 
 Why none of the feared deadlocks can arise: a lock is waited for only when it is of a later class than every lock
@@ -65,8 +68,19 @@ is claimable while the first claim is still open.
 
 Claimers of one group and op serialise on the group lock for the length of their transaction; that is the price of an
 exact limit without a counter row, and a claim reads each queue of an op, the group's own and the unassigned one, at
-most `CLAIM_PASS_BOUND` entries deep. A claim does not give oldest-first order across concurrent claimers: a call another claim holds is passed, not waited
+most `CLAIM_PASS_BOUND` entries deep. A round of a claim offers one invocation of each op, the older of the heads of
+its two queues, and a head that cannot be taken when its turn comes (its call is held, gone or has no room) is a pass
+that the bound counts; the continuation leaves each queue at the last entry the claim passed over or took, never at a
+head it found and did not take. A claim does not give oldest-first order across concurrent claimers: a call another claim holds is passed, not waited
 for, and so are the other branches of a Broadcast call while a claim that took one of them has not ended. A
 later function takes the next class it needs from this list; a function that needs a lock of an earlier class than
 one it holds is the defect the order exists to find. The deterministic tests of the queues hold each contested point
 open on a second connection.
+
+The enqueue time of an invocation is the start of the transaction that queued it, as every time of a function is. A
+dispatch that waited for its call row therefore commits an invocation whose time lies before entries a chain of
+continuations has already passed, and that chain, which reads each queue forward from where it left it, does not see
+it; a claim that starts from the head does. The Redis and memory Backends stamp an invocation at the moment it is
+queued, inside the one step that queues it, so their order is the order of arrival and they have no such window.
+Closing it would take an enqueue order that follows commit order, which no plain sequence gives, so it is recorded:
+the cost is an invocation that reaches a chain late, which the next chain that starts from the head delivers.
