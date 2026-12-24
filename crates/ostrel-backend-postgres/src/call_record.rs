@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use ostrel_backend::Result;
 use ostrel_backend::types::{
-    AttemptRecord, BranchRecord, CallRecord, CallState, DedupRef, DispatchedAttempt,
+    AttemptRecord, BranchRecord, CallRecord, CallState, CollectRule, DedupRef, DispatchedAttempt,
     ForwardedToken, SessionId,
 };
 use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName};
@@ -93,6 +93,20 @@ pub(crate) fn call_state(name: &str, function: &'static str) -> Result<CallState
         .into_iter()
         .find(|state| state_name(*state) == name)
         .ok_or_else(|| unexpected(function, "a call state"))
+}
+
+/// The text a Collect Policy is stored as: `ALL`, `FIRST_OK` or `QUORUM:<votes>`.
+pub(crate) fn collect_text(rule: CollectRule) -> String {
+    match rule {
+        CollectRule::All => "ALL".to_owned(),
+        CollectRule::FirstOk => "FIRST_OK".to_owned(),
+        CollectRule::Quorum(quorum) => format!("QUORUM:{}", quorum.get()),
+    }
+}
+
+/// The Collect Policy a stored text names.
+pub(crate) fn collect_rule(_stored: &str) -> Result<CollectRule> {
+    Err(unexpected("call_record", "a Collect Policy"))
 }
 
 /// The scope and key hashes a Dedup Record's name ends with: `<op>:<scope hex>:<key hex>`.
@@ -198,7 +212,10 @@ impl PostgresBackend {
             wait_until: column::<Option<i64>>(first, 13)?.map(instant).transpose()?,
             state: call_state(&column::<String>(first, 3)?, function)?,
             cancel: None,
-            collect: None,
+            collect: column::<Option<String>>(first, 29)?
+                .as_deref()
+                .map(collect_rule)
+                .transpose()?,
             branches,
             decided_outcome: None,
             progress: None,

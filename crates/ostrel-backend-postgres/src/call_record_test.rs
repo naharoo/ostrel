@@ -1,6 +1,8 @@
-use ostrel_backend::types::CallState;
+use std::num::NonZeroU32;
 
-use super::{call_state, dedup_ref, state_name};
+use ostrel_backend::types::{CallState, CollectRule};
+
+use super::{call_state, collect_rule, collect_text, dedup_ref, state_name};
 
 #[test]
 fn every_call_state_is_read_back_from_the_name_it_is_stored_under() {
@@ -48,4 +50,39 @@ fn a_dedup_record_name_whose_hash_is_not_64_hex_digits_is_refused() {
     assert!(dedup_ref(&short).is_err());
     assert!(dedup_ref(&upper_case_g).is_err());
     assert!(dedup_ref("nothing-to-split").is_err());
+}
+
+#[test]
+fn every_collect_policy_is_read_back_from_the_text_it_is_stored_as() {
+    for rule in [
+        CollectRule::All,
+        CollectRule::FirstOk,
+        CollectRule::Quorum(NonZeroU32::new(3).unwrap()),
+    ] {
+        assert_eq!(collect_rule(&collect_text(rule)).unwrap(), rule);
+    }
+}
+
+#[test]
+fn a_stored_collect_policy_has_the_text_the_functions_compare_against() {
+    assert_eq!(
+        [
+            collect_text(CollectRule::All),
+            collect_text(CollectRule::FirstOk),
+            collect_text(CollectRule::Quorum(NonZeroU32::new(2).unwrap())),
+        ],
+        ["ALL", "FIRST_OK", "QUORUM:2"]
+    );
+}
+
+#[test]
+fn a_stored_collect_policy_that_names_no_policy_or_a_quorum_of_nothing_is_refused() {
+    for stored in ["SOME", "QUORUM", "QUORUM:0", "QUORUM:x", "QUORUM:-1", ""] {
+        let error = collect_rule(stored).unwrap_err();
+        assert!(
+            matches!(&error, ostrel_backend::BackendError::Internal { source }
+                if source.to_string() == "Postgres answered call_record with something other than a Collect Policy"),
+            "{stored:?}: {error:?}"
+        );
+    }
 }

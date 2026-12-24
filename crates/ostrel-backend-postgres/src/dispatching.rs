@@ -8,7 +8,7 @@ use ostrel_values::Ts;
 use postgres_types::Type;
 
 use crate::backend::PostgresBackend;
-use crate::call_record::call_state;
+use crate::call_record::{call_state, collect_text};
 use crate::functions::{column, only_row, unexpected};
 use crate::ttl::ttl_micros;
 use crate::waiting::{call_move, made};
@@ -325,21 +325,17 @@ fn every_group(
             .into());
         }
     }
-    Ok(match rule {
-        CollectRule::All => "ALL".to_owned(),
-        CollectRule::FirstOk => "FIRST_OK".to_owned(),
-        CollectRule::Quorum(quorum) => {
-            if usize::try_from(quorum.get()).map_or(true, |quorum| quorum > branches.len()) {
-                return Err(DispatchError::QuorumAboveBranches {
-                    call_id,
-                    quorum: quorum.get(),
-                    branches: branches.len(),
-                }
-                .into());
-            }
-            format!("QUORUM:{}", quorum.get())
+    if let CollectRule::Quorum(quorum) = rule
+        && usize::try_from(quorum.get()).map_or(true, |quorum| quorum > branches.len())
+    {
+        return Err(DispatchError::QuorumAboveBranches {
+            call_id,
+            quorum: quorum.get(),
+            branches: branches.len(),
         }
-    })
+        .into());
+    }
+    Ok(collect_text(rule))
 }
 
 /// The labels of a preference as the flat list of names and values the functions store.

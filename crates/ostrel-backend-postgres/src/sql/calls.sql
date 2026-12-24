@@ -363,13 +363,13 @@ RETURNS TABLE (
     r_retries integer, r_redeliveries integer, r_wait_until bigint,
     r_kind text, r_queued_group text, r_passed text[], r_attempt integer, r_group text, r_reg text, r_client text,
     r_session text, r_node text, r_labels text[], r_at1 bigint, r_at2 bigint, r_attempt_span text, r_ended bigint,
-    r_label_values text[]
+    r_label_values text[], r_collect text
 )
 LANGUAGE sql STABLE AS $$
     SELECT c.init, c.admitted_at, c.deadline, c.state, c.dedup, c.expires_at, c.span_id, c.forwarded_token,
            b.branch, b.state, b.current_attempt, b.retries, b.redeliveries, c.wait_until,
            'branch'::text, b.queued_group, b.passed_over, NULL::integer, NULL::text, NULL::text, NULL::text,
-           NULL::text, NULL::text, NULL::text[], NULL::bigint, NULL::bigint, NULL::text, NULL::bigint, NULL::text[]
+           NULL::text, NULL::text, NULL::text[], NULL::bigint, NULL::bigint, NULL::text, NULL::bigint, NULL::text[], c.collect
     FROM {schema}.calls c
     JOIN {schema}.call_branches b ON b.call_id = c.call_id
     WHERE c.call_id = p_call_id AND (c.expires_at IS NULL OR c.expires_at > {schema}.backend_now())
@@ -377,7 +377,7 @@ LANGUAGE sql STABLE AS $$
     UNION ALL
     SELECT c.init, c.admitted_at, c.deadline, c.state, c.dedup, c.expires_at, c.span_id, c.forwarded_token,
            d.branch, NULL, NULL, NULL, NULL, c.wait_until,
-           'dispatched', NULL, NULL, d.attempt, NULL, NULL, NULL, NULL, NULL, NULL, d.queued_at, NULL, d.span_id, NULL, NULL
+           'dispatched', NULL, NULL, d.attempt, NULL, NULL, NULL, NULL, NULL, NULL, d.queued_at, NULL, d.span_id, NULL, NULL, c.collect
     FROM {schema}.calls c
     JOIN {schema}.dispatched_attempts d ON d.call_id = c.call_id
     WHERE c.call_id = p_call_id AND (c.expires_at IS NULL OR c.expires_at > {schema}.backend_now())
@@ -385,7 +385,7 @@ LANGUAGE sql STABLE AS $$
     SELECT c.init, c.admitted_at, c.deadline, c.state, c.dedup, c.expires_at, c.span_id, c.forwarded_token,
            a.branch, NULL, NULL, NULL, NULL, c.wait_until,
            'attempt', NULL, NULL, a.attempt, a.grp, a.reg_id, a.client_id, a.session_id, a.node_id, a.label_names,
-           a.claimed_at, a.lease_expires_at, a.span_id, a.ended_at, a.label_values
+           a.claimed_at, a.lease_expires_at, a.span_id, a.ended_at, a.label_values, c.collect
     FROM {schema}.calls c
     JOIN {schema}.attempts a ON a.call_id = c.call_id
     WHERE c.call_id = p_call_id AND (c.expires_at IS NULL OR c.expires_at > {schema}.backend_now())
