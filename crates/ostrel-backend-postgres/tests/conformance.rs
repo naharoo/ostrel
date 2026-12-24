@@ -12,6 +12,7 @@ mod lapses;
 mod leases;
 mod migrate;
 mod queues;
+mod readmission;
 mod support;
 mod sweeps;
 mod variants;

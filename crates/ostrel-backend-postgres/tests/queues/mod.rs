@@ -19,7 +19,7 @@ use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName
 use ostrel_values::NodeId;
 use tokio::task::JoinHandle;
 
-fn to_group(group: &str, span: u8) -> Result<DispatchSpec, BoxError> {
+pub(crate) fn to_group(group: &str, span: u8) -> Result<DispatchSpec, BoxError> {
     Ok(DispatchSpec {
         target: Target::Group {
             branch: Branch::Unicast,
@@ -34,7 +34,7 @@ fn to_group(group: &str, span: u8) -> Result<DispatchSpec, BoxError> {
     })
 }
 
-fn claiming(
+pub(crate) fn claiming(
     registration: &Registration,
     claim_id: &str,
     max: u32,
@@ -50,7 +50,7 @@ fn claiming(
     })
 }
 
-fn calls_of(claimed: &Claimed) -> Vec<CallId> {
+pub(crate) fn calls_of(claimed: &Claimed) -> Vec<CallId> {
     claimed
         .invocations
         .iter()
