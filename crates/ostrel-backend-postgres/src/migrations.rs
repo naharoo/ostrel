@@ -29,6 +29,9 @@ const PARTS: &[&str] = &[
 const DATABASE_TIME: &str = include_str!("sql/time_database.sql");
 #[cfg(feature = "test-clock")]
 const INJECTED_TIME: &str = include_str!("sql/time_injected.sql");
+/// What only a test of a Backend on an injected clock calls; no other deployment has it.
+#[cfg(feature = "test-clock")]
+const TEST_SUPPORT: &str = include_str!("sql/test_support.sql");
 
 fn time_part(time: &TimeSource) -> &'static str {
     match time {
@@ -60,6 +63,19 @@ pub(crate) fn ensure_schema(schema: &SchemaName) -> String {
     )
 }
 
+#[cfg(feature = "test-clock")]
+fn test_support(time: &TimeSource) -> Option<&'static str> {
+    match time {
+        TimeSource::Database => None,
+        TimeSource::Injected(_) => Some(TEST_SUPPORT),
+    }
+}
+
+#[cfg(not(feature = "test-clock"))]
+fn test_support(_time: &TimeSource) -> Option<&'static str> {
+    None
+}
+
 /// Every part for `schema`, the meta table first and the function of Backend time second.
 pub(crate) fn parts(schema: &SchemaName, time: &TimeSource) -> impl Iterator<Item = String> {
     let quoted = schema.quoted();
@@ -68,6 +84,7 @@ pub(crate) fn parts(schema: &SchemaName, time: &TimeSource) -> impl Iterator<Ite
         .copied()
         .chain([time_part(time)])
         .chain(rest.iter().copied())
+        .chain(test_support(time))
         .map(move |part| {
             part.replace("{schema}", &quoted)
                 .replace("{max_time_micros}", &MAX_BACKEND_TIME_MICROS.to_string())

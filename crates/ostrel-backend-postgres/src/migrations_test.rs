@@ -5,6 +5,8 @@ fn every_part() -> Vec<&'static str> {
     every.push(DATABASE_TIME);
     #[cfg(feature = "test-clock")]
     every.push(INJECTED_TIME);
+    #[cfg(feature = "test-clock")]
+    every.push(TEST_SUPPORT);
     every
 }
 

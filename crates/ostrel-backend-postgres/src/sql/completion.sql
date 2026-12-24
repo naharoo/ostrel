@@ -1197,6 +1197,7 @@ BEGIN
         END IF;
         v_before := {schema}.observe(v_call_id);
         v_before_ended := {schema}.completed_branches(v_call_id);
+        UPDATE {schema}.call_branches SET led = NULL WHERE call_id = v_call_id;
         UPDATE {schema}.calls SET cancel_at = v_now, cancel_reason = p_reason, cancel_by = p_by WHERE call_id = v_call_id;
         FOR v_branch IN SELECT b.branch FROM {schema}.broadcast_branches(v_call_id) b WHERE b.state <> 'COMPLETED' LOOP
             IF {schema}.has_live_attempt(v_call_id, v_branch) THEN
@@ -1336,10 +1337,4 @@ BEGIN
         PERFORM {schema}.publish_call_changed(v_call_id, 'RUNNING');
     END LOOP;
 END
-$$;
-
--- Test support: loses the row of a call and nothing else, as a failover that lost its write would.
-CREATE OR REPLACE FUNCTION {schema}.lose_call(p_call_id text) RETURNS void
-LANGUAGE sql AS $$
-    DELETE FROM {schema}.calls WHERE call_id = p_call_id
 $$;
