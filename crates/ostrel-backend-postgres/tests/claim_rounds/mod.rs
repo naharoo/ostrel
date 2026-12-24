@@ -368,3 +368,83 @@ async fn a_window_of_entries_the_claim_passes_over_is_followed_by_the_entry_afte
     assert_eq!(taken.continuation, "");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_head_that_cannot_be_taken_below_the_bound_is_passed_and_the_continuation_sits_past_it()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let claimer = registered_for(&rig, &[CREATE]).await?;
+    let first_held = queue_to(&rig, CREATE, to_group("default", 1)?).await?;
+    let second_held = queue_to(&rig, CREATE, to_group("default", 2)?).await?;
+    let behind = queue_to(&rig, CREATE, to_group("default", 3)?).await?;
+    let second_held_at = position_of(&rig, &second_held).await?;
+    let gate = rig.gate().await?;
+    lock_call(&gate, &rig, &first_held).await?;
+    lock_call(&gate, &rig, &second_held).await?;
+    lock_call(&gate, &rig, &behind).await?;
+
+    let while_held = claim_bounded(&rig, &claimer, "claim-1", 1, 2, "").await?;
+    gate.client.batch_execute("ROLLBACK").await?;
+    let once_released =
+        claim_bounded(&rig, &claimer, "claim-2", 1, 2, &while_held.continuation).await?;
+
+    assert_eq!(while_held.calls, Vec::<CallId>::new());
+    let expected = format!(
+        r#"{{"r":"{}","q":{{"{CREATE}":{{"default":{second_held_at},"*":"e"}}}}}}"#,
+        claimer.reg_id
+    );
+    assert!(
+        is_json(&rig, &while_held.continuation, &expected).await?,
+        "{} is not {expected}",
+        while_held.continuation
+    );
+    assert_eq!(
+        once_released.calls,
+        vec![behind],
+        "the chain continues past the two heads it passed, which only a claim from the head takes"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_queue_a_claim_reads_without_passing_or_taking_anything_stays_where_the_continuation_left_it()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let claimer = registered_for(&rig, &[CREATE, CANCEL]).await?;
+    let first = queue_to(&rig, CREATE, to_group("default", 1)?).await?;
+    let cancel = queue_to(&rig, CANCEL, to_group("default", 2)?).await?;
+    let left_for_later = queue_to(&rig, CREATE, to_group("default", 3)?).await?;
+    let mut stale = Vec::new();
+    for _ in 0..3 {
+        stale.push(queue_gone(&rig, CREATE, to_unassigned(None, None)?).await?);
+    }
+    let first_at = position_of(&rig, &first).await?;
+    let cancel_at = position_of(&rig, &cancel).await?;
+    let first_stale_at = position_of(&rig, &stale[0]).await?;
+    let second_stale_at = position_of(&rig, &stale[1]).await?;
+
+    let one = claim_bounded(&rig, &claimer, "claim-1", 1, 1, "").await?;
+    let two = claim_bounded(&rig, &claimer, "claim-2", 1, 1, &one.continuation).await?;
+
+    assert_eq!(one.calls, vec![first]);
+    let expected_first = format!(
+        r#"{{"r":"{}","q":{{"{CREATE}":{{"default":{first_at},"*":{first_stale_at}}},"{CANCEL}":{{"*":"e"}}}}}}"#,
+        claimer.reg_id
+    );
+    assert!(
+        is_json(&rig, &one.continuation, &expected_first).await?,
+        "{} is not {expected_first}",
+        one.continuation
+    );
+    assert_eq!(two.calls, vec![cancel]);
+    let expected_second = format!(
+        r#"{{"r":"{}","q":{{"{CREATE}":{{"default":{first_at},"*":{second_stale_at}}},"{CANCEL}":{{"default":{cancel_at},"*":"e"}}}}}}"#,
+        claimer.reg_id
+    );
+    assert!(
+        is_json(&rig, &two.continuation, &expected_second).await?,
+        "the queue of {left_for_later} was read and not left: {} is not {expected_second}",
+        two.continuation
+    );
+    Ok(())
+}
