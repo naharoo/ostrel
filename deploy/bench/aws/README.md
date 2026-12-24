@@ -281,6 +281,8 @@ The agent role's trust names the role of `agent_trusted_role_arn` and nothing wi
 
 `tofu test` runs over mocked providers, so these meet AWS only at the maintainer's first apply, and a difference is recorded then.
 
+The second apply ran on 2026-12-23 ([the record](../../../docs/benchmarks/aws-2026-12-23.md)), on v0.2.2. New findings: the scale-*down* of the cache goes through `-replace` of the replication group (the in-place change is refused while the apply exits 0, as below), and after it the standalone migrate task cannot place while the three node tasks run — each reserves its container host's CPU whole, so the service goes to zero, migrate runs, and the service comes back. The connections ceiling reproduced; the record carries the instrumented failure.
+
 The first apply ran on 2026-12-22 ([the record](../../../docs/benchmarks/aws-2026-12-22.md)). Differences found: ElastiCache canonicalizes the users' ACL strings, so the configuration now holds the stored forms (otherwise every plan showed drift); the in-place `node_type` change works only upward, and a refused modification still exits 0 (see "Between cells"); and the 60 000 held connections ran but did not reach design — the record says how they failed. The rest of the list met AWS as written. What the mocks could not prove was:
 
 - the exact ACL strings of the three users (ElastiCache accepting `+@connection -@dangerous` before `+info`, `-script|flush`, `-script|kill` and `-function`, and the `&P*` channel patterns and `+config|get`), and that `CLIENT KILL` is among the dangerous commands there;

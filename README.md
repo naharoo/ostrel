@@ -168,16 +168,16 @@ You need pub/sub (topics, fan-out, replayable logs) → Kafka or NATS JetStream.
 
 ## 📊 Benchmarks
 
-Measured on real deployments and published with the full methodology — hardware, versions, commands, and what a run did *not* demonstrate. First record: a 2×2 matrix (node architecture × Backend instance type) on v0.2.0, on AWS — three 2-vCPU nodes sharing one ElastiCache Valkey, 5 runs per benchmark. Numbers below are from the x86 + `cache.m7g.large` cell, median over 5 runs; a full call includes the Responder's work, not only Ostrel's addition.
+Measured on real deployments and published with the full methodology — hardware, versions, commands, and what a run did *not* demonstrate. Latest record: the 2×2 matrix (node architecture × Backend instance type) rerun on v0.2.2, on AWS — three 2-vCPU nodes sharing one ElastiCache Valkey, 5 runs per benchmark. Numbers below are from the x86 + `cache.m7g.large` cell, median over 5 runs; a full call includes the Responder's work, not only Ostrel's addition.
 
 | Scenario | p50 | p99 | Rate |
 |---|---|---|---|
-| Unary call, 1 in flight | 5.0 ms | 7.0 ms | ~196 calls/s |
-| Unary call, 64 in flight | 62 ms | 82 ms | ~1,000 calls/s cluster-wide |
-| Server-stream, time between items | 0.9 ms | 4.4 ms | ~890 items/s per stream |
-| Broadcast branch read, up to 32 branches | <1 ms | ~1.3 ms | — |
+| Unary call, 1 in flight | 4.9 ms | 6.9 ms | ~203 calls/s |
+| Unary call, 64 in flight | 63 ms | 81 ms | ~1,000 calls/s cluster-wide |
+| Server-stream, time between items | 0.5 ms | 2.5 ms | ~1,580 items/s per stream |
+| Broadcast branch read, up to 32 branches | <1 ms | ~1.0 ms | — |
 
-What the run actually measured: the Backend's single engine thread saturated first (97–99.9 % engine CPU) while the nodes stayed under 9 % of their reservation — so these are the *Backend's* ceiling, not the nodes'. Swapping node architecture (x86 ↔ arm) moved results ≤10 %; the Backend's instance type was the whole story (1.5–1.95×). The 20k-connections-per-node target was not demonstrated in this run and is tracked as a defect. Raw record: [docs/benchmarks/aws-2026-12-22.md](docs/benchmarks/aws-2026-12-22.md) — every number, every failure, nothing cherry-picked. The harness is in-repo ([`ostrel-bench`](crates/ostrel-bench)): rerun it yourself.
+What the run actually measured: the Backend's single engine thread saturated first (99.5–99.9 % engine CPU) while the nodes stayed nearly idle — so these are the *Backend's* ceiling, not the nodes'. Swapping node architecture (x86 ↔ arm) moved results ≤5 %; the Backend's instance type was the whole story (~1.5×). Two runs, v0.2.0 and v0.2.2, agree within a few percent on every scripted path. The 20k-connections-per-node target was not demonstrated in either run and is tracked as a defect; v0.2.2 instruments that failure end to end. Raw records: [docs/benchmarks/aws-2026-12-23.md](docs/benchmarks/aws-2026-12-23.md) (v0.2.2, latest) and [docs/benchmarks/aws-2026-12-22.md](docs/benchmarks/aws-2026-12-22.md) (v0.2.0) — every number, every failure, nothing cherry-picked. The harness is in-repo ([`ostrel-bench`](crates/ostrel-bench)): rerun it yourself.
 
 ## 📦 SDKs
 
