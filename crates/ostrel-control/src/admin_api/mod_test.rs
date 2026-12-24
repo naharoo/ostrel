@@ -889,3 +889,241 @@ async fn a_valid_token_without_a_role_and_a_valid_token_count_no_failure() {
     assert_eq!(served.status, StatusCode::OK);
     nothing_else_counted(&failures, &[]);
 }
+
+fn get(path: &str, token: &str) -> Request<Body> {
+    Request::builder()
+        .method(Method::GET)
+        .uri(path)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap()
+}
+
+fn not_owner() -> PipelineError {
+    PipelineError::Ownership(OwnershipError::NotOwner {
+        package: PACKAGE.to_owned(),
+        prefix: "acme.".to_owned(),
+    })
+}
+
+fn not_owner_errors() -> Value {
+    json!([{
+        "path": PACKAGE,
+        "code": "NOT_OWNER",
+        "message": "the registry.ownership rule of prefix `acme.` does not allow pushing acme.orders.v1",
+    }])
+}
+
+#[tokio::test]
+async fn a_check_of_a_token_that_grants_no_role_is_decided_by_the_pipeline() {
+    let (check, calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let token = roleless_token();
+
+    let answer = send(
+        app(check, push),
+        authorized(CHECK_PATH, &json_body(), token.expose()),
+    )
+    .await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        answer.body,
+        json!({
+            "ok": true,
+            "content_hash": CONTENT_HASH,
+            "errors": [],
+            "warnings": [],
+            "diff_summary": "first revision",
+        })
+    );
+    let recorded = calls.calls();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0.subject, "sam");
+    assert_eq!(recorded[0].1.package, PACKAGE);
+    assert_eq!(recorded[0].1.mode, PushMode::Normal);
+}
+
+#[tokio::test]
+async fn a_push_of_a_token_that_grants_no_role_is_decided_by_the_pipeline() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, calls) = scripted_push(|| Ok(push_report()));
+    let token = roleless_token();
+    let log = CapturedLog::default();
+
+    let answer = {
+        let _guard = log.guard();
+        send(
+            app(check, push),
+            authorized(PUSH_PATH, &json_body(), token.expose()),
+        )
+        .await
+    };
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        answer.body,
+        json!({
+            "ok": true,
+            "revision": 3,
+            "content_hash": CONTENT_HASH,
+            "errors": [],
+            "warnings": [],
+            "diff_summary": "first revision",
+        })
+    );
+    assert!(log.text().contains("action=contract.pushed"));
+    assert!(log.text().contains("subject=sam"));
+    let recorded = calls.calls();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0.subject, "sam");
+    assert_eq!(recorded[0].1.mode, PushMode::Normal);
+}
+
+#[tokio::test]
+async fn a_check_the_ownership_rule_denies_is_refused_the_same_for_a_token_with_and_without_a_role()
+{
+    for (token, subject) in [(viewer_token(), "ann"), (roleless_token(), "sam")] {
+        let (check, calls) = scripted_check(|| Err(not_owner()));
+        let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+        let log = CapturedLog::default();
+
+        let answer = {
+            let _guard = log.guard();
+            send(
+                app(check, push),
+                authorized(CHECK_PATH, &json_body(), token.expose()),
+            )
+            .await
+        };
+
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{subject}");
+        assert_eq!(answer.body["errors"], not_owner_errors(), "{subject}");
+        assert!(
+            log.text().contains("action=contract.ownership_denied"),
+            "{subject}"
+        );
+        assert!(
+            log.text().contains(&format!("subject={subject}")),
+            "{subject}"
+        );
+        assert_eq!(calls.calls().len(), 1, "{subject}");
+    }
+}
+
+#[tokio::test]
+async fn a_push_the_ownership_rule_denies_is_refused_the_same_for_a_token_with_and_without_a_role()
+{
+    for (token, subject) in [(viewer_token(), "ann"), (roleless_token(), "sam")] {
+        let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+        let (push, calls) = scripted_push(|| Err(not_owner()));
+        let log = CapturedLog::default();
+
+        let answer = {
+            let _guard = log.guard();
+            send(
+                app(check, push),
+                authorized(PUSH_PATH, &json_body(), token.expose()),
+            )
+            .await
+        };
+
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{subject}");
+        assert_eq!(answer.body["errors"], not_owner_errors(), "{subject}");
+        assert!(
+            log.text().contains("action=contract.ownership_denied"),
+            "{subject}"
+        );
+        assert!(
+            log.text().contains(&format!("subject={subject}")),
+            "{subject}"
+        );
+        assert_eq!(calls.calls().len(), 1, "{subject}");
+    }
+}
+
+#[tokio::test]
+async fn a_forced_push_of_a_token_that_grants_no_role_is_asked_of_the_pipeline_and_refused_for_admins_only()
+ {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, calls) = scripted_push(|| {
+        Err(PipelineError::Ownership(
+            OwnershipError::ForceRequiresAdmin {
+                subject: "sam".to_owned(),
+            },
+        ))
+    });
+    let token = roleless_token();
+
+    let answer = send(
+        app(check, push),
+        authorized(PUSH_PATH, &forced_json_body(), token.expose()),
+    )
+    .await;
+
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        answer.body["errors"],
+        json!([{
+            "path": PACKAGE,
+            "code": "FORCE_REQUIRES_ADMIN",
+            "message": "sam is not an admin, and only an admin may force a push",
+        }])
+    );
+    let recorded = calls.calls();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].1.mode, PushMode::Force);
+}
+
+#[tokio::test]
+async fn a_push_without_a_bearer_token_is_unauthorized() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, calls) = scripted_push(|| Ok(push_report()));
+
+    let answer = send(app(check, push), post(PUSH_PATH, &json_body())).await;
+
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer.headers.get(WWW_AUTHENTICATE).unwrap(), "Bearer");
+    assert_eq!(answer.body["type"], "urn:ostrel:control:unauthorized");
+    assert_eq!(answer.body["detail"], "the request has no bearer token");
+    assert_eq!(calls.calls().len(), 0);
+}
+
+#[tokio::test]
+async fn a_push_with_a_forged_bearer_token_is_unauthorized() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, calls) = scripted_push(|| Ok(push_report()));
+    let token = forged_token();
+
+    let answer = send(
+        app(check, push),
+        authorized(PUSH_PATH, &json_body(), token.expose()),
+    )
+    .await;
+
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer.body["type"], "urn:ostrel:control:unauthorized");
+    assert_eq!(calls.calls().len(), 0);
+}
+
+#[tokio::test]
+async fn a_token_that_grants_no_role_is_still_forbidden_on_a_route_that_declares_a_role() {
+    let (check, check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, push_calls) = scripted_push(|| Ok(push_report()));
+    let token = roleless_token();
+    let log = CapturedLog::default();
+
+    let answer = {
+        let _guard = log.guard();
+        send(app(check, push), get(ME_PATH, token.expose())).await
+    };
+
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert_eq!(answer.body["type"], "urn:ostrel:control:forbidden");
+    assert_eq!(
+        answer.body["detail"],
+        "the bearer token grants no control role"
+    );
+    assert!(log.text().contains("action=control.denied"));
+    assert_eq!(check_calls.calls().len() + push_calls.calls().len(), 0);
+}
