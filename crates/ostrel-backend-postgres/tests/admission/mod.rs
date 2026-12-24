@@ -217,6 +217,31 @@ async fn a_rate_quota_refuses_the_call_after_its_burst_with_the_time_to_wait_and
 }
 
 #[tokio::test]
+async fn two_quotas_that_share_a_key_are_invalid_and_write_nothing_so_the_functions_never_meet_one_key_twice()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let mut twice = call(None)?;
+    twice.quotas = vec![rate("per_tenant"), rate("per_tenant")];
+
+    let refused = rig.backend.admit(twice.clone()).await;
+
+    assert!(
+        matches!(&refused, Err(BackendError::Invalid { detail })
+            if *detail == format!("call {} names quota \"per_tenant\" twice for one key", twice.call_id)),
+        "{refused:?}"
+    );
+    for table in ["calls", "quota_rates"] {
+        assert_eq!(
+            rig.count(&format!("SELECT count(*) FROM \"{}\".{table}", rig.schema))
+                .await?,
+            0,
+            "{table}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_concurrency_quota_refuses_the_call_beyond_its_limit_writing_nothing_for_it()
 -> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(30)).await?;
