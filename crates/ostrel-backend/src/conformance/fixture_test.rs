@@ -24,6 +24,32 @@ impl BackendFactory for CountingFactory {
     }
 }
 
+#[derive(Default)]
+struct SetUpFactory {
+    created: AtomicUsize,
+    created_unmigrated: AtomicUsize,
+}
+
+impl BackendFactory for SetUpFactory {
+    type Backend = RecordingBackend;
+
+    fn create(
+        &self,
+        clock: Arc<ManualClock>,
+    ) -> impl Future<Output = Result<RecordingBackend, BoxError>> + Send {
+        self.created.fetch_add(1, Ordering::SeqCst);
+        ready(Ok(RecordingBackend::new(clock)))
+    }
+
+    fn create_unmigrated(
+        &self,
+        clock: Arc<ManualClock>,
+    ) -> impl Future<Output = Result<RecordingBackend, BoxError>> + Send {
+        self.created_unmigrated.fetch_add(1, Ordering::SeqCst);
+        ready(Ok(RecordingBackend::new(clock)))
+    }
+}
+
 struct FailingFactory;
 
 #[derive(Debug, thiserror::Error)]
@@ -113,6 +139,44 @@ async fn the_fixture_faults_are_the_ones_its_backend_injects() {
         fixture.backend().now().await,
         Err(BackendError::NotExecuted { .. })
     ));
+}
+
+#[tokio::test]
+async fn an_unmigrated_fixture_asks_the_factory_for_a_backend_with_no_layout() {
+    let factory = SetUpFactory::default();
+
+    let fixture = ConformanceFixture::unmigrated(&factory).await.unwrap();
+
+    assert_eq!(
+        (
+            factory.created.load(Ordering::SeqCst),
+            factory.created_unmigrated.load(Ordering::SeqCst)
+        ),
+        (0, 1)
+    );
+    assert_eq!(fixture.clock().now(), conformance_start());
+}
+
+#[tokio::test]
+async fn a_factory_that_never_set_up_storage_gives_the_backend_of_create_for_an_unmigrated_one() {
+    let factory = CountingFactory::default();
+
+    ConformanceFixture::unmigrated(&factory).await.unwrap();
+
+    assert_eq!(factory.created.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_failing_factory_fails_an_unmigrated_fixture_with_its_cause() {
+    let failed = ConformanceFixture::unmigrated(&FailingFactory).await;
+
+    let Err(ConformanceError::Factory { source }) = failed else {
+        panic!("expected a factory error");
+    };
+    assert_eq!(
+        source.downcast_ref::<NoBackend>().map(ToString::to_string),
+        Some("no backend today".to_owned())
+    );
 }
 
 #[tokio::test]

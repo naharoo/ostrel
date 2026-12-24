@@ -28,6 +28,14 @@ impl<B: Backend> ConformanceFixture<B> {
         })
     }
 
+    /// Like [`Self::new`], with a Backend whose storage was never set up.
+    pub async fn unmigrated<F>(factory: &F) -> Result<Self, ConformanceError>
+    where
+        F: BackendFactory<Backend = B>,
+    {
+        Self::new(factory).await
+    }
+
     pub fn backend(&self) -> &FaultyBackend<B> {
         &self.backend
     }

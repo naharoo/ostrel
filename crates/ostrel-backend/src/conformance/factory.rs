@@ -23,6 +23,15 @@ pub trait BackendFactory: Sync {
         clock: Arc<ManualClock>,
     ) -> impl Future<Output = Result<Self::Backend, BoxError>> + Send;
 
+    /// A new Backend like [`Self::create`]'s whose storage was never set up, for the one test that sets it up
+    /// itself. A factory whose Backends have no storage to set up gives what `create` gives.
+    fn create_unmigrated(
+        &self,
+        clock: Arc<ManualClock>,
+    ) -> impl Future<Output = Result<Self::Backend, BoxError>> + Send {
+        self.create(clock)
+    }
+
     /// Loses the record of `call_id` from `backend` as a failover that lost its write would, and nothing else:
     /// every other record that names the call stays. A factory whose Backend the suite cannot do this to
     /// answers an error, so that a test that needs it fails and never passes without having lost the call.
