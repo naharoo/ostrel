@@ -68,7 +68,7 @@ async fn a_continuation_with_a_position_beyond_what_a_bigint_holds_is_invalid_an
     Ok(())
 }
 
-fn to_unassigned(
+pub(crate) fn to_unassigned(
     allowed_groups: Option<Vec<GroupName>>,
     avoid_session: Option<SessionId>,
 ) -> Result<DispatchSpec, BoxError> {
@@ -85,7 +85,7 @@ fn to_unassigned(
     })
 }
 
-async fn queued_unassigned(rig: &Rig, spec: DispatchSpec) -> Result<CallId, BoxError> {
+pub(crate) async fn queued_unassigned(rig: &Rig, spec: DispatchSpec) -> Result<CallId, BoxError> {
     let new = call(None)?;
     rig.backend.admit(new.clone()).await?;
     rig.backend.dispatch(&new.call_id, spec).await?;

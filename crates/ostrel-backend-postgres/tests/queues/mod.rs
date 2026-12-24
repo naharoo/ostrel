@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::admission::{START, at, call};
+use crate::claim_paths::{queued_unassigned, to_unassigned};
 use crate::contention::{CONDITION_WITHIN, OP, Rig, done, op, package, registration, rig, write};
 use crate::support;
 use ostrel_backend::types::{
@@ -390,4 +391,26 @@ async fn the_counts_of_the_cluster_read_the_calls_in_flight_and_the_invocations_
     assert_eq!(before.queue_depth.get(&queue), Some(&2));
     assert_eq!(after.calls_in_flight.get(&op().unwrap()), Some(&3));
     assert_eq!(after.queue_depth.get(&queue), Some(&1));
+}
+
+#[tokio::test]
+async fn the_counts_of_the_cluster_name_the_unassigned_queue_apart_from_the_queues_of_groups() {
+    let rig = rig(Duration::from_secs(30)).await.unwrap();
+    queued(&rig, 1).await.unwrap();
+    queued_unassigned(&rig, to_unassigned(None, None).unwrap())
+        .await
+        .unwrap();
+    queued_unassigned(&rig, to_unassigned(None, None).unwrap())
+        .await
+        .unwrap();
+
+    let counts = rig.backend.cluster_counts().await.unwrap();
+
+    assert_eq!(
+        counts.queue_depth,
+        std::collections::BTreeMap::from([
+            ((op().unwrap(), QueueGroup::Group("default".parse().unwrap())), 1),
+            ((op().unwrap(), QueueGroup::Unassigned), 2),
+        ])
+    );
 }
