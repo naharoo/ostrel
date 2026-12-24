@@ -66,7 +66,14 @@ pub(crate) struct Rig {
 }
 
 pub(crate) async fn rig(command_timeout: Duration) -> Result<Rig, BoxError> {
-    let running = support::start(Variant::Plain, NEWEST).await?;
+    rig_on(
+        support::start(Variant::Plain, NEWEST).await?,
+        command_timeout,
+    )
+    .await
+}
+
+async fn rig_on(running: Running, command_timeout: Duration) -> Result<Rig, BoxError> {
     let schema = format!("contention_{}", uuid::Uuid::now_v7().simple());
     let clock = Arc::new(ManualClock::new(Ts::try_from(1_700_000_000_000_000)?));
     let backend = PostgresBackend::connect_with_clock(
@@ -135,7 +142,7 @@ impl Rig {
             .query_typed(
                 &format!(
                     "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
-                     AND pid <> pg_backend_pid() AND query LIKE '%{function}(%'"
+                     AND pid <> pg_backend_pid() AND strpos(query, '.{function}(') > 0"
                 ),
                 &[],
             )
@@ -467,6 +474,39 @@ async fn a_deletion_removes_the_registrations_of_its_ops_whose_leases_lapsed() {
 }
 
 #[tokio::test]
+async fn a_session_waiting_in_deregister_is_not_counted_as_waiting_in_register() {
+    let rig = rig(Duration::from_secs(30)).await.unwrap();
+    let responder = registration(NodeId::generate()).unwrap();
+    rig.backend.register(responder.clone()).await.unwrap();
+    let gate = rig.gate().await.unwrap();
+    let watcher = rig.watcher().await.unwrap();
+    gate.client
+        .batch_execute(&format!(
+            "SELECT pg_advisory_xact_lock(hashtextextended('\"{}\".reg:{}', 0))",
+            rig.schema, responder.reg_id
+        ))
+        .await
+        .unwrap();
+    let mut deregistering = {
+        let backend = Arc::clone(&rig.backend);
+        let reg_id = responder.reg_id;
+        tokio::spawn(async move { backend.deregister(&reg_id).await })
+    };
+    rig.until_waiting_in(&watcher, "deregister", &mut deregistering)
+        .await
+        .unwrap();
+
+    let in_register = rig.waiting_in(&watcher, "register").await.unwrap();
+
+    gate.client.batch_execute("COMMIT").await.unwrap();
+    done(deregistering).await.unwrap().unwrap();
+    assert_eq!(
+        in_register, 0,
+        "the session waits in deregister, not in register"
+    );
+}
+
+#[tokio::test]
 async fn a_node_that_waited_for_a_sampler_lease_in_flight_is_told_its_holder() {
     let rig = rig(Duration::from_secs(30)).await.unwrap();
     let holder = NodeId::generate();
@@ -498,72 +538,54 @@ async fn a_node_that_waited_for_a_sampler_lease_in_flight_is_told_its_holder() {
 }
 
 #[tokio::test]
-async fn a_deadlock_the_server_broke_in_a_deletion_rolled_it_back_and_leaves_it_not_executed() {
-    let rig = rig(Duration::from_secs(30)).await.unwrap();
-    rig.backend
-        .put_revision(write(1).unwrap(), Seq::from(0))
+async fn through_a_pooler_with_two_server_sessions_a_lock_wait_holds_one_and_another_call_goes_on()
+{
+    let running = support::start_with_pool_size(Variant::PgBouncer, NEWEST, 2)
         .await
         .unwrap();
+    let rig = rig_on(running, Duration::from_secs(30)).await.unwrap();
     let gate = rig.gate().await.unwrap();
     let watcher = rig.watcher().await.unwrap();
     gate.client
         .batch_execute(&format!(
-            "SET LOCAL deadlock_timeout = '1h'; \
-             SELECT pg_advisory_xact_lock(hashtextextended('\"{}\".op:{OP}', 0))",
+            "UPDATE \"{}\".contract_seq SET seq = 5",
             rig.schema
         ))
         .await
         .unwrap();
-    let mut deletion = {
+    let mut push = {
         let backend = Arc::clone(&rig.backend);
-        tokio::spawn(async move {
-            backend
-                .delete_contract(
-                    &package().unwrap(),
-                    Seq::from(1),
-                    &BTreeSet::from([op().unwrap()]),
-                )
-                .await
-        })
+        tokio::spawn(async move { backend.put_revision(write(1).unwrap(), Seq::from(0)).await })
     };
-    rig.until_waiting_in(&watcher, "delete_contract", &mut deletion)
+    rig.until_waiting_in(&watcher, "put_revision", &mut push)
         .await
         .unwrap();
-    let closing_the_cycle = {
-        let sql = format!("SELECT seq FROM \"{}\".contract_seq FOR UPDATE", rig.schema);
-        let rig_gate = gate;
+
+    let sampler = done({
+        let backend = Arc::clone(&rig.backend);
+        let node = NodeId::generate();
         tokio::spawn(async move {
-            let locked = rig_gate.client.batch_execute(&sql).await;
-            (rig_gate, locked)
+            backend
+                .acquire_sampler(&node, Duration::from_secs(15))
+                .await
         })
-    };
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    gate.client.batch_execute("COMMIT").await.unwrap();
 
-    let error = done(deletion).await.unwrap().unwrap_err();
-
-    let BackendError::NotExecuted { source } = error else {
-        panic!("{error:?}");
-    };
     assert_eq!(
-        source
-            .downcast_ref::<tokio_postgres::Error>()
-            .and_then(tokio_postgres::Error::code),
-        Some(&tokio_postgres::error::SqlState::T_R_DEADLOCK_DETECTED)
-    );
-    let (rig_gate, locked) = done(closing_the_cycle).await.unwrap();
-    locked.unwrap();
-    rig_gate.client.batch_execute("ROLLBACK").await.unwrap();
-    assert_eq!(
-        rig.backend
-            .revisions(&package().unwrap())
-            .await
-            .unwrap()
-            .len(),
-        1
+        sampler,
+        SamplerLease::Held,
+        "the second server session served a call while the first waited for a lock"
     );
     assert_eq!(
-        rig.backend.contracts(Seq::from(0)).await.unwrap().seq,
-        Seq::from(1),
-        "the deletion that was rolled back left the sequence where it was"
+        done(push).await.unwrap().unwrap(),
+        PutRevision::SeqMismatch {
+            current: Seq::from(5)
+        },
+        "the push that waited behind the pooler read the sequence again after the lock was released"
     );
 }
 

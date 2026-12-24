@@ -27,6 +27,9 @@ pub(crate) const NEWEST: &str = "18-alpine";
 const PGBOUNCER: (&str, &str) = ("edoburu/pgbouncer", "v1.25.1-p0");
 
 const POSTGRES_PORT: u16 = 5432;
+/// Server sessions `PgBouncer` keeps for the node: one, so that every test sees the same session whatever it did
+/// before, which is what the tests of session state need. A test of contention asks for more.
+const DEFAULT_POOL_SIZE: u32 = 1;
 const SUPERUSER_PASSWORD: &str = "ostrel-superuser";
 pub(crate) const SERVING_ROLE: &str = "ostrel_serving";
 const SERVING_PASSWORD: &str = "ostrel-serving";
@@ -63,6 +66,15 @@ pub(crate) struct Running {
 }
 
 pub(crate) async fn start(variant: Variant, tag: &str) -> Result<Running, BoxError> {
+    start_with_pool_size(variant, tag, DEFAULT_POOL_SIZE).await
+}
+
+/// Like `start`, with `pool_size` server sessions for `PgBouncer` where the variant has one.
+pub(crate) async fn start_with_pool_size(
+    variant: Variant,
+    tag: &str,
+    pool_size: u32,
+) -> Result<Running, BoxError> {
     let mut containers = Vec::new();
     let (server, host, port, tls) = if variant == Variant::Tls {
         let pki = Pki::new()?;
@@ -106,7 +118,7 @@ pub(crate) async fn start(variant: Variant, tag: &str) -> Result<Running, BoxErr
         Variant::PgBouncer | Variant::PgBouncerWithDirectListenUrl
     ) {
         let bridge = server.get_bridge_ip_address().await?;
-        let bouncer = start_pgbouncer(&bridge.to_string()).await?;
+        let bouncer = start_pgbouncer(&bridge.to_string(), pool_size).await?;
         let bouncer_host = bouncer.get_host().await?.to_string();
         let bouncer_port = bouncer.get_host_port_ipv4(POSTGRES_PORT).await?;
         node_url = format!(
@@ -254,7 +266,10 @@ async fn install_tls_files(
     Ok(())
 }
 
-async fn start_pgbouncer(server_address: &str) -> Result<ContainerAsync<GenericImage>, BoxError> {
+async fn start_pgbouncer(
+    server_address: &str,
+    pool_size: u32,
+) -> Result<ContainerAsync<GenericImage>, BoxError> {
     Ok(GenericImage::new(PGBOUNCER.0, PGBOUNCER.1)
         .with_exposed_port(POSTGRES_PORT.tcp())
         .with_wait_for(WaitFor::message_on_stderr("process up"))
@@ -266,7 +281,7 @@ async fn start_pgbouncer(server_address: &str) -> Result<ContainerAsync<GenericI
         .with_env_var("POOL_MODE", "transaction")
         .with_env_var("MAX_PREPARED_STATEMENTS", "200")
         .with_env_var("MAX_CLIENT_CONN", "400")
-        .with_env_var("DEFAULT_POOL_SIZE", "1")
+        .with_env_var("DEFAULT_POOL_SIZE", pool_size.to_string())
         .with_container_name(unique_name("pgbouncer"))
         .start()
         .await?)
