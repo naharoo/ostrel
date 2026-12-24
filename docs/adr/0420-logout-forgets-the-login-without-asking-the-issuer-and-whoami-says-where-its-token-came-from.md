@@ -1,6 +1,6 @@
 # 0420. `logout` forgets the login without asking the issuer, and `whoami` says where its token came from
 
-- Status: Accepted
+- Status: Accepted. Amended by [0613](0613-ostrel-ctl-logout-revokes-the-refresh-token-at-the-issuer-s-revocation-endpoint-and-forgets-the-login-whatever.md) (`logout` revokes at the issuer)
 - Date: 2026-12-15
 
 ## Context

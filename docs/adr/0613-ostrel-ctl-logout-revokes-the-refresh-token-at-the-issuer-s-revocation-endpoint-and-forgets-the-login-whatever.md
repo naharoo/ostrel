@@ -1,6 +1,6 @@
 # 0613. ostrel ctl logout revokes the refresh token at the issuer's revocation endpoint and forgets the login whatever comes of it
 
-- Status: Accepted
+- Status: Accepted. Amends [0420](0420-logout-forgets-the-login-without-asking-the-issuer-and-whoami-says-where-its-token-came-from.md)
 - Date: 2026-12-17
 
 ## Context

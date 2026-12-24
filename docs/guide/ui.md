@@ -39,7 +39,7 @@ A dev node (`ostrel dev`) has no login: it reads the person from the token witho
 
 ## The CLI's login
 
-`ostrel ctl login` reads the issuer and client id from the control port (`auth.control.cli`), runs the device authorization grant, or the authorization code flow with PKCE through a loopback address where the issuer has no device grant, and caches the login. `ostrel ctl logout` revokes it at the issuer where the issuer allows and forgets it. `OSTREL_TOKEN` overrides the cache in CI.
+`ostrel ctl login` reads the issuer and client id from the control port (`auth.control.cli`), runs the device authorization grant, or the authorization code flow with PKCE through a loopback address where the issuer has no device grant, and caches the login. `ostrel ctl logout` revokes its refresh token at the issuer and forgets the login on this machine whatever comes of it: a revocation the issuer refuses or cannot be asked for fails the command after the login is forgotten, and an issuer that names no revocation endpoint leaves the refresh token valid until it expires, which the command says. `OSTREL_TOKEN` overrides the cache in CI.
 
 ## MCP
 
