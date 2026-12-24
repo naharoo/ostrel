@@ -18,7 +18,7 @@ use crate::latest_revisions::LatestRevisions;
 use crate::pipeline::test_support::{
     CLUSTER_YAML, V1, V1_ADDITIVE, V1_BREAKING, V1_WITHOUT_CANCEL, acme_team, admin, config,
     encrypting_rules_of, forced, orders_set, orders_team, pipeline, request, rules, rules_of,
-    stranger,
+    stranger, stranger_ci,
 };
 use crate::schema_validation::IgnoredValidateRule;
 use crate::schema_validation::test_support::{VALIDATE_FILE, VALIDATE_PROTO};
@@ -487,6 +487,102 @@ async fn parse_and_link_comes_before_ownership() {
         error,
         LinkError::Canonical(canonicalize(b"not a descriptor set").unwrap_err())
     );
+}
+
+/// A set that decodes but does not link: the import of `ostrel/options.proto` and the rest of the closure is missing.
+fn unlinkable_set() -> Bytes {
+    use prost_reflect::prost::Message as _;
+    use prost_reflect::prost_types::FileDescriptorSet;
+    Bytes::from(
+        FileDescriptorSet {
+            file: orders_pool(V1)
+                .file_descriptor_protos()
+                .filter(|file| file.name() == ORDERS_FILE)
+                .cloned()
+                .collect(),
+        }
+        .encode_to_vec(),
+    )
+}
+
+fn unlinkable_request(package: &str) -> PushRequest {
+    PushRequest {
+        package: package.to_owned(),
+        descriptor_set: unlinkable_set(),
+        mode: PushMode::Normal,
+    }
+}
+
+#[tokio::test]
+async fn a_principal_with_no_role_and_no_grant_is_refused_by_ownership_before_the_set_links() {
+    let result = Cluster::new()
+        .check(&stranger_ci(), &unlinkable_request("acme.orders.v1"))
+        .await;
+
+    let Err(PipelineError::Ownership(error)) = result else {
+        panic!("expected an ownership error, got {result:?}");
+    };
+    assert_eq!(
+        error,
+        OwnershipError::NotOwner {
+            package: "acme.orders.v1".to_owned(),
+            prefix: "acme.orders.".to_owned(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_viewer_with_no_grant_is_refused_by_ownership_before_the_set_links() {
+    let result = Cluster::new()
+        .check(&acme_team(), &unlinkable_request("acme.orders.v1"))
+        .await;
+
+    let Err(PipelineError::Ownership(error)) = result else {
+        panic!("expected an ownership error, got {result:?}");
+    };
+    assert_eq!(
+        error,
+        OwnershipError::NotOwner {
+            package: "acme.orders.v1".to_owned(),
+            prefix: "acme.orders.".to_owned(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_principal_with_no_role_is_refused_a_package_no_rule_owns_before_the_package_is_looked_for_in_the_set()
+ {
+    let result = Cluster::new()
+        .push(&stranger_ci(), &request_for_package("globex.v1"))
+        .await;
+
+    let Err(PipelineError::Ownership(error)) = result else {
+        panic!("expected an ownership error, got {result:?}");
+    };
+    assert_eq!(
+        error,
+        OwnershipError::AdminOnly {
+            package: "globex.v1".to_owned(),
+        }
+    );
+}
+
+fn request_for_package(package: &str) -> PushRequest {
+    PushRequest {
+        package: package.to_owned(),
+        ..request(V1)
+    }
+}
+
+#[tokio::test]
+async fn a_granted_principal_still_gets_the_link_error_of_its_set() {
+    let result = Cluster::new()
+        .check(&orders_team(), &unlinkable_request("acme.orders.v1"))
+        .await;
+
+    let Err(PipelineError::Link(LinkError::Unlinkable { .. })) = result else {
+        panic!("expected an unlinkable error, got {result:?}");
+    };
 }
 
 const UNVERSIONED: &str = r#"
