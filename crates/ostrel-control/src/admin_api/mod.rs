@@ -48,7 +48,7 @@ use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, post};
 use ostrel_auth::client::RateLimited;
-use ostrel_auth::control::{ControlAuth, ControlPrincipal, ControlRole};
+use ostrel_auth::control::{ControlAuth, ControlAuthError, ControlPrincipal, ControlRole};
 use ostrel_auth::token_issuers::BearerToken;
 use ostrel_core::audit::AuditLog;
 use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface, UnreadableBearer};
@@ -245,8 +245,10 @@ pub fn router(state: AdminApiState) -> Router {
             ME_PATH,
             gated(
                 Verb::Get,
-                ControlRole::Viewer,
-                |_state, caller, _request| std::future::ready(identity::me(&caller)),
+                identity::ME_ROLE,
+                |_state, caller, _request| {
+                    std::future::ready(identity::me(&caller, identity::ME_ROLE))
+                },
             ),
         )
         .route(
@@ -638,17 +640,30 @@ async fn authenticate(
             },
             principal,
         }),
-        Err(error) => {
-            if let Some(reason) = AuthFailureReason::of_control(&error) {
-                gate.failures.refused(AuthSurface::Control, reason);
+        Err(error) => Err(match error {
+            ControlAuthError::NoRole { subject } => {
+                let actor = Actor {
+                    subject,
+                    ip,
+                    verified: true,
+                    trace,
+                    surface,
+                };
+                audit::record_control_denied(gate.audit, &actor, NO_ROLE_DETAIL);
+                forbidden(NO_ROLE_DETAIL.to_owned())
             }
-            let actor = Actor::unauthenticated(ip, trace, surface);
-            audit::record_control_denied(gate.audit, &actor, &error.to_string());
-            Err(match gate.source.charge(source) {
-                Ok(()) => unauthorized(INVALID_TOKEN_DETAIL.to_owned()),
-                Err(limited) => limited_response(gate.audit, &actor, limited),
-            })
-        }
+            ControlAuthError::Token(_) | ControlAuthError::MissingSubject => {
+                if let Some(reason) = AuthFailureReason::of_control(&error) {
+                    gate.failures.refused(AuthSurface::Control, reason);
+                }
+                let actor = Actor::unauthenticated(ip, trace, surface);
+                audit::record_control_denied(gate.audit, &actor, &error.to_string());
+                match gate.source.charge(source) {
+                    Ok(()) => unauthorized(INVALID_TOKEN_DETAIL.to_owned()),
+                    Err(limited) => limited_response(gate.audit, &actor, limited),
+                }
+            }
+        }),
     }
 }
 
