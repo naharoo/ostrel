@@ -10,26 +10,36 @@ CREATE TABLE IF NOT EXISTS {schema}.audit (
 CREATE INDEX IF NOT EXISTS audit_by_appended ON {schema}.audit (appended_ms, seq);
 
 -- Deletes the oldest events whose retention ended, as many as p_batch (every one when it is null), up to the first
--- that is kept; answers how many.
+-- that is kept; answers how many. The events it deletes are taken in the order of their seq, passing one another
+-- transaction holds, so that two writers that meet on the same front never wait for each other.
 CREATE OR REPLACE FUNCTION {schema}.expire_audit(p_batch bigint, p_retention bigint, p_now bigint) RETURNS bigint
 LANGUAGE plpgsql AS $$
 DECLARE
     v_deleted bigint;
 BEGIN
     IF p_batch IS NULL THEN
-        DELETE FROM {schema}.audit
-        WHERE seq < coalesce((SELECT min(k.seq) FROM {schema}.audit k WHERE k.at_us > p_now - p_retention),
-                             9223372036854775807);
-        GET DIAGNOSTICS v_deleted = ROW_COUNT;
+        WITH due AS (
+            SELECT a.seq FROM {schema}.audit a
+            WHERE a.seq < coalesce((SELECT min(k.seq) FROM {schema}.audit k WHERE k.at_us > p_now - p_retention),
+                                   9223372036854775807)
+            ORDER BY a.seq FOR UPDATE SKIP LOCKED
+        ), deleted AS (
+            DELETE FROM {schema}.audit a USING due d WHERE a.seq = d.seq RETURNING 1
+        )
+        SELECT count(*) INTO v_deleted FROM deleted;
         RETURN v_deleted;
     END IF;
     WITH front AS (
         SELECT a.seq, a.at_us FROM {schema}.audit a ORDER BY a.seq LIMIT p_batch
     ), kept AS (
         SELECT min(seq) AS seq FROM front WHERE at_us > p_now - p_retention
+    ), due AS (
+        SELECT a.seq FROM {schema}.audit a
+        JOIN front f ON f.seq = a.seq CROSS JOIN kept k
+        WHERE k.seq IS NULL OR f.seq < k.seq
+        ORDER BY a.seq FOR UPDATE OF a SKIP LOCKED
     ), deleted AS (
-        DELETE FROM {schema}.audit a USING front f, kept k
-        WHERE a.seq = f.seq AND (k.seq IS NULL OR f.seq < k.seq) RETURNING 1
+        DELETE FROM {schema}.audit a USING due d WHERE a.seq = d.seq RETURNING 1
     )
     SELECT count(*) INTO v_deleted FROM deleted;
     RETURN v_deleted;
