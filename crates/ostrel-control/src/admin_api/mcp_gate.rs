@@ -9,7 +9,7 @@ use ostrel_auth::control::ControlPrincipal;
 use ostrel_core::audit::{AuditAction, AuditOutcome};
 
 use super::audit::{self, Actor, Trace};
-use super::{Arrival, Gate, authenticate, bearer_token};
+use super::{Arrival, Gate, NO_ROLE_DETAIL, authenticate, bearer_token, forbidden};
 use crate::Source;
 
 /// The surface of what an MCP client asks.
@@ -38,6 +38,10 @@ pub(crate) fn authenticate_request<'a>(
     let token = bearer_token(request);
     async move {
         let caller = authenticate(gate, token, arrival).await?;
+        if caller.principal.role.is_none() {
+            audit::record_control_denied(gate.audit, &caller.actor, NO_ROLE_DETAIL);
+            return Err(forbidden(NO_ROLE_DETAIL.to_owned()));
+        }
         Ok(Authenticated {
             principal: caller.principal,
             source,
