@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::admission::{START, at, call, rate, slots};
-use crate::contention::{Gate, Rig, done, registration, rig};
+use crate::contention::{CONDITION_WITHIN, Gate, Rig, done, registration, rig};
 use crate::queues::{admitted, claiming, queued, to_group};
 use bytes::Bytes;
 use ostrel_backend::types::{
@@ -66,6 +66,43 @@ async fn claim_dispatches(rig: &Rig, claim: &str) -> Result<Vec<Expired>, BoxErr
         .backend
         .claim_expired(claim_id(claim)?, ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await?)
+}
+
+/// What `call` answers, or an error at once if it waits for a lock in `function`: the gate holds its row for ever, so
+/// a call that waits has not passed it.
+async fn passing<T: std::fmt::Debug + Send + 'static>(
+    rig: &Rig,
+    function: &str,
+    call: impl Future<Output = T> + Send + 'static,
+) -> Result<T, BoxError> {
+    let watcher = rig.watcher().await?;
+    let mut task = tokio::spawn(call);
+    tokio::time::timeout(CONDITION_WITHIN, async {
+        while !task.is_finished() {
+            if rig.waiting_in(&watcher, function).await? > 0 {
+                return Err::<T, BoxError>(
+                    format!("the call to {function} waited for a row instead of passing it").into(),
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Ok((&mut task).await?)
+    })
+    .await?
+}
+
+async fn claim_passing(rig: &Rig, kind: ExpiryKind, claim: &str) -> Result<Vec<Expired>, BoxError> {
+    let backend = Arc::clone(&rig.backend);
+    let claim = claim_id(claim)?;
+    Ok(passing(rig, "claim_expired", async move {
+        backend.claim_expired(claim, kind, 10, CLAIM_TTL).await
+    })
+    .await??)
+}
+
+async fn sweep_passing(rig: &Rig, kind: SweepKind, function: &str) -> Result<u64, BoxError> {
+    let backend = Arc::clone(&rig.backend);
+    Ok(passing(rig, function, async move { backend.sweep(kind, 10).await }).await??)
 }
 
 async fn lock_entry(gate: &Gate, rig: &Rig, kind: &str, subject: &str) -> Result<(), BoxError> {
@@ -184,7 +221,9 @@ async fn a_claim_passes_an_entry_another_transaction_holds_and_takes_it_once_it_
         .await
         .unwrap();
 
-    let while_held = claim_dispatches(&rig, "reaper-a").await.unwrap();
+    let while_held = claim_passing(&rig, ExpiryKind::Dispatch, "reaper-a")
+        .await
+        .unwrap();
     gate.client.batch_execute("ROLLBACK").await.unwrap();
     let once_released = claim_dispatches(&rig, "reaper-b").await.unwrap();
 
@@ -205,14 +244,17 @@ async fn an_acknowledgement_passes_an_entry_a_transition_holds_and_that_entry_co
         .await
         .unwrap();
 
-    rig.backend
-        .ack_expired(
-            ExpiryKind::Dispatch,
-            &claim_id("reaper-a").unwrap(),
-            &ids(&claimed),
-        )
-        .await
-        .unwrap();
+    let acknowledging = {
+        let backend = Arc::clone(&rig.backend);
+        let claim = claim_id("reaper-a").unwrap();
+        let claimed = ids(&claimed);
+        passing(&rig, "ack_expired", async move {
+            backend
+                .ack_expired(ExpiryKind::Dispatch, &claim, &claimed)
+                .await
+        })
+    };
+    acknowledging.await.unwrap().unwrap();
     let left_while_held = entries(&rig, "Dispatch").await.unwrap();
     gate.client.batch_execute("ROLLBACK").await.unwrap();
     rig.clock.advance(CLAIM_TTL).unwrap();
@@ -226,7 +268,7 @@ async fn an_acknowledgement_passes_an_entry_a_transition_holds_and_that_entry_co
 }
 
 #[tokio::test]
-async fn a_claim_that_meets_a_bring_forward_in_flight_sees_the_entry_as_it_was_and_the_next_claim_takes_it()
+async fn a_claim_that_meets_a_bring_forward_in_flight_passes_the_due_entry_and_the_next_claim_takes_it()
  {
     let rig = rig(Duration::from_secs(5)).await.unwrap();
     let node = NodeInfo {
@@ -241,14 +283,7 @@ async fn a_claim_that_meets_a_bring_forward_in_flight_sees_the_entry_as_it_was_a
         .await
         .unwrap();
     rig.clock.advance(Duration::from_secs(16)).unwrap();
-    let held = rig
-        .backend
-        .claim_expired(
-            claim_id("reaper-a").unwrap(),
-            ExpiryKind::NodeLease,
-            10,
-            CLAIM_TTL,
-        )
+    let held = claim_passing(&rig, ExpiryKind::NodeLease, "reaper-a")
         .await
         .unwrap();
     let gate = rig.gate().await.unwrap();
@@ -259,15 +294,9 @@ async fn a_claim_that_meets_a_bring_forward_in_flight_sees_the_entry_as_it_was_a
         ))
         .await
         .unwrap();
+    rig.clock.advance(CLAIM_TTL).unwrap();
 
-    let while_leaving = rig
-        .backend
-        .claim_expired(
-            claim_id("reaper-b").unwrap(),
-            ExpiryKind::NodeLease,
-            10,
-            CLAIM_TTL,
-        )
+    let while_leaving = claim_passing(&rig, ExpiryKind::NodeLease, "reaper-b")
         .await
         .unwrap();
     gate.client.batch_execute("COMMIT").await.unwrap();
@@ -279,14 +308,7 @@ async fn a_claim_that_meets_a_bring_forward_in_flight_sees_the_entry_as_it_was_a
         )
         .await
         .unwrap();
-    let after = rig
-        .backend
-        .claim_expired(
-            claim_id("reaper-c").unwrap(),
-            ExpiryKind::NodeLease,
-            10,
-            CLAIM_TTL,
-        )
+    let after = claim_passing(&rig, ExpiryKind::NodeLease, "reaper-c")
         .await
         .unwrap();
 
@@ -294,7 +316,7 @@ async fn a_claim_that_meets_a_bring_forward_in_flight_sees_the_entry_as_it_was_a
     assert_eq!(
         subjects(&while_leaving),
         Vec::new(),
-        "the entry was still held, as far as any other transaction could see"
+        "the entry was due again, and the leave that held it was passed"
     );
     assert_eq!(
         subjects(&after),
@@ -311,7 +333,9 @@ async fn a_sweep_of_calls_passes_a_call_another_transaction_holds_and_takes_it_o
     let gate = rig.gate().await.unwrap();
     crate::queues::lock_call(&gate, &rig, &held).await.unwrap();
 
-    let while_held = rig.backend.sweep(SweepKind::Calls, 10).await.unwrap();
+    let while_held = sweep_passing(&rig, SweepKind::Calls, "sweep_calls")
+        .await
+        .unwrap();
     let kept = rows(&rig, "calls").await.unwrap();
     gate.client.batch_execute("ROLLBACK").await.unwrap();
     let once_released = rig.backend.sweep(SweepKind::Calls, 10).await.unwrap();
@@ -354,6 +378,7 @@ async fn a_sweep_of_calls_that_meets_a_claim_in_flight_waits_for_it_and_leaves_n
 
     gate.client.batch_execute("COMMIT").await.unwrap();
     let swept = done(sweeping).await.unwrap().unwrap();
+    let left_by_the_sweep = entries(&rig, "Dispatch").await.unwrap();
     rig.backend
         .ack_expired(
             ExpiryKind::Dispatch,
@@ -366,6 +391,10 @@ async fn a_sweep_of_calls_that_meets_a_claim_in_flight_waits_for_it_and_leaves_n
     let afterwards = claim_dispatches(&rig, "reaper-b").await.unwrap();
 
     assert_eq!(swept, 1);
+    assert_eq!(
+        left_by_the_sweep, 0,
+        "the purge deleted the entry the claim took, whatever the acknowledgement does after"
+    );
     assert_eq!(subjects(&afterwards), Vec::new());
     assert_eq!(entries(&rig, "Dispatch").await.unwrap(), 0);
 }
@@ -432,7 +461,9 @@ async fn a_sweep_of_dedup_passes_a_record_another_transaction_holds_and_takes_it
         .await
         .unwrap();
 
-    let while_held = rig.backend.sweep(SweepKind::Dedup, 10).await.unwrap();
+    let while_held = sweep_passing(&rig, SweepKind::Dedup, "sweep_dedup")
+        .await
+        .unwrap();
     let kept = rows(&rig, "dedup_records").await.unwrap();
     gate.client.batch_execute("ROLLBACK").await.unwrap();
     let once_released = rig.backend.sweep(SweepKind::Dedup, 10).await.unwrap();
@@ -615,8 +646,12 @@ async fn a_claim_sent_again_after_its_hold_lapsed_neither_repeats_nor_releases_a
         .await
         .unwrap();
 
-    let afresh = claim_dispatches(&rig, "reaper-a").await.unwrap();
-    let repeated = claim_dispatches(&rig, "reaper-a").await.unwrap();
+    let afresh = claim_passing(&rig, ExpiryKind::Dispatch, "reaper-a")
+        .await
+        .unwrap();
+    let repeated = claim_passing(&rig, ExpiryKind::Dispatch, "reaper-a")
+        .await
+        .unwrap();
     gate.client.batch_execute("ROLLBACK").await.unwrap();
     rig.backend
         .release_expired(ExpiryKind::Dispatch, &claim_id("reaper-a").unwrap())
