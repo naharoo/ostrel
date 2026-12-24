@@ -16,6 +16,7 @@ Work only inside the worktree `<worktree>` (branch `<branch>`, already checked o
 Never push, never open a PR, never switch branch, never rebase, never touch any other directory.
 <How commands are run here, in one sentence, if it is unusual.>
 
+Load the `deterministic-tests` skill before writing or changing any test; it binds every test you touch.
 Test-first: tests are committed failing, with the failing output in the commit body, before the code that
 makes them pass, in separate commits. A reviewer will read your tests asking whether each fails when its rule
 is deleted and whether every scenario (normal, edge, bug path) is covered. Keep your context for the work:
@@ -23,9 +24,15 @@ read only what the brief names, run narrow test filters, do not paste long outpu
 if your context runs short, stop cleanly and report exactly what is done and what remains. Finish with
 everything committed, the worktree clean, <the gate> run once on your last commit, and the short final report
 the brief describes, with everything not done or not verified stated plainly.
+
+You cannot ask the user anything. A question the brief's deciding rule settles, you decide, record and flag
+in your report. A question that changes what the rest of your part does: commit what is green, stop cleanly,
+and end your report with a `QUESTION:` block - the decision needed, the options, your recommendation. The
+orchestrator answers into this same session; continue from its answer.
 ```
 
-Builders and fixers: the Sonnet model. Reviewers: the Opus model, and the reviewer prompt below instead.
+Builders and fixers: the `builder` agent (`builder-yolo` in a yolo run), which pins the Sonnet model.
+Reviewers: the `reviewer` agent (Opus), and the reviewer prompt below instead.
 
 ## Builder brief
 
@@ -97,10 +104,13 @@ changed normative text, what the builder said it did not verify.>
 
 ## Method
 
-Derive the scenario matrix yourself from the spec and the production code BEFORE reading the tests: inputs x
-states x orderings, boundaries, illegal arguments and refusals, interleavings, lost answers and resends, a
-process dying mid-step, the failure of each external call. Map each scenario to the test that pins it. Prove
-each finding from both sides.
+Load the `deterministic-tests` skill first and apply its "For reviewers" section: derive the interleavings
+before reading each test, list every `Duration` the changed tests carry and say what each bounds, and run its
+pre-commit grep mentally over the diff - a schedule that fails a correct build or passes a broken one is a
+finding, never "unlikely". Derive the scenario matrix yourself from the spec and the production code BEFORE
+reading the tests: inputs x states x orderings, boundaries, illegal arguments and refusals, interleavings,
+lost answers and resends, a process dying mid-step, the failure of each external call. Map each scenario to
+the test that pins it. Prove each finding from both sides.
 
 ## Severity bar
 
@@ -147,8 +157,8 @@ is needed: "Fix: ...". Where to record it.> Tests: <the cases>.
 ## B. Scenarios with no test / tests that do not prove what they claim
 - **B1.** `<path:line>` <test or condition>: <the mutation that survives>.
 
-## Not to fix: rows and the PR list
-- <finding>: <why listed; the row to add and its owner>.
+## Not to fix: deferrals and the PR list
+- <finding>: <why listed; the `.brief/DEFERRALS.md` entry to add and its owner>.
 ```
 
 ## Fix-round brief
@@ -192,15 +202,18 @@ defect was; decisions and where recorded; anything not verified.
   part deliberately changes: change it in the same commit as the behaviour and say so in the commit body.
 - Decisions: <where they are recorded; the status they are written with; that merged records are immutable
   and are amended by a new one>.
-- Anything you deliberately leave out or find and do not close gets a row in the same branch: <where>, with
-  its owner. If you finish what a row names, delete the row.
+- Anything you deliberately leave out or find and do not close gets an entry in `.brief/DEFERRALS.md` with
+  the four columns (what is missing, why it waits, who takes it, what waiting costs) and one `area:*`
+  suggestion; the orchestrator turns the entries that stay open into GitHub issues. If you finish what an
+  entry names, delete the entry. You never run `gh` and never open or edit an issue yourself.
 - Keep docs true: a change to what the docs describe updates them in the same branch.
 - <Commit message convention.> No AI attribution, no session links, anywhere.
-- Never push, never open a PR, never switch branch, never touch another worktree or the main checkout. Work
-  only inside your worktree.
+- Never push, never open a PR or issue, never switch branch, never touch another worktree or the main
+  checkout. Work only inside your worktree.
 - If a decision is open and the spec is silent, choose what never weakens a delivery, safety or security
-  guarantee, record it and carry on. Stop only for a gap that would weaken a guarantee, or for a defect too
-  large for a small in-branch fix.
+  guarantee, record it and carry on. For a gap that would weaken a guarantee, or a defect too large for a
+  small in-branch fix: commit what is green, stop cleanly, and end your report with a `QUESTION:` block for
+  the orchestrator (never the user), who answers into this same session.
 
 ## Running commands
 
@@ -208,6 +221,9 @@ defect was; decisions and where recorded; anything not verified.
 once"; "prefer narrow runs while iterating and confirm more than zero tests ran"; what a hung test means.>
 
 ## What your tests are for
+
+How a test is made deterministic - waits, clocks, negatives, orderings, ports, doubles - is the
+`deterministic-tests` skill, which you loaded and which binds every test you touch. On top of it:
 
 Tests exist to cover every scenario of the behaviour - the normal path, every edge case, every path a bug
 could take - never to execute lines. Before writing code, write down the scenario matrix of your part: inputs
@@ -220,13 +236,10 @@ test at the level that can show it, and:
   without it; if two conditions cover for each other, test each alone; a condition no input reaches is not
   written.
 - Never assert only what the test scripted a double to answer, and never assert the double's own model:
-  drive the real entry point and assert what it sent and returned. Where a double must model a rule, it
-  models it as the real thing does, with its own test.
+  drive the real entry point and assert what it sent and returned.
 - Exact values: no pattern-only matches, `is_ok()`, ranges or lower bounds where the value is determined.
 - An integration scenario must fail without the behaviour in its name: where another mechanism would reach
-  the same end inside the bound, configure it out of reach. A negative ("not before", "never starts",
-  "nothing written") is read only after a condition shows the opposite had its chance. Every wait is bounded.
-  No sleeps, retries, larger margins or "either answer".
+  the same end inside the bound, configure it out of reach.
 - Code decides on a fresh fact inside the atomic step, never on a read that can go stale: if your code reads,
   decides, then writes, say what re-checks it and name the test that pins that, or write it.
 
@@ -237,7 +250,7 @@ test at the level that can show it, and:
   run <the long suite>: the orchestrator runs it once on the tip.
 - Everything committed, worktree clean.
 - Final report, short: commits (sha + subject) in order; the failing output of each `test` commit in one
-  line; what you ran last and its result (numbers); decisions you made and where they are recorded; rows
-  added or deleted; new dependencies; anything not done or not verified, plainly; what the next agent should
-  know.
+  line; what you ran last and its result (numbers); decisions you made and where they are recorded; deferral
+  entries added or deleted; new dependencies; anything not done or not verified, plainly; any `QUESTION:`
+  block last; what the next agent should know.
 ```
