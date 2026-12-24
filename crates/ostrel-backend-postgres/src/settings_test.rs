@@ -107,7 +107,9 @@ fn notifications_can_be_switched_off() {
 
 #[test]
 fn settings_can_ask_for_several_listen_connections() {
-    let settings = settings(PLAIN_URL).with_listen_connections(NonZeroU32::new(3).unwrap());
+    let settings = settings(PLAIN_URL)
+        .with_listen_connections(NonZeroU32::new(3).unwrap())
+        .unwrap();
 
     assert_eq!(settings.notifications.connections.get(), 3);
     assert!(settings.notifications.enabled);
@@ -155,6 +157,22 @@ fn more_listen_connections_than_postgres_channels_are_refused() {
         error.to_string(),
         "backend.postgres.notifications.connections must be at most 16, the number of Postgres channels a deployment listens on"
     );
+}
+
+#[test]
+fn the_builder_refuses_more_listen_connections_than_postgres_channels_and_takes_as_many() {
+    let refused = settings(PLAIN_URL)
+        .with_listen_connections(NonZeroU32::new(17).unwrap())
+        .unwrap_err();
+    let taken = settings(PLAIN_URL)
+        .with_listen_connections(NonZeroU32::new(16).unwrap())
+        .unwrap();
+
+    assert_eq!(
+        refused,
+        SettingsError::TooManyListenConnections { most: 16 }
+    );
+    assert_eq!(taken.notifications.connections.get(), 16);
 }
 
 #[test]

@@ -41,7 +41,9 @@ async fn a_node_opens_the_listen_connections_it_was_asked_for_under_the_name_an_
     let server = TestServer::start("15-alpine").await.unwrap();
 
     let backend = PostgresBackend::connect(
-        settings(&server, "ostrel").with_listen_connections(NonZeroU32::new(2).unwrap()),
+        settings(&server, "ostrel")
+            .with_listen_connections(NonZeroU32::new(2).unwrap())
+            .unwrap(),
     )
     .await
     .unwrap();

@@ -419,7 +419,8 @@ async fn several_listen_connections_deliver_every_channel_and_each_channel_in_or
         running
             .settings(&schema_name())
             .unwrap()
-            .with_listen_connections(NonZeroU32::new(3).unwrap()),
+            .with_listen_connections(NonZeroU32::new(3).unwrap())
+            .unwrap(),
     )
     .await
     .unwrap();
@@ -487,7 +488,8 @@ async fn losing_one_of_three_listen_connections_interrupts_and_resumes_every_sub
         running
             .settings(&schema_name())
             .unwrap()
-            .with_listen_connections(NonZeroU32::new(3).unwrap()),
+            .with_listen_connections(NonZeroU32::new(3).unwrap())
+            .unwrap(),
     )
     .await
     .unwrap();

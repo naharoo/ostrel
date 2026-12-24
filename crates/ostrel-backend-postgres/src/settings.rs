@@ -7,6 +7,7 @@ use ostrel_backend::types::Retention;
 use ostrel_config::{ClusterConfig, SecretRef, SecretResolutionError, SecretSource};
 use tokio_postgres::config::{Host, SslMode};
 
+use crate::notices::NOTICE_CHANNELS;
 use crate::schema::{SchemaName, SchemaNameError};
 use crate::tls::{InvalidPem, PostgresTls, Transport};
 
@@ -111,6 +112,21 @@ pub enum SettingsError {
     ZeroCommandTimeout,
     #[error("backend.postgres.notifications.connections must be at least 1")]
     ZeroListenConnections,
+    #[error(
+        "backend.postgres.notifications.connections must be at most {most}, the number of Postgres channels a deployment listens on"
+    )]
+    TooManyListenConnections { most: u32 },
+}
+
+/// A number of listen connections: one or more, and no more than there are Postgres channels to share among them,
+/// since a connection past the last channel would listen on nothing and still be tested and reported lost.
+fn listen_connections(count: u32) -> Result<NonZeroU32, SettingsError> {
+    if count > NOTICE_CHANNELS {
+        return Err(SettingsError::TooManyListenConnections {
+            most: NOTICE_CHANNELS,
+        });
+    }
+    NonZeroU32::new(count).ok_or(SettingsError::ZeroListenConnections)
 }
 
 impl PostgresSettings {
@@ -153,10 +169,16 @@ impl PostgresSettings {
     }
 
     /// Settings whose listen connections are `connections` many.
-    #[must_use]
-    pub fn with_listen_connections(mut self, connections: NonZeroU32) -> Self {
-        self.notifications.connections = connections;
-        self
+    ///
+    /// # Errors
+    ///
+    /// When there are more than the Postgres channels a deployment listens on.
+    pub fn with_listen_connections(
+        mut self,
+        connections: NonZeroU32,
+    ) -> Result<Self, SettingsError> {
+        self.notifications.connections = listen_connections(connections.get())?;
+        Ok(self)
     }
 
     /// Settings whose listen connections go to `url` instead of the server commands go to.
@@ -221,8 +243,7 @@ impl PostgresSettings {
             command_timeout,
             notifications: NotificationSettings {
                 enabled: postgres.notifications.enabled,
-                connections: NonZeroU32::new(postgres.notifications.connections())
-                    .ok_or(SettingsError::ZeroListenConnections)?,
+                connections: listen_connections(postgres.notifications.connections())?,
                 listen,
             },
             retention: Retention::default(),
