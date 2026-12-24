@@ -73,6 +73,7 @@ mod scheduled_retries;
 mod span_ids;
 mod stale_continuations;
 mod streams;
+mod subscribing;
 mod superseded_branch;
 mod superseding;
 mod trace_user_attributes;
@@ -281,6 +282,8 @@ pub use expiry::{
     f126_a_queue_expiry_completes_the_queued_call_with_the_cores_outcome,
 };
 pub use factory::{BackendFactory, StatusFact};
+#[doc(hidden)]
+pub use subscribing::skips;
 pub use fault_tolerance::{
     f66_methods_retried_after_the_backend_was_unavailable_take_effect_once,
     f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_lease,
