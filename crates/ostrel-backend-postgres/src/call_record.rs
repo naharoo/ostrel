@@ -65,7 +65,7 @@ fn attempt(row: &Row) -> Result<(Branch, AttemptRecord)> {
     ))
 }
 
-const CALL_STATES: [CallState; 6] = [
+pub(crate) const CALL_STATES: [CallState; 6] = [
     CallState::Admitted,
     CallState::Waiting,
     CallState::Queued,
@@ -105,7 +105,7 @@ fn dedup_ref(name: &str) -> Result<DedupRef> {
     })
 }
 
-fn parse_hash(text: &str) -> Result<[u8; 32]> {
+pub(crate) fn parse_hash(text: &str) -> Result<[u8; 32]> {
     let invalid = || unexpected("call_record", "a hash of 64 hex digits");
     if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid());

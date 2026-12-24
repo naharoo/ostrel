@@ -326,14 +326,11 @@ impl Backend for PostgresBackend {
 
     async fn dispatch_and_claim(
         &self,
-        _call: &CallId,
-        _d: DispatchSpec,
-        _claim: LocalClaim,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
     ) -> Result<DispatchedClaim> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "dispatch_and_claim",
-        }
-        .into())
+        self.dispatch_then_claim(call, &d, &claim).await
     }
 
     async fn complete(
@@ -368,8 +365,8 @@ impl Backend for PostgresBackend {
         .into())
     }
 
-    async fn calls(&self, _f: CallFilter, _page: Page) -> Result<Paged<CallSummary>> {
-        Err(PostgresBackendError::NotImplemented { method: "calls" }.into())
+    async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
+        self.list_calls(f, page).await
     }
 
     async fn result(&self, _id: &CallId) -> Result<Option<StoredResult>> {
@@ -387,16 +384,8 @@ impl Backend for PostgresBackend {
         .into())
     }
 
-    async fn dedup_record(
-        &self,
-        _op: &OpId,
-        _scope: &str,
-        _key: &str,
-    ) -> Result<Option<DedupRecord>> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "dedup_record",
-        }
-        .into())
+    async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {
+        self.stored_dedup_record(op, scope, key).await
     }
 
     async fn grant(&self, _s: &StreamRef, _granted_seq: u64, _granted_bytes: u64) -> Result<()> {

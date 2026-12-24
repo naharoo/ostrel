@@ -58,7 +58,12 @@ pub(crate) fn hex(hash: &[u8; 32]) -> String {
 
 /// The name of the Dedup Record of an op, scope and key.
 pub(crate) fn record_name(op: &OpId, spec: &DedupSpec) -> String {
-    format!("{op}:{}:{}", hex(&spec.scope_hash), hex(&spec.key_hash))
+    name_of_hashes(op, &spec.scope_hash, &spec.key_hash)
+}
+
+/// The name of the Dedup Record of an op for the hashes of a scope and a key.
+pub(crate) fn name_of_hashes(op: &OpId, scope_hash: &[u8; 32], key_hash: &[u8; 32]) -> String {
+    format!("{op}:{}:{}", hex(scope_hash), hex(key_hash))
 }
 
 /// What a call's quotas look like to `admit`: kind, name, hex of the key and the two numbers a rate or a

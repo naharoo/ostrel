@@ -19,6 +19,7 @@ const PARTS: &[&str] = &[
     include_str!("sql/calls.sql"),
     include_str!("sql/dispatch.sql"),
     include_str!("sql/claim.sql"),
+    include_str!("sql/listing.sql"),
     include_str!("sql/counts.sql"),
 ];
 

@@ -118,6 +118,73 @@ BEGIN
 END
 $$;
 
+-- The oldest invocation of an op that a registration of p_group may claim, read from after a position and from the
+-- queues of the group and the unassigned one together, passing over at most p_bound invocations: the stale ones are
+-- deleted where they are found, the call row of every one read is locked without waiting, and one whose call
+-- another transaction holds is passed. r_reading says why it stopped: open with a head, ended or bound.
+CREATE OR REPLACE FUNCTION {schema}.claim_scan(
+    p_op text, p_group text, p_session text, p_names text[], p_values text[], p_now bigint,
+    p_pos_at bigint, p_pos_id bigint, p_passed integer, p_bound integer
+) RETURNS TABLE (
+    r_inv_id bigint, r_at bigint, r_pos_at bigint, r_pos_id bigint, r_passed integer, r_reading text, r_kept boolean
+)
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_row {schema}.invocations%ROWTYPE;
+    v_call {schema}.calls%ROWTYPE;
+    v_state text;
+    v_current integer;
+    v_pos_at bigint := p_pos_at;
+    v_pos_id bigint := p_pos_id;
+    v_passed integer := p_passed;
+    v_kept boolean := false;
+    v_allowed boolean;
+    v_avoided boolean;
+    v_deferred boolean;
+BEGIN
+    FOR v_row IN
+        SELECT * FROM {schema}.invocations i
+        WHERE i.op = p_op AND i.grp IN (p_group, '*')
+          AND (v_pos_at IS NULL OR (i.enqueued_at, i.inv_id) > (v_pos_at, v_pos_id))
+        ORDER BY i.enqueued_at, i.inv_id
+    LOOP
+        IF v_passed >= p_bound THEN
+            RETURN QUERY SELECT NULL::bigint, NULL::bigint, v_pos_at, v_pos_id, v_passed, 'bound'::text, v_kept;
+            RETURN;
+        END IF;
+        SELECT * INTO v_call FROM {schema}.calls WHERE call_id = v_row.call_id FOR UPDATE SKIP LOCKED;
+        IF FOUND THEN
+            SELECT b.state, b.current_attempt INTO v_state, v_current
+            FROM {schema}.call_branches b WHERE b.call_id = v_row.call_id AND b.branch = v_row.branch;
+            IF v_state IS DISTINCT FROM 'QUEUED' OR v_current IS DISTINCT FROM v_row.attempt
+                OR (v_call.expires_at IS NOT NULL AND v_call.expires_at <= p_now) THEN
+                DELETE FROM {schema}.invocations WHERE inv_id = v_row.inv_id;
+                DELETE FROM {schema}.expiry
+                WHERE kind = 'Queue' AND subject = v_row.call_id || '|' || v_row.branch || '|' || v_row.attempt;
+            ELSE
+                v_allowed := v_row.allowed_groups IS NULL OR p_group = ANY (v_row.allowed_groups);
+                v_avoided := v_row.avoid_session = p_session AND p_now < v_row.enqueued_at + 1000000;
+                v_deferred := {schema}.lacks_preferred(v_row.prefer_labels, p_names, p_values)
+                    AND p_now < v_row.enqueued_at + coalesce(v_row.prefer_wait, 0);
+                IF v_row.expires_at > p_now AND v_allowed AND NOT v_avoided AND NOT v_deferred
+                    AND {schema}.group_has_room(v_call, p_group, p_now) THEN
+                    RETURN QUERY SELECT v_row.inv_id, v_row.enqueued_at, v_row.enqueued_at, v_row.inv_id, v_passed,
+                        'open'::text, v_kept;
+                    RETURN;
+                END IF;
+                IF v_row.expires_at > p_now AND v_allowed AND (v_avoided OR v_deferred) THEN
+                    v_kept := true;
+                END IF;
+            END IF;
+        END IF;
+        v_passed := v_passed + 1;
+        v_pos_at := v_row.enqueued_at;
+        v_pos_id := v_row.inv_id;
+    END LOOP;
+    RETURN QUERY SELECT NULL::bigint, NULL::bigint, v_pos_at, v_pos_id, v_passed, 'ended'::text, v_kept;
+END
+$$;
+
 CREATE OR REPLACE FUNCTION {schema}.claim_invocations(
     p_claim_id text, p_reg_id text, p_session text, p_node text, p_max integer, p_lease_ttl bigint,
     p_replay_window bigint, p_pass_bound integer, p_continuation text
@@ -139,8 +206,6 @@ DECLARE
     v_i integer;
     v_row {schema}.invocations%ROWTYPE;
     v_call {schema}.calls%ROWTYPE;
-    v_branch_state text;
-    v_current integer;
     v_position jsonb;
     v_pos_at bigint[];
     v_pos_id bigint[];
@@ -158,6 +223,7 @@ DECLARE
     v_found boolean;
     v_stopped boolean := false;
     v_q jsonb;
+    v_scan record;
     v_name text;
 BEGIN
     IF v_lease IS NULL THEN
@@ -242,62 +308,18 @@ BEGIN
             v_found := false;
             FOR v_i IN 1 .. v_count LOOP
                 CONTINUE WHEN v_head_id[v_i] IS NOT NULL OR v_reading[v_i] <> 'open';
-                FOR v_row IN
-                    SELECT * FROM {schema}.invocations i
-                    WHERE i.op = v_ops[v_i] AND i.grp IN (v_reg.grp, '*')
-                      AND (v_pos_at[v_i] IS NULL OR (i.enqueued_at, i.inv_id) > (v_pos_at[v_i], v_pos_id[v_i]))
-                    ORDER BY i.enqueued_at, i.inv_id
-                LOOP
-                    IF v_passed[v_i] >= p_pass_bound THEN
-                        v_reading[v_i] := 'bound';
-                        EXIT;
-                    END IF;
-                    SELECT * INTO v_call FROM {schema}.calls WHERE call_id = v_row.call_id FOR UPDATE SKIP LOCKED;
-                    IF NOT FOUND THEN
-                        v_passed[v_i] := v_passed[v_i] + 1;
-                        v_pos_at[v_i] := v_row.enqueued_at;
-                        v_pos_id[v_i] := v_row.inv_id;
-                        CONTINUE;
-                    END IF;
-                    SELECT b.state, b.current_attempt INTO v_branch_state, v_current
-                    FROM {schema}.call_branches b WHERE b.call_id = v_row.call_id AND b.branch = v_row.branch;
-                    IF v_branch_state IS DISTINCT FROM 'QUEUED' OR v_current IS DISTINCT FROM v_row.attempt
-                        OR (v_call.expires_at IS NOT NULL AND v_call.expires_at <= v_now) THEN
-                        DELETE FROM {schema}.invocations WHERE inv_id = v_row.inv_id;
-                        DELETE FROM {schema}.expiry
-                        WHERE kind = 'Queue'
-                          AND subject = v_row.call_id || '|' || v_row.branch || '|' || v_row.attempt;
-                        v_passed[v_i] := v_passed[v_i] + 1;
-                        v_pos_at[v_i] := v_row.enqueued_at;
-                        v_pos_id[v_i] := v_row.inv_id;
-                        CONTINUE;
-                    END IF;
-                    IF v_row.expires_at > v_now
-                        AND (v_row.allowed_groups IS NULL OR v_reg.grp = ANY (v_row.allowed_groups))
-                        AND NOT ({schema}.lacks_preferred(v_row.prefer_labels, v_reg.label_names, v_reg.label_values)
-                                 AND v_now < v_row.enqueued_at + coalesce(v_row.prefer_wait, 0))
-                        AND NOT (v_row.avoid_session = p_session AND v_now < v_row.enqueued_at + 1000000)
-                        AND {schema}.group_has_room(v_call, v_reg.grp, v_now) THEN
-                        v_head_id[v_i] := v_row.inv_id;
-                        v_head_at[v_i] := v_row.enqueued_at;
-                        v_pos_at[v_i] := v_row.enqueued_at;
-                        v_pos_id[v_i] := v_row.inv_id;
-                        v_found := true;
-                        EXIT;
-                    END IF;
-                    IF v_row.expires_at > v_now
-                        AND (v_row.allowed_groups IS NULL OR v_reg.grp = ANY (v_row.allowed_groups))
-                        AND ((v_row.avoid_session = p_session AND v_now < v_row.enqueued_at + 1000000)
-                             OR ({schema}.lacks_preferred(v_row.prefer_labels, v_reg.label_names, v_reg.label_values)
-                                 AND v_now < v_row.enqueued_at + coalesce(v_row.prefer_wait, 0))) THEN
-                        v_kept := true;
-                    END IF;
-                    v_passed[v_i] := v_passed[v_i] + 1;
-                    v_pos_at[v_i] := v_row.enqueued_at;
-                    v_pos_id[v_i] := v_row.inv_id;
-                END LOOP;
-                IF v_head_id[v_i] IS NULL AND v_reading[v_i] = 'open' THEN
-                    v_reading[v_i] := 'ended';
+                SELECT * INTO v_scan FROM {schema}.claim_scan(
+                    v_ops[v_i], v_reg.grp, p_session, v_reg.label_names, v_reg.label_values, v_now,
+                    v_pos_at[v_i], v_pos_id[v_i], v_passed[v_i], p_pass_bound);
+                v_pos_at[v_i] := v_scan.r_pos_at;
+                v_pos_id[v_i] := v_scan.r_pos_id;
+                v_passed[v_i] := v_scan.r_passed;
+                v_reading[v_i] := v_scan.r_reading;
+                v_kept := v_kept OR v_scan.r_kept;
+                IF v_scan.r_inv_id IS NOT NULL THEN
+                    v_head_id[v_i] := v_scan.r_inv_id;
+                    v_head_at[v_i] := v_scan.r_at;
+                    v_found := true;
                 END IF;
             END LOOP;
             v_took := false;
@@ -363,5 +385,174 @@ BEGIN
     FROM unnest(v_claimed_calls, v_claimed_branches, v_claimed_attempts) WITH ORDINALITY AS t(c, b, a, n)
     CROSS JOIN LATERAL {schema}.invocation_row(t.c, t.b, t.a) AS i
     ORDER BY t.n;
+END
+$$;
+
+-- The dispatch of a unicast call to the queue of one group and the claim of it for one registration, in one step:
+-- the call is only queued when the claim would not have been the next the registration took.
+CREATE OR REPLACE FUNCTION {schema}.dispatch_and_claim(
+    p_call_id text, p_group text, p_attempt integer, p_queue_expires_at bigint, p_avoid text, p_span text,
+    p_labels text[], p_wait bigint, p_claim_id text, p_reg_id text, p_session text, p_node text,
+    p_lease_ttl bigint, p_replay_window bigint, p_pass_bound integer
+) RETURNS TABLE (
+    r_tag text, r_because text, r_kind text, r_made text, r_left text, r_entered text, r_op text, r_pattern integer,
+    r_admitted_at bigint, r_sampled boolean, r_trace_id text, r_lease bigint, r_detail text,
+    r_call_id text, r_branch text, r_attempt integer, r_deadline bigint, r_init bytea, r_span text, r_token bytea
+)
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_now bigint := {schema}.backend_now();
+    v_lease bigint := {schema}.lease_end(v_now, p_lease_ttl);
+    v_request text := concat_ws('|', 'dispatch_and_claim', p_call_id, p_reg_id, p_session, p_node, p_lease_ttl);
+    v_earlier {schema}.claims%ROWTYPE;
+    v_reg {schema}.registrations%ROWTYPE;
+    v_call {schema}.calls%ROWTYPE;
+    v_unicast {schema}.call_branches%ROWTYPE;
+    v_op text;
+    v_left text;
+    v_because text := NULL;
+    v_op_served text;
+    v_scan record;
+BEGIN
+    IF v_lease IS NULL THEN
+        RETURN QUERY SELECT 'beyond_time_range'::text, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
+            NULL::text, NULL::integer, v_now, NULL::boolean, NULL::text, NULL::bigint, NULL::text, NULL::text,
+            NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;
+        RETURN;
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('{schema}.claim:' || p_claim_id, 0));
+    SELECT * INTO v_earlier FROM {schema}.claims WHERE claim_id = p_claim_id;
+    IF FOUND AND v_now - v_earlier.claimed_at < p_replay_window THEN
+        IF v_earlier.request <> v_request THEN
+            RETURN QUERY SELECT 'reused'::text, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
+                NULL::text, NULL::integer, NULL::bigint, NULL::boolean, NULL::text, NULL::bigint, NULL::text,
+                NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;
+            RETURN;
+        END IF;
+        SELECT * INTO v_call FROM {schema}.calls
+        WHERE call_id = p_call_id AND (expires_at IS NULL OR expires_at > v_now);
+        IF NOT FOUND THEN
+            RETURN QUERY SELECT 'dispatched'::text, 'call_not_admitted'::text, 'stale'::text, NULL::text,
+                NULL::text, NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::boolean, NULL::text,
+                NULL::bigint, NULL::text, NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::bytea,
+                NULL::text, NULL::bytea;
+            RETURN;
+        END IF;
+        RETURN QUERY SELECT 'claimed'::text, NULL::text, NULL::text, 'replay'::text, v_call.state, v_call.state,
+            v_call.op, v_call.exchange_pattern, v_call.admitted_at, v_call.sampled, v_call.trace_id,
+            v_earlier.lease_expires_at, NULL::text, i.r_call_id, i.r_branch, i.r_attempt, i.r_deadline, i.r_init,
+            i.r_span, i.r_token
+        FROM {schema}.invocation_row(v_earlier.call_ids[1], v_earlier.branches[1], v_earlier.attempts[1]) AS i;
+        RETURN;
+    END IF;
+
+    SELECT op INTO v_op FROM {schema}.calls WHERE call_id = p_call_id;
+    SELECT * INTO v_reg FROM {schema}.registrations WHERE reg_id = p_reg_id FOR UPDATE;
+    IF v_op IS NOT NULL THEN
+        PERFORM {schema}.lock_groups(ARRAY[v_op], p_group);
+    END IF;
+    SELECT * INTO v_call FROM {schema}.calls
+    WHERE call_id = p_call_id AND (expires_at IS NULL OR expires_at > v_now) FOR UPDATE;
+    SELECT * INTO v_unicast FROM {schema}.call_branches WHERE call_id = p_call_id AND branch = '';
+    IF NOT FOUND OR v_now >= v_call.deadline THEN
+        RETURN QUERY SELECT 'dispatched'::text, 'call_not_admitted'::text, 'stale'::text, NULL::text, NULL::text,
+            NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::boolean, NULL::text, NULL::bigint,
+            NULL::text, NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;
+        RETURN;
+    END IF;
+    IF v_call.broadcast THEN
+        RETURN QUERY SELECT 'invalid'::text, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
+            NULL::text, NULL::integer, NULL::bigint, NULL::boolean, NULL::text, NULL::bigint,
+            'call ' || p_call_id || ' is a Broadcast: it takes a Broadcast target or one of its branches',
+            NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;
+        RETURN;
+    END IF;
+    IF v_unicast.state = 'BACKOFF' AND coalesce(v_unicast.retry_due, 0) > v_now THEN
+        RETURN QUERY SELECT 'dispatched'::text, 'call_not_admitted'::text, 'stale'::text, NULL::text, NULL::text,
+            NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::boolean, NULL::text, NULL::bigint,
+            NULL::text, NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;
+        RETURN;
+    END IF;
+    IF v_reg.reg_id IS NOT NULL THEN
+        IF v_reg.grp <> p_group THEN
+            RETURN QUERY SELECT 'invalid'::text, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
+                NULL::text, NULL::integer, NULL::bigint, NULL::boolean, NULL::text, NULL::bigint,
+                'registration ' || p_reg_id || ' is of group ' || v_reg.grp || ', and call ' || p_call_id
+                    || ' is dispatched to group ' || p_group,
+                NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;
+            RETURN;
+        END IF;
+        IF NOT v_call.op = ANY (v_reg.ops) THEN
+            RETURN QUERY SELECT 'invalid'::text, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
+                NULL::text, NULL::integer, NULL::bigint, NULL::boolean, NULL::text, NULL::bigint,
+                'registration ' || p_reg_id || ' does not serve op ' || v_call.op || ' of call ' || p_call_id,
+                NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;
+            RETURN;
+        END IF;
+    END IF;
+    v_left := v_call.state;
+    IF v_left NOT IN ('ADMITTED', 'WAITING')
+        AND NOT (v_left = 'BACKOFF' AND v_unicast.current_attempt = p_attempt) THEN
+        RETURN QUERY SELECT 'dispatched'::text, 'call_not_admitted'::text, 'stale'::text, NULL::text, NULL::text,
+            NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::boolean, NULL::text, NULL::bigint,
+            NULL::text, NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;
+        RETURN;
+    END IF;
+
+    IF v_left <> 'ADMITTED' THEN
+        v_because := 'call_not_admitted';
+    ELSIF v_reg.reg_id IS NULL OR v_reg.session_id <> p_session OR v_reg.expires_at <= v_now THEN
+        v_because := 'registration_not_live';
+    ELSIF v_reg.advertised_credits - v_reg.claimed <= 0 THEN
+        v_because := 'no_credits';
+    ELSIF NOT {schema}.group_has_room(v_call, p_group, v_now) THEN
+        v_because := 'group_at_limit';
+    ELSIF p_queue_expires_at <= v_now THEN
+        v_because := 'queue_expired';
+    ELSIF p_avoid = p_session
+        OR ({schema}.lacks_preferred(p_labels, v_reg.label_names, v_reg.label_values) AND p_wait > 0) THEN
+        v_because := 'kept_from_the_registration';
+    ELSE
+        FOR v_op_served IN SELECT o FROM unnest(v_reg.ops) AS o ORDER BY o LOOP
+            SELECT * INTO v_scan FROM {schema}.claim_scan(
+                v_op_served, p_group, p_session, v_reg.label_names, v_reg.label_values, v_now,
+                NULL, NULL, 0, p_pass_bound);
+            IF v_scan.r_inv_id IS NOT NULL OR v_scan.r_reading = 'bound' THEN
+                v_because := 'older_invocation_waits';
+                EXIT;
+            END IF;
+        END LOOP;
+    END IF;
+
+    PERFORM {schema}.leave_for_dispatch(p_call_id, p_labels, p_wait);
+    IF v_because IS NOT NULL THEN
+        PERFORM {schema}.enqueue_invocation(v_call, '', p_group, p_attempt, p_queue_expires_at, v_now, p_avoid,
+            NULL, p_span, p_labels, p_wait);
+        UPDATE {schema}.calls SET state = 'QUEUED' WHERE call_id = p_call_id;
+        PERFORM {schema}.publish_event('calls', jsonb_build_object('call_id', p_call_id, 'state', 'QUEUED')::text);
+        RETURN QUERY SELECT 'dispatched'::text, v_because, 'applied'::text, 'new'::text, v_left, 'QUEUED'::text,
+            v_call.op, v_call.exchange_pattern, v_call.admitted_at, v_call.sampled, v_call.trace_id, NULL::bigint,
+            NULL::text, NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;
+        RETURN;
+    END IF;
+
+    INSERT INTO {schema}.dispatched_attempts (call_id, branch, attempt, span_id, queued_at)
+    VALUES (p_call_id, '', p_attempt, p_span, v_now)
+    ON CONFLICT (call_id, branch, attempt) DO UPDATE SET span_id = EXCLUDED.span_id, queued_at = EXCLUDED.queued_at;
+    UPDATE {schema}.call_branches SET current_attempt = p_attempt, passed_over = '{}'
+    WHERE call_id = p_call_id AND branch = '';
+    PERFORM {schema}.start_attempt(v_call, '', p_attempt, v_reg, p_node, v_now, v_lease);
+    UPDATE {schema}.registrations SET claimed = claimed + 1 WHERE reg_id = p_reg_id;
+    INSERT INTO {schema}.claims (
+        claim_id, request, claimed_at, lease_expires_at, call_ids, branches, attempts, continuation, passed_over
+    ) VALUES (p_claim_id, v_request, v_now, v_lease, ARRAY[p_call_id], ARRAY[''], ARRAY[p_attempt], '', false)
+    ON CONFLICT (claim_id) DO UPDATE SET
+        request = EXCLUDED.request, claimed_at = EXCLUDED.claimed_at, lease_expires_at = EXCLUDED.lease_expires_at,
+        call_ids = EXCLUDED.call_ids, branches = EXCLUDED.branches, attempts = EXCLUDED.attempts,
+        continuation = EXCLUDED.continuation, passed_over = EXCLUDED.passed_over;
+    RETURN QUERY SELECT 'claimed'::text, NULL::text, NULL::text, 'new'::text, v_left, 'RUNNING'::text, v_call.op,
+        v_call.exchange_pattern, v_call.admitted_at, v_call.sampled, v_call.trace_id, v_lease, NULL::text,
+        i.r_call_id, i.r_branch, i.r_attempt, i.r_deadline, i.r_init, i.r_span, i.r_token
+    FROM {schema}.invocation_row(p_call_id, '', p_attempt) AS i;
 END
 $$;
