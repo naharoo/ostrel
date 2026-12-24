@@ -77,7 +77,11 @@ fn the_time_function_is_made_by_the_time_part_alone() {
 
 #[test]
 fn no_part_every_deployment_gets_defines_a_function_only_tests_call() {
-    for part in PARTS {
+    let mut every = PARTS.to_vec();
+    every.push(DATABASE_TIME);
+    #[cfg(feature = "test-clock")]
+    every.push(INJECTED_TIME);
+    for part in every {
         assert!(!part.contains("FUNCTION {schema}.lose_call"), "{part}");
     }
 }
