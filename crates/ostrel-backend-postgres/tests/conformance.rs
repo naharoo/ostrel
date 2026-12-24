@@ -23,6 +23,7 @@ mod plans;
 mod queues;
 mod readmission;
 mod records;
+mod streams;
 mod support;
 mod sweeps;
 mod variants;
