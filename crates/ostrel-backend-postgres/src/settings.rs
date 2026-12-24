@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use ostrel_backend::types::Retention;
 use ostrel_config::{
-    ClusterConfig, MAX_POSTGRES_LISTEN_CONNECTIONS, SecretRef, SecretResolutionError, SecretSource,
+    ClusterConfig, MAX_POSTGRES_LISTEN_CONNECTIONS, PostgresConfig, SecretRef,
+    SecretResolutionError, SecretSource,
 };
 use tokio_postgres::config::{Host, SslMode};
 
@@ -221,6 +222,18 @@ impl PostgresSettings {
             .postgres
             .as_ref()
             .ok_or(SettingsError::SectionMissing)?;
+        Self::from_section(postgres, secrets)
+    }
+
+    /// Settings from a `backend.postgres` section, reading its secrets from `secrets`.
+    ///
+    /// # Errors
+    ///
+    /// When a setting is refused.
+    pub fn from_section(
+        postgres: &PostgresConfig,
+        secrets: &SecretSource<'_>,
+    ) -> Result<Self, SettingsError> {
         let tls = PostgresTls::from_config(&postgres.tls, secrets)?;
         let command_timeout: Duration = postgres.command_timeout.into();
         if command_timeout.is_zero() {

@@ -481,7 +481,11 @@ fn settings_never_show_the_password_of_a_url() {
 #[test]
 fn the_postgres_section_alone_is_read_as_the_section_of_a_config_is() {
     let config = cluster(&postgres_block("schema: tenant_a\npool_size: 7\n"));
-    let section = config.backend.postgres.as_ref().expect("the section is set");
+    let section = config
+        .backend
+        .postgres
+        .as_ref()
+        .expect("the section is set");
 
     let settings = at(PLAIN_URL)
         .as_source(|source| PostgresSettings::from_section(section, source))
