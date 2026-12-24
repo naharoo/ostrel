@@ -2781,6 +2781,7 @@ dependencies = [
  "ostrel-auth",
  "ostrel-backend",
  "ostrel-backend-memory",
+ "ostrel-backend-postgres",
  "ostrel-backend-redis",
  "ostrel-codegen",
  "ostrel-config",

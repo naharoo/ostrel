@@ -8,20 +8,23 @@ use std::time::Duration;
 use ostrel_backend::types::Retention;
 use ostrel_backend::{Backend, BackendError, Clock, LAYOUT_VERSION, SystemClock};
 use ostrel_backend_memory::MemoryBackend;
+use ostrel_backend_postgres::{PostgresBackend, PostgresSettings};
 use ostrel_backend_redis::{ConnectError, RedisBackend, RedisSettings, SettingsError};
-use ostrel_config::{BackendConfig, BackendKind, RedisConfig, SecretSource};
+use ostrel_config::{BackendConfig, BackendKind, PostgresConfig, RedisConfig, SecretSource};
 
 /// Why a node cannot work with the Backend its config names.
 #[derive(Debug, thiserror::Error)]
 pub enum BackendOpenError {
     #[error("the backend settings are unusable: {0}")]
     Settings(#[from] SettingsError),
+    #[error("the backend settings are unusable: {0}")]
+    PostgresSettings(#[from] ostrel_backend_postgres::SettingsError),
     #[error("the backend cannot be reached: {0}")]
     Unreachable(#[from] ConnectError),
+    #[error("the backend cannot be reached: {0}")]
+    PostgresUnreachable(#[from] ostrel_backend_postgres::ConnectError),
     #[error("`backend.kind` is {kind} but the `backend.{kind}` section is missing")]
     SectionMissing { kind: BackendKind },
-    #[error("`backend.kind` is {kind}, which a node cannot open yet")]
-    NotAvailable { kind: BackendKind },
     #[error("the backend's data layout cannot be written: {0}")]
     Unmigratable(#[from] BackendError),
 }
@@ -44,6 +47,24 @@ fn redis_settings(
     Ok((settings, warning))
 }
 
+/// The Postgres settings of the `backend.postgres` section, with the warning a node logs about how its
+/// connections to Postgres travel, if that is worth a warning.
+fn postgres_settings(
+    config: &PostgresConfig,
+    secrets: &SecretSource<'_>,
+) -> Result<(PostgresSettings, Option<&'static str>), BackendOpenError> {
+    let settings = PostgresSettings::from_section(config, secrets)?;
+    let warning = settings.transport().warning();
+    Ok((settings, warning))
+}
+
+/// What a node opens the Backend for: serving calls, or only writing the data layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Serve,
+    Migrate,
+}
+
 /// Opens the Backend the config names.
 ///
 /// The in-memory Backend's layout lives in this process and no Job could have written it, so opening it
@@ -56,8 +77,18 @@ pub async fn open(
 }
 
 /// Opens the Backend the config names, with `clock` as the time the in-memory Backend reads, keeping what
-/// `retention` says. Redis keeps the time of its own server, so it ignores the clock.
+/// `retention` says. Redis and Postgres keep the time of their own server, so they ignore the clock.
 pub async fn open_on(
+    config: &BackendConfig,
+    secrets: &SecretSource<'_>,
+    clock: Arc<dyn Clock>,
+    retention: Retention,
+) -> Result<OpenedBackend, BackendOpenError> {
+    open_for(Purpose::Serve, config, secrets, clock, retention).await
+}
+
+async fn open_for(
+    purpose: Purpose,
     config: &BackendConfig,
     secrets: &SecretSource<'_>,
     clock: Arc<dyn Clock>,
@@ -84,14 +115,23 @@ pub async fn open_on(
             Box::new(RedisBackend::connect(settings).await?)
         }
         BackendKind::Postgres => {
-            if config.postgres.is_none() {
-                return Err(BackendOpenError::SectionMissing {
+            let postgres = config
+                .postgres
+                .as_ref()
+                .ok_or(BackendOpenError::SectionMissing {
                     kind: BackendKind::Postgres,
-                });
+                })?;
+            let (settings, warning) = postgres_settings(postgres, secrets)?;
+            let settings = settings.with_retention(retention);
+            if let Some(warning) = warning {
+                tracing::warn!("{warning}");
             }
-            return Err(BackendOpenError::NotAvailable {
-                kind: BackendKind::Postgres,
-            });
+            match purpose {
+                Purpose::Serve => Box::new(PostgresBackend::connect(settings).await?),
+                Purpose::Migrate => {
+                    Box::new(PostgresBackend::connect_for_migration(settings).await?)
+                }
+            }
         }
     };
     Ok(OpenedBackend {
@@ -131,9 +171,12 @@ where
     let mut attempt = 1_u32;
     loop {
         match connect().await {
-            Err(error @ BackendOpenError::Unreachable(ConnectError::Unreachable { .. }))
-                if attempt < retry.attempts.get() =>
-            {
+            Err(
+                error @ (BackendOpenError::Unreachable(ConnectError::Unreachable { .. })
+                | BackendOpenError::PostgresUnreachable(
+                    ostrel_backend_postgres::ConnectError::Unreachable { .. },
+                )),
+            ) if attempt < retry.attempts.get() => {
                 tracing::warn!(
                     attempt,
                     attempts = retry.attempts.get(),
@@ -150,12 +193,22 @@ where
 }
 
 /// Opens the Backend the config names for `ostrel migrate`, attempting its first connection again within
-/// [`ConnectRetry::FIRST_CONNECTION`].
+/// [`ConnectRetry::FIRST_CONNECTION`]. A Postgres opened this way holds no listen connection: nothing is served
+/// that a notice could reach.
 pub async fn open_for_migration(
     config: &BackendConfig,
     secrets: &SecretSource<'_>,
 ) -> Result<OpenedBackend, BackendOpenError> {
-    retrying(ConnectRetry::FIRST_CONNECTION, || open(config, secrets)).await
+    retrying(ConnectRetry::FIRST_CONNECTION, || {
+        open_for(
+            Purpose::Migrate,
+            config,
+            secrets,
+            Arc::new(SystemClock),
+            Retention::default(),
+        )
+    })
+    .await
 }
 
 /// Writes the data layout this node requires, and answers the layout the Backend is at. Migrating a Backend

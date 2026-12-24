@@ -464,7 +464,7 @@ async fn a_postgres_that_cannot_be_reached_is_attempted_again_with_doubling_wait
     assert_waited(started, 2 + 4);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_postgres_that_refuses_the_node_is_not_attempted_again() {
     let attempts = Cell::new(0_u32);
     let started = tokio::time::Instant::now();
@@ -490,7 +490,7 @@ async fn a_postgres_that_refuses_the_node_is_not_attempted_again() {
 
 #[tokio::test(start_paused = true)]
 async fn migrating_a_postgres_nothing_listens_on_attempts_the_connection_five_times_over_thirty_seconds()
-{
+ {
     let (_held, address) = crate::test_support::refusing();
     let at = postgres_at(format!("postgres://ostrel:secret@{address}/ostrel"));
     let secrets = SecretSource {
@@ -504,7 +504,10 @@ async fn migrating_a_postgres_nothing_listens_on_attempts_the_connection_five_ti
         .err()
         .expect("nothing listens there");
 
-    assert!(error.to_string().starts_with(POSTGRES_UNREACHABLE), "{error}");
+    assert!(
+        error.to_string().starts_with(POSTGRES_UNREACHABLE),
+        "{error}"
+    );
     assert_waited(started, 2 + 4 + 8 + 16);
 }
 

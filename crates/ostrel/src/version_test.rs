@@ -108,11 +108,12 @@ fn profiling_is_passed_through_from_the_binary_own_feature() {
 }
 
 #[test]
-fn the_test_clock_switches_are_those_of_core_and_of_the_redis_backend() {
+fn the_test_clock_switches_are_those_of_core_and_of_the_postgres_and_redis_backends() {
     assert_eq!(
         TEST_CLOCK_SWITCHES,
         [
             ostrel_core::node_clock::COMPILED_WITH_TEST_CLOCK,
+            ostrel_backend_postgres::COMPILED_WITH_TEST_CLOCK,
             ostrel_backend_redis::COMPILED_WITH_TEST_CLOCK,
         ]
     );
