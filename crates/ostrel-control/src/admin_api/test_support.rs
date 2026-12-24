@@ -566,6 +566,43 @@ pub(crate) async fn get_text(
     send_text(app, axum::http::Method::GET, path, token, None).await
 }
 
+/// Asserts that a GET of `path` bearing the roleless token is refused 403 with the forbidden problem and
+/// a `control.denied` record, which is what every route that needs a role answers.
+pub(crate) async fn assert_refused_for_want_of_a_role(app: axum::Router, path: &str) {
+    let log = CapturedLog::default();
+
+    let (status, body) = {
+        let _guard = log.guard();
+        get_json(app, path, &roleless_token()).await
+    };
+
+    assert_eq!(status, axum::http::StatusCode::FORBIDDEN, "{path}");
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "type": "urn:ostrel:control:forbidden",
+            "title": "Forbidden",
+            "status": 403,
+            "detail": "the bearer token grants no control role",
+            "ok": false,
+            "errors": [],
+            "warnings": []
+        }),
+        "{path}"
+    );
+    let audited = log.text();
+    assert!(
+        audited.contains(
+            "subject=sam client_id= ip=10.0.0.1 action=control.denied target= outcome=denied"
+        ),
+        "{path}: {audited}"
+    );
+    assert!(
+        audited.contains("details=detail=the bearer token grants no control role"),
+        "{path}: {audited}"
+    );
+}
+
 /// A POST of the JSON `body` to `path` bearing `token`: the status and the body as JSON.
 pub(crate) async fn post_json(
     app: axum::Router,

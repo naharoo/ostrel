@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::*;
+use crate::admin_api::test_support::assert_refused_for_want_of_a_role;
 use crate::admin_api::test_support::{
     Queries, control_auth, now, scripted_check, scripted_push, scripted_read, unreachable_read,
     unreachable_reads, unreachable_writes, viewer_token,
@@ -287,4 +288,27 @@ async fn an_op_nobody_holds_and_an_id_that_is_no_op_id_are_each_not_found() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["detail"], "no op has this id");
     assert_eq!(queries.received(), Vec::<OpId>::new());
+}
+
+#[tokio::test]
+async fn a_token_that_grants_no_role_is_refused_the_ops_and_nothing_is_read() {
+    let (app, queries) = listing(|| {
+        Ok(Paged {
+            items: Vec::new(),
+            next: None,
+        })
+    });
+
+    assert_refused_for_want_of_a_role(app, "/api/v1/ops").await;
+
+    assert_eq!(queries.received(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_token_that_grants_no_role_is_refused_an_op_and_nothing_is_read() {
+    let (app, queries) = detail(|| Ok(None));
+
+    assert_refused_for_want_of_a_role(app, "/api/v1/ops/acme.orders.v1.Orders%2FCreate").await;
+
+    assert_eq!(queries.received(), Vec::new());
 }

@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::*;
+use crate::admin_api::test_support::assert_refused_for_want_of_a_role;
 use crate::admin_api::test_support::{
     Queries, control_auth, now, operator_token, scripted_check, scripted_push, scripted_read,
     unreachable_reads, unreachable_writes, viewer_token,
@@ -378,4 +379,13 @@ async fn an_outcome_code_this_node_does_not_know_is_named_by_its_number() {
         body["items"][0]["outcome"],
         json!({"code": "UNKNOWN_99", "executed": "UNKNOWN_98", "attempts": 0})
     );
+}
+
+#[tokio::test]
+async fn a_token_that_grants_no_role_is_refused_the_calls_and_nothing_is_read() {
+    let (app, queries) = app(|| Ok(nothing()));
+
+    assert_refused_for_want_of_a_role(app, "/api/v1/calls").await;
+
+    assert_eq!(queries.received(), Vec::new());
 }
