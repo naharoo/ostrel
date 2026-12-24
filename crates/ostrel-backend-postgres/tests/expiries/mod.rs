@@ -6,13 +6,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::admission::{START, at, call};
+use crate::admission::{START, at, call, rate, slots};
 use crate::contention::{Gate, Rig, done, registration, rig};
 use crate::queues::{admitted, claiming, queued, to_group};
 use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptResult, CallSelector, CancelRequest, ClaimId, DedupSpec, Expired, ExpiryId, ExpiryKind,
-    ExpirySubject, Next, NodeInfo, SweepKind,
+    ExpirySubject, Next, NodeInfo, SweepKind, TtlError,
 };
 use ostrel_backend::{Backend, BackendError, BoxError, Clock};
 use ostrel_gateway_proto::identifiers::CallId;
@@ -348,9 +348,13 @@ async fn a_claim_sent_again_while_the_first_is_in_flight_waits_for_it_and_answer
 #[tokio::test]
 async fn a_sweep_of_dedup_passes_a_record_another_transaction_holds_and_takes_it_once_released() {
     let rig = rig(Duration::from_secs(5)).await.unwrap();
-    completed(&rig, Some(DedupSpec::of("client-a", "key-1", [1; 32])))
-        .await
-        .unwrap();
+    completed(
+        &rig,
+        Some(DedupSpec::of("client-a", "key-1", [1; 32])),
+        "claim-1",
+    )
+    .await
+    .unwrap();
     rig.clock.advance(PAST_THE_RESULT_RETENTION).unwrap();
     let gate = rig.gate().await.unwrap();
     gate.client
@@ -418,7 +422,7 @@ async fn a_sweep_of_calls_deletes_the_claim_rows_past_the_replay_window_and_coun
 async fn a_sweep_of_results_drops_the_result_of_an_expired_call_and_a_sweep_of_calls_every_row_of_it()
  {
     let rig = rig(Duration::from_secs(5)).await.unwrap();
-    let call_id = completed(&rig, None).await.unwrap();
+    let call_id = completed(&rig, None, "claim-1").await.unwrap();
     rig.clock
         .advance(ONE_SECOND_BEFORE_THE_RESULT_EXPIRES)
         .unwrap();
@@ -466,7 +470,7 @@ async fn a_sweep_of_results_drops_the_result_of_an_expired_call_and_a_sweep_of_c
 }
 
 /// A call that a responder completed with a result, whose retention then runs.
-async fn completed(rig: &Rig, dedup: Option<DedupSpec>) -> Result<CallId, BoxError> {
+async fn completed(rig: &Rig, dedup: Option<DedupSpec>, claim: &str) -> Result<CallId, BoxError> {
     let responder = registration(NodeId::generate())?;
     rig.backend.register(responder.clone()).await?;
     let mut new = call(None)?;
@@ -477,7 +481,7 @@ async fn completed(rig: &Rig, dedup: Option<DedupSpec>) -> Result<CallId, BoxErr
         .await?;
     let claimed = rig
         .backend
-        .claim_invocations(claiming(&responder, "claim-1", 1)?)
+        .claim_invocations(claiming(&responder, claim, 1)?)
         .await?;
     let attempt = claimed
         .invocations
@@ -528,4 +532,198 @@ async fn a_claim_deletes_the_claim_records_whose_hold_has_lapsed_and_a_release_d
         (2, 1, 0),
         "both claims live, then only the one made after the others lapsed, then none"
     );
+}
+
+#[tokio::test]
+async fn a_claim_sent_again_after_its_hold_lapsed_neither_repeats_nor_releases_an_entry_it_could_not_take_afresh()
+ {
+    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    let passed = admitted(&rig).await.unwrap();
+    let taken = admitted(&rig).await.unwrap();
+    rig.clock.advance(PAST_THE_DISPATCH_GRACE).unwrap();
+    claim_dispatches(&rig, "reaper-a").await.unwrap();
+    rig.clock.advance(CLAIM_TTL).unwrap();
+    let gate = rig.gate().await.unwrap();
+    lock_entry(&gate, &rig, "Dispatch", &passed.to_string())
+        .await
+        .unwrap();
+
+    let afresh = claim_dispatches(&rig, "reaper-a").await.unwrap();
+    let repeated = claim_dispatches(&rig, "reaper-a").await.unwrap();
+    gate.client.batch_execute("ROLLBACK").await.unwrap();
+    rig.backend
+        .release_expired(ExpiryKind::Dispatch, &claim_id("reaper-a").unwrap())
+        .await
+        .unwrap();
+    let still_marked = rig
+        .count(&format!(
+            "SELECT count(*) FROM \"{}\".expiry WHERE kind = 'Dispatch' AND subject = '{passed}' \
+             AND claim_id = 'reaper-a'",
+            rig.schema
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(calls_of(&afresh), vec![taken]);
+    assert_eq!(
+        calls_of(&repeated),
+        vec![taken],
+        "the entry the claim could not take is held under the hold that lapsed, not under this claim"
+    );
+    assert_eq!(
+        still_marked, 1,
+        "releasing this claim leaves the entry of the hold that lapsed as it was"
+    );
+}
+
+#[tokio::test]
+async fn a_sweep_of_dedup_deletes_no_more_than_its_batch_across_the_records_the_answers_and_the_calls_gone()
+ {
+    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    for number in 1..=2_u8 {
+        completed(
+            &rig,
+            Some(DedupSpec::of(
+                "client-a",
+                &format!("done-{number}"),
+                [number; 32],
+            )),
+            &format!("claim-{number}"),
+        )
+        .await
+        .unwrap();
+    }
+    for _ in 0..2 {
+        let mut attaching = call(None).unwrap();
+        attaching.dedup = Some(DedupSpec::of("client-a", "done-1", [1; 32]));
+        rig.backend.admit(attaching).await.unwrap();
+    }
+    for number in 1..=3_u8 {
+        let mut keyed = call(None).unwrap();
+        keyed.dedup = Some(DedupSpec::of(
+            "client-a",
+            &format!("lost-{number}"),
+            [number; 32],
+        ));
+        rig.backend.admit(keyed.clone()).await.unwrap();
+        rig.backend.lose_call(&keyed.call_id).await.unwrap();
+    }
+    rig.clock.advance(PAST_THE_RESULT_RETENTION).unwrap();
+
+    let first = rig.backend.sweep(SweepKind::Dedup, 3).await.unwrap();
+    let second = rig.backend.sweep(SweepKind::Dedup, 3).await.unwrap();
+    let third = rig.backend.sweep(SweepKind::Dedup, 3).await.unwrap();
+    let fourth = rig.backend.sweep(SweepKind::Dedup, 3).await.unwrap();
+
+    assert_eq!(
+        (first, second, third, fourth),
+        (3, 3, 1, 0),
+        "the two expired records and one answer, then the other answer and two records of calls that are gone, then the last"
+    );
+    assert_eq!(rows(&rig, "dedup_records").await.unwrap(), 0);
+    assert_eq!(rows(&rig, "admit_answers").await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_sweep_of_quotas_deletes_no_more_than_its_batch_across_the_rates_and_the_slots() {
+    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    let mut first = call(None).unwrap();
+    first.quotas = vec![rate("rate-a"), rate("rate-b"), slots("slots", 10)];
+    let mut second = call(None).unwrap();
+    second.quotas = vec![slots("slots", 10)];
+    let mut third = call(None).unwrap();
+    third.quotas = vec![slots("slots", 10)];
+    for call in [&first, &second, &third] {
+        rig.backend.admit(call.clone()).await.unwrap();
+    }
+    for call in [&first, &second, &third] {
+        rig.backend
+            .cancel(
+                CallSelector::CallId(call.call_id),
+                CancelRequest {
+                    reason: "no longer wanted".to_owned(),
+                    by: "test".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    rig.clock.advance(Duration::from_secs(2)).unwrap();
+
+    let swept = [
+        rig.backend.sweep(SweepKind::Quotas, 3).await.unwrap(),
+        rig.backend.sweep(SweepKind::Quotas, 3).await.unwrap(),
+        rig.backend.sweep(SweepKind::Quotas, 3).await.unwrap(),
+    ];
+
+    assert_eq!(
+        swept,
+        [3, 2, 0],
+        "the two rate states that cannot throttle and one slot of a call that ended, then the other two slots"
+    );
+    assert_eq!(rows(&rig, "quota_slots").await.unwrap(), 0);
+    assert_eq!(rows(&rig, "quota_rates").await.unwrap(), 0);
+}
+
+fn assert_invalid<T: std::fmt::Debug>(answer: Result<T, BackendError>, expected: &str) {
+    assert!(
+        matches!(&answer, Err(BackendError::Invalid { detail }) if detail == expected),
+        "{answer:?} is not Invalid with {expected:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_claim_of_no_entries_a_sweep_of_no_records_and_a_hold_beyond_the_time_range_are_invalid_and_write_nothing()
+ {
+    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    admitted(&rig).await.unwrap();
+    rig.clock.advance(PAST_THE_DISPATCH_GRACE).unwrap();
+    let beyond =
+        Duration::from_micros(ostrel_backend::types::MAX_BACKEND_TIME_MICROS.unsigned_abs());
+
+    let none = rig
+        .backend
+        .claim_expired(
+            claim_id("reaper-a").unwrap(),
+            ExpiryKind::Dispatch,
+            0,
+            CLAIM_TTL,
+        )
+        .await;
+    let too_long = rig
+        .backend
+        .claim_expired(
+            claim_id("reaper-b").unwrap(),
+            ExpiryKind::Dispatch,
+            10,
+            beyond,
+        )
+        .await;
+    let mut sweeps = Vec::new();
+    for kind in [
+        SweepKind::Calls,
+        SweepKind::Results,
+        SweepKind::Dedup,
+        SweepKind::Quotas,
+    ] {
+        sweeps.push(rig.backend.sweep(kind, 0).await);
+    }
+
+    assert_invalid(
+        none,
+        "a claim of expired entries needs a batch of at least one",
+    );
+    assert_invalid(
+        too_long,
+        &TtlError::EndsBeyondRange {
+            from: rig.clock.now(),
+            ttl: beyond,
+        }
+        .to_string(),
+    );
+    for swept in sweeps {
+        assert_invalid(swept, "a sweep needs a batch of at least one");
+    }
+    assert_eq!(rows(&rig, "expiry_claims").await.unwrap(), 0);
+    assert_eq!(entries(&rig, "Dispatch").await.unwrap(), 1);
 }

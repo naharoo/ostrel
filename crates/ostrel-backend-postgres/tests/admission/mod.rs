@@ -76,7 +76,7 @@ fn keyed(request: u8) -> Result<NewCall, BoxError> {
     Ok(keyed)
 }
 
-fn rate(name: &str) -> QuotaCheck {
+pub(crate) fn rate(name: &str) -> QuotaCheck {
     QuotaCheck::Rate {
         name: name.to_owned(),
         key_hash: quota_key_hash(name, "tenant-a"),
@@ -85,7 +85,7 @@ fn rate(name: &str) -> QuotaCheck {
     }
 }
 
-fn slots(name: &str, max_in_flight: u32) -> QuotaCheck {
+pub(crate) fn slots(name: &str, max_in_flight: u32) -> QuotaCheck {
     QuotaCheck::Concurrency {
         name: name.to_owned(),
         key_hash: quota_key_hash(name, "tenant-a"),

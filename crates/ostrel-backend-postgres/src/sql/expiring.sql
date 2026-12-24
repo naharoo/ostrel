@@ -39,7 +39,7 @@ BEGIN
         RETURN QUERY SELECT 'entry'::text, e.subject, NULL::bigint
         FROM {schema}.expiry e
         WHERE e.kind = p_kind AND e.claim_id = p_claim_id
-          AND e.held_until = v_record.hidden_until AND e.due_at = v_record.hidden_until
+          AND e.held_until = v_record.hidden_until
         ORDER BY e.subject;
         RETURN;
     END IF;
@@ -78,7 +78,7 @@ BEGIN
         WHERE (e.kind, e.subject) IN (
             SELECT h.kind, h.subject FROM {schema}.expiry h
             WHERE h.kind = p_kind AND h.claim_id = p_claim_id
-              AND h.held_until = v_record.hidden_until AND h.due_at = v_record.hidden_until
+              AND h.held_until = v_record.hidden_until
             FOR UPDATE SKIP LOCKED
         );
     END IF;
@@ -86,15 +86,16 @@ BEGIN
 END
 $$;
 
--- Removes the entries of the kind with these ids that the claim holds and nothing has moved since. An entry another
--- claim holds, a transition moved or deleted, or one that a transition holds at this moment, is left: the entry
--- that is held is then changed or removed by that transition, and one that stays is handled again once its hold ends.
+-- Removes the entries of the kind with these ids that the claim holds. Every transition that moves an entry clears
+-- its holder, so an entry that was moved, deleted or taken by another claim is not the claim's. One that a transition
+-- holds at this moment is passed: that transition moves or deletes it, and one that stays is handled again once its
+-- hold ends.
 CREATE OR REPLACE FUNCTION {schema}.ack_expired(p_kind text, p_claim_id text, p_ids text[]) RETURNS void
 LANGUAGE sql AS $$
     DELETE FROM {schema}.expiry e
     WHERE (e.kind, e.subject) IN (
         SELECT h.kind, h.subject FROM {schema}.expiry h
-        WHERE h.kind = p_kind AND h.subject = ANY (p_ids) AND h.claim_id = p_claim_id AND h.held_until = h.due_at
+        WHERE h.kind = p_kind AND h.subject = ANY (p_ids) AND h.claim_id = p_claim_id
         FOR UPDATE SKIP LOCKED
     )
 $$;
@@ -189,10 +190,7 @@ BEGIN
             WHERE d.state = 'IN_FLIGHT'
             ORDER BY d.looked_at LIMIT v_room FOR UPDATE SKIP LOCKED
         LOOP
-            IF EXISTS (
-                SELECT FROM {schema}.calls c
-                WHERE c.call_id = v_record.call_id AND (c.expires_at IS NULL OR c.expires_at > v_now)
-            ) THEN
+            IF EXISTS (SELECT FROM {schema}.calls c WHERE c.call_id = v_record.call_id) THEN
                 UPDATE {schema}.dedup_records SET looked_at = nextval('{schema}.dedup_looks')
                 WHERE name = v_record.name;
             ELSE
