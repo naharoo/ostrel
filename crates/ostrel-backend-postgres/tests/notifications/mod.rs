@@ -593,3 +593,47 @@ async fn a_connection_made_for_migration_opens_no_listen_connection_and_migrates
     assert_eq!(proxy.accepted(), 0);
     assert_eq!(listen_connections(&running).await.unwrap(), "0");
 }
+
+/// The most bytes of a notice, its channel name included, that Postgres takes: a payload is shorter than 8000.
+const MOST_NOTICE_BYTES: usize = 7999;
+
+/// A `CancelAttempt` on `channel` whose notice (the channel's name, the event's name, its fields and the reason,
+/// each separated by a tab) is `bytes` long.
+fn cancel_of_notice_bytes(channel: &Channel, call_id: CallId, bytes: usize) -> Event {
+    let fixed = [
+        channel.name(),
+        "CancelAttempt".to_owned(),
+        call_id.to_string(),
+        Branch::Unicast.to_string(),
+        AttemptNumber::FIRST.to_string(),
+    ];
+    let before_the_reason: usize = fixed.iter().map(|part| part.len() + 1).sum();
+    Event::CancelAttempt {
+        attempt: AttemptRef {
+            call_id,
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        },
+        reason: "r".repeat(bytes - before_the_reason),
+    }
+}
+
+#[tokio::test]
+async fn a_notice_of_exactly_the_most_bytes_postgres_takes_arrives_and_one_byte_more_is_refused() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let backend = plain_node(&running, &schema_name()).await.unwrap();
+    let channel = Channel::Node(NodeId::generate());
+    let mut events = backend.subscribe(&[channel.clone()]).await.unwrap();
+    let at_the_edge = cancel_of_notice_bytes(&channel, CallId::generate(), MOST_NOTICE_BYTES);
+    let one_over = cancel_of_notice_bytes(&channel, CallId::generate(), MOST_NOTICE_BYTES + 1);
+
+    let sent = backend.notify(channel.clone(), at_the_edge.clone()).await;
+    let refused = backend.notify(channel.clone(), one_over).await.unwrap_err();
+
+    assert!(sent.is_ok(), "{sent:?}");
+    assert_eq!(next(&mut events).await.unwrap(), at_the_edge);
+    assert_eq!(
+        refused.to_string(),
+        "backend rejected the request as invalid: a notice of 8000 bytes is longer than the 7999 bytes Postgres takes"
+    );
+}
