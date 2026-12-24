@@ -13,6 +13,7 @@ mod leases;
 mod migrate;
 mod queues;
 mod support;
+mod sweeps;
 mod variants;
 
 use std::sync::Arc;
