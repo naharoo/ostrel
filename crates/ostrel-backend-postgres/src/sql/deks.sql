@@ -37,7 +37,7 @@ DECLARE
 BEGIN
     WITH due AS (
         SELECT dek_id FROM {schema}.deks WHERE expires_at <= v_now
-        ORDER BY expires_at, dek_id LIMIT p_batch FOR UPDATE SKIP LOCKED
+        ORDER BY expires_at, dek_id COLLATE "C" LIMIT p_batch FOR UPDATE SKIP LOCKED
     ), deleted AS (
         DELETE FROM {schema}.deks d USING due WHERE d.dek_id = due.dek_id RETURNING 1
     )
