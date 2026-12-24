@@ -358,7 +358,7 @@ async fn nothing_the_backend_does_leaves_state_in_the_session_that_a_pooler_woul
     assert_eq!(
         row.get::<_, String>(1),
         "0",
-        "the command timeout of 5s is the value a session-level SET would have left behind"
+        "statement_timeout is back at its default: a session-level SET of the command timeout would have left 5s"
     );
     assert_eq!(
         row.get::<_, i64>(2),
