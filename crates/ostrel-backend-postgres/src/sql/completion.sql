@@ -1,8 +1,9 @@
 -- The completion path: the rules of first-wins, attempt currency, stopping and pending outcomes that end an attempt,
 -- a branch and a call. Every function here runs under the call row its entry function holds `FOR UPDATE`, and
 -- writes the rows of the queues, attempts, entries and dedup records after it, in the order the ADR "Locks are
--- taken in one written order, and a claim never waits for a call row" gives: an invocation is deleted before the
--- entries of its call, as the claim that finds one stale deletes them.
+-- taken in one written order, and a claim never waits for a call row" gives: an invocation is deleted before its
+-- Queue entry, as the claim that finds one stale does; the other rows are written under the call row, which orders
+-- their writers, so no order is written among them.
 
 CREATE OR REPLACE FUNCTION {schema}.attempt_subject(p_call_id text, p_branch text, p_attempt integer) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$

@@ -18,7 +18,7 @@ const ATTEMPT_TIMEOUT: &str = "ATTEMPT_TIMEOUT";
 const PROGRESS_TIMEOUT: &str = "PROGRESS_TIMEOUT";
 const IDLE_TIMEOUT: &str = "IDLE_TIMEOUT";
 
-/// Why the Redis Backend refuses a resolution before looking at its target.
+/// Why the Postgres Backend refuses a resolution before looking at its target.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ResolveError {
     #[error(
@@ -72,7 +72,7 @@ impl From<ResolveError> for BackendError {
     }
 }
 
-/// A resolution the Redis Backend applies, with its target and decided outcome parsed.
+/// A resolution the Postgres Backend applies, with its target and decided outcome parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Resolution {
     Deadline(CallId),
@@ -343,7 +343,7 @@ impl Resolving {
     }
 }
 
-/// The reasons the Redis Backend applies.
+/// The reasons the Postgres Backend applies.
 enum Reason {
     AttemptLost,
     AttemptTimedOut,

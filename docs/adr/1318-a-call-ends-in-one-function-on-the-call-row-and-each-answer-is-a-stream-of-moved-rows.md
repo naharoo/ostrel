@@ -13,17 +13,27 @@ expiry rows.
 ## Decision
 
 - **One function for each mutating method**, in `completion.sql`: `complete_attempt`, `resolve_call`, `progress_attempts`,
-  `cancel_call` and the test-only `lose_call`. Each takes the call row `FOR UPDATE` first, reads the time from the
-  database clock once, and sets nothing on the session.
+  and `cancel_call`. Each takes the call rows it works on `FOR UPDATE` before it changes anything, reads the time from
+  the database clock once, and sets nothing on the session; a cancel by key first reads which call the Dedup Record
+  names and then locks that call, and a heartbeat batch that names a lease beyond the time range answers so before it
+  locks. The test-only `lose_call` is not among them: it is installed only for a Backend on an injected clock
+  (`test_support.sql`), and a migration on the database clock leaves it out.
 - **An answer is a stream of `moved_t` rows**: a head row naming the kind of answer, then one row for each attempt the
   call moved. The Rust side reads the columns by position. The detail, the final mark and the outcome of an attempt
   are columns of the row; a cancel that finds the call finished reuses the outcome columns for the call's outcome.
-- **Outcomes** are stored as `outcome_t` (code, executed, attempts, details). The outcomes in moved rows and in the
-  attempts of the call record carry an empty call id; the outcomes the call record and the listing show for the call
-  carry it.
+- **Outcomes** are stored as `outcome_t` (code, executed, attempts, details). The outcomes in moved rows, in the
+  attempts of the call record and the end of an attempt nobody claimed carry an empty call id, as the Redis and memory
+  Backends leave it; the outcomes the call record and the listing show for the call carry it.
+- **What a step led to is told once.** Each step that applies clears the continuations stored on the branches of its
+  call and sets the one it makes, and a step that finds itself stale or invalid clears nothing. A cancel of a
+  Broadcast clears them as every other step does, so a retry stored before the dispatch is not answered after it.
 - **A completion is accepted by the identity of its result.** A replay answers with the standing of the first
-  acceptance. A result that wins a branch supersedes the live attempts of that branch and dequeues its invocations,
-  and one that comes after the call is final is stale.
+  acceptance. The identity compared is the md5 of the result's length-prefixed parts, stored with the attempt; two
+  different results of one attempt that collide in md5 would be taken for a replay, which only the responder of that
+  attempt can craft and which costs it nothing but its own attempt's answer, so the full result is not kept to
+  compare. A result that wins a branch supersedes the live attempts of that branch and dequeues its invocations; one
+  that comes after its branch has ended answers `AlreadyCompleted`, and one for an attempt that is gone or has
+  ended answers `Gone`.
 - **A resolution is stale when the state it was decided on has moved** (attempt number, state, stopping mark), and a
   retry it carries is written as a retry entry with its due time and, for a branch, queues the next attempt of that
   branch at dispatch in BACKOFF.
@@ -33,10 +43,11 @@ expiry rows.
 - **A call that ends writes its `expires_at`** from its result retention, no sooner than the Dedup Record it completes
   and its window, and an end of an attempt nobody claimed is recorded on the call.
 - **`purge_call` deletes the invocations before the expiry entries and includes the stop-grace entries**, as the
-  lock order puts invocations before expiry entries within the class of timer rows. The earlier statement of that
-  order is corrected in 1316 and 1317.
-- **Events** the memory adapter publishes on these paths are published by `publish_call_changed` in the same
-  transaction, on the channel names the core subscribes to.
+  lock order puts an invocation before its `Queue` entry; 1316 states that order and why no other is written among
+  the rows a transition writes under the call row.
+- **Events** are published in the same transaction, on the channel names the core subscribes to: the changes of a
+  call's state by `publish_call_changed`, and the request to a node to cancel an attempt by `publish_event` on the
+  node's channel.
 
 ## Consequences
 
