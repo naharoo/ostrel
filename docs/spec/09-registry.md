@@ -34,16 +34,17 @@ Before hashing or storing, the descriptor set is canonicalized:
 
 Both endpoints run the **same validation pipeline**; `check` stops before writing:
 
-1. **Parse & link**: the set decodes, all imports are present, a descriptor pool builds. The requested package exists in the set.
-2. **Ownership**: the control principal satisfies the `allow` CEL of the longest matching `registry.ownership` prefix (no matching prefix ⇒ only `admin` may push) [SD].
-3. **Naming**: package version segment ([§8.2](08-contracts-idl.md)); group names in options match `^[a-z0-9][a-z0-9._-]{0,62}$` [SD]; quota names unique per op.
-4. **Options**: every `(ostrel.op)` / `(ostrel.service_defaults)` parses; no unknown fields inside them.
-5. **Effective policy** resolution ([§7.2](07-configuration.md)) with the current cluster config, then the **semantic rules** ([§9.6](09-registry.md)).
-6. **CEL**: every expression compiles and type-checks in its environment ([§25.6](25-auth.md)), including request-field references against the request message type.
-7. **Caps** ([§7.3](07-configuration.md)).
-8. **Servability** ([§24.8](24-edge-http.md)): for every op and every label in its effective `expose`, at least one listener serving that label supports the op's exchange pattern and dispatch.
-9. **Breaking-change check** ([§9.7](09-registry.md)) against the latest revision, unless this is the first revision. A failure can be overridden only by `force: true` with role `admin`; forced pushes are audited.
-10. **Write** (push only): `put_revision` with optimistic concurrency (`expect_prev` = latest seq seen); on conflict, re-run from step 9 once, then fail with `409`.
+1. **Parse**: the set decodes.
+2. **Ownership**: the control principal satisfies the `allow` CEL of the longest matching `registry.ownership` prefix (no matching prefix ⇒ only `admin` may push) [SD]. A principal this step refuses never reaches the link.
+3. **Link**: all imports are present, a descriptor pool builds. The requested package exists in the set.
+4. **Naming**: package version segment ([§8.2](08-contracts-idl.md)); group names in options match `^[a-z0-9][a-z0-9._-]{0,62}$` [SD]; quota names unique per op.
+5. **Options**: every `(ostrel.op)` / `(ostrel.service_defaults)` parses; no unknown fields inside them.
+6. **Effective policy** resolution ([§7.2](07-configuration.md)) with the current cluster config, then the **semantic rules** ([§9.6](09-registry.md)).
+7. **CEL**: every expression compiles and type-checks in its environment ([§25.6](25-auth.md)), including request-field references against the request message type.
+8. **Caps** ([§7.3](07-configuration.md)).
+9. **Servability** ([§24.8](24-edge-http.md)): for every op and every label in its effective `expose`, at least one listener serving that label supports the op's exchange pattern and dispatch.
+10. **Breaking-change check** ([§9.7](09-registry.md)) against the latest revision, unless this is the first revision. A failure can be overridden only by `force: true` with role `admin`; forced pushes are audited.
+11. **Write** (push only): `put_revision` with optimistic concurrency (`expect_prev` = latest seq seen); on conflict, re-run from step 10 once, then fail with `409`.
 
 Response: `{ ok, revision?, content_hash, errors: [{path, code, message}], warnings: [...] , diff_summary }`. Error paths use descriptor element names, e.g. `acme.orders.v1.Orders/Create#ostrel.op.retry.retry_on`. The CLI maps them back to file/line using the source info it compiled locally.
 

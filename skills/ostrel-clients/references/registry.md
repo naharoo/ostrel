@@ -56,18 +56,19 @@ One contract is one protobuf package. A push carries a descriptor set with every
 
 Both `check` and `push` run these steps in order and stop at the first failure; `check` stops before writing:
 
-1. **Parse and link**: the set decodes, all imports present, the package exists.
-2. **Ownership**: the caller's control principal satisfies the `allow` CEL of the longest matching `registry.ownership` prefix; no matching prefix means only an `admin` may push.
-3. **Naming**: package version segment; group names match `^[a-z0-9][a-z0-9._-]{0,62}$`; quota names unique per op.
-4. **Options**: every `(ostrel.op)` and `(ostrel.service_defaults)` parses; no unknown fields inside.
-5. **Effective policy** resolved against the cluster's current config, then the **semantic rules** below.
-6. **CEL**: every expression compiles and type-checks, including request-field references.
-7. **Caps**: values within the cluster's `caps`.
-8. **Servability**: for every op and every label in its effective `expose`, some listener serving the label supports the op's pattern and dispatch (the HTTP edge does not support STREAM_REQUEST or CHANNEL).
-9. **Breaking-change check** against the latest revision (skipped for the first revision). Override: `force` by an admin, audited.
-10. **Write** (push only), with optimistic concurrency; on a conflict it re-runs from step 9 once, then fails `409`.
+1. **Parse**: the set decodes.
+2. **Ownership**: the caller's control principal satisfies the `allow` CEL of the longest matching `registry.ownership` prefix; no matching prefix means only an `admin` may push. A caller it refuses never reaches the link.
+3. **Link**: all imports present, the package exists.
+4. **Naming**: package version segment; group names match `^[a-z0-9][a-z0-9._-]{0,62}$`; quota names unique per op.
+5. **Options**: every `(ostrel.op)` and `(ostrel.service_defaults)` parses; no unknown fields inside.
+6. **Effective policy** resolved against the cluster's current config, then the **semantic rules** below.
+7. **CEL**: every expression compiles and type-checks, including request-field references.
+8. **Caps**: values within the cluster's `caps`.
+9. **Servability**: for every op and every label in its effective `expose`, some listener serving the label supports the op's pattern and dispatch (the HTTP edge does not support STREAM_REQUEST or CHANNEL).
+10. **Breaking-change check** against the latest revision (skipped for the first revision). Override: `force` by an admin, audited.
+11. **Write** (push only), with optimistic concurrency; on a conflict it re-runs from step 10 once, then fails `409`.
 
-Because step 5 reads the cluster's current config, **a contract valid on one cluster can fail on another**: check against the cluster you will push to (or `--offline` with that cluster's config file).
+Because step 6 reads the cluster's current config, **a contract valid on one cluster can fail on another**: check against the cluster you will push to (or `--offline` with that cluster's config file).
 
 ## Semantic rule codes
 

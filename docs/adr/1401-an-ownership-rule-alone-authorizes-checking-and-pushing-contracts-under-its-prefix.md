@@ -18,7 +18,7 @@ An explicit `registry.ownership` rule is itself the authorization to check and p
 - `ControlPrincipal.role` is optional. `ControlAuth::authenticate` makes a principal of a valid token that matches no role; `principal_of`, which signs a UI session in, still refuses it with `NoRole`, and the MCP endpoint refuses it 403 as before, so the UI and the MCP tools are unchanged: both need a role.
 - A principal with no role is not an admin: it never forces a push and never pushes under a prefix no rule owns.
 
-Nothing becomes reachable without an explicit ownership grant: with no `registry.ownership` rule that matches, such a principal is refused exactly as a viewer is.
+The pipeline runs parse, then ownership, then link. Before a grant, a principal with a verified token reaches only authentication, the reading of the body and the decoding of the descriptor set; ownership refuses it (`ADMIN_ONLY`, `NOT_OWNER`, `FORCE_REQUIRES_ADMIN`) before the set is linked, so it never drives the linker and receives no link error. With no `registry.ownership` rule that matches, such a principal is refused exactly as a viewer is.
 
 ## Consequences
 

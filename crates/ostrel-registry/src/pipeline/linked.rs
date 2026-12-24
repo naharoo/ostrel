@@ -31,9 +31,16 @@ impl LinkedContract {
     }
 }
 
-/// Canonicalises `descriptor_set` and builds a descriptor pool of it, which must hold a file of `package`.
-pub(crate) fn link(descriptor_set: &[u8], package: &str) -> Result<LinkedContract, LinkError> {
-    let canonical = canonicalize(descriptor_set).map_err(LinkError::Canonical)?;
+/// Canonicalises `descriptor_set`: the step that reads the upload and nothing else.
+pub(crate) fn parse(descriptor_set: &[u8]) -> Result<CanonicalDescriptorSet, LinkError> {
+    canonicalize(descriptor_set).map_err(LinkError::Canonical)
+}
+
+/// Builds a descriptor pool of `canonical`, which must hold a file of `package`.
+pub(crate) fn link_canonical(
+    canonical: CanonicalDescriptorSet,
+    package: &str,
+) -> Result<LinkedContract, LinkError> {
     let pool =
         DescriptorPool::decode(canonical.as_bytes()).map_err(|error| LinkError::Unlinkable {
             reason: error.to_string(),
@@ -44,6 +51,11 @@ pub(crate) fn link(descriptor_set: &[u8], package: &str) -> Result<LinkedContrac
         });
     }
     Ok(LinkedContract { canonical, pool })
+}
+
+#[cfg(test)]
+pub(crate) fn link(descriptor_set: &[u8], package: &str) -> Result<LinkedContract, LinkError> {
+    link_canonical(parse(descriptor_set)?, package)
 }
 
 #[cfg(test)]
