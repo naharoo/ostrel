@@ -6,17 +6,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::admission::call;
-use crate::contention::{CONDITION_WITHIN, Gate, Rig, done, rig};
+use crate::admission::{START, at, call};
+use crate::contention::{CONDITION_WITHIN, Gate, Rig, done, registration, rig};
+use crate::queues::{claiming, to_group};
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AppendResult, CallSelector, CancelRequest, StreamDirection, StreamItem, StreamRef, StreamState,
-    SweepKind, WrappedDek,
+    AppendResult, AttemptResult, AuditEvent, CallSelector, CancelRequest, Next, Retention,
+    StreamDirection, StreamItem, StreamRef, StreamState, SweepKind, WrappedDek,
 };
 use ostrel_backend::{Backend, BoxError, Clock};
 use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_values::DekId;
+use ostrel_values::{DekId, NodeId};
 use tokio::task::JoinHandle;
 
 const ONE_MINUTE_AND_A_SECOND: Duration = Duration::from_secs(61);
@@ -347,6 +348,203 @@ async fn a_put_of_a_key_that_waited_for_an_uncommitted_one_leaves_the_one_that_c
         rig.backend.dek(&id).await?,
         Some(WrappedDek::default()),
         "the key that committed first is kept whole, and the put that waited for it changed nothing"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_entry_sent_again_with_another_payload_or_another_charge_is_a_conflict_not_a_duplicate()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let stream = channel_call(&rig).await?;
+    rig.backend.append(&stream, item(1, "abc")).await?;
+    let recharged = StreamItem::Item {
+        seq: 1,
+        payload: Bytes::from_static(b"abc"),
+        charged: 7,
+    };
+
+    assert_eq!(
+        rig.backend.append(&stream, item(1, "abd")).await?,
+        AppendResult::SeqConflict,
+        "another payload at the seq of the last entry"
+    );
+    assert_eq!(
+        rig.backend.append(&stream, recharged).await?,
+        AppendResult::SeqConflict,
+        "the same payload charged other bytes"
+    );
+    assert_eq!(
+        rig.backend
+            .append(&stream, StreamItem::End { seq: 1 })
+            .await?,
+        AppendResult::SeqConflict,
+        "an end marker at the seq of an item"
+    );
+    assert_eq!(
+        rig.backend.append(&stream, item(1, "abc")).await?,
+        AppendResult::Duplicate,
+        "and the entry itself is still a duplicate"
+    );
+    assert_eq!(state_of(&rig, &stream).await?, state(1, 3));
+    Ok(())
+}
+
+fn audit_event(id: &str, at_unix_us: i64) -> AuditEvent {
+    AuditEvent {
+        id: id.to_owned(),
+        action: "contract.pushed".to_owned(),
+        at_unix_us,
+        ..AuditEvent::default()
+    }
+}
+
+async fn audit_rows(rig: &Rig) -> Result<i64, BoxError> {
+    rig.count(&format!("SELECT count(*) FROM \"{}\".audit", rig.schema))
+        .await
+}
+
+#[tokio::test]
+async fn an_audit_event_is_swept_at_the_microsecond_its_retention_ends_and_not_one_before()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let retention = Retention::default().audit;
+    rig.backend
+        .append_audit(audit_event("a1", rig.clock.now().unix_micros()))
+        .await?;
+
+    rig.clock
+        .advance(retention.saturating_sub(Duration::from_micros(1)))?;
+    let before = rig.backend.sweep(SweepKind::Audit, 10).await?;
+    rig.clock.advance(Duration::from_micros(1))?;
+    let at = rig.backend.sweep(SweepKind::Audit, 10).await?;
+
+    assert_eq!((before, at), (0, 1));
+    assert_eq!(audit_rows(&rig).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_append_deletes_the_events_whose_retention_ends_at_that_microsecond_and_keeps_the_rest()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let retention = Retention::default().audit;
+    rig.backend
+        .append_audit(audit_event("a1", rig.clock.now().unix_micros()))
+        .await?;
+
+    rig.clock
+        .advance(retention.saturating_sub(Duration::from_micros(1)))?;
+    rig.backend
+        .append_audit(audit_event("a2", rig.clock.now().unix_micros()))
+        .await?;
+    let before = audit_rows(&rig).await?;
+    rig.clock.advance(Duration::from_micros(1))?;
+    rig.backend
+        .append_audit(audit_event("a3", rig.clock.now().unix_micros()))
+        .await?;
+
+    assert_eq!(
+        (before, audit_rows(&rig).await?),
+        (2, 2),
+        "a1 is deleted by the append at its microsecond and not by the one before"
+    );
+    Ok(())
+}
+
+async fn expired_key(rig: &Rig, lifetime: Duration) -> Result<WrappedDek, BoxError> {
+    let dek = WrappedDek {
+        dek_id: DekId::generate().to_string(),
+        expires_at_unix_us: rig.clock.now().unix_micros()
+            + i64::try_from(lifetime.as_micros()).unwrap_or(i64::MAX),
+        ..WrappedDek::default()
+    };
+    rig.backend.put_dek(dek.clone()).await?;
+    Ok(dek)
+}
+
+#[tokio::test]
+async fn the_sweep_of_keys_deletes_only_those_past_their_expiry_up_to_its_batch_oldest_first()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let first = expired_key(&rig, Duration::from_secs(10)).await?;
+    let second = expired_key(&rig, Duration::from_secs(20)).await?;
+    let third = expired_key(&rig, Duration::from_secs(30)).await?;
+    let kept = expired_key(&rig, Duration::from_secs(3_600)).await?;
+
+    let early = rig.backend.sweep(SweepKind::Deks, 10).await?;
+    rig.clock.advance(Duration::from_secs(30))?;
+    let batched = rig.backend.sweep(SweepKind::Deks, 2).await?;
+    let rest = rig.backend.sweep(SweepKind::Deks, 2).await?;
+    let none = rig.backend.sweep(SweepKind::Deks, 2).await?;
+
+    assert_eq!((early, batched, rest, none), (0, 2, 1, 0));
+    assert_eq!(
+        rig.count(&format!(
+            "SELECT count(*) FROM \"{}\".deks WHERE dek_id = '{}'",
+            rig.schema, kept.dek_id
+        ))
+        .await?,
+        1,
+        "the key still within its expiry is kept"
+    );
+    assert_eq!(
+        rig.count(&format!("SELECT count(*) FROM \"{}\".deks", rig.schema))
+            .await?,
+        1
+    );
+    drop((first, second, third));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_node_whose_attempt_ended_for_a_retry_holds_no_party_of_the_call_but_the_caller_still_does()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let caller = NodeId::generate();
+    let responder_node = NodeId::generate();
+    let mut new = call(None)?;
+    new.record.exchange_pattern = ExchangePattern::Channel.into();
+    new.record.caller_node = caller.to_string();
+    rig.backend.admit(new.clone()).await?;
+    let responder = registration(responder_node)?;
+    rig.backend.register(responder.clone()).await?;
+    rig.backend
+        .dispatch(&new.call_id, to_group("default", 1)?)
+        .await?;
+    let claimed = rig
+        .backend
+        .claim_invocations(claiming(&responder, "claim-1", 1)?)
+        .await?;
+    let attempt = claimed
+        .invocations
+        .first()
+        .ok_or("the claim took no invocation")?
+        .attempt_ref
+        .clone();
+    let while_running = rig.backend.streaming_calls_of(&responder_node).await?;
+
+    rig.backend
+        .complete(
+            &attempt,
+            AttemptResult::Failed {
+                detail: "unavailable".to_owned(),
+                detail_code: "UNAVAILABLE".to_owned(),
+            },
+            Next::RetryAt(at(START + 10_000_000)?),
+        )
+        .await?;
+
+    assert_eq!(while_running, vec![new.call_id]);
+    assert_eq!(
+        rig.backend.streaming_calls_of(&responder_node).await?,
+        Vec::new(),
+        "the attempt that ended names no node"
+    );
+    assert_eq!(
+        rig.backend.streaming_calls_of(&caller).await?,
+        vec![new.call_id],
+        "the caller's node holds the call until it ends"
     );
     Ok(())
 }
