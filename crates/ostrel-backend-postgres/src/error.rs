@@ -2,6 +2,7 @@ use std::error::Error;
 use std::io;
 
 use ostrel_backend::BackendError;
+use ostrel_backend::types::ExpiryKind;
 use ostrel_gateway_proto::identifiers::ContractPackage;
 
 use crate::tls::{CertificateProblem, certificate_problem};
@@ -22,6 +23,8 @@ pub enum PostgresBackendError {
     },
     #[error("Postgres time {unix_micros} µs is outside the backend time range")]
     TimeOutOfRange { unix_micros: i64 },
+    #[error("the {kind} expiry entry {id:?} names no subject a {kind} entry is about")]
+    ExpiryIdUnreadable { kind: ExpiryKind, id: String },
     #[error("the contracts change sequence is exhausted")]
     SeqExhausted,
     #[error("the revision numbers of contract {package} are exhausted")]

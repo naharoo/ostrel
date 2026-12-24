@@ -10,9 +10,9 @@ use std::time::Duration;
 use ostrel_backend::conformance::BackendFactory;
 use ostrel_backend::types::{
     AttemptProgress, AttemptResult, CallFilter, CallSelector, CancelRequest, ClaimId, ClaimRequest,
-    DispatchSpec, DispatchedClaim, Invocation, LocalClaim, Next, NodeInfo, Page, RegFilter,
-    RegRenewal, Registration, Resolve, ResolveReason, ResolveTarget, RevisionNumber, Seq, SpanId,
-    SweepKind, Target,
+    DispatchSpec, DispatchedClaim, ExpiryId, ExpiryKind, Invocation, LocalClaim, Next, NodeInfo,
+    Page, RegFilter, RegRenewal, Registration, Resolve, ResolveReason, ResolveTarget,
+    RevisionNumber, Seq, SpanId, SweepKind, Target,
 };
 use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, ManualClock};
 use ostrel_backend_postgres::PostgresBackend;
@@ -316,10 +316,39 @@ async fn sweep_and_leave(
         SweepKind::Revisions,
         SweepKind::Registrations,
         SweepKind::Nodes,
+        SweepKind::Calls,
+        SweepKind::Results,
+        SweepKind::Dedup,
+        SweepKind::Quotas,
     ] {
         backend.sweep(kind, 1).await?;
     }
     backend.node_leave(&node.node_id).await?;
+    use_every_expiry_method(backend).await
+}
+
+/// A claim of each kind of entry that is due, kept and given up, and one acknowledged, so that the settings and
+/// locks of the functions that make them are all taken.
+async fn use_every_expiry_method(backend: &PostgresBackend) -> Result<(), BoxError> {
+    let held = ClaimId::try_from("reaper-held")?;
+    let released = ClaimId::try_from("reaper-released")?;
+    let ttl = Duration::from_secs(30);
+    let claimed = backend
+        .claim_expired(held.clone(), ExpiryKind::NodeLease, 10, ttl)
+        .await?;
+    backend
+        .claim_expired(held.clone(), ExpiryKind::NodeLease, 10, ttl)
+        .await?;
+    let ids: Vec<ExpiryId> = claimed.iter().map(|entry| entry.id().clone()).collect();
+    backend
+        .ack_expired(ExpiryKind::NodeLease, &held, &ids)
+        .await?;
+    backend
+        .claim_expired(released.clone(), ExpiryKind::Dispatch, 10, ttl)
+        .await?;
+    backend
+        .release_expired(ExpiryKind::Dispatch, &released)
+        .await?;
     Ok(())
 }
 
