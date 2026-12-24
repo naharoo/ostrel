@@ -24,6 +24,13 @@ pub(crate) fn broadcast() -> Result<NewCall, BoxError> {
 }
 
 pub(crate) fn to_both_regions(attempt: u32) -> Result<DispatchSpec, BoxError> {
+    to_both_regions_collecting(attempt, CollectRule::All)
+}
+
+pub(crate) fn to_both_regions_collecting(
+    attempt: u32,
+    rule: CollectRule,
+) -> Result<DispatchSpec, BoxError> {
     let mut branches = Vec::new();
     for (index, name) in ["eu", "us"].iter().enumerate() {
         branches.push(BranchTarget {
@@ -36,7 +43,7 @@ pub(crate) fn to_both_regions(attempt: u32) -> Result<DispatchSpec, BoxError> {
         attempt: AttemptNumber::try_from(attempt)?,
         queue_expires_at: at(START + 30_000_000)?,
         avoid_session: None,
-        collect: Some(CollectRule::All),
+        collect: Some(rule),
         prefer: None,
     })
 }

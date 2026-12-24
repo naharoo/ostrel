@@ -14,8 +14,8 @@ use crate::queues::{claiming, lock_call, to_group};
 use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AttemptProgress, AttemptResult, AttemptState, CallSelector, CallState,
-    CancelRequest, CancelResult, Completion, DedupSpec, DispatchSpec, Made, Next, Registration,
-    Resolve, ResolveReason, ResolveTarget, SpanId, Target, Transition,
+    CancelRequest, CancelResult, CollectRule, Completion, DedupSpec, DispatchSpec, Made, Next,
+    Registration, Resolve, ResolveReason, ResolveTarget, SpanId, Target, Transition,
 };
 use ostrel_backend::{Backend, BackendError, BoxError, Clock};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName};
@@ -580,12 +580,18 @@ fn heartbeating(
 }
 
 /// A Broadcast to two groups with each branch's attempt claimed and running.
-async fn broadcast_running_in_two_groups(rig: &Rig) -> Result<(CallId, [Scene; 2]), BoxError> {
+async fn broadcast_running_in_two_groups(
+    rig: &Rig,
+    rule: CollectRule,
+) -> Result<(CallId, [Scene; 2]), BoxError> {
     let new = crate::call_ends::broadcast()?;
     rig.backend.admit(new.clone()).await?;
     let dispatched = rig
         .backend
-        .dispatch(&new.call_id, crate::call_ends::to_both_regions(1)?)
+        .dispatch(
+            &new.call_id,
+            crate::call_ends::to_both_regions_collecting(1, rule)?,
+        )
         .await?;
     assert!(
         matches!(dispatched, Transition::Applied(_)),
@@ -623,7 +629,7 @@ async fn the_last_two_branches_of_a_broadcast_completing_at_once_decide_it_once_
 -> Result<(), BoxError> {
     for eu_first in [true, false] {
         let rig = rig(Duration::from_secs(60)).await?;
-        let (call_id, [eu, us]) = broadcast_running_in_two_groups(&rig).await?;
+        let (call_id, [eu, us]) = broadcast_running_in_two_groups(&rig, CollectRule::All).await?;
         let (gate, watcher) = holding(&rig, &call_id).await?;
         let (first, second) = if eu_first { (&eu, &us) } else { (&us, &eu) };
         let mut earlier = completing(&rig, &first.attempt);
@@ -655,6 +661,75 @@ async fn the_last_two_branches_of_a_broadcast_completing_at_once_decide_it_once_
             .ok_or("the Broadcast decided nothing")?;
         assert_eq!(decided.outcome.code(), OutcomeCode::Ok);
         assert_eq!(decided.outcome.attempts, 2);
+        assert_eq!(
+            state_and_outcome(&rig, &call_id).await?,
+            (CallState::Completed, Some(OutcomeCode::Ok))
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_branches_of_a_first_ok_broadcast_completing_at_once_decide_it_once_by_the_one_that_took_the_row_first()
+-> Result<(), BoxError> {
+    for eu_first in [true, false] {
+        let rig = rig(Duration::from_secs(60)).await?;
+        let (call_id, [eu, us]) =
+            broadcast_running_in_two_groups(&rig, CollectRule::FirstOk).await?;
+        let (gate, watcher) = holding(&rig, &call_id).await?;
+        let (first, second) = if eu_first { (&eu, &us) } else { (&us, &eu) };
+        let mut earlier = completing(&rig, &first.attempt);
+        rig.until_waiting_in(&watcher, "complete_attempt", &mut earlier)
+            .await?;
+        let later = completing(&rig, &second.attempt);
+        until_waiting_count(&rig, &watcher, "complete_attempt", 2).await?;
+
+        gate.client.batch_execute("ROLLBACK").await?;
+        let earlier = done(earlier).await??;
+        let later = done(later).await??;
+
+        let entered = |completion: &Completion| match completion {
+            Completion::Accepted { moved, .. } => Ok(moved.call.entered),
+            other @ (Completion::AlreadyCompleted | Completion::Gone) => Err(format!("{other:?}")),
+        };
+        assert_eq!(
+            (entered(&earlier)?, entered(&later)?),
+            (CallState::Running, CallState::Completed),
+            "the first branch decides and leaves the call running; the second ends it (eu first: {eu_first})"
+        );
+        let record = rig
+            .backend
+            .call(&call_id)
+            .await?
+            .ok_or("the call is gone")?;
+        let decided = record
+            .decided_outcome
+            .ok_or("the Broadcast decided nothing")?;
+        let by_group: Vec<(&str, OutcomeCode)> = decided
+            .branches
+            .iter()
+            .filter_map(|result| {
+                result
+                    .outcome
+                    .as_ref()
+                    .map(|outcome| (result.group.as_str(), outcome.code()))
+            })
+            .collect();
+        let (winner, loser) = if eu_first { ("eu", "us") } else { ("us", "eu") };
+        assert_eq!(decided.outcome.code(), OutcomeCode::Ok);
+        assert_eq!(
+            by_group
+                .iter()
+                .filter(|(_, code)| *code == OutcomeCode::Ok)
+                .count(),
+            1,
+            "the decision counts one OK branch, so no second decision replaced it: {by_group:?}"
+        );
+        assert!(
+            by_group.contains(&(winner, OutcomeCode::Ok))
+                && by_group.contains(&(loser, OutcomeCode::Cancelled)),
+            "the branch that took the row first is the decision's OK, the other is cancelled by the collect: {by_group:?}"
+        );
         assert_eq!(
             state_and_outcome(&rig, &call_id).await?,
             (CallState::Completed, Some(OutcomeCode::Ok))
