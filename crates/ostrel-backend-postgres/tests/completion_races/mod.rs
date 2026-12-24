@@ -472,7 +472,7 @@ fn heartbeat_of(scene: &Scene) -> AttemptProgress {
 }
 
 #[tokio::test]
-async fn a_claim_that_meets_a_call_a_heartbeat_batch_holds_passes_it_over_and_takes_it_on_the_next_claim()
+async fn a_claim_that_meets_a_call_a_heartbeat_batch_holds_passes_it_over_and_a_fresh_claim_from_the_head_takes_it()
 -> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
     let (first, last) = a_queued_retry_ahead_of_another_running_call(&rig).await?;

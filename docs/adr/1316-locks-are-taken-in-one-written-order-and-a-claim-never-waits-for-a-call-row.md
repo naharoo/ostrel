@@ -52,7 +52,8 @@ A function takes the locks it needs in this order, and only ever later ones afte
    rows of an expired call that `admit` deletes after its call row. Among them one order is written: an invocation
    is deleted before its `Queue` entry, because a claim that finds an invocation stale takes the invocation row
    without waiting and then deletes the entry; `dequeue`, a reselection and `purge_call` all delete the invocation
-   first, and no other writer touches a `Queue` entry. Every other row of the class is written only by holders of its
+   first, and no other deleter touches a `Queue` entry (`enqueue_invocation` and a reselection insert or move one, and
+   every writer writes the invocation first, so the order holds for all of them). Every other row of the class is written only by holders of its
    call row, which orders those writers, so no order is written among them: `complete_attempt` ends the attempt and
    drops its entries before it deletes the invocations of the branch, while `back_off` and `stop_one` drop entries
    and touch no invocation, and none of this can wait in a cycle.
@@ -71,9 +72,10 @@ first for the rest of its transaction, and the second either does not get it or 
 at that attempt and passes the invocation.
 
 A heartbeat batch holds the rows of all its calls from its start to its end, so a claim that meets a call the batch
-holds passes it over, as it passes one a completion holds, and takes it on its next round: the window is the length
-of one batch's transaction, and a call whose heartbeats keep arriving is not starved, since a batch ends before the
-next one is due. Locking a call row only for the entries that write to the call (progress reports) and holding the
+holds passes it over, as it passes one a completion holds. The claim's position advances past the passed-over
+invocation, so the same claim does not offer it again and a continuation chain skips it; only a fresh claim, which
+starts from the head of the queue, takes it. The window is the length of one batch's transaction, and a call whose
+heartbeats keep arriving is not starved, since a batch ends before the next one is due. Locking a call row only for the entries that write to the call (progress reports) and holding the
 attempt row alone for a renewal would shorten the window, but it adds the attempt rows to the order across calls;
 that is not done, and the window is recorded in the register of deferred work.
 
