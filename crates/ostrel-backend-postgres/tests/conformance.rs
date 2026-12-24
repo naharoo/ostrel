@@ -89,6 +89,14 @@ impl BackendFactory for PostgresFactory {
             clock,
         )
         .await?;
+        let publishes = backend.capabilities().notifications;
+        if publishes != self.publishes_notifications() {
+            return Err(format!(
+                "the factory says its Backends publish notifications: {}, and the Backend built says: {publishes}",
+                self.publishes_notifications()
+            )
+            .into());
+        }
         Ok(backend)
     }
 
