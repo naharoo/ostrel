@@ -589,7 +589,10 @@ async fn a_connection_made_for_migration_opens_no_listen_connection_and_migrates
         .unwrap();
     backend.migrate(LAYOUT_VERSION).await.unwrap();
 
-    assert_eq!(backend.layout_version().await.unwrap(), Some(LAYOUT_VERSION));
+    assert_eq!(
+        backend.layout_version().await.unwrap(),
+        Some(LAYOUT_VERSION)
+    );
     assert_eq!(proxy.accepted(), 0);
     assert_eq!(listen_connections(&running).await.unwrap(), "0");
 }
@@ -686,9 +689,7 @@ async fn losing_two_of_three_listen_connections_at_once_interrupts_once_and_resu
 
 /// The message of the server's refusal, if it refuses, when `sql` is run as the superuser.
 async fn refusal_of(running: &Running, sql: &str) -> Option<String> {
-    let error = support::administer(running.admin_url(), sql)
-        .await
-        .err()?;
+    let error = support::administer(running.admin_url(), sql).await.err()?;
     let refusal = error
         .downcast_ref::<tokio_postgres::Error>()?
         .as_db_error()?
@@ -706,20 +707,26 @@ async fn a_notice_with_a_null_field_or_channel_is_refused_by_the_server_and_neve
     let mut events = backend.subscribe(&[Channel::Contracts]).await.unwrap();
     let field = |event: &str| Some(format!("the {event} notice has a NULL field"));
     let cases = [
-        (
-            "publish_contracts_changed(NULL)",
-            field("ContractsChanged"),
-        ),
+        ("publish_contracts_changed(NULL)", field("ContractsChanged")),
         (
             "publish_membership_changed(NULL)",
             field("MembershipChanged"),
         ),
         ("publish_enqueued(NULL, 'default')", field("Enqueued")),
         ("publish_enqueued('acme', NULL)", field("Enqueued")),
-        ("publish_call_changed(NULL, 'Running')", field("CallChanged")),
+        (
+            "publish_call_changed(NULL, 'Running')",
+            field("CallChanged"),
+        ),
         ("publish_call_changed('c', NULL)", field("CallChanged")),
-        ("publish_stream_activity(NULL, 'up')", field("StreamActivity")),
-        ("publish_stream_activity('c', NULL)", field("StreamActivity")),
+        (
+            "publish_stream_activity(NULL, 'up')",
+            field("StreamActivity"),
+        ),
+        (
+            "publish_stream_activity('c', NULL)",
+            field("StreamActivity"),
+        ),
         (
             "publish_cancel_attempt('n', NULL, '', 1, 'r')",
             field("CancelAttempt"),
@@ -751,7 +758,10 @@ async fn a_notice_with_a_null_field_or_channel_is_refused_by_the_server_and_neve
         .await
         .unwrap();
 
-    let expected: Vec<Option<String>> = cases.into_iter().map(|(_call, expected)| expected).collect();
+    let expected: Vec<Option<String>> = cases
+        .into_iter()
+        .map(|(_call, expected)| expected)
+        .collect();
     assert_eq!(refusals, expected);
     assert_eq!(next(&mut events).await.unwrap(), changed(8));
 }

@@ -265,8 +265,7 @@ impl Session {
             "ostrel_probe_{:016x}",
             RandomState::new().build_hasher().finish()
         );
-        self.execute(shared, &format!("LISTEN \"{probe}\""))
-            .await?;
+        self.execute(shared, &format!("LISTEN \"{probe}\"")).await?;
         shared.pool.notify(&probe, &probe).await?;
         let arrived = async {
             while let Some((channel, payload)) = self.received.recv().await {
@@ -286,8 +285,7 @@ impl Session {
                 });
             }
         }
-        self.execute(shared, &format!("UNLISTEN \"{probe}\""))
-            .await
+        self.execute(shared, &format!("UNLISTEN \"{probe}\"")).await
     }
 
     /// Asks the server a query: it sends the notices this session has been signalled before the answer, and the

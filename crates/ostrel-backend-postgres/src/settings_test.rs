@@ -177,7 +177,10 @@ fn the_builder_refuses_more_listen_connections_than_postgres_channels_and_takes_
 
 #[test]
 fn the_most_listen_connections_the_config_allows_are_the_postgres_channels_a_deployment_has() {
-    assert_eq!(MAX_POSTGRES_LISTEN_CONNECTIONS, crate::notices::NOTICE_CHANNELS);
+    assert_eq!(
+        MAX_POSTGRES_LISTEN_CONNECTIONS,
+        crate::notices::NOTICE_CHANNELS
+    );
 }
 
 #[test]
