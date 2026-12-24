@@ -325,22 +325,38 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
         self.begin_pass(PassOf::Reaper(kind)).await;
-        let claimed = self
+        let (due, claimed_at) = self
             .deliver_claim(|| {
-                self.inner
-                    .claim_expired(claim_id.clone(), kind, batch, claim_ttl)
+                let claim_id = claim_id.clone();
+                async move {
+                    let timed = self.faults.claims_to_panic_of(kind) > 0;
+                    let _still = if timed {
+                        Some(self.faults.hold_clock_still().await)
+                    } else {
+                        None
+                    };
+                    let due = self
+                        .inner
+                        .claim_expired(claim_id, kind, batch, claim_ttl)
+                        .await?;
+                    let claimed_at = if timed && !due.is_empty() {
+                        self.inner.now().await.ok()
+                    } else {
+                        None
+                    };
+                    Ok((due, claimed_at))
+                }
             })
-            .await;
-        let took_entries = claimed.as_ref().is_ok_and(|due| !due.is_empty());
-        let panics = took_entries && self.faults.take_panic_after_claim(kind);
-        if panics && let Ok(claimed_at) = self.inner.now().await {
+            .await?;
+        let panics = !due.is_empty() && self.faults.take_panic_after_claim(kind);
+        if panics && let Some(claimed_at) = claimed_at {
             self.faults.record_claimed_at(kind, claimed_at);
         }
         assert!(
             !panics,
             "a claim of {kind:?} panicked after it took entries (injected fault)"
         );
-        claimed
+        Ok(due)
     }
 
     async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
@@ -354,16 +370,26 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         claim_id: &ClaimId,
         ids: &[ExpiryId],
     ) -> Result<()> {
-        let acked = self
-            .deliver(|| self.inner.ack_expired(kind, claim_id, ids))
-            .await;
-        if acked.is_ok()
-            && self.faults.awaits_ack_time(kind)
-            && let Ok(acked_at) = self.inner.now().await
-        {
+        let acked_at = self
+            .deliver(|| async move {
+                let timed = self.faults.awaits_ack_time(kind);
+                let _still = if timed {
+                    Some(self.faults.hold_clock_still().await)
+                } else {
+                    None
+                };
+                self.inner.ack_expired(kind, claim_id, ids).await?;
+                Ok(if timed {
+                    self.inner.now().await.ok()
+                } else {
+                    None
+                })
+            })
+            .await?;
+        if let Some(acked_at) = acked_at {
             self.faults.record_acked_at(kind, acked_at);
         }
-        acked
+        Ok(())
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
