@@ -88,21 +88,29 @@ fn reaching(url: &str, address: &str) -> Result<String, BoxError> {
     Ok(url.replace(address_of(url)?, address))
 }
 
-/// A node that commands go to `running` directly and whose listen connections go through `proxy`.
-async fn node_listening_through(
+/// Settings whose commands go to `running` directly and whose listen connections go through `proxy`.
+fn settings_listening_through(
     running: &Running,
     proxy: &Proxy,
     schema: &str,
-) -> Result<PostgresBackend, BoxError> {
-    let settings = PostgresSettings::new(
+) -> Result<PostgresSettings, BoxError> {
+    Ok(PostgresSettings::new(
         running.admin_url(),
         None,
         SchemaName::new(schema)?,
         NonZeroU32::new(4).ok_or("a pool needs a connection")?,
         COMMAND_TIMEOUT,
     )?
-    .with_listen_url(&reaching(running.admin_url(), &proxy.address())?, None)?;
-    node(settings).await
+    .with_listen_url(&reaching(running.admin_url(), &proxy.address())?, None)?)
+}
+
+/// A node that commands go to `running` directly and whose listen connections go through `proxy`.
+async fn node_listening_through(
+    running: &Running,
+    proxy: &Proxy,
+    schema: &str,
+) -> Result<PostgresBackend, BoxError> {
+    node(settings_listening_through(running, proxy, schema)?).await
 }
 
 /// Until `proxy` has accepted `count` connections.
@@ -509,4 +517,57 @@ async fn losing_one_of_three_listen_connections_interrupts_and_resumes_every_sub
     assert_eq!(first_told, (interrupted(), resumed()));
     assert_eq!(second_told, (interrupted(), resumed()));
     assert_eq!(next(&mut first).await.unwrap(), changed(9));
+}
+
+#[tokio::test]
+async fn a_start_whose_listen_connection_authenticates_and_then_answers_nothing_is_refused_within_the_command_timeout()
+ {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let proxy = Proxy::start(address_of(running.admin_url()).unwrap())
+        .await
+        .unwrap();
+    proxy.silence(true);
+    let settings = settings_listening_through(&running, &proxy, &schema_name()).unwrap();
+
+    let started = tokio::time::timeout(CONDITION_WITHIN, PostgresBackend::connect(settings)).await;
+
+    let refused = started
+        .expect("the start hung on a listen connection that answers nothing")
+        .err()
+        .expect("a listen connection that answers nothing was accepted");
+    assert_eq!(
+        refused.to_string(),
+        "a connection that listens for notices answered nothing within 1s; check that \
+         backend.postgres.notifications.url reaches the server directly, or set \
+         backend.postgres.notifications.enabled to false"
+    );
+}
+
+#[tokio::test]
+async fn a_reopen_that_authenticates_and_then_answers_nothing_fails_and_the_next_one_resumes_delivery()
+ {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let proxy = Proxy::start(address_of(running.admin_url()).unwrap())
+        .await
+        .unwrap();
+    let backend = node_listening_through(&running, &proxy, &schema_name())
+        .await
+        .unwrap();
+    let mut events = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    proxy.silence(true);
+    let before = proxy.accepted();
+    proxy.cut();
+    let told_down = next(&mut events).await.unwrap();
+    until_accepted(&proxy, before + 1).await.unwrap();
+    proxy.silence(false);
+    let told_up = next(&mut events).await.unwrap();
+    backend
+        .notify(Channel::Contracts, changed(6))
+        .await
+        .unwrap();
+
+    assert_eq!(told_down, interrupted());
+    assert_eq!(told_up, resumed());
+    assert_eq!(next(&mut events).await.unwrap(), changed(6));
 }

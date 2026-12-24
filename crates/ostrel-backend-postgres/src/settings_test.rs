@@ -147,6 +147,24 @@ fn zero_listen_connections_are_refused() {
 }
 
 #[test]
+fn more_listen_connections_than_postgres_channels_are_refused() {
+    let error = read("notifications:\n  connections: 17\n", &at(PLAIN_URL))
+        .expect_err("seventeen listen connections are refused");
+
+    assert_eq!(
+        error.to_string(),
+        "backend.postgres.notifications.connections must be at most 16, the number of Postgres channels a deployment listens on"
+    );
+}
+
+#[test]
+fn as_many_listen_connections_as_postgres_channels_are_read() {
+    let settings = read("notifications:\n  connections: 16\n", &at(PLAIN_URL)).unwrap();
+
+    assert_eq!(settings.notifications.connections.get(), 16);
+}
+
+#[test]
 fn a_config_without_a_postgres_section_is_refused() {
     let config = cluster("backend:\n  kind: memory\n");
 
