@@ -171,7 +171,9 @@ async fn a_node_is_listed_until_its_lease_ends_and_absent_at_the_microsecond_it_
             .collect::<Vec<_>>()
     };
 
-    rig.clock.advance(TTL - Duration::from_micros(1)).unwrap();
+    rig.clock
+        .advance(TTL.checked_sub(Duration::from_micros(1)).unwrap())
+        .unwrap();
     let one_microsecond_before = listed(rig.backend.nodes().await.unwrap());
     rig.clock.advance(Duration::from_micros(1)).unwrap();
     let at_the_end = listed(rig.backend.nodes().await.unwrap());

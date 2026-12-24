@@ -10,11 +10,11 @@ use std::time::Duration;
 use ostrel_backend::conformance::BackendFactory;
 use ostrel_backend::types::{
     CallFilter, ClaimId, ClaimRequest, DispatchSpec, LocalClaim, NodeInfo, Page, RegFilter,
-    RegRenewal, RevisionNumber, Seq, SpanId, SweepKind, Target,
+    RegRenewal, Registration, RevisionNumber, Seq, SpanId, SweepKind, Target,
 };
 use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, ManualClock};
 use ostrel_backend_postgres::PostgresBackend;
-use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, GroupName};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, ContractPackage, GroupName, OpId};
 use ostrel_values::{NodeId, Ts};
 
 use crate::PostgresFactory;
@@ -133,8 +133,6 @@ async fn through_pgbouncer_with_a_direct_listen_url_the_backend_publishes_notifi
 /// Every method the Backend has built so far, in a way that takes each of its locks and settings.
 async fn use_every_built_method(backend: &PostgresBackend) -> Result<(), BoxError> {
     let now = backend.now().await?;
-    let micros = now.unix_micros();
-    let later = |seconds: i64| Ts::try_from(micros + seconds * 1_000_000);
     let package = package()?;
     let op = op()?;
     let responder = registration(NodeId::generate())?;
@@ -178,6 +176,19 @@ async fn use_every_built_method(backend: &PostgresBackend) -> Result<(), BoxErro
         .acquire_sampler(&node.node_id, Duration::from_secs(15))
         .await?;
     backend.release_sampler(&node.node_id).await?;
+    use_every_call_method(backend, &responder, now).await?;
+    backend.deregister(&responder.reg_id).await?;
+    sweep_and_leave(backend, &package, &op, &node).await
+}
+
+async fn use_every_call_method(
+    backend: &PostgresBackend,
+    responder: &Registration,
+    now: Ts,
+) -> Result<(), BoxError> {
+    let micros = now.unix_micros();
+    let later = |seconds: i64| Ts::try_from(micros + seconds * 1_000_000);
+    let op = op()?;
     let to_group = |span: u8| -> Result<DispatchSpec, BoxError> {
         Ok(DispatchSpec {
             target: Target::Group {
@@ -240,9 +251,17 @@ async fn use_every_built_method(backend: &PostgresBackend) -> Result<(), BoxErro
         )
         .await?;
     backend.dedup_record(&op, "client-a", "key-1").await?;
-    backend.deregister(&responder.reg_id).await?;
+    Ok(())
+}
+
+async fn sweep_and_leave(
+    backend: &PostgresBackend,
+    package: &ContractPackage,
+    op: &OpId,
+    node: &NodeInfo,
+) -> Result<(), BoxError> {
     backend
-        .delete_contract(&package, Seq::from(1), &BTreeSet::from([op]))
+        .delete_contract(package, Seq::from(1), &BTreeSet::from([op.clone()]))
         .await?;
     for kind in [
         SweepKind::Revisions,
