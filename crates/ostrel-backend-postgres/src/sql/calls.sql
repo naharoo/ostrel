@@ -191,24 +191,30 @@ LANGUAGE sql AS $$
 $$;
 
 -- Deletes a call and everything that hangs on it, as the Redis Backend deletes its call hash: the call row first,
--- the rows of its branches, attempts, queued invocations and timers after it. A call id that is admitted again once
--- its call has expired starts from nothing, with no row of the first call left to meet the new one.
+-- then the queued invocations, then the entries of its timers, then the rows of its attempts and branches. The
+-- invocations go before the entries because a claim that finds an invocation stale deletes the invocation and then
+-- its Queue entry, and the two orders against each other would deadlock. A call id that is admitted again once its
+-- call has expired starts from nothing, with no row of the first call left to meet the new one.
 CREATE OR REPLACE FUNCTION {schema}.purge_call(p_call_id text) RETURNS void
 LANGUAGE plpgsql AS $$
 DECLARE
     v_attempts text[];
+    v_branches text[];
 BEGIN
     DELETE FROM {schema}.calls WHERE call_id = p_call_id;
+    DELETE FROM {schema}.invocations WHERE call_id = p_call_id;
     SELECT coalesce(array_agg(ids.id), '{}') INTO v_attempts FROM (
         SELECT d.call_id || '|' || d.branch || '|' || d.attempt AS id
         FROM {schema}.dispatched_attempts d WHERE d.call_id = p_call_id
         UNION
         SELECT a.call_id || '|' || a.branch || '|' || a.attempt FROM {schema}.attempts a WHERE a.call_id = p_call_id
     ) AS ids;
+    SELECT coalesce(array_agg(b.call_id || '|' || b.branch), '{}') INTO v_branches
+    FROM {schema}.call_branches b WHERE b.call_id = p_call_id;
     DELETE FROM {schema}.expiry
     WHERE (kind IN ('Dispatch', 'CallDeadline', 'Wait', 'StreamIdle') AND subject = p_call_id)
-       OR (kind IN ('AttemptLease', 'AttemptTimeout', 'Progress', 'Queue', 'RetryDue') AND subject = ANY (v_attempts));
-    DELETE FROM {schema}.invocations WHERE call_id = p_call_id;
+       OR (kind IN ('AttemptLease', 'AttemptTimeout', 'Progress', 'StopGrace', 'Queue') AND subject = ANY (v_attempts))
+       OR (kind = 'RetryDue' AND subject = ANY (v_branches));
     DELETE FROM {schema}.attempts WHERE call_id = p_call_id;
     DELETE FROM {schema}.dispatched_attempts WHERE call_id = p_call_id;
     DELETE FROM {schema}.call_branches WHERE call_id = p_call_id;

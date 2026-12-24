@@ -19,8 +19,9 @@ Ten tables, each created with `IF NOT EXISTS` by `migrate`, in the one schema of
   grace, the timers of its policy, the group limits as a default and two parallel arrays, the dedup name and
   window, the Collect Policy text of a Broadcast, the preference of the last dispatch, the end of a wait, `expires_at`).
   A call whose `expires_at` has passed is absent to every read and a call id admitted again replaces it whole
-  (`purge_call`: the call row, then its branches, attempts, dispatched attempts, invocations and timers, so the
-  list of timer kinds in that function is the list of kinds a call can leave). Indexes: the primary key; `calls_by_op`
+  (`purge_call`: the call row, then the invocations, then the timer entries, then the rows of its attempts,
+  dispatched attempts and branches, so the list of timer kinds in that function, `StopGrace` among them, is the
+  list of kinds a call can leave). Indexes: the primary key; `calls_by_op`
   on the op of the calls that have not completed, for the check that a contract is in use; and `calls_by_id_bytes`
   on the call id in byte order, which the listing reads (the primary key is in the default collation, which
   does not give the byte order the cursor of the listing names).
