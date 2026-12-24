@@ -105,6 +105,38 @@ async fn migrate_records_the_layout_in_a_meta_table_of_the_schema_and_creates_no
 }
 
 #[tokio::test]
+async fn a_migration_on_the_database_clock_installs_no_function_that_tests_use_to_break_a_call() {
+    let running = support::start(Variant::Plain, OLDEST).await.unwrap();
+    let schema = fresh_schema();
+    let backend = connect(&running, &schema).await.unwrap();
+
+    backend.migrate(LAYOUT_VERSION).await.unwrap();
+
+    let admin = admin(&running).await.unwrap();
+    assert_eq!(
+        admin
+            .count(&format!(
+                "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+                 WHERE n.nspname = '{schema}' AND p.proname = 'lose_call'"
+            ))
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        admin
+            .count(&format!(
+                "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+                 WHERE n.nspname = '{schema}' AND p.proname = 'dispatch_call'"
+            ))
+            .await
+            .unwrap(),
+        1,
+        "the migration did install the functions of the Backend"
+    );
+}
+
+#[tokio::test]
 async fn migrating_twice_leaves_one_layout() {
     let running = support::start(Variant::Plain, OLDEST).await.unwrap();
     let schema = fresh_schema();

@@ -73,6 +73,13 @@ fn the_time_function_is_made_by_the_time_part_alone() {
 }
 
 #[test]
+fn no_part_every_deployment_gets_defines_a_function_only_tests_call() {
+    for part in PARTS {
+        assert!(!part.contains("FUNCTION {schema}.lose_call"), "{part}");
+    }
+}
+
+#[test]
 fn the_lock_is_one_per_deployment_and_ends_with_its_transaction() {
     let one = lock_statement(&schema("one"));
     let two = lock_statement(&schema("two"));

@@ -7,6 +7,7 @@
 
 mod admission;
 mod backend_time;
+mod call_ends;
 mod claim_paths;
 mod claim_rounds;
 mod completion_races;
