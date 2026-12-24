@@ -154,6 +154,9 @@ async fn a_node_on_the_oldest_server_publishes_and_hears_its_own_notice() {
     assert_eq!(arrived, Some(event));
 }
 
+/// Enough names that the server's hash, which never changes, reaches all sixteen Postgres channels.
+const CHANNELS_TO_SPREAD: u32 = 256;
+
 #[tokio::test]
 async fn the_notices_of_many_channels_are_spread_over_the_postgres_channels_of_the_deployment() {
     let server = TestServer::start("15-alpine").await.unwrap();
@@ -174,7 +177,7 @@ async fn the_notices_of_many_channels_are_spread_over_the_postgres_channels_of_t
     client.batch_execute(&listens.join("; ")).await.unwrap();
     let op: OpId = "acme.orders.v1.Orders/Create".parse().unwrap();
 
-    for number in 0..64 {
+    for number in 0..CHANNELS_TO_SPREAD {
         let group = QueueGroup::Group(format!("group{number}").parse().unwrap());
         backend
             .notify(
@@ -196,10 +199,12 @@ async fn the_notices_of_many_channels_are_spread_over_the_postgres_channels_of_t
         used.insert(channel);
     }
 
-    assert!(
-        used.len() >= 8,
-        "64 channels used only {} of the {NOTICE_CHANNELS} Postgres channels: {used:?}",
-        used.len()
+    let every_channel: std::collections::BTreeSet<String> = (0..NOTICE_CHANNELS)
+        .map(|index| notice_channel(&prefix, index))
+        .collect();
+    assert_eq!(
+        used, every_channel,
+        "{CHANNELS_TO_SPREAD} channels must use each of the {NOTICE_CHANNELS} Postgres channels"
     );
     driver.abort();
 }
