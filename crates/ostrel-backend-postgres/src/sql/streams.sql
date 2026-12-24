@@ -219,8 +219,8 @@ END
 $$;
 
 -- Deletes the channels of up to p_batch calls whose end is p_retention past or that nobody can read any more,
--- passing a channel an append holds and waiting, in the order of the seq, for an entry a read is trimming, which a
--- read never waits to take; answers how many channels it deleted.
+-- passing a channel an append holds and waiting for an entry a read is trimming, which a read never waits to take;
+-- answers how many channels it deleted.
 CREATE OR REPLACE FUNCTION {schema}.sweep_streams(p_batch bigint, p_retention bigint) RETURNS bigint
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -237,13 +237,9 @@ BEGIN
     ), taken AS (
         SELECT s.call_id, s.direction FROM {schema}.streams s
         WHERE s.call_id IN (SELECT call_id FROM due) FOR UPDATE SKIP LOCKED
-    ), held AS (
-        SELECT i.call_id, i.direction, i.seq FROM {schema}.stream_items i
-        JOIN taken t ON t.call_id = i.call_id AND t.direction = i.direction
-        ORDER BY i.call_id COLLATE "C", i.direction COLLATE "C", i.seq FOR UPDATE OF i
     ), items AS (
-        DELETE FROM {schema}.stream_items i USING held h
-        WHERE i.call_id = h.call_id AND i.direction = h.direction AND i.seq = h.seq RETURNING 1
+        DELETE FROM {schema}.stream_items i USING taken t
+        WHERE i.call_id = t.call_id AND i.direction = t.direction RETURNING 1
     ), channels AS (
         DELETE FROM {schema}.streams s USING taken t
         WHERE s.call_id = t.call_id AND s.direction = t.direction RETURNING 1
