@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS {schema}.calls (
     deadline bigint NOT NULL,
     dispatch_grace bigint NOT NULL,
     state text NOT NULL,
+    wait_until bigint,
+    wait_due bigint,
     expires_at bigint,
     span_id text NOT NULL,
     tenant text NOT NULL,
@@ -287,13 +289,55 @@ CREATE OR REPLACE FUNCTION {schema}.call_record(p_call_id text)
 RETURNS TABLE (
     r_init bytea, r_admitted_at bigint, r_deadline bigint, r_state text, r_dedup text, r_expires_at bigint,
     r_span_id text, r_forwarded_token bytea, r_branch text, r_branch_state text, r_current_attempt integer,
-    r_retries integer, r_redeliveries integer
+    r_retries integer, r_redeliveries integer, r_wait_until bigint
 )
 LANGUAGE sql STABLE AS $$
     SELECT c.init, c.admitted_at, c.deadline, c.state, c.dedup, c.expires_at, c.span_id, c.forwarded_token,
-           b.branch, b.state, b.current_attempt, b.retries, b.redeliveries
+           b.branch, b.state, b.current_attempt, b.retries, b.redeliveries, c.wait_until
     FROM {schema}.calls c
     JOIN {schema}.call_branches b ON b.call_id = c.call_id
     WHERE c.call_id = p_call_id AND (c.expires_at IS NULL OR c.expires_at > {schema}.backend_now())
     ORDER BY b.branch
+$$;
+
+-- Moves an ADMITTED call to WAITING, or schedules a WAITING one again. A wait whose end and re-check are the
+-- ones stored is the replay of an applied wait.
+CREATE OR REPLACE FUNCTION {schema}.wait_call(p_call_id text, p_until bigint, p_due bigint)
+RETURNS TABLE (
+    r_tag text, r_made text, r_left text, r_deadline bigint, r_op text, r_pattern integer, r_admitted_at bigint,
+    r_sampled boolean, r_trace_id text
+)
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_now bigint := {schema}.backend_now();
+    v_call {schema}.calls%ROWTYPE;
+BEGIN
+    SELECT * INTO v_call FROM {schema}.calls
+    WHERE call_id = p_call_id AND (expires_at IS NULL OR expires_at > v_now) FOR UPDATE;
+    IF NOT FOUND OR v_call.state NOT IN ('ADMITTED', 'WAITING') THEN
+        RETURN QUERY SELECT 'stale'::text, NULL::text, NULL::text, NULL::bigint, NULL::text, NULL::integer,
+            NULL::bigint, NULL::boolean, NULL::text;
+        RETURN;
+    END IF;
+    IF p_until > v_call.deadline THEN
+        RETURN QUERY SELECT 'beyond_deadline'::text, NULL::text, NULL::text, v_call.deadline, NULL::text,
+            NULL::integer, NULL::bigint, NULL::boolean, NULL::text;
+        RETURN;
+    END IF;
+    IF v_call.state = 'WAITING' AND v_call.wait_until = p_until AND v_call.wait_due = p_due THEN
+        RETURN QUERY SELECT 'applied'::text, 'replay'::text, v_call.state, NULL::bigint, v_call.op,
+            v_call.exchange_pattern, v_call.admitted_at, v_call.sampled, v_call.trace_id;
+        RETURN;
+    END IF;
+    UPDATE {schema}.calls SET state = 'WAITING', wait_until = p_until, wait_due = p_due WHERE call_id = p_call_id;
+    UPDATE {schema}.call_branches SET state = 'WAITING' WHERE call_id = p_call_id AND branch = '';
+    DELETE FROM {schema}.expiry WHERE kind = 'Dispatch' AND subject = p_call_id;
+    INSERT INTO {schema}.expiry (kind, subject, due_at) VALUES ('Wait', p_call_id, p_due)
+    ON CONFLICT (kind, subject) DO UPDATE SET due_at = EXCLUDED.due_at, claim_id = NULL, held_until = NULL;
+    IF v_call.state = 'ADMITTED' THEN
+        PERFORM {schema}.publish_event('calls', jsonb_build_object('call_id', p_call_id, 'state', 'WAITING')::text);
+    END IF;
+    RETURN QUERY SELECT 'applied'::text, 'new'::text, v_call.state, NULL::bigint, v_call.op,
+        v_call.exchange_pattern, v_call.admitted_at, v_call.sampled, v_call.trace_id;
+END
 $$;

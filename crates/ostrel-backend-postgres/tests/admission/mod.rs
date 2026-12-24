@@ -6,8 +6,8 @@ use std::time::Duration;
 use crate::contention::rig;
 use bytes::Bytes;
 use ostrel_backend::types::{
-    Admission, BranchRecord, CallRecord, CallState, DedupRecordState, DedupSpec, ForwardedToken,
-    Made, NewCall, QuotaCheck, SpanId, quota_key_hash,
+    Admission, BranchRecord, CallMove, CallRecord, CallState, DedupRecordState, DedupSpec,
+    ForwardedToken, LedTo, Made, Moved, NewCall, QuotaCheck, SpanId, Transition, quota_key_hash,
 };
 use ostrel_backend::{Backend, BackendError, BoxError};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, OpId};
@@ -342,5 +342,235 @@ async fn a_dedup_record_in_flight_whose_call_is_gone_is_not_held_and_the_next_ke
         .await?,
         1
     );
+    Ok(())
+}
+
+fn waiting_moved(admitted: &NewCall, left: CallState, made: Made) -> Result<Moved, BoxError> {
+    Ok(Moved {
+        made,
+        call: CallMove {
+            op: admitted.op.clone(),
+            exchange_pattern: ExchangePattern::RequestResponse,
+            admitted_at: at(START)?,
+            left,
+            entered: CallState::Waiting,
+            outcome: None,
+            led_to: LedTo::Nothing,
+            sampled: false,
+            trace_id: None,
+        },
+        attempts: Vec::new(),
+    })
+}
+
+async fn expiry_due(
+    rig: &crate::contention::Rig,
+    kind: &str,
+    call_id: &CallId,
+) -> Result<i64, BoxError> {
+    rig.count(&format!(
+        "SELECT coalesce(sum(due_at), -1)::bigint FROM \"{}\".expiry WHERE kind = '{kind}' AND subject = '{call_id}'",
+        rig.schema
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn a_wait_moves_an_admitted_call_to_waiting_trading_its_dispatch_entry_for_a_wait_entry_at_the_recheck()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let admitted = call(None)?;
+    rig.backend.admit(admitted.clone()).await?;
+    let until = at(START + 30_000_000)?;
+    let recheck = at(START + 10_000_000)?;
+    assert_eq!(
+        expiry_due(&rig, "Dispatch", &admitted.call_id).await?,
+        START + 5_000_000
+    );
+
+    let waited = rig
+        .backend
+        .wait(&admitted.call_id, until, Some(recheck))
+        .await?;
+
+    assert_eq!(
+        waited,
+        Transition::Applied(waiting_moved(&admitted, CallState::Admitted, Made::New)?)
+    );
+    let record = rig
+        .backend
+        .call(&admitted.call_id)
+        .await?
+        .ok_or("no call")?;
+    assert_eq!(record.state, CallState::Waiting);
+    assert_eq!(record.wait_until, Some(until));
+    assert_eq!(
+        record
+            .branches
+            .iter()
+            .map(|branch| branch.state)
+            .collect::<Vec<_>>(),
+        vec![CallState::Waiting]
+    );
+    assert_eq!(expiry_due(&rig, "Dispatch", &admitted.call_id).await?, -1);
+    assert_eq!(
+        expiry_due(&rig, "Wait", &admitted.call_id).await?,
+        START + 10_000_000
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_wait_sent_again_is_a_replay_and_one_for_another_end_schedules_the_waiting_call_again()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let admitted = call(None)?;
+    rig.backend.admit(admitted.clone()).await?;
+    let until = at(START + 30_000_000)?;
+    rig.backend.wait(&admitted.call_id, until, None).await?;
+
+    let replay = rig.backend.wait(&admitted.call_id, until, None).await?;
+    let again = rig
+        .backend
+        .wait(&admitted.call_id, at(START + 40_000_000)?, None)
+        .await?;
+
+    assert_eq!(
+        replay,
+        Transition::Applied(waiting_moved(&admitted, CallState::Waiting, Made::Replay)?)
+    );
+    assert_eq!(
+        again,
+        Transition::Applied(waiting_moved(&admitted, CallState::Waiting, Made::New)?)
+    );
+    assert_eq!(
+        expiry_due(&rig, "Wait", &admitted.call_id).await?,
+        START + 40_000_000
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_wait_for_a_call_that_is_unknown_is_stale_and_one_the_call_cannot_keep_is_invalid_changing_nothing()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let admitted = call(None)?;
+    rig.backend.admit(admitted.clone()).await?;
+    let beyond_deadline = at(START + 60_000_001)?;
+    let recheck_after_end = rig
+        .backend
+        .wait(
+            &admitted.call_id,
+            at(START + 10_000_000)?,
+            Some(at(START + 20_000_000)?),
+        )
+        .await;
+    let beyond_range = at(ostrel_backend::types::MAX_BACKEND_TIME_MICROS + 1)?;
+
+    let unknown = rig
+        .backend
+        .wait(&CallId::generate(), at(START + 10_000_000)?, None)
+        .await?;
+    let late = rig
+        .backend
+        .wait(&admitted.call_id, beyond_deadline, None)
+        .await;
+    let out_of_range = rig
+        .backend
+        .wait(&admitted.call_id, beyond_range, None)
+        .await;
+
+    assert_eq!(unknown, Transition::Stale);
+    assert!(
+        matches!(&late, Err(BackendError::Invalid { detail }) if *detail == format!(
+            "the wait of call {} ends at {beyond_deadline}, after its deadline {}", admitted.call_id, admitted.deadline)),
+        "{late:?}"
+    );
+    assert!(
+        matches!(&recheck_after_end, Err(BackendError::Invalid { detail }) if detail.contains("is after the end of its wait")),
+        "{recheck_after_end:?}"
+    );
+    assert!(
+        matches!(&out_of_range, Err(BackendError::Invalid { detail }) if detail.contains("beyond the backend time range")),
+        "{out_of_range:?}"
+    );
+    assert_eq!(
+        rig.backend
+            .call(&admitted.call_id)
+            .await?
+            .ok_or("no call")?
+            .state,
+        CallState::Admitted
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_wait_that_ends_exactly_at_the_deadline_of_its_call_is_applied() -> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let admitted = call(None)?;
+    rig.backend.admit(admitted.clone()).await?;
+
+    let waited = rig
+        .backend
+        .wait(&admitted.call_id, admitted.deadline, None)
+        .await?;
+
+    assert_eq!(
+        waited,
+        Transition::Applied(waiting_moved(&admitted, CallState::Admitted, Made::New)?)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_wait_with_the_end_it_has_but_another_recheck_is_not_a_replay_and_moves_the_wait_entry()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let admitted = call(None)?;
+    rig.backend.admit(admitted.clone()).await?;
+    let until = at(START + 30_000_000)?;
+    rig.backend
+        .wait(&admitted.call_id, until, Some(at(START + 10_000_000)?))
+        .await?;
+
+    let moved = rig
+        .backend
+        .wait(&admitted.call_id, until, Some(at(START + 20_000_000)?))
+        .await?;
+
+    assert_eq!(
+        moved,
+        Transition::Applied(waiting_moved(&admitted, CallState::Waiting, Made::New)?)
+    );
+    assert_eq!(
+        expiry_due(&rig, "Wait", &admitted.call_id).await?,
+        START + 20_000_000
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_wait_for_a_call_that_is_already_queued_is_stale_and_changes_nothing()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let admitted = call(None)?;
+    rig.backend.admit(admitted.clone()).await?;
+    crate::support::administer(
+        rig.running.admin_url(),
+        &format!(
+            "UPDATE \"{}\".calls SET state = 'QUEUED' WHERE call_id = '{}'",
+            rig.schema, admitted.call_id
+        ),
+    )
+    .await?;
+
+    let waited = rig
+        .backend
+        .wait(&admitted.call_id, at(START + 30_000_000)?, None)
+        .await?;
+
+    assert_eq!(waited, Transition::Stale);
+    assert_eq!(expiry_due(&rig, "Wait", &admitted.call_id).await?, -1);
     Ok(())
 }

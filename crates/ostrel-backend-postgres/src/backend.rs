@@ -312,13 +312,8 @@ impl Backend for PostgresBackend {
         self.admit_call(&c).await
     }
 
-    async fn wait(
-        &self,
-        _call: &CallId,
-        _until: Ts,
-        _recheck_at: Option<Ts>,
-    ) -> Result<Transition> {
-        Err(PostgresBackendError::NotImplemented { method: "wait" }.into())
+    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
+        self.wait_for_responders(call, until, recheck_at).await
     }
 
     async fn dispatch(&self, _call: &CallId, _d: DispatchSpec) -> Result<Transition> {

@@ -22,6 +22,7 @@ mod test_support;
 mod time;
 mod tls;
 mod ttl;
+mod waiting;
 
 pub use backend::PostgresBackend;
 pub use error::{ConnectError, PostgresBackendError};

@@ -6,7 +6,7 @@ use ostrel_backend::BackendError;
 use std::collections::BTreeSet;
 
 use ostrel_backend::types::{
-    Capabilities, NodeInfo, Page, RegFilter, RegRenewal, Registration, RevisionNumber,
+    Capabilities, NewCall, NodeInfo, Page, RegFilter, RegRenewal, Registration, RevisionNumber,
     RevisionWrite, Seq, SessionId, SweepKind,
 };
 use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, OpId, RegId};
@@ -105,9 +105,9 @@ async fn a_method_no_stage_has_built_says_which_one_it_is() {
     );
 }
 
-fn a_call(op: &OpId, now: Ts) -> ostrel_backend::types::NewCall {
+fn a_call(op: &OpId, now: Ts) -> NewCall {
     let call_id = CallId::generate();
-    ostrel_backend::types::NewCall {
+    NewCall {
         call_id,
         op: op.clone(),
         record: CallRecordInit {

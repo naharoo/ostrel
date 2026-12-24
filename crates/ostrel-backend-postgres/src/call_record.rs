@@ -109,7 +109,7 @@ impl PostgresBackend {
             dedup: dedup.as_deref().map(dedup_ref).transpose()?,
             admitted_at: instant(column(first, 1)?)?,
             deadline: instant(column(first, 2)?)?,
-            wait_until: None,
+            wait_until: column::<Option<i64>>(first, 13)?.map(instant).transpose()?,
             state: call_state(&column::<String>(first, 3)?, function)?,
             cancel: None,
             collect: None,
