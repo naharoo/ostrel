@@ -16,7 +16,7 @@ use ostrel_backend::types::{
     SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
     Transition, WrappedDek,
 };
-use ostrel_backend::{Backend, Result};
+use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
 use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
 use ostrel_values::{DekId, NodeId, Ts};
@@ -25,6 +25,8 @@ use postgres_types::Type;
 use crate::connection::CommandPool;
 use crate::error::{ConnectError, PostgresBackendError, command_failed};
 use crate::expiring::positive_batch;
+use crate::listening::{ListenSettings, Listeners};
+use crate::notices::{notice_prefix, record};
 use crate::layout::{LayoutAction, check_migration_target, layout_action, parse_layout};
 use crate::migrations::{ensure_schema, lock_statement, parts, read_layout, record_layout};
 use crate::schema::SchemaName;
@@ -35,6 +37,9 @@ use crate::time::{NonDecreasing, TimeSource, ts_from_micros};
 /// non-decreasing guard of the adapter keeps readings from going back.
 const DATABASE_TIME_MICROS: &str =
     "SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint";
+
+const NOTIFICATIONS_OFF: &str =
+    "backend.postgres.notifications.enabled is false, so the Backend holds no subscription";
 
 /// The largest value a `bytea` column holds with room for the rest of a row and the wire message.
 const MAX_VALUE_BYTES: u64 = 512 * 1024 * 1024;
@@ -59,6 +64,8 @@ pub struct PostgresBackend {
     monotonic: NonDecreasing,
     pub(crate) retention: Retention,
     capabilities: Capabilities,
+    /// The listen connections; none when notifications are off.
+    listeners: Option<Listeners>,
 }
 
 impl PostgresBackend {
@@ -94,8 +101,29 @@ impl PostgresBackend {
             settings.command_timeout,
         )
         .await?;
+        let listeners = if settings.notifications.enabled {
+            let target = settings
+                .notifications
+                .listen
+                .unwrap_or_else(|| settings.target.clone());
+            Some(
+                Listeners::start(
+                    ListenSettings {
+                        target,
+                        prefix: notice_prefix(&settings.schema),
+                        connections: settings.notifications.connections,
+                        timeout: settings.command_timeout,
+                    },
+                    pool.clone(),
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         Ok(Self {
             pool,
+            listeners,
             schema: settings.schema,
             time,
             monotonic: NonDecreasing::default(),
@@ -426,22 +454,30 @@ impl Backend for PostgresBackend {
         }
     }
 
-    async fn subscribe(&self, _channels: &[Channel]) -> Result<EventStream> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "subscribe",
+    async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
+        match &self.listeners {
+            Some(listeners) => listeners.subscribe(channels).await,
+            None => Err(BackendError::Invalid {
+                detail: NOTIFICATIONS_OFF.to_owned(),
+            }),
         }
-        .into())
     }
 
-    async fn unsubscribe(&self, _channels: &[Channel]) -> Result<()> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "unsubscribe",
+    async fn unsubscribe(&self, channels: &[Channel]) -> Result<()> {
+        match &self.listeners {
+            Some(listeners) => listeners.hub().unsubscribe(channels),
+            None if channels.is_empty() => Err(BackendError::Invalid {
+                detail: "an unsubscribe needs at least one channel".to_owned(),
+            }),
+            None => Ok(()),
         }
-        .into())
     }
 
-    async fn notify(&self, _channel: Channel, _event: Event) -> Result<()> {
-        Err(PostgresBackendError::NotImplemented { method: "notify" }.into())
+    async fn notify(&self, channel: Channel, event: Event) -> Result<()> {
+        let (name, record) = record(&channel, &event)?;
+        self.mutate("publish_event", &[(&name, Type::TEXT), (&record, Type::TEXT)])
+            .await
+            .map(drop)
     }
 
     async fn put_dek(&self, dek: WrappedDek) -> Result<()> {

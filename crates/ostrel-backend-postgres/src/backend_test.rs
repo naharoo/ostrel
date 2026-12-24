@@ -2,12 +2,11 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::Backend;
-use ostrel_backend::BackendError;
 use std::collections::BTreeSet;
 
 use ostrel_backend::types::{
-    AuditEvent, AuditFilter, CallFilter, Capabilities, Channel, ClaimId, ClaimRequest,
-    DispatchSpec, Event, LocalClaim, NewCall, NodeInfo, Page, RegFilter, RegRenewal, Registration,
+    AuditEvent, AuditFilter, CallFilter, Capabilities, ClaimId, ClaimRequest,
+    DispatchSpec, LocalClaim, NewCall, NodeInfo, Page, RegFilter, RegRenewal, Registration,
     RevisionNumber, RevisionWrite, Seq, SessionId, SpanId, StreamDirection, StreamItem, StreamRef,
     SweepKind, Target, WrappedDek,
 };
@@ -20,7 +19,6 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use ostrel_values::{DekId, NodeId, Ts};
 
 use super::*;
-use crate::error::PostgresBackendError;
 use crate::schema::SchemaName;
 use crate::settings::PostgresSettings;
 use crate::test_server::TestServer;
@@ -66,16 +64,6 @@ fn settings(server: &TestServer) -> PostgresSettings {
     .unwrap()
 }
 
-fn unbuilt(error: &BackendError) -> Option<&'static str> {
-    let BackendError::Internal { source } = error else {
-        return None;
-    };
-    match source.downcast_ref::<PostgresBackendError>() {
-        Some(PostgresBackendError::NotImplemented { method }) => Some(method),
-        _ => None,
-    }
-}
-
 #[tokio::test]
 async fn the_capabilities_of_a_connected_backend_follow_its_notification_setting() {
     let server = TestServer::start("15-alpine").await.unwrap();
@@ -87,46 +75,6 @@ async fn the_capabilities_of_a_connected_backend_follow_its_notification_setting
 
     assert_eq!(on.capabilities(), &capabilities(true));
     assert_eq!(off.capabilities(), &capabilities(false));
-}
-
-#[tokio::test]
-async fn a_method_no_stage_has_built_says_which_one_it_is() {
-    let server = TestServer::start("15-alpine").await.unwrap();
-    let backend = PostgresBackend::connect(settings(&server)).await.unwrap();
-
-    assert_eq!(
-        unbuilt(
-            &backend
-                .subscribe(&[Channel::Membership])
-                .await
-                .err()
-                .unwrap()
-        ),
-        Some("subscribe")
-    );
-    assert_eq!(
-        unbuilt(
-            &backend
-                .unsubscribe(&[Channel::Membership])
-                .await
-                .unwrap_err()
-        ),
-        Some("unsubscribe")
-    );
-    assert_eq!(
-        unbuilt(
-            &backend
-                .notify(
-                    Channel::Membership,
-                    Event::MembershipChanged {
-                        op: "acme.orders.v1.Orders/Create".parse().unwrap(),
-                    },
-                )
-                .await
-                .unwrap_err()
-        ),
-        Some("notify")
-    );
 }
 
 fn a_call(op: &OpId, now: Ts) -> NewCall {

@@ -133,9 +133,7 @@ BEGIN
         WHERE call_id = p_call_id AND branch = p_branch AND attempt = v_attempt.attempt;
         PERFORM {schema}.drop_attempt_entries(p_call_id, p_branch, v_attempt.attempt,
             ARRAY['AttemptLease', 'AttemptTimeout', 'Progress', 'StopGrace']);
-        PERFORM {schema}.publish_event('node:' || v_attempt.node_id, jsonb_build_object(
-            'event', 'CancelAttempt', 'call_id', p_call_id, 'branch', p_branch, 'attempt', v_attempt.attempt,
-            'reason', 'SUPERSEDED')::text);
+        PERFORM {schema}.publish_cancel_attempt(v_attempt.node_id, p_call_id, p_branch, v_attempt.attempt, 'SUPERSEDED');
     END LOOP;
 END
 $$;
@@ -329,9 +327,7 @@ BEGIN
                 v_due);
         END IF;
     END IF;
-    PERFORM {schema}.publish_event('node:' || v_attempt.node_id, jsonb_build_object(
-        'event', 'CancelAttempt', 'call_id', p_call_id, 'branch', p_branch, 'attempt', p_attempt,
-        'reason', p_reason)::text);
+    PERFORM {schema}.publish_cancel_attempt(v_attempt.node_id, p_call_id, p_branch, p_attempt, p_reason);
 END
 $$;
 
@@ -1086,7 +1082,7 @@ BEGIN
         UPDATE {schema}.call_branches
         SET queued_group = p_group, passed_over = passed_over || v_inv.grp
         WHERE call_id = p_call_id AND branch = p_branch;
-        PERFORM {schema}.publish_event('queue:' || v_call.op || ':' || p_group, '{}');
+        PERFORM {schema}.publish_enqueued(v_call.op, p_group);
         RETURN QUERY SELECT * FROM {schema}.step_rows('applied', p_call_id, p_branch, v_before, v_before_ended, v_now,
             NULL);
         RETURN;

@@ -48,8 +48,7 @@ $$;
 
 CREATE OR REPLACE FUNCTION {schema}.publish_stream_activity(p_call_id text, p_direction text) RETURNS void
 LANGUAGE sql AS $$
-    SELECT {schema}.publish_event('call:' || p_call_id,
-        jsonb_build_object('event', 'StreamActivity', 'call_id', p_call_id, 'direction', p_direction)::text)
+    SELECT {schema}.publish_event('call:' || p_call_id, concat_ws(E'\t', 'StreamActivity', p_call_id, p_direction))
 $$;
 
 -- Raises the credit of a channel to the cumulative values given: a grant never lowers either. A call that ended

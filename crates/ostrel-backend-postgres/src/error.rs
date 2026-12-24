@@ -10,8 +10,6 @@ use crate::tls::{CertificateProblem, certificate_problem};
 /// Why the Postgres Backend failed; reported as the source of a [`BackendError::Internal`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PostgresBackendError {
-    #[error("the Postgres backend does not implement {method} yet")]
-    NotImplemented { method: &'static str },
     #[error("the stored backend layout {stored:?} is not a layout version")]
     LayoutUnreadable { stored: String },
     #[error("no migration leads from layout {from} to layout {to}")]
@@ -69,6 +67,17 @@ pub enum ConnectError {
     VersionUnreadable { reported: String },
     #[error("a startup command failed")]
     Command(#[from] BackendError),
+    #[error("a connection cannot listen for notices: {source}")]
+    Listen {
+        #[source]
+        source: tokio_postgres::Error,
+    },
+    #[error(
+        "a notice sent on a Postgres connection did not arrive on a connection that listens within {within:?}; LISTEN does not work through a transaction pooler or on another database: set backend.postgres.notifications.enabled to false, or give backend.postgres.notifications.url a URL that reaches the server directly"
+    )]
+    NoticeNotReceived { within: std::time::Duration },
+    #[error("a connection that listens for notices ended before the start finished")]
+    ListenEnded,
 }
 
 /// What a failed command proves about its execution.

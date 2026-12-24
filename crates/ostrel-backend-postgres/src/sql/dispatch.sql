@@ -21,7 +21,7 @@ BEGIN
     UPDATE {schema}.call_branches
     SET current_attempt = p_attempt, state = 'QUEUED', queued_group = p_group, passed_over = '{}'
     WHERE call_id = p_call.call_id AND branch = p_branch;
-    PERFORM {schema}.publish_event('queue:' || p_call.op || ':' || p_group, '{}');
+    PERFORM {schema}.publish_enqueued(p_call.op, p_group);
 END
 $$;
 

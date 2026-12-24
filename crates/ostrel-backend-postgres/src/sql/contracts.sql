@@ -31,7 +31,7 @@ BEGIN
     VALUES (p_package, p_latest, p_deleted, p_seq + 1)
     ON CONFLICT (package) DO UPDATE SET latest = EXCLUDED.latest, deleted = EXCLUDED.deleted, last_seq = EXCLUDED.last_seq;
     UPDATE {schema}.contract_seq SET seq = p_seq + 1;
-    PERFORM {schema}.publish_event('contracts', jsonb_build_object('event', 'ContractsChanged', 'seq', p_seq + 1)::text);
+    PERFORM {schema}.publish_contracts_changed(p_seq + 1);
 END
 $$;
 
@@ -133,8 +133,7 @@ BEGIN
     LOOP
         DELETE FROM {schema}.registrations WHERE reg_id = v_lapsed.reg_id;
         DELETE FROM {schema}.registration_ops WHERE reg_id = v_lapsed.reg_id;
-        PERFORM {schema}.publish_event('membership', jsonb_build_object('event', 'MembershipChanged', 'op', served)::text)
-        FROM unnest(v_lapsed.ops) AS served;
+        PERFORM {schema}.publish_membership_changed(served) FROM unnest(v_lapsed.ops) AS served;
     END LOOP;
     DELETE FROM {schema}.revisions WHERE package = p_package;
     PERFORM {schema}.record_contract_change(p_package, v_seq, v_latest, true);

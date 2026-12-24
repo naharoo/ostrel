@@ -42,19 +42,19 @@ fn the_server_code_decides_even_when_the_connection_is_gone_afterwards() {
 }
 
 #[test]
-fn an_unbuilt_method_is_an_internal_error_that_names_it() {
-    let error: BackendError = PostgresBackendError::NotImplemented { method: "admit" }.into();
+fn an_error_of_the_adapter_is_an_internal_error_that_keeps_its_cause() {
+    let error: BackendError = PostgresBackendError::SeqExhausted.into();
 
     let BackendError::Internal { source } = error else {
         panic!("{error:?}");
     };
     assert_eq!(
         source.to_string(),
-        "the Postgres backend does not implement admit yet"
+        "the contracts change sequence is exhausted"
     );
     assert_eq!(
         source.downcast_ref::<PostgresBackendError>(),
-        Some(&PostgresBackendError::NotImplemented { method: "admit" })
+        Some(&PostgresBackendError::SeqExhausted)
     );
 }
 

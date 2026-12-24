@@ -5,6 +5,7 @@ use deadpool_postgres::{
     Client, Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime, Transaction,
 };
 use ostrel_backend::BackendError;
+use postgres_types::Type;
 use tokio_postgres::{IsolationLevel, NoTls};
 
 use crate::error::{
@@ -17,6 +18,7 @@ const MINIMUM_MAJOR: u32 = 15;
 
 /// The node's command connections: up to `pool_size`, opened as they are needed and checked out one command
 /// at a time. A connection the server ended is dropped and replaced on the next checkout.
+#[derive(Clone)]
 pub(crate) struct CommandPool {
     pool: Pool,
     timeout: Duration,
@@ -95,6 +97,20 @@ impl CommandPool {
             .await
             .map_err(failed_before_any_write)?;
         Ok(transaction)
+    }
+
+    /// Sends `payload` as a notice on the Postgres channel `channel`, which is committed when this returns.
+    pub(crate) async fn notify(&self, channel: &str, payload: &str) -> Result<(), BackendError> {
+        let mut connection = self.connection().await?;
+        let transaction = self.bounded_transaction(&mut connection).await?;
+        transaction
+            .query_typed(
+                "SELECT pg_notify($1, $2)",
+                &[(&channel, Type::TEXT), (&payload, Type::TEXT)],
+            )
+            .await
+            .map_err(command_failed)?;
+        transaction.commit().await.map_err(command_failed)
     }
 
     /// A connection, waited for no longer than the command timeout, so a caller never waits longer for a

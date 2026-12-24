@@ -1,6 +1,7 @@
 use ostrel_backend::types::MAX_BACKEND_TIME_MICROS;
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
+use crate::notices::{NOTICE_CHANNELS, notice_prefix};
 use crate::schema::SchemaName;
 use crate::time::TimeSource;
 
@@ -9,7 +10,9 @@ use crate::time::TimeSource;
 /// them changes nothing. A part names its objects `{schema}.name`, which is replaced by the deployment's schema
 /// quoted as an identifier, and never relies on `search_path`; `{max_time_micros}` is the end of the Backend time
 /// range, and `{exchange_channel}`, `{exchange_request_stream}` and `{exchange_stream_request}` are the numbers of
-/// the exchange patterns that have a stream. A stage that adds objects adds its file here.
+/// the exchange patterns that have a stream; `{notice_prefix}` and `{notice_channels}` are the start of the names of
+/// the Postgres channels that carry the deployment's notices and how many there are. A stage that adds objects
+/// adds its file here.
 const PARTS: &[&str] = &[
     include_str!("sql/meta.sql"),
     include_str!("sql/expiry.sql"),
@@ -86,6 +89,7 @@ fn test_support(_time: &TimeSource) -> Option<&'static str> {
 /// Every part for `schema`, the meta table first and the function of Backend time second.
 pub(crate) fn parts(schema: &SchemaName, time: &TimeSource) -> impl Iterator<Item = String> {
     let quoted = schema.quoted();
+    let prefix = notice_prefix(schema);
     let (meta, rest) = PARTS.split_at(1);
     meta.iter()
         .copied()
@@ -95,6 +99,8 @@ pub(crate) fn parts(schema: &SchemaName, time: &TimeSource) -> impl Iterator<Ite
         .map(move |part| {
             part.replace("{schema}", &quoted)
                 .replace("{max_time_micros}", &MAX_BACKEND_TIME_MICROS.to_string())
+                .replace("{notice_prefix}", &prefix)
+                .replace("{notice_channels}", &NOTICE_CHANNELS.to_string())
                 .replace(
                     "{exchange_channel}",
                     &(ExchangePattern::Channel as i32).to_string(),

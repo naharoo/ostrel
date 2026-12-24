@@ -272,7 +272,7 @@ fn what_is_sent_is_read_back_as_the_channel_and_the_event_it_was() {
 #[test]
 fn every_state_of_a_call_is_read_back() {
     let call_id = CallId::generate();
-    for state in crate::call_record::CALL_STATES {
+    for state in CALL_STATES {
         let event = Event::CallChanged { call_id, state };
         let (_name, notice) = sent(&Channel::Call(call_id), &event);
 

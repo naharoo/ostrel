@@ -190,12 +190,12 @@ async fn a_dropped_subscription_is_forgotten_and_leaves_the_others_of_its_channe
     let hub = Hub::new();
     let dropped = hub.subscribe(&[Channel::Contracts]).unwrap();
     let mut kept = hub.subscribe(&[Channel::Contracts]).unwrap();
-    assert_eq!(hub.open_subscriptions(), 2);
+    assert_eq!(hub.open().len(), 2);
 
     drop(dropped);
     hub.receive(&notice(&Channel::Contracts, &contracts_changed(1)));
 
-    assert_eq!(hub.open_subscriptions(), 1);
+    assert_eq!(hub.open().len(), 1);
     assert_eq!(everything_held(&mut kept).await, [contracts_changed(1)]);
 }
 
@@ -305,5 +305,5 @@ async fn a_dropped_subscription_is_told_nothing_when_a_connection_is_lost() {
 
     hub.connection_lost(0);
 
-    assert_eq!(hub.open_subscriptions(), 0);
+    assert_eq!(hub.open().len(), 0);
 }

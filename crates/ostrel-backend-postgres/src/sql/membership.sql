@@ -74,8 +74,7 @@ BEGIN
         lease_ttl = EXCLUDED.lease_ttl, sdk = EXCLUDED.sdk, expires_at = EXCLUDED.expires_at;
     DELETE FROM {schema}.registration_ops WHERE reg_id = p_reg_id;
     INSERT INTO {schema}.registration_ops (op, reg_id) SELECT served, p_reg_id FROM unnest(p_ops) AS served;
-    PERFORM {schema}.publish_event('membership', jsonb_build_object('event', 'MembershipChanged', 'op', served)::text)
-    FROM unnest(p_ops) AS served;
+    PERFORM {schema}.publish_membership_changed(served) FROM unnest(p_ops) AS served;
     RETURN QUERY SELECT 'registered'::text, v_now;
 END
 $$;
@@ -131,8 +130,7 @@ BEGIN
     END IF;
     DELETE FROM {schema}.registration_ops WHERE reg_id = p_reg_id;
     IF v_stored.expires_at > v_now THEN
-        PERFORM {schema}.publish_event('membership', jsonb_build_object('event', 'MembershipChanged', 'op', served)::text)
-        FROM unnest(v_stored.ops) AS served;
+        PERFORM {schema}.publish_membership_changed(served) FROM unnest(v_stored.ops) AS served;
         RETURN 'removed';
     END IF;
     RETURN 'absent';
@@ -188,8 +186,7 @@ BEGIN
     LOOP
         DELETE FROM {schema}.registrations WHERE reg_id = v_gone.reg_id;
         DELETE FROM {schema}.registration_ops WHERE reg_id = v_gone.reg_id;
-        PERFORM {schema}.publish_event('membership', jsonb_build_object('event', 'MembershipChanged', 'op', served)::text)
-        FROM unnest(v_gone.ops) AS served;
+        PERFORM {schema}.publish_membership_changed(served) FROM unnest(v_gone.ops) AS served;
         v_count := v_count + 1;
     END LOOP;
     RETURN v_count;
