@@ -125,17 +125,25 @@ impl PostgresBackend {
     ///
     /// # Errors
     ///
-    /// Always: the calls are not built yet, so there is nothing to remove.
+    /// When the function is not executed.
     #[cfg(feature = "test-clock")]
     pub fn forget_status_facts(
         &self,
-        _call_id: &CallId,
-        _fields: &[&str],
+        call_id: &CallId,
+        fields: &[&str],
     ) -> impl Future<Output = Result<u64>> + Send {
-        std::future::ready(Err(PostgresBackendError::NotImplemented {
-            method: "forget_status_facts",
+        let call_id = call_id.to_string();
+        let fields: Vec<String> = fields.iter().map(|field| (*field).to_owned()).collect();
+        async move {
+            let rows = self
+                .mutate(
+                    "forget_status_facts",
+                    &[(&call_id, Type::TEXT), (&fields, Type::TEXT_ARRAY)],
+                )
+                .await?;
+            let row = crate::functions::only_row(&rows, "forget_status_facts")?;
+            crate::functions::within(crate::functions::column(row, 0)?, "forget_status_facts")
         }
-        .into()))
     }
 }
 
@@ -356,60 +364,52 @@ impl Backend for PostgresBackend {
         self.stored_call(id).await
     }
 
-    async fn call_status(&self, _id: &CallId) -> Result<Option<CallStatus>> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "call_status",
-        }
-        .into())
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
+        Ok(self
+            .stored_call(id)
+            .await?
+            .as_ref()
+            .map(CallStatus::of_record))
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
         self.list_calls(f, page).await
     }
 
-    async fn result(&self, _id: &CallId) -> Result<Option<StoredResult>> {
-        Err(PostgresBackendError::NotImplemented { method: "result" }.into())
+    async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
+        self.stored_result(id).await
     }
 
     async fn branch_results(
         &self,
-        _id: &CallId,
-        _excluded: &BTreeSet<String>,
+        id: &CallId,
+        excluded: &BTreeSet<String>,
     ) -> Result<Option<Vec<BranchResult>>> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "branch_results",
-        }
-        .into())
+        self.stored_branch_results(id, excluded).await
     }
 
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {
         self.stored_dedup_record(op, scope, key).await
     }
 
-    async fn grant(&self, _s: &StreamRef, _granted_seq: u64, _granted_bytes: u64) -> Result<()> {
-        Err(PostgresBackendError::NotImplemented { method: "grant" }.into())
+    async fn grant(&self, s: &StreamRef, granted_seq: u64, granted_bytes: u64) -> Result<()> {
+        self.grant_stream(s, granted_seq, granted_bytes).await
     }
 
-    async fn stream_state(&self, _s: &StreamRef) -> Result<StreamState> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "stream_state",
-        }
-        .into())
+    async fn stream_state(&self, s: &StreamRef) -> Result<StreamState> {
+        self.state_of_stream(s).await
     }
 
-    async fn append(&self, _s: &StreamRef, _item: StreamItem) -> Result<AppendResult> {
-        Err(PostgresBackendError::NotImplemented { method: "append" }.into())
+    async fn append(&self, s: &StreamRef, item: StreamItem) -> Result<AppendResult> {
+        self.append_to_stream(s, &item).await
     }
 
-    async fn read(&self, _s: &StreamRef, _from_seq: u64, _max: u32) -> Result<Vec<StreamItem>> {
-        Err(PostgresBackendError::NotImplemented { method: "read" }.into())
+    async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>> {
+        self.read_from_stream(s, from_seq, max).await
     }
 
-    async fn streaming_calls_of(&self, _node_id: &NodeId) -> Result<Vec<CallId>> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "streaming_calls_of",
-        }
-        .into())
+    async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>> {
+        self.calls_streaming_on(node_id).await
     }
 
     async fn claim_expired(
@@ -446,9 +446,9 @@ impl Backend for PostgresBackend {
             SweepKind::Results => self.sweep_results(batch).await,
             SweepKind::Dedup => self.sweep_dedup(batch).await,
             SweepKind::Quotas => self.sweep_quotas(batch).await,
-            SweepKind::Streams | SweepKind::Deks | SweepKind::Audit => {
-                Err(PostgresBackendError::NotImplemented { method: "sweep" }.into())
-            }
+            SweepKind::Streams => self.sweep_streams(batch).await,
+            SweepKind::Deks => self.sweep_deks(batch).await,
+            SweepKind::Audit => self.sweep_audit(batch).await,
         }
     }
 
@@ -470,23 +470,20 @@ impl Backend for PostgresBackend {
         Err(PostgresBackendError::NotImplemented { method: "notify" }.into())
     }
 
-    async fn put_dek(&self, _dek: WrappedDek) -> Result<()> {
-        Err(PostgresBackendError::NotImplemented { method: "put_dek" }.into())
+    async fn put_dek(&self, dek: WrappedDek) -> Result<()> {
+        self.keep_dek(dek).await
     }
 
-    async fn dek(&self, _id: &DekId) -> Result<Option<WrappedDek>> {
-        Err(PostgresBackendError::NotImplemented { method: "dek" }.into())
+    async fn dek(&self, id: &DekId) -> Result<Option<WrappedDek>> {
+        self.stored_dek(id).await
     }
 
-    async fn append_audit(&self, _e: AuditEvent) -> Result<()> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "append_audit",
-        }
-        .into())
+    async fn append_audit(&self, e: AuditEvent) -> Result<()> {
+        self.keep_audit_event(e).await
     }
 
-    async fn audit(&self, _f: AuditFilter, _page: Page) -> Result<Paged<AuditEvent>> {
-        Err(PostgresBackendError::NotImplemented { method: "audit" }.into())
+    async fn audit(&self, f: AuditFilter, page: Page) -> Result<Paged<AuditEvent>> {
+        self.audit_events(f, page).await
     }
 }
 

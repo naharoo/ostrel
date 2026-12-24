@@ -6,9 +6,10 @@ use ostrel_backend::BackendError;
 use std::collections::BTreeSet;
 
 use ostrel_backend::types::{
-    CallFilter, Capabilities, ClaimId, ClaimRequest, DispatchSpec, LocalClaim, NewCall, NodeInfo,
-    Page, RegFilter, RegRenewal, Registration, RevisionNumber, RevisionWrite, Seq, SessionId,
-    SpanId, SweepKind, Target,
+    AuditEvent, AuditFilter, CallFilter, Capabilities, Channel, ClaimId, ClaimRequest,
+    DispatchSpec, Event, LocalClaim, NewCall, NodeInfo, Page, RegFilter, RegRenewal, Registration,
+    RevisionNumber, RevisionWrite, Seq, SessionId, SpanId, StreamDirection, StreamItem, StreamRef,
+    SweepKind, Target, WrappedDek,
 };
 use ostrel_gateway_proto::identifiers::{
     AttemptNumber, Branch, CallId, ContractPackage, GroupName, OpId, RegId,
@@ -16,7 +17,7 @@ use ostrel_gateway_proto::identifiers::{
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_gateway_proto::ostrel::{Delivery, Dispatch};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
-use ostrel_values::{NodeId, Ts};
+use ostrel_values::{DekId, NodeId, Ts};
 
 use super::*;
 use crate::error::PostgresBackendError;
@@ -92,23 +93,39 @@ async fn the_capabilities_of_a_connected_backend_follow_its_notification_setting
 async fn a_method_no_stage_has_built_says_which_one_it_is() {
     let server = TestServer::start("15-alpine").await.unwrap();
     let backend = PostgresBackend::connect(settings(&server)).await.unwrap();
-    let node = NodeId::generate();
 
     assert_eq!(
-        unbuilt(&backend.streaming_calls_of(&node).await.unwrap_err()),
-        Some("streaming_calls_of")
+        unbuilt(
+            &backend
+                .subscribe(&[Channel::Membership])
+                .await
+                .err()
+                .unwrap()
+        ),
+        Some("subscribe")
     );
     assert_eq!(
-        unbuilt(&backend.sweep(SweepKind::Streams, 1).await.unwrap_err()),
-        Some("sweep")
+        unbuilt(
+            &backend
+                .unsubscribe(&[Channel::Membership])
+                .await
+                .unwrap_err()
+        ),
+        Some("unsubscribe")
     );
     assert_eq!(
-        unbuilt(&backend.sweep(SweepKind::Deks, 1).await.unwrap_err()),
-        Some("sweep")
-    );
-    assert_eq!(
-        unbuilt(&backend.sweep(SweepKind::Audit, 1).await.unwrap_err()),
-        Some("sweep")
+        unbuilt(
+            &backend
+                .notify(
+                    Channel::Membership,
+                    Event::MembershipChanged {
+                        op: "acme.orders.v1.Orders/Create".parse().unwrap(),
+                    },
+                )
+                .await
+                .unwrap_err()
+        ),
+        Some("notify")
     );
 }
 
@@ -225,13 +242,81 @@ async fn use_every_group_built(backend: &PostgresBackend) {
     backend.release_sampler(&node).await.unwrap();
     backend.node_leave(&node).await.unwrap();
     use_the_call_path(backend, &op).await;
+    use_results_streams_keys_and_audit(backend, &op, &admitted.call_id, &node).await;
     for kind in [
         SweepKind::Revisions,
         SweepKind::Registrations,
         SweepKind::Nodes,
+        SweepKind::Streams,
+        SweepKind::Deks,
+        SweepKind::Audit,
     ] {
         backend.sweep(kind, 1).await.unwrap();
     }
+}
+
+/// One call of each method that reads a result, keeps a stream, a key or an audit event.
+async fn use_results_streams_keys_and_audit(
+    backend: &PostgresBackend,
+    op: &OpId,
+    admitted: &CallId,
+    node: &NodeId,
+) {
+    let now = backend.now().await.unwrap();
+    backend.result(admitted).await.unwrap();
+    backend
+        .branch_results(admitted, &BTreeSet::new())
+        .await
+        .unwrap();
+    backend.call_status(admitted).await.unwrap();
+    let mut streaming = a_call(op, now);
+    streaming.record.exchange_pattern = ExchangePattern::Channel.into();
+    backend.admit(streaming.clone()).await.unwrap();
+    let up = StreamRef {
+        call_id: streaming.call_id,
+        direction: StreamDirection::Up,
+    };
+    backend.grant(&up, 2, 10).await.unwrap();
+    backend
+        .append(
+            &up,
+            StreamItem::Item {
+                seq: 1,
+                payload: vec![1_u8].into(),
+                charged: 1,
+            },
+        )
+        .await
+        .unwrap();
+    backend.stream_state(&up).await.unwrap();
+    Backend::read(backend, &up, 1, 10).await.unwrap();
+    backend.streaming_calls_of(node).await.unwrap();
+    let dek = WrappedDek {
+        dek_id: DekId::generate().to_string(),
+        expires_at_unix_us: now.unix_micros() + 60_000_000,
+        ..WrappedDek::default()
+    };
+    backend.put_dek(dek.clone()).await.unwrap();
+    backend.dek(&dek.dek_id.parse().unwrap()).await.unwrap();
+    backend
+        .append_audit(AuditEvent {
+            id: "a1".to_owned(),
+            action: "contract.pushed".to_owned(),
+            at_unix_us: now.unix_micros(),
+            ..AuditEvent::default()
+        })
+        .await
+        .unwrap();
+    backend
+        .audit(
+            AuditFilter::default(),
+            Page {
+                after: None,
+                limit: NonZeroU32::MIN,
+            },
+        )
+        .await
+        .unwrap();
 }
 
 /// The methods that wait for responders, dispatch, claim and list calls, on a registration that is live.

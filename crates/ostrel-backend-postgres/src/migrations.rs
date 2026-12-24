@@ -1,4 +1,5 @@
 use ostrel_backend::types::MAX_BACKEND_TIME_MICROS;
+use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use crate::schema::SchemaName;
 use crate::time::TimeSource;
@@ -7,7 +8,8 @@ use crate::time::TimeSource;
 /// idempotent (`IF NOT EXISTS`, `CREATE OR REPLACE`), so running them all again on a schema that already has
 /// them changes nothing. A part names its objects `{schema}.name`, which is replaced by the deployment's schema
 /// quoted as an identifier, and never relies on `search_path`; `{max_time_micros}` is the end of the Backend time
-/// range. A stage that adds objects adds its file here.
+/// range, and `{exchange_channel}`, `{exchange_request_stream}` and `{exchange_stream_request}` are the numbers of
+/// the exchange patterns that have a stream. A stage that adds objects adds its file here.
 const PARTS: &[&str] = &[
     include_str!("sql/meta.sql"),
     include_str!("sql/expiry.sql"),
@@ -23,6 +25,10 @@ const PARTS: &[&str] = &[
     include_str!("sql/listing.sql"),
     include_str!("sql/counts.sql"),
     include_str!("sql/expiring.sql"),
+    include_str!("sql/results.sql"),
+    include_str!("sql/streams.sql"),
+    include_str!("sql/deks.sql"),
+    include_str!("sql/audit.sql"),
 ];
 
 /// The function that reads Backend time, for a Backend whose time comes from the database, and for one whose
@@ -89,6 +95,18 @@ pub(crate) fn parts(schema: &SchemaName, time: &TimeSource) -> impl Iterator<Ite
         .map(move |part| {
             part.replace("{schema}", &quoted)
                 .replace("{max_time_micros}", &MAX_BACKEND_TIME_MICROS.to_string())
+                .replace(
+                    "{exchange_channel}",
+                    &(ExchangePattern::Channel as i32).to_string(),
+                )
+                .replace(
+                    "{exchange_request_stream}",
+                    &(ExchangePattern::RequestStream as i32).to_string(),
+                )
+                .replace(
+                    "{exchange_stream_request}",
+                    &(ExchangePattern::StreamRequest as i32).to_string(),
+                )
         })
 }
 

@@ -2,6 +2,7 @@
 
 mod admission;
 mod attempt_progress;
+mod audit;
 mod backend;
 mod call_record;
 mod cancellation;
@@ -11,6 +12,7 @@ mod connection;
 mod continuation;
 mod contracts;
 mod counts;
+mod deks;
 mod dispatch_claiming;
 mod dispatching;
 mod error;
@@ -24,9 +26,11 @@ mod moved;
 mod nodes;
 mod outcomes;
 mod resolution;
+mod results;
 mod sampler;
 mod schema;
 mod settings;
+mod streams;
 #[cfg(test)]
 mod test_server;
 #[cfg(test)]
