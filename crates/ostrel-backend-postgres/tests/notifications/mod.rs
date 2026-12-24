@@ -626,7 +626,7 @@ async fn a_notice_of_exactly_the_most_bytes_postgres_takes_arrives_and_one_byte_
     let running = support::start(Variant::Plain, NEWEST).await.unwrap();
     let backend = plain_node(&running, &schema_name()).await.unwrap();
     let channel = Channel::Node(NodeId::generate());
-    let mut events = backend.subscribe(&[channel.clone()]).await.unwrap();
+    let mut events = backend.subscribe(std::slice::from_ref(&channel)).await.unwrap();
     let at_the_edge = cancel_of_notice_bytes(&channel, CallId::generate(), MOST_NOTICE_BYTES);
     let one_over = cancel_of_notice_bytes(&channel, CallId::generate(), MOST_NOTICE_BYTES + 1);
 
