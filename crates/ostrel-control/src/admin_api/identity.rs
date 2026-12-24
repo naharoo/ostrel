@@ -7,6 +7,9 @@ use serde::Serialize;
 
 use super::Caller;
 
+/// The role `/me` needs: any principal that holds a role may ask who it is.
+pub(super) const ME_ROLE: ControlRole = ControlRole::Viewer;
+
 #[derive(Serialize)]
 struct Me {
     subject: String,
@@ -15,14 +18,16 @@ struct Me {
     roles: Vec<&'static str>,
 }
 
-pub(super) fn me(caller: &Caller) -> Response {
+/// What `/me` reports is at least `proven`, the role the route's gate proved the principal holds, and the
+/// highest role above it the principal holds.
+pub(super) fn me(caller: &Caller, proven: ControlRole) -> Response {
     let principal = &caller.principal;
     Json(Me {
         subject: principal.subject.clone(),
         role: [ControlRole::Admin, ControlRole::Operator]
             .into_iter()
             .find(|held| principal.holds(*held))
-            .unwrap_or(ControlRole::Viewer)
+            .unwrap_or(proven)
             .name(),
         roles: [
             ControlRole::Viewer,
