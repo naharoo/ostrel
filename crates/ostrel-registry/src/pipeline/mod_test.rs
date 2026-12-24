@@ -470,7 +470,7 @@ async fn a_check_compares_with_the_latest_revision_in_the_backend() {
 // Each step's failure, in order.
 
 #[tokio::test]
-async fn parse_and_link_comes_before_ownership() {
+async fn parsing_comes_before_ownership() {
     let cluster = Cluster::new();
     let garbage = PushRequest {
         package: "globex.v1".to_owned(),
@@ -583,6 +583,23 @@ async fn a_granted_principal_still_gets_the_link_error_of_its_set() {
     let Err(PipelineError::Link(LinkError::Unlinkable { .. })) = result else {
         panic!("expected an unlinkable error, got {result:?}");
     };
+}
+
+#[tokio::test]
+async fn a_granted_principal_whose_set_lacks_the_requested_package_is_refused_for_it() {
+    let result = Cluster::new()
+        .check(&orders_team(), &request_for_package("acme.orders.v2"))
+        .await;
+
+    let Err(PipelineError::Link(error)) = result else {
+        panic!("expected a link error, got {result:?}");
+    };
+    assert_eq!(
+        error,
+        LinkError::PackageNotInSet {
+            package: "acme.orders.v2".to_owned(),
+        }
+    );
 }
 
 const UNVERSIONED: &str = r#"
