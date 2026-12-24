@@ -40,7 +40,7 @@ BEGIN
         FROM {schema}.expiry e
         WHERE e.kind = p_kind AND e.claim_id = p_claim_id
           AND e.held_until = v_record.hidden_until
-        ORDER BY e.subject;
+        ORDER BY e.subject COLLATE "C";
         RETURN;
     END IF;
     INSERT INTO {schema}.expiry_claims (kind, claim_id, batch, claim_ttl, hidden_until)
@@ -50,13 +50,13 @@ BEGIN
     WITH due AS (
         SELECT e.kind, e.subject, e.due_at FROM {schema}.expiry e
         WHERE e.kind = p_kind AND e.due_at <= v_now
-        ORDER BY e.due_at, e.subject LIMIT p_batch FOR UPDATE SKIP LOCKED
+        ORDER BY e.due_at, e.subject COLLATE "C" LIMIT p_batch FOR UPDATE SKIP LOCKED
     ), taken AS (
         UPDATE {schema}.expiry e SET due_at = v_hidden, claim_id = p_claim_id, held_until = v_hidden
         FROM due WHERE e.kind = due.kind AND e.subject = due.subject
         RETURNING e.subject, due.due_at AS was_due
     )
-    SELECT 'entry'::text, t.subject, NULL::bigint FROM taken t ORDER BY t.was_due, t.subject;
+    SELECT 'entry'::text, t.subject, NULL::bigint FROM taken t ORDER BY t.was_due, t.subject COLLATE "C";
 END
 $$;
 
