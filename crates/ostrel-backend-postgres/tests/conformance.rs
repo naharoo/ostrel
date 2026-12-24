@@ -10,6 +10,7 @@ mod claim_paths;
 mod backend_time;
 mod contention;
 mod lapses;
+mod lock_families;
 mod leases;
 mod migrate;
 mod plans;
