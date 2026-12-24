@@ -37,7 +37,8 @@ Postgres differs from one of them, the Decision says so.
   sequence `dedup_looks`, one whose call is gone is deleted. A sweep of quotas deletes the spent rate states, then the
   slots of calls that hold none. Every sweep stays within its batch and refuses a batch of none; the memory and Redis
   sweeps of quotas prune whole keys past the batch, and Postgres does not.
-- Every sweep takes its rows `SKIP LOCKED`, so concurrent sweeps share the work.
+- Every sweep of the expiry tables takes its rows `SKIP LOCKED`, so concurrent sweeps share the work; the sweep of
+  streams waits for entries a read holds, as [ADR 1321](1321-results-streams-deks-and-audit-in-postgres-a-writer-takes-the-call-row-first-a-reader-takes-nothing-and-the-audit-listing-has-its-window.md) says.
 
 ## Consequences
 

@@ -55,7 +55,9 @@ A function takes the locks it needs in this order, and only ever later ones afte
    deleter touches a `Queue` entry (`enqueue_invocation` and a reselection insert or move one, and every other writer
    writes the invocation first, so the order holds for all of them; the expiry machinery is the one exception, since its
    claim, release and acknowledgement write or delete `Queue` entries without touching the invocation, which is safe
-   because they take the entry `SKIP LOCKED` and never wait after). Every other row of the class is written only by
+   because they take the entry `SKIP LOCKED` and wait for no other row; `release_expired`'s `DELETE` of its claim
+   record can wait for a claim that prunes the record as lapsed, a wait that ends when that claim commits, since the
+   claim then waits for nothing). Every other row of the class is written only by
    holders of its call row, which orders those writers, so no order is written among them: `complete_attempt` ends the
    attempt and drops its entries before it deletes the invocations of the branch, while `back_off` and `stop_one` drop
    entries and touch no invocation, and none of this can wait in a cycle.

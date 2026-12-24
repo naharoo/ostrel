@@ -52,9 +52,10 @@ pub trait BackendFactory: Sync {
 
     /// Removes from `backend` the `facts` it keeps beside the record of `call_id` only to answer `call_status`,
     /// as a call admitted by a node that did not keep them lacks them, and nothing else. A factory whose Backend
-    /// keeps nothing of the kind answers `Ok`, because the call is then already as such a call is; a Backend
-    /// that keeps them and cannot lose them, or finds one of them already missing, answers an error, so that a
-    /// test never passes without having removed exactly what it names.
+    /// keeps nothing of the kind, or keeps facts that nothing reads back, answers `Ok`, because forgetting them
+    /// cannot be observed and the call is already as such a call is; a Backend that keeps them, reads them
+    /// and cannot lose them, or finds one of them already missing, answers an error, so that a test never
+    /// passes without having removed exactly what it names.
     fn forget_status_facts(
         &self,
         backend: &Self::Backend,

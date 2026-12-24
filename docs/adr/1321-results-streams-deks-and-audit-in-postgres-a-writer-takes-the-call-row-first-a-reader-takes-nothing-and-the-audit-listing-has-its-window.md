@@ -19,9 +19,11 @@ answers the branches as they stand, but for those the reader names, in the same 
 so one snapshot, and a call past its `expires_at`, one that has not completed and one whose result was dropped by the
 sweep of results have none. The call status is the projection of the record (`CallStatus::of_record`), as the memory
 Backend reads it: the Redis Backend projects a few fields in a script, which here would repeat what the record read
-already does. The admission still stores the timeout and the encryption of a call beside its record, as the other
-Backends keep those facts, and the status does not read them; the two columns are `NOT NULL`, and the conformance
-factory for the test that clears them does nothing, as the memory factory does. A status costs the read of the whole
+already does. The admission still stores the timeout and the encryption of a call beside its record, as the Redis
+Backend keeps those facts (the memory Backend keeps neither: it derives the encryption of a call from the record),
+and the status does not read them, so they are kept and never read; the two columns are `NOT NULL`, and the
+conformance factory for the test that clears them does nothing, because forgetting facts that nothing reads is
+unobservable, where the memory factory does nothing because its Backend keeps no such facts. A status costs the read of the whole
 record, which the memory Backend pays as well.
 
 **Streams.** A channel is a row of `streams` (the grant, the last seq, the bytes appended, whether it is closed and
@@ -33,8 +35,8 @@ order), and an append moves the `StreamIdle` entry of a claimed call with the ho
 entry does. `stream_read` and `stream_status` take no call row. A read trims what it has read past, which no writer of
 the channel depends on: it locks the entries it trims in the order of their seq and passes an entry another transaction
 holds, which the next read trims. A state is one statement. `sweep_streams` takes the channel rows `SKIP LOCKED`, then
-the entries of those channels in the order of their call id, direction and seq, waiting for an entry a read holds,
-deletes the entries and then the channels of up to a batch of calls that are gone, expired or ended a minute ago, in
+the entries of those channels, waiting for an entry a read holds (the order in which it meets them decides
+nothing: the only other deleter of an entry is the read, which passes what it meets), deletes the entries and then the channels of up to a batch of calls that are gone, expired or ended a minute ago, in
 the order of their ids in bytes, and answers the channels it deleted. An entry is a duplicate when it equals the last
 entry taken whole, payload and charge included; the Redis Backend compares the payload and not the charge, so it
 answers `Duplicate` where memory and Postgres answer `SeqConflict` for the same payload charged other bytes, which no
@@ -71,15 +73,18 @@ and `put_dek`, `sweep_deks`, `sweep_streams`, `append_audit` and `sweep_audit` t
 class 9 that two writers can meet on are these, each with what the writer does when it meets one held:
 
 - an audit event: `append_audit` and `sweep_audit` take events in the order of their seq and pass a held one;
-- a stream entry: `stream_read` takes entries in the order of their seq and passes a held one, `sweep_streams` takes
-  them in the order of call id, direction and seq and waits for a held one, and `stream_append` only inserts entries,
+- a stream entry: `stream_read` takes entries in the order of their seq and passes a held one, `sweep_streams` waits
+  for a held one, in no order that matters, and `stream_append` only inserts entries,
   which no other transaction holds yet;
-- a channel row: `stream_append` waits for it after the call row, `sweep_streams` passes a held one;
-- a DEK row: `sweep_deks` passes a held one, and `put_dek` waits for one an uncommitted put holds.
+- a channel row: `stream_append` and `stream_grant` wait for it after the call row, `sweep_streams` passes a held
+  one;
+- a DEK row: `sweep_deks` passes a held one, and `put_dek` waits for one an uncommitted put or a sweep holds.
 
 No cycle forms. The writers that pass what they meet wait for nothing, so they are never part of one. The only
-writers that wait are `stream_append`, for a channel row that only a sweep holds, `sweep_streams`, for entries that
-only a read holds, and `put_dek`, for the uncommitted put of the same DEK. A sweep holds no call row and waits for
+writers that wait are `stream_append`, for a channel row that only a sweep holds, `stream_grant`, for a channel row
+a sweep holds (its `ON CONFLICT DO UPDATE` meets it at the expiry boundary under clock skew), `sweep_streams`, for
+entries that only a read holds, and `put_dek`, for the uncommitted put of the same DEK and for a DEK row that
+`sweep_deks` holds. A sweep holds no call row and waits for
 nothing but entries, a read waits for nothing, and a put holds no other lock, so a chain of waits ends at a writer
 that is not waiting. No function that holds a class 9 row waits for a call row.
 
