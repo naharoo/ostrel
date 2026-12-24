@@ -16,17 +16,17 @@ struct Me {
 }
 
 pub(super) fn me(caller: &Caller) -> Response {
-    let role = caller.principal.role;
+    let principal = &caller.principal;
     Json(Me {
-        subject: caller.principal.subject.clone(),
-        role: role.name(),
+        subject: principal.subject.clone(),
+        role: principal.role.map_or("none", ControlRole::name),
         roles: [
             ControlRole::Viewer,
             ControlRole::Operator,
             ControlRole::Admin,
         ]
         .into_iter()
-        .filter(|held| role.holds(*held))
+        .filter(|held| principal.holds(*held))
         .map(ControlRole::name)
         .collect(),
     })

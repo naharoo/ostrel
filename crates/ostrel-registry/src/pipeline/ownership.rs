@@ -64,7 +64,7 @@ impl Ownership {
         mode: PushMode,
         now: SystemTime,
     ) -> Result<(), OwnershipError> {
-        let admin = principal.role == ControlRole::Admin;
+        let admin = principal.role == Some(ControlRole::Admin);
         if admin {
             return Ok(());
         }

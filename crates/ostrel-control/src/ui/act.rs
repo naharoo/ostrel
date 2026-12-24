@@ -122,7 +122,7 @@ impl UiState {
         ) {
             return Err(signed.answer(refusal));
         }
-        if !signed.principal.role.holds(needs) {
+        if !signed.role.holds(needs) {
             audit::denied(
                 &self.audit,
                 &actor,
@@ -130,7 +130,7 @@ impl UiState {
                     "{} {} needs the `{needs}` role and the session grants `{}`",
                     bare.method(),
                     bare.uri().path(),
-                    signed.principal.role
+                    signed.role
                 ),
             );
             let mut result = fragment(

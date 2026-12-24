@@ -95,7 +95,7 @@ fn principal(subject: &str, groups: &[&str], role: ControlRole) -> ControlPrinci
     ControlPrincipal {
         subject: subject.to_owned(),
         control,
-        role,
+        role: Some(role),
     }
 }
 

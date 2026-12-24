@@ -97,7 +97,7 @@ async fn a_valid_token_names_its_subject_attributes_and_highest_role() {
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value))
             .collect::<Attributes>(),
-            role: ControlRole::Operator,
+            role: Some(ControlRole::Operator),
         })
     );
 }
@@ -186,7 +186,7 @@ async fn an_open_control_auth_makes_an_admin_of_any_bearer_token() {
             Ok(ControlPrincipal {
                 subject: "dev".to_owned(),
                 control: Attributes::default(),
-                role: ControlRole::Admin,
+                role: Some(ControlRole::Admin),
             })
         );
     }
@@ -233,7 +233,7 @@ fn a_session_of_stored_attributes_holds_the_role_the_rules_give_them_now() {
 
     assert_eq!(
         principal.map(|principal| (principal.subject, principal.role)),
-        Ok(("ann".to_owned(), ControlRole::Admin))
+        Ok(("ann".to_owned(), Some(ControlRole::Admin)))
     );
     assert_eq!(
         auth.principal_of(
@@ -245,7 +245,7 @@ fn a_session_of_stored_attributes_holds_the_role_the_rules_give_them_now() {
             at(NOW)
         )
         .map(|principal| principal.role),
-        Ok(ControlRole::Operator)
+        Ok(Some(ControlRole::Operator))
     );
     assert_eq!(
         auth.principal_of(
@@ -253,7 +253,7 @@ fn a_session_of_stored_attributes_holds_the_role_the_rules_give_them_now() {
             at(NOW)
         )
         .map(|principal| principal.role),
-        Ok(ControlRole::Viewer)
+        Ok(Some(ControlRole::Viewer))
     );
 }
 
@@ -291,7 +291,7 @@ fn an_open_control_auth_makes_the_dev_admin_of_any_stored_attributes() {
         Ok(ControlPrincipal {
             subject: "dev".to_owned(),
             control: Attributes::default(),
-            role: ControlRole::Admin,
+            role: Some(ControlRole::Admin),
         })
     );
 }

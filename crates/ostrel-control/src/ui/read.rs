@@ -42,14 +42,14 @@ impl UiState {
                 return Err(self.turn_away(turn, request));
             }
         };
-        if signed.principal.role.holds(needs) {
+        if signed.role.holds(needs) {
             return Ok(signed);
         }
         let detail = format!(
             "{} {} needs the `{needs}` role and the session grants `{}`",
             request.method(),
             request.uri().path(),
-            signed.principal.role
+            signed.role
         );
         audit::denied(
             &self.audit,
@@ -68,7 +68,7 @@ impl UiState {
     pub(super) fn shell_of(&self, signed: &Signed, current: &str, badges: Badges) -> Shell {
         Shell::new(
             &signed.principal.subject,
-            signed.principal.role,
+            signed.role,
             signed.csrf_token.clone(),
             matches!(self.mode, super::Mode::SignIn(_)),
             current,

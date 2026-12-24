@@ -281,7 +281,7 @@ fn offline_principal() -> ControlPrincipal {
     ControlPrincipal {
         subject: "offline".to_owned(),
         control: Attributes::default(),
-        role: ControlRole::Admin,
+        role: Some(ControlRole::Admin),
     }
 }
 

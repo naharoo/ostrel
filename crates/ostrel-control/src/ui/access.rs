@@ -6,7 +6,9 @@ use axum::http::header::COOKIE;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use ostrel_auth::cel::Attributes;
-use ostrel_auth::control::{ControlAuthError, ControlPrincipal, Session, SessionError};
+use ostrel_auth::control::{
+    ControlAuthError, ControlPrincipal, ControlRole, Session, SessionError,
+};
 
 use super::pages::{NoRolePage, RefusedPage, html};
 use super::{Inner, Mode, UiState, audit, form, redirect, with_cookies};
@@ -17,6 +19,8 @@ pub(super) const CSRF_HEADER: &str = "x-csrf-token";
 /// A person signed in, as the request shows them.
 pub(super) struct Signed {
     pub(super) principal: ControlPrincipal,
+    /// The role the session grants, which a signed-in person always has.
+    pub(super) role: ControlRole,
     pub(super) csrf_token: String,
     session: Session,
     fresh_cookie: Option<HeaderValue>,
@@ -100,12 +104,19 @@ impl UiState {
             });
         }
         match self.auth.principal_of(&session.attributes, (self.now)()) {
-            Ok(principal) => Ok(Signed {
-                csrf_token: self.key.csrf_token(&session),
-                principal,
-                session,
-                fresh_cookie,
-            }),
+            Ok(principal) => match principal.role {
+                Some(role) => Ok(Signed {
+                    csrf_token: self.key.csrf_token(&session),
+                    principal,
+                    role,
+                    session,
+                    fresh_cookie,
+                }),
+                None => Err(Turn::NoRole {
+                    subject: session.subject.clone(),
+                    session: Box::new(session),
+                }),
+            },
             Err(
                 ControlAuthError::NoRole { .. }
                 | ControlAuthError::MissingSubject

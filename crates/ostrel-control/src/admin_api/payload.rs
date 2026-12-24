@@ -137,7 +137,7 @@ pub(super) async fn payload(state: &AdminApiState, caller: &Caller, request: Req
         Ok(asked) => asked,
         Err(error) => return refused(response::query_problem(&error), &error.to_string()),
     };
-    let clearance = if caller.principal.role.holds(ControlRole::Admin) {
+    let clearance = if caller.principal.holds(ControlRole::Admin) {
         Clearance::Admin
     } else {
         Clearance::NotAdmin

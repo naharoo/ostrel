@@ -22,7 +22,7 @@ fn principal(role: ControlRole) -> ControlPrincipal {
     ControlPrincipal {
         subject: "ann".to_owned(),
         control: Attributes::default(),
-        role,
+        role: Some(role),
     }
 }
 
