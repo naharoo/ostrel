@@ -23,7 +23,7 @@ Before you advise or generate, check what is deployed: ask the user for the gate
 
 - Generate contracts and code, run `ostrel contract check`, `ostrel contract check --offline`, `buf lint`/`buf build` and local tests freely.
 - **Confirm with the user before any `ostrel contract push` to a shared cluster**, saying the package, the cluster and what changes. Never use `--force` (it overrides breaking-change refusals; admin only) without an explicit instruction.
-- Pushes from CI need the cluster's `registry.ownership` rule AND a `roles` entry granting viewer (check and push are both viewer-gated; see `references/registry.md`). Cluster-side configuration (issuers, ownership, listeners, caps) belongs to the operator: show them the YAML, do not apply it. The companion skill `ostrel-ops` covers it.
+- Check and push from CI need the cluster's `registry.ownership` rule and no `roles` entry (the rule alone authorizes both; see `references/registry.md`). Cluster-side configuration (issuers, ownership, listeners, caps) belongs to the operator: show them the YAML, do not apply it. The companion skill `ostrel-ops` covers it.
 - Tokens and secrets (`OSTREL_TOKEN`, `OSTREL_CLIENT_SECRET`, private keys, a user's JWT) are the user's: reference them by environment variable, never write a value into a file, a command line or your answer, and never print them. `ostrel keygen` and `ostrel secret hash` print or read secret material: the user runs them, not you.
 - Ostrel's control port (Admin API, `contract check|push`, `ostrel ctl`, UI) exists only on a node configured with an `auth.control` section (an `ostrel dev` node serves it on loopback without a login). Do not assume a cluster has it.
 
