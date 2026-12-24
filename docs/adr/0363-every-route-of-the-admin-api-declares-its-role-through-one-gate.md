@@ -1,6 +1,6 @@
 # 0363. Every route of the Admin API declares its role through one gate
 
-- Status: Accepted
+- Status: Accepted. Amended by [1401](1401-an-ownership-rule-alone-authorizes-checking-and-pushing-contracts-under-its-prefix.md)
 - Date: 2026-12-14
 
 ## Context

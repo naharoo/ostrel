@@ -14,7 +14,7 @@ Base path `/api/v1`. Cursor pagination (`?cursor=…&limit=…`, limit ≤ 500, 
 | `GET /contracts/{pkg}/revisions` | viewer | revision history (number, hash, pushed_by, at, forced) |
 | `GET /contracts/{pkg}/revisions/{n}` | viewer | revision detail |
 | `GET /contracts/{pkg}/revisions/{n}/diff?against={m}` | viewer | structural diff + breaking-change report |
-| `POST /contracts:check` | viewer + ownership | dry-run ([§9.5](09-registry.md)) |
+| `POST /contracts:check` | ownership | dry-run ([§9.5](09-registry.md)) |
 | `POST /contracts:push` | ownership (`force` requires admin) | push ([§9.5](09-registry.md)) |
 | `DELETE /contracts/{pkg}` | admin | delete ([§9.10](09-registry.md)) |
 | `GET /ops` | viewer | all ops: pattern, dispatch, delivery, validity, members summary |
@@ -76,10 +76,12 @@ The spec gives no JSON shapes; these are chosen once and kept ([ADR 0366](../adr
 | Capability | viewer | operator | admin |
 |---|---|---|---|
 | read contracts, ops, registrations, calls, nodes, clients, listeners | ✓ | ✓ | ✓ |
-| check contracts (subject to ownership) | ✓ | ✓ | ✓ |
+| check contracts | ownership rule | ownership rule | ✓ (any prefix) |
 | push contracts | ownership rule | ownership rule | ✓ (any prefix, `force`) |
 | cancel calls, bulk cancel, force-deregister, dedup lookup | | ✓ | ✓ |
 | delete contracts, view config, audit, payloads (inspectable ops) | | | ✓ |
+
+The ownership rule decides who checks and pushes contracts, for every role and for a token that matches no role: an identity with a matching `registry.ownership` rule and no `auth.control.roles` entry checks and pushes the contracts under its prefix and reads nothing else ([ADR 1401](../adr/1401-an-ownership-rule-alone-authorizes-checking-and-pushing-contracts-under-its-prefix.md)).
 
 ## 29.4 CLI (`ostrel ctl`)
 
