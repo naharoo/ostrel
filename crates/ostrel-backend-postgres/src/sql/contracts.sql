@@ -84,6 +84,7 @@ DECLARE
     v_latest bigint;
     v_deleted boolean;
     v_in_use text[];
+    v_lapsed record;
 BEGIN
     SELECT cs.seq INTO v_seq FROM {schema}.contract_seq cs FOR UPDATE;
     SELECT c.latest, c.deleted INTO v_latest, v_deleted FROM {schema}.contracts c WHERE c.package = p_package;
@@ -100,6 +101,12 @@ BEGIN
         RETURN;
     END IF;
     PERFORM {schema}.lock_ops(p_ops, true);
+    -- A renewal does not take the op locks and decides by a time it read before it waited for its row, so the
+    -- rows are locked before they are judged: a renewal that came first has landed, and one that comes later
+    -- finds the lapsed registrations deleted below.
+    PERFORM 1 FROM {schema}.registrations r
+    WHERE r.reg_id IN (SELECT ro.reg_id FROM {schema}.registration_ops ro WHERE ro.op = ANY (p_ops))
+    ORDER BY r.reg_id FOR UPDATE;
     SELECT coalesce(array_agg(served ORDER BY served), ARRAY[]::text[]) INTO v_in_use
     FROM unnest(p_ops) AS served
     WHERE EXISTS (
@@ -119,6 +126,16 @@ BEGIN
         RETURN QUERY SELECT 'seq_exhausted'::text, NULL::bigint, NULL::bigint, NULL::text[];
         RETURN;
     END IF;
+    FOR v_lapsed IN
+        SELECT r.reg_id, r.ops FROM {schema}.registrations r
+        WHERE r.reg_id IN (SELECT ro.reg_id FROM {schema}.registration_ops ro WHERE ro.op = ANY (p_ops))
+        ORDER BY r.reg_id
+    LOOP
+        DELETE FROM {schema}.registrations WHERE reg_id = v_lapsed.reg_id;
+        DELETE FROM {schema}.registration_ops WHERE reg_id = v_lapsed.reg_id;
+        PERFORM {schema}.publish_event('membership', jsonb_build_object('event', 'MembershipChanged', 'op', served)::text)
+        FROM unnest(v_lapsed.ops) AS served;
+    END LOOP;
     DELETE FROM {schema}.revisions WHERE package = p_package;
     PERFORM {schema}.record_contract_change(p_package, v_seq, v_latest, true);
     RETURN QUERY SELECT 'written'::text, v_seq + 1, v_latest, NULL::text[];

@@ -30,7 +30,8 @@ A function takes the locks it needs in this order, and only ever later ones afte
 3. The advisory locks of the ops, in the order of their hashes: shared by `admit`, `register` and `renew`, exclusive
    by `delete_contract`. This is what makes a deletion's check for a registration or a call that uses the op atomic
    with the creation of one.
-4. The registration rows, in the order of their ids (`renew` several, a claim one): a claim and a step of
+4. The registration rows, in the order of their ids (`renew` several, a claim one, `delete_contract` those of its
+   ops, which it locks before it judges whether any is live): a claim and a step of
    `dispatch_and_claim` lock their registration at their start, because they raise its `claimed` count at their end.
 5. The group locks (`group:<op>:<group>`), in the order of their hashes, taken by a claim for every op of its
    registration and by a step for its op: claimers of one group count the attempts running in it one at a time, so
