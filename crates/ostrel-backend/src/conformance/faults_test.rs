@@ -352,8 +352,8 @@ async fn a_call_dropped_while_it_waits_at_a_hold_is_abandoned() {
     assert_eq!(hold.abandoned(), 1);
 }
 
-fn second(seconds: i64) -> ostrel_values::Ts {
-    ostrel_values::Ts::try_from(seconds * 1_000_000).expect("an instant")
+fn second(seconds: i64) -> Ts {
+    Ts::try_from(seconds * 1_000_000).expect("an instant")
 }
 
 #[test]

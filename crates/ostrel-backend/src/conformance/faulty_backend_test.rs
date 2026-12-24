@@ -858,9 +858,7 @@ async fn ack(backend: &Gated, kind: ExpiryKind) -> Result<()> {
 
 /// Polls `future` once, so that a step blocked behind the Backend's time is queued without being waited for;
 /// what is left is the step that did not finish.
-async fn polled_once<F: Future<Output = ()>>(
-    mut future: std::pin::Pin<Box<F>>,
-) -> Option<std::pin::Pin<Box<F>>> {
+async fn polled_once<F: Future<Output = ()>>(mut future: Pin<Box<F>>) -> Option<Pin<Box<F>>> {
     poll_fn(|cx| match future.as_mut().poll(cx) {
         Poll::Ready(()) => Poll::Ready(None),
         Poll::Pending => Poll::Ready(Some(())),
