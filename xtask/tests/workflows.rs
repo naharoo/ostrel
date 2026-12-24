@@ -31,8 +31,8 @@ const WRITES: [&str; 11] = [
 /// The jobs that publish, in the order a failed release is repaired in: each needs the one before.
 const PUBLISHING_ORDER: [&str; 5] = ["image", "pypi", "npm", "crates-io", "maven-central"];
 
-/// The jobs that hold the secrets or the permissions of a release, each of which asks the reviewer of the
-/// environment `release` for a click.
+/// The jobs that hold the secrets or the permissions of a release: each is gated on the push of a tag and runs in
+/// the environment `release`.
 const IN_THE_ENVIRONMENT: [&str; 7] = [
     "preflight",
     "maven-validate",
@@ -328,7 +328,8 @@ fn secrets_named(value: &Value) -> Vec<Reference> {
 }
 
 /// Every way the release workflow lets something write to a registry, take a secret or mint a token on a run that
-/// is not the push of a version tag, and every way it lets a publication happen out of order or unreviewed.
+/// is not the push of a version tag, and every way it lets a publication happen out of order or outside the
+/// environment `release`.
 fn violations(yaml: &str) -> Result<Vec<String>, Box<dyn Error>> {
     let (workflow, jobs) = jobs_of(yaml)?;
     let mut found = Vec::new();

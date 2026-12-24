@@ -4,9 +4,11 @@
 # SDK on PyPI, one version everywhere: every release publishes every target, in ascending order of irreversibility
 # (image, PyPI, npm, crates.io, Maven Central), after a preflight of the credentials.
 #
-# Pushing the tag is the approval: no job waits for a click. The gate is the refusals of `just release` (only a clean,
-# up-to-date master with an unspent tag is tagged), the validation of the tag below, and the checks after the fact
-# of what each registry serves; a bad release is repaired as docs/guide/operations.md describes.
+# Pushing the tag is the approval: no job waits for a click. The gate is the workflow's own: the `binaries` job refuses
+# a tagged commit that is not on master and a tag that is not the workspace version, and the checks after the fact
+# verify what each registry serves; `just release` is the procedure that makes a correct tag (it refuses anything but
+# a clean, up-to-date master with an unspent tag) but a tag pushed by hand skips it. A bad release is repaired as
+# docs/guide/operations.md describes.
 #
 # A pull request, a push to master and a run by hand (workflow_dispatch) run every build, check and dry run up to the
 # publishing steps and send nothing anywhere: both binaries are built and checked, the image of each architecture is
