@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 
 use ostrel_backend::types::{
     CallFilter, Capabilities, ClaimId, ClaimRequest, DispatchSpec, LocalClaim, NewCall, NodeInfo,
-    Page, RegFilter, RegRenewal, Registration, RevisionNumber, RevisionWrite, Seq, SessionId, SpanId,
-    SweepKind, Target,
+    Page, RegFilter, RegRenewal, Registration, RevisionNumber, RevisionWrite, Seq, SessionId,
+    SpanId, SweepKind, Target,
 };
 use ostrel_gateway_proto::identifiers::{
     AttemptNumber, Branch, CallId, ContractPackage, GroupName, OpId, RegId,
@@ -283,7 +283,10 @@ async fn use_the_call_path(backend: &PostgresBackend, op: &OpId) {
         .unwrap();
     let queued = a_call(op, now);
     backend.admit(queued.clone()).await.unwrap();
-    backend.dispatch(&queued.call_id, to_group(2)).await.unwrap();
+    backend
+        .dispatch(&queued.call_id, to_group(2))
+        .await
+        .unwrap();
     backend
         .claim_invocations(ClaimRequest {
             claim_id: ClaimId::try_from("claim-1").unwrap(),

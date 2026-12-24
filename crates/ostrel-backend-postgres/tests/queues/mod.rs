@@ -158,7 +158,8 @@ async fn a_dispatch_that_waits_for_its_call_is_not_seen_by_a_claim_until_it_has_
 }
 
 #[tokio::test]
-async fn a_dispatch_that_waited_for_a_call_another_transaction_ended_decides_on_the_state_it_found_after_the_wait() {
+async fn a_dispatch_that_waited_for_a_call_another_transaction_ended_decides_on_the_state_it_found_after_the_wait()
+ {
     let rig = rig(Duration::from_secs(30)).await.unwrap();
     let call_id = admitted(&rig).await.unwrap();
     let gate = rig.gate().await.unwrap();
@@ -184,9 +185,12 @@ async fn a_dispatch_that_waited_for_a_call_another_transaction_ended_decides_on_
 
     assert_eq!(transition, Transition::Stale);
     assert_eq!(
-        rig.count(&format!("SELECT count(*) FROM \"{}\".invocations", rig.schema))
-            .await
-            .unwrap(),
+        rig.count(&format!(
+            "SELECT count(*) FROM \"{}\".invocations",
+            rig.schema
+        ))
+        .await
+        .unwrap(),
         0,
         "nothing was queued"
     );

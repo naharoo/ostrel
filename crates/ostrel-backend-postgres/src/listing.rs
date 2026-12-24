@@ -1,6 +1,6 @@
 use ostrel_backend::types::{
-    CallFilter, CallSummary, Cursor, DedupRecord, DedupRecordState, Page, Paged,
-    StateFilter, dedup_hash,
+    CallFilter, CallSummary, Cursor, DedupRecord, DedupRecordState, Page, Paged, StateFilter,
+    dedup_hash,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
@@ -35,7 +35,11 @@ fn names_matching(state: StateFilter) -> Vec<&'static str> {
 }
 
 impl PostgresBackend {
-    pub(crate) async fn list_calls(&self, filter: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
+    pub(crate) async fn list_calls(
+        &self,
+        filter: CallFilter,
+        page: Page,
+    ) -> Result<Paged<CallSummary>> {
         let function = "list_calls";
         let after = page
             .after
@@ -84,9 +88,9 @@ impl PostgresBackend {
             .collect::<Result<Vec<_>>>()?;
         let next = if items.len() > limit {
             items.truncate(limit);
-            items.last().and_then(|last| {
-                Cursor::try_from(last.call_id.to_string()).ok()
-            })
+            items
+                .last()
+                .and_then(|last| Cursor::try_from(last.call_id.to_string()).ok())
         } else {
             None
         };

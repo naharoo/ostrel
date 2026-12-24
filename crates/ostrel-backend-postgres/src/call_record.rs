@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use bytes::Bytes;
 use ostrel_backend::Result;
 use ostrel_backend::types::{
-    AttemptRecord, BranchRecord, CallRecord, CallState, DedupRef, DispatchedAttempt, ForwardedToken,
-    SessionId,
+    AttemptRecord, BranchRecord, CallRecord, CallState, DedupRef, DispatchedAttempt,
+    ForwardedToken, SessionId,
 };
 use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
@@ -53,7 +53,10 @@ fn attempt(row: &Row) -> Result<(Branch, AttemptRecord)> {
             session_id: SessionId::try_from(session)
                 .map_err(|_empty| unexpected(function, "a session id that is not empty"))?,
             node_id: parse_stored(&column::<String>(row, 22)?, function)?,
-            labels: label_names.into_iter().zip(label_values).collect::<BTreeMap<_, _>>(),
+            labels: label_names
+                .into_iter()
+                .zip(label_values)
+                .collect::<BTreeMap<_, _>>(),
             claimed_at: instant(column(row, 24)?)?,
             lease_expires_at: instant(column(row, 25)?)?,
             stopping: None,

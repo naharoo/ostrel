@@ -1,6 +1,6 @@
 use ostrel_backend::types::{
-    BranchTarget, CollectRule, DispatchSpec, InstancePreference, Moved, QueueGroup,
-    Target, Transition, check_time_range,
+    BranchTarget, CollectRule, DispatchSpec, InstancePreference, Moved, QueueGroup, Target,
+    Transition, check_time_range,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_gateway_proto::identifiers::{Branch, CallId, GroupName};
@@ -89,7 +89,8 @@ pub(crate) struct Dispatching {
 
 /// A call state the stored call is dispatched from or to.
 fn attempt_number(spec: &DispatchSpec) -> Result<i32> {
-    i32::try_from(spec.attempt.get()).map_err(|_beyond| unexpected("dispatch_call", "an attempt number in range"))
+    i32::try_from(spec.attempt.get())
+        .map_err(|_beyond| unexpected("dispatch_call", "an attempt number in range"))
 }
 
 impl Dispatching {
@@ -185,8 +186,14 @@ impl Dispatching {
             Mode::Every { branches, collect } => (
                 String::new(),
                 "broadcast",
-                branches.iter().map(|branch| branch.group.to_string()).collect(),
-                branches.iter().map(|branch| branch.span_id.to_string()).collect(),
+                branches
+                    .iter()
+                    .map(|branch| branch.group.to_string())
+                    .collect(),
+                branches
+                    .iter()
+                    .map(|branch| branch.span_id.to_string())
+                    .collect(),
                 Some(collect.clone()),
             ),
         };
@@ -238,62 +245,62 @@ fn target_of(
     spec: &DispatchSpec,
 ) -> Result<(QueueGroup, Option<Vec<String>>, String, Mode)> {
     Ok(match &spec.target {
-            Target::Group {
-                branch: Branch::Unicast,
-                group,
-                span_id,
-            } => (
+        Target::Group {
+            branch: Branch::Unicast,
+            group,
+            span_id,
+        } => (
+            QueueGroup::Group(group.clone()),
+            None,
+            span_id.to_string(),
+            Mode::One,
+        ),
+        Target::Group {
+            branch,
+            group,
+            span_id,
+        } => {
+            if *branch != Branch::Group(group.clone()) {
+                return Err(DispatchError::BranchOfOtherGroup {
+                    call_id,
+                    branch: branch.clone(),
+                    group: group.clone(),
+                }
+                .into());
+            }
+            (
                 QueueGroup::Group(group.clone()),
                 None,
                 span_id.to_string(),
-                Mode::One,
-            ),
-            Target::Group {
-                branch,
-                group,
-                span_id,
-            } => {
-                if *branch != Branch::Group(group.clone()) {
-                    return Err(DispatchError::BranchOfOtherGroup {
-                        call_id,
-                        branch: branch.clone(),
-                        group: group.clone(),
-                    }
-                    .into());
-                }
-                (
-                    QueueGroup::Group(group.clone()),
-                    None,
-                    span_id.to_string(),
-                    Mode::Branch {
-                        branch: branch.clone(),
-                    },
-                )
-            }
-            Target::Broadcast { branches } => {
-                let collect = every_group(call_id, branches, spec.collect)?;
-                (
-                    QueueGroup::Unassigned,
-                    None,
-                    String::new(),
-                    Mode::Every {
-                        branches: branches.clone(),
-                        collect,
-                    },
-                )
-            }
-            Target::Unassigned {
-                allowed_groups,
-                span_id,
-            } => (
+                Mode::Branch {
+                    branch: branch.clone(),
+                },
+            )
+        }
+        Target::Broadcast { branches } => {
+            let collect = every_group(call_id, branches, spec.collect)?;
+            (
                 QueueGroup::Unassigned,
-                allowed_groups
-                    .as_ref()
-                    .map(|groups| groups.iter().map(ToString::to_string).collect()),
-                span_id.to_string(),
-                Mode::One,
-            ),
-        })
+                None,
+                String::new(),
+                Mode::Every {
+                    branches: branches.clone(),
+                    collect,
+                },
+            )
+        }
+        Target::Unassigned {
+            allowed_groups,
+            span_id,
+        } => (
+            QueueGroup::Unassigned,
+            allowed_groups
+                .as_ref()
+                .map(|groups| groups.iter().map(ToString::to_string).collect()),
+            span_id.to_string(),
+            Mode::One,
+        ),
+    })
 }
 
 /// The Collect Policy as the text the function stores, after the groups of a Broadcast and the policy are checked.
@@ -353,4 +360,3 @@ impl PostgresBackend {
         Dispatching::new(*call_id, spec)?.run(self).await
     }
 }
-
