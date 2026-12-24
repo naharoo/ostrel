@@ -573,3 +573,23 @@ async fn a_reopen_that_authenticates_and_then_answers_nothing_fails_and_the_next
     assert_eq!(told_up, resumed());
     assert_eq!(next(&mut events).await.unwrap(), changed(6));
 }
+
+#[tokio::test]
+async fn a_connection_made_for_migration_opens_no_listen_connection_and_migrates_where_listening_would_fail()
+ {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let proxy = Proxy::start(address_of(running.admin_url()).unwrap())
+        .await
+        .unwrap();
+    proxy.refuse(true);
+    let settings = settings_listening_through(&running, &proxy, &schema_name()).unwrap();
+
+    let backend = PostgresBackend::connect_for_migration(settings)
+        .await
+        .unwrap();
+    backend.migrate(LAYOUT_VERSION).await.unwrap();
+
+    assert_eq!(backend.layout_version().await.unwrap(), Some(LAYOUT_VERSION));
+    assert_eq!(proxy.accepted(), 0);
+    assert_eq!(listen_connections(&running).await.unwrap(), "0");
+}
