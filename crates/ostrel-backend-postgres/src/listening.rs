@@ -156,15 +156,14 @@ async fn keep_listening(
         match Session::open(index, &shared).await {
             Ok(mut session) => {
                 delay = FIRST_REOPEN_DELAY;
-                match first.take() {
-                    Some(first) => drop(first.send(Ok(()))),
-                    None => {
-                        shared.hub.connection_restored(index);
-                        tracing::info!(
-                            connection = index,
-                            "reopened the Postgres listen connection"
-                        );
-                    }
+                if let Some(first) = first.take() {
+                    drop(first.send(Ok(())));
+                } else {
+                    shared.hub.connection_restored(index);
+                    tracing::info!(
+                        connection = index,
+                        "reopened the Postgres listen connection"
+                    );
                 }
                 session.until_lost(&shared, &mut settles).await;
                 shared.hub.connection_lost(index);
@@ -214,18 +213,15 @@ impl Session {
         let mut config = target.config.clone();
         config.application_name(LISTEN_APPLICATION_NAME);
         let (sender, received) = mpsc::unbounded_channel();
-        let (client, driver) = match &target.tls {
-            Some(tls) => {
-                let (client, connection) = config
-                    .connect(tls.connector())
-                    .await
-                    .map_err(connect_error)?;
-                (client, drive(connection, sender))
-            }
-            None => {
-                let (client, connection) = config.connect(NoTls).await.map_err(connect_error)?;
-                (client, drive(connection, sender))
-            }
+        let (client, driver) = if let Some(tls) = &target.tls {
+            let (client, connection) = config
+                .connect(tls.connector())
+                .await
+                .map_err(connect_error)?;
+            (client, drive(connection, sender))
+        } else {
+            let (client, connection) = config.connect(NoTls).await.map_err(connect_error)?;
+            (client, drive(connection, sender))
         };
         let mut session = Self {
             client,
