@@ -32,7 +32,10 @@ CREATE TABLE IF NOT EXISTS {schema}.calls (
     dedup_window bigint,
     max_cached bigint,
     sampled boolean NOT NULL,
-    trace_id text NOT NULL
+    trace_id text NOT NULL,
+    prefer_labels text[],
+    prefer_wait bigint,
+    collect text
 );
 CREATE INDEX IF NOT EXISTS calls_by_op ON {schema}.calls (op) WHERE state <> 'COMPLETED';
 
@@ -43,6 +46,9 @@ CREATE TABLE IF NOT EXISTS {schema}.call_branches (
     current_attempt integer NOT NULL,
     retries integer NOT NULL,
     redeliveries integer NOT NULL,
+    retry_due bigint,
+    queued_group text,
+    passed_over text[] NOT NULL DEFAULT '{}',
     PRIMARY KEY (call_id, branch)
 );
 
@@ -80,6 +86,56 @@ CREATE TABLE IF NOT EXISTS {schema}.quota_slots (
     taken_at bigint NOT NULL,
     PRIMARY KEY (key, call_id)
 );
+
+-- One row for each attempt that was dispatched, claimed or not: the span id of its dispatch and when it was queued.
+CREATE TABLE IF NOT EXISTS {schema}.dispatched_attempts (
+    call_id text NOT NULL,
+    branch text NOT NULL,
+    attempt integer NOT NULL,
+    span_id text NOT NULL,
+    queued_at bigint NOT NULL,
+    PRIMARY KEY (call_id, branch, attempt)
+);
+
+-- The queues of every op and group; the group `*` is the op's unassigned queue. A claim reads one queue oldest
+-- first, which is what the index orders.
+CREATE TABLE IF NOT EXISTS {schema}.invocations (
+    inv_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    op text NOT NULL,
+    grp text NOT NULL,
+    call_id text NOT NULL,
+    branch text NOT NULL,
+    attempt integer NOT NULL,
+    enqueued_at bigint NOT NULL,
+    expires_at bigint NOT NULL,
+    avoid_session text NOT NULL,
+    allowed_groups text[],
+    prefer_labels text[],
+    prefer_wait bigint
+);
+CREATE INDEX IF NOT EXISTS invocations_queue ON {schema}.invocations (op, grp, enqueued_at, inv_id);
+CREATE INDEX IF NOT EXISTS invocations_by_call ON {schema}.invocations (call_id);
+
+-- One row for each attempt a registration claimed.
+CREATE TABLE IF NOT EXISTS {schema}.attempts (
+    call_id text NOT NULL,
+    branch text NOT NULL,
+    attempt integer NOT NULL,
+    op text NOT NULL,
+    grp text NOT NULL,
+    reg_id text NOT NULL,
+    client_id text NOT NULL,
+    session_id text NOT NULL,
+    node_id text NOT NULL,
+    label_names text[] NOT NULL,
+    label_values text[] NOT NULL,
+    claimed_at bigint NOT NULL,
+    lease_expires_at bigint NOT NULL,
+    span_id text NOT NULL,
+    ended_at bigint,
+    PRIMARY KEY (call_id, branch, attempt)
+);
+CREATE INDEX IF NOT EXISTS attempts_running ON {schema}.attempts (op, grp) WHERE ended_at IS NULL;
 
 -- Locks the keys of the quotas of a call, rates and slots alike, in the order of their hashes, so that two
 -- admissions that share keys take them in one order whatever order their quotas list them in.
@@ -285,19 +341,42 @@ BEGIN
 END
 $$;
 
+-- The record of a call as three kinds of rows read in one statement, so that they agree: a row for each branch,
+-- one for each attempt dispatched and one for each attempt claimed.
 CREATE OR REPLACE FUNCTION {schema}.call_record(p_call_id text)
 RETURNS TABLE (
     r_init bytea, r_admitted_at bigint, r_deadline bigint, r_state text, r_dedup text, r_expires_at bigint,
     r_span_id text, r_forwarded_token bytea, r_branch text, r_branch_state text, r_current_attempt integer,
-    r_retries integer, r_redeliveries integer, r_wait_until bigint
+    r_retries integer, r_redeliveries integer, r_wait_until bigint,
+    r_kind text, r_queued_group text, r_passed text[], r_attempt integer, r_group text, r_reg text, r_client text,
+    r_session text, r_node text, r_labels text[], r_at1 bigint, r_at2 bigint, r_attempt_span text, r_ended bigint,
+    r_label_values text[]
 )
 LANGUAGE sql STABLE AS $$
     SELECT c.init, c.admitted_at, c.deadline, c.state, c.dedup, c.expires_at, c.span_id, c.forwarded_token,
-           b.branch, b.state, b.current_attempt, b.retries, b.redeliveries, c.wait_until
+           b.branch, b.state, b.current_attempt, b.retries, b.redeliveries, c.wait_until,
+           'branch'::text, b.queued_group, b.passed_over, NULL::integer, NULL::text, NULL::text, NULL::text,
+           NULL::text, NULL::text, NULL::text[], NULL::bigint, NULL::bigint, NULL::text, NULL::bigint, NULL::text[]
     FROM {schema}.calls c
     JOIN {schema}.call_branches b ON b.call_id = c.call_id
     WHERE c.call_id = p_call_id AND (c.expires_at IS NULL OR c.expires_at > {schema}.backend_now())
-    ORDER BY b.branch
+      AND NOT (b.branch = '' AND c.collect IS NOT NULL)
+    UNION ALL
+    SELECT c.init, c.admitted_at, c.deadline, c.state, c.dedup, c.expires_at, c.span_id, c.forwarded_token,
+           d.branch, NULL, NULL, NULL, NULL, c.wait_until,
+           'dispatched', NULL, NULL, d.attempt, NULL, NULL, NULL, NULL, NULL, NULL, d.queued_at, NULL, d.span_id, NULL, NULL
+    FROM {schema}.calls c
+    JOIN {schema}.dispatched_attempts d ON d.call_id = c.call_id
+    WHERE c.call_id = p_call_id AND (c.expires_at IS NULL OR c.expires_at > {schema}.backend_now())
+    UNION ALL
+    SELECT c.init, c.admitted_at, c.deadline, c.state, c.dedup, c.expires_at, c.span_id, c.forwarded_token,
+           a.branch, NULL, NULL, NULL, NULL, c.wait_until,
+           'attempt', NULL, NULL, a.attempt, a.grp, a.reg_id, a.client_id, a.session_id, a.node_id, a.label_names,
+           a.claimed_at, a.lease_expires_at, a.span_id, a.ended_at, a.label_values
+    FROM {schema}.calls c
+    JOIN {schema}.attempts a ON a.call_id = c.call_id
+    WHERE c.call_id = p_call_id AND (c.expires_at IS NULL OR c.expires_at > {schema}.backend_now())
+    ORDER BY 15, 9, 18
 $$;
 
 -- Moves an ADMITTED call to WAITING, or schedules a WAITING one again. A wait whose end and re-check are the

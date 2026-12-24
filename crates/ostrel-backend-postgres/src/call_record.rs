@@ -1,7 +1,12 @@
+use std::collections::BTreeMap;
+
 use bytes::Bytes;
 use ostrel_backend::Result;
-use ostrel_backend::types::{BranchRecord, CallRecord, CallState, DedupRef, ForwardedToken};
-use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId};
+use ostrel_backend::types::{
+    AttemptRecord, BranchRecord, CallRecord, CallState, DedupRef, DispatchedAttempt, ForwardedToken,
+    SessionId,
+};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use postgres_types::Type;
 use prost::Message as _;
@@ -10,6 +15,55 @@ use tokio_postgres::Row;
 use crate::backend::PostgresBackend;
 use crate::functions::{column, parse_stored, unexpected, within};
 use crate::ttl::instant;
+
+/// The group the unassigned queue of an op is stored under.
+const UNASSIGNED_QUEUE: &str = "*";
+
+fn attempt_number(value: i32, function: &'static str) -> Result<AttemptNumber> {
+    AttemptNumber::try_from(within::<u32>(i64::from(value), function)?)
+        .map_err(|_zero| unexpected(function, "an attempt number above zero"))
+}
+
+fn dispatched(row: &Row) -> Result<(Branch, DispatchedAttempt)> {
+    let function = "call_record";
+    Ok((
+        parse_stored(&column::<String>(row, 8)?, function)?,
+        DispatchedAttempt {
+            attempt: attempt_number(column(row, 17)?, function)?,
+            span_id: parse_stored(&column::<String>(row, 26)?, function)?,
+            queued_at: instant(column(row, 24)?)?,
+            unclaimed_end: None,
+        },
+    ))
+}
+
+fn attempt(row: &Row) -> Result<(Branch, AttemptRecord)> {
+    let function = "call_record";
+    let session: String = column(row, 21)?;
+    let label_names: Vec<String> = column(row, 23)?;
+    let label_values: Vec<String> = column(row, 28)?;
+    let ended: Option<i64> = column(row, 27)?;
+    Ok((
+        parse_stored(&column::<String>(row, 8)?, function)?,
+        AttemptRecord {
+            attempt: attempt_number(column(row, 17)?, function)?,
+            group: parse_stored::<GroupName>(&column::<String>(row, 18)?, function)?,
+            reg_id: parse_stored(&column::<String>(row, 19)?, function)?,
+            client_id: column(row, 20)?,
+            session_id: SessionId::try_from(session)
+                .map_err(|_empty| unexpected(function, "a session id that is not empty"))?,
+            node_id: parse_stored(&column::<String>(row, 22)?, function)?,
+            labels: label_names.into_iter().zip(label_values).collect::<BTreeMap<_, _>>(),
+            claimed_at: instant(column(row, 24)?)?,
+            lease_expires_at: instant(column(row, 25)?)?,
+            stopping: None,
+            outcome: None,
+            ended_at: ended.map(instant).transpose()?,
+            span_id: parse_stored(&column::<String>(row, 26)?, function)?,
+            redelivered: false,
+        },
+    ))
+}
 
 const CALL_STATES: [CallState; 6] = [
     CallState::Admitted,
@@ -81,8 +135,14 @@ fn branch(row: &Row) -> Result<BranchRecord> {
         pending_outcome: None,
         outcome: None,
         attempts: Vec::new(),
-        queued_group: None,
-        passed_over: Vec::new(),
+        queued_group: column::<Option<String>>(row, 15)?
+            .filter(|group| group != UNASSIGNED_QUEUE)
+            .map(|group| parse_stored::<GroupName>(&group, function))
+            .transpose()?,
+        passed_over: column::<Vec<String>>(row, 16)?
+            .iter()
+            .map(|group| parse_stored::<GroupName>(group, function))
+            .collect::<Result<_>>()?,
         dispatched: Vec::new(),
         scheduled_retries: Vec::new(),
     })
@@ -97,6 +157,30 @@ impl PostgresBackend {
         let Some(first) = rows.first() else {
             return Ok(None);
         };
+        let mut branches = Vec::new();
+        for row in &rows {
+            if column::<String>(row, 14)? == "branch" {
+                branches.push(branch(row)?);
+            }
+        }
+        for row in &rows {
+            let (owner, kind) = match column::<String>(row, 14)?.as_str() {
+                "dispatched" => (dispatched(row)?.0, Some(true)),
+                "attempt" => (attempt(row)?.0, Some(false)),
+                _ => (Branch::Unicast, None),
+            };
+            let Some(target) = branches.iter_mut().find(|branch| branch.branch == owner) else {
+                if kind.is_some() {
+                    return Err(unexpected(function, "an attempt of a branch the call has"));
+                }
+                continue;
+            };
+            match kind {
+                Some(true) => target.dispatched.push(dispatched(row)?.1),
+                Some(false) => target.attempts.push(attempt(row)?.1),
+                None => {}
+            }
+        }
         let init: Vec<u8> = column(first, 0)?;
         let init = CallRecordInit::decode(init.as_slice())
             .map_err(|_undecodable| unexpected(function, "an encoded call record"))?;
@@ -113,7 +197,7 @@ impl PostgresBackend {
             state: call_state(&column::<String>(first, 3)?, function)?,
             cancel: None,
             collect: None,
-            branches: rows.iter().map(branch).collect::<Result<_>>()?,
+            branches,
             decided_outcome: None,
             progress: None,
             outcome: None,

@@ -316,15 +316,12 @@ impl Backend for PostgresBackend {
         self.wait_for_responders(call, until, recheck_at).await
     }
 
-    async fn dispatch(&self, _call: &CallId, _d: DispatchSpec) -> Result<Transition> {
-        Err(PostgresBackendError::NotImplemented { method: "dispatch" }.into())
+    async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
+        self.dispatch_to_queues(call, &d).await
     }
 
-    async fn claim_invocations(&self, _c: ClaimRequest) -> Result<Claimed> {
-        Err(PostgresBackendError::NotImplemented {
-            method: "claim_invocations",
-        }
-        .into())
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
+        self.claim_queued(&c).await
     }
 
     async fn dispatch_and_claim(

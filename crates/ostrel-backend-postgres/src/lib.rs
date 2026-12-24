@@ -3,6 +3,8 @@
 mod admission;
 mod backend;
 mod call_record;
+mod claiming;
+mod dispatching;
 mod connection;
 mod contracts;
 mod counts;
