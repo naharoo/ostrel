@@ -26,6 +26,9 @@ A function takes the locks it needs in this order, and only ever later ones afte
 1. The advisory lock of the claim id (`claim:<id>`), by `claim_invocations` and `dispatch_and_claim` alone, so a step
    sent twice at once is one step and a lost reply is answered by the repeat. Nothing else takes it, so nothing can
    wait for it while holding a later lock.
+   The advisory lock of an expiry claim (`expiry_claim:<kind>:<id>`), by `claim_expired` alone, is of the same class: it
+   is taken first, before any row, and nothing takes it after a lock or a row, so two sends of one claim id are one
+   claim and nothing waits for it while holding a later lock.
 2. The contract sequence row, by the pushes and deletions of contracts.
 3. The advisory lock of the registration (`reg:<id>`), by `register` and `deregister` alone, before any op lock, so
    two registrations of one id never interleave. Nothing takes it after an op lock or a row, so nothing waits for it
@@ -98,3 +101,9 @@ it; a claim that starts from the head does. The Redis and memory Backends stamp 
 queued, inside the one step that queues it, so their order is the order of arrival and they have no such window.
 Closing it would take an enqueue order that follows commit order, which no plain sequence gives, so it is recorded:
 the cost is an invocation that reaches a chain late, which the next chain that starts from the head delivers.
+
+The entries of the expiry table that a claim of expired entries takes and a transition moves are never waited for in
+either direction: `claim_expired`, `release_expired` and `ack_expired` take them `FOR UPDATE SKIP LOCKED`, so an entry
+a transition holds is passed and handled again once its hold ends. A sweep of calls takes the call rows `SKIP LOCKED`
+and then deletes the rows of the call through `purge_call`, which waits for an entry a claim in flight holds, and a
+claim never waits for a call row, so no cycle forms.
