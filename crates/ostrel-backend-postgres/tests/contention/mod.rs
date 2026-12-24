@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use crate::support::{self, NEWEST, Running, Variant};
 use ostrel_backend::types::{
-    ContractChange, ContractDeletion, PutRevision, RegFilter, Registration, RevisionWrite,
-    SamplerLease, Seq, SessionId,
+    ContractChange, ContractDeletion, LeaseState, PutRevision, RegFilter, RegRenewal, Registration,
+    RevisionWrite, SamplerLease, Seq, SessionId,
 };
 use ostrel_backend::{Backend, BackendError, BoxError, Clock, LAYOUT_VERSION, ManualClock};
 use ostrel_backend_postgres::{PostgresBackend, PostgresBackendError};
@@ -177,6 +177,23 @@ impl Rig {
         Err(format!("no session waited for a lock in {function}; the sessions (the watcher is {}): {seen:#?}", watcher.pid).into())
     }
 
+    /// Until a session waits for a lock in a call of `function` or the call has ended: for a call whose waiting
+    /// is what the test asks about, where a call that never waited is told by what it answered.
+    pub(crate) async fn until_waiting_or_ended<T>(
+        &self,
+        watcher: &Gate,
+        function: &str,
+        call: &JoinHandle<T>,
+    ) -> Result<(), BoxError> {
+        tokio::time::timeout(CONDITION_WITHIN, async {
+            while self.waiting_in(watcher, function).await? < 1 && !call.is_finished() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Ok::<(), BoxError>(())
+        })
+        .await?
+    }
+
     fn sql(&self, function: &str, arguments: &str) -> String {
         format!("SELECT * FROM \"{}\".{function}({arguments})", self.schema)
     }
@@ -331,6 +348,122 @@ async fn a_registration_that_waited_for_a_deletion_in_flight_registers_after_it(
         .await
         .unwrap();
     assert_eq!(listed.items.len(), 1);
+}
+
+#[tokio::test]
+async fn a_deletion_that_came_after_a_renewal_waiting_for_the_registration_row_finds_the_lease_it_extended()
+ {
+    let rig = rig(Duration::from_secs(30)).await.unwrap();
+    rig.backend
+        .put_revision(write(1).unwrap(), Seq::from(0))
+        .await
+        .unwrap();
+    let responder = registration(NodeId::generate()).unwrap();
+    rig.backend.register(responder.clone()).await.unwrap();
+    let start = rig.clock.now().unix_micros();
+    let gate = rig.gate().await.unwrap();
+    let watcher = rig.watcher().await.unwrap();
+    gate.client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".registrations WHERE reg_id = '{}' FOR UPDATE",
+            rig.schema, responder.reg_id
+        ))
+        .await
+        .unwrap();
+    rig.clock.advance(Duration::from_secs(25)).unwrap();
+    let mut renewing = {
+        let backend = Arc::clone(&rig.backend);
+        let responder = responder.clone();
+        tokio::spawn(async move {
+            backend
+                .renew(
+                    &responder.session_id,
+                    &[RegRenewal {
+                        reg_id: responder.reg_id,
+                        advertised_credits: 1,
+                    }],
+                )
+                .await
+        })
+    };
+    rig.until_waiting_in(&watcher, "renew", &mut renewing)
+        .await
+        .unwrap();
+    rig.clock.advance(Duration::from_secs(6)).unwrap();
+    let deletion = {
+        let backend = Arc::clone(&rig.backend);
+        tokio::spawn(async move {
+            backend
+                .delete_contract(
+                    &package().unwrap(),
+                    Seq::from(1),
+                    &BTreeSet::from([op().unwrap()]),
+                )
+                .await
+        })
+    };
+    rig.until_waiting_or_ended(&watcher, "delete_contract", &deletion)
+        .await
+        .unwrap();
+
+    gate.client.batch_execute("COMMIT").await.unwrap();
+
+    assert_eq!(
+        done(renewing).await.unwrap().unwrap(),
+        vec![LeaseState::Ok {
+            expires_at: Ts::try_from(start + 25_000_000 + 30_000_000).unwrap()
+        }]
+    );
+    assert_eq!(
+        done(deletion).await.unwrap().unwrap(),
+        ContractDeletion::InUse {
+            ops: BTreeSet::from([op().unwrap()])
+        },
+        "the renewal extended the lease before the deletion read it, so the op is in use; a deletion that judged \
+         the lease lapsed from a row it did not lock would leave a live lease on a deleted contract"
+    );
+}
+
+#[tokio::test]
+async fn a_deletion_removes_the_registrations_of_its_ops_whose_leases_lapsed() {
+    let rig = rig(Duration::from_secs(30)).await.unwrap();
+    rig.backend
+        .put_revision(write(1).unwrap(), Seq::from(0))
+        .await
+        .unwrap();
+    rig.backend
+        .register(registration(NodeId::generate()).unwrap())
+        .await
+        .unwrap();
+    rig.clock.advance(Duration::from_secs(31)).unwrap();
+
+    let deletion = rig
+        .backend
+        .delete_contract(
+            &package().unwrap(),
+            Seq::from(1),
+            &BTreeSet::from([op().unwrap()]),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(
+            deletion,
+            ContractDeletion::Decided(PutRevision::Written { .. })
+        ),
+        "{deletion:?}"
+    );
+    let registrations = format!("SELECT count(*) FROM \"{}\".registrations", rig.schema);
+    let registrations = rig.count(&registrations).await.unwrap();
+    let ops = format!("SELECT count(*) FROM \"{}\".registration_ops", rig.schema);
+    let ops = rig.count(&ops).await.unwrap();
+    assert_eq!(
+        (registrations, ops),
+        (0, 0),
+        "a lapsed lease on a deleted contract's op is gone with the contract, so a renewal that is still waiting \
+         for its row finds nothing to extend"
+    );
 }
 
 #[tokio::test]

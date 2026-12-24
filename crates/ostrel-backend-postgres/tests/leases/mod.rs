@@ -53,12 +53,15 @@ async fn entry(rig: &Rig, node: &NodeId) -> Result<String, BoxError> {
 }
 
 async fn hold(rig: &Rig, node: &NodeId) -> Result<(), BoxError> {
+    hold_until(rig, node, START + 60_000_000).await
+}
+
+async fn hold_until(rig: &Rig, node: &NodeId, held_until: i64) -> Result<(), BoxError> {
     administer(
         rig.running.admin_url(),
         &format!(
-            "UPDATE \"{}\".expiry SET claim_id = 'claim-1', held_until = {} WHERE subject = '{node}'",
-            rig.schema,
-            START + 60_000_000
+            "UPDATE \"{}\".expiry SET claim_id = 'claim-1', held_until = {held_until} WHERE subject = '{node}'",
+            rig.schema
         ),
     )
     .await
@@ -112,19 +115,47 @@ async fn a_node_that_leaves_makes_its_entry_due_now_and_frees_it_and_an_unknown_
 }
 
 #[tokio::test]
-async fn a_node_whose_entry_was_due_already_keeps_the_entry_and_its_hold_when_it_leaves() {
+async fn a_node_that_leaves_while_a_claim_holds_its_due_entry_makes_it_due_now_and_frees_it() {
     let rig = rig(Duration::from_secs(30)).await.unwrap();
-    let lapsed = node().unwrap();
-    rig.backend.node_heartbeat(&lapsed, TTL).await.unwrap();
-    hold(&rig, &lapsed.node_id).await.unwrap();
+    let held = node().unwrap();
+    rig.backend.node_heartbeat(&held, TTL).await.unwrap();
+    hold(&rig, &held.node_id).await.unwrap();
     rig.clock.advance(TTL + Duration::from_secs(1)).unwrap();
 
-    rig.backend.node_leave(&lapsed.node_id).await.unwrap();
+    rig.backend.node_leave(&held.node_id).await.unwrap();
 
     assert_eq!(
-        entry(&rig, &lapsed.node_id).await.unwrap(),
+        entry(&rig, &held.node_id).await.unwrap(),
+        format!("{}/-", START + TTL_MICROS + 1_000_000),
+        "a claim that holds an entry that came due hides it from the next claim; leaving makes it due again at \
+         once, as the memory and Redis adapters do, so the reaper that comes next interrupts the node's streams"
+    );
+}
+
+#[tokio::test]
+async fn a_node_whose_due_entry_is_unheld_or_whose_hold_has_lapsed_keeps_both_when_it_leaves() {
+    let rig = rig(Duration::from_secs(30)).await.unwrap();
+    let unheld = node().unwrap();
+    let lapsed_hold = node().unwrap();
+    rig.backend.node_heartbeat(&unheld, TTL).await.unwrap();
+    rig.backend.node_heartbeat(&lapsed_hold, TTL).await.unwrap();
+    hold_until(&rig, &lapsed_hold.node_id, START + TTL_MICROS + 500_000)
+        .await
+        .unwrap();
+    rig.clock.advance(TTL + Duration::from_secs(1)).unwrap();
+
+    rig.backend.node_leave(&unheld.node_id).await.unwrap();
+    rig.backend.node_leave(&lapsed_hold.node_id).await.unwrap();
+
+    assert_eq!(
+        entry(&rig, &unheld.node_id).await.unwrap(),
+        format!("{}/-", START + TTL_MICROS),
+        "an entry that is due and held by nobody is already due now"
+    );
+    assert_eq!(
+        entry(&rig, &lapsed_hold.node_id).await.unwrap(),
         format!("{}/claim-1", START + TTL_MICROS),
-        "an entry that came due before the node left is neither moved nor freed"
+        "a hold that has lapsed hides nothing, so the entry is due already and the leave leaves it as it is"
     );
 }
 
