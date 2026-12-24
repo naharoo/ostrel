@@ -28,6 +28,8 @@
 
 ---
 
+> **Status: pre-1.0.** Ostrel is under active development. It follows [SemVer](https://semver.org): while the version is below 1.0.0, minor releases (0.x → 0.y) may contain breaking changes to the RPC API, contract options, configuration keys, the CLI, SDK APIs and the Backend's stored state. Breaking changes are called out in the [release notes](https://github.com/naharoo/ostrel/releases).
+
 **Ostrel sits between your services.** Clients hold durable connections to it: **Callers** invoke operations by name (`acme.orders.v1.Orders/Create`) and never learn which process answers; **Responders** register to serve operations in named groups, and Ostrel load-balances, retries, redelivers and broadcasts among them. Everything a call needs — timeouts from seconds to *hours*, delivery guarantees, deduplication, quotas, authentication, authorization, flow control — is declared once, in the protobuf contract, and enforced centrally: never re-implemented per client library, per team, per language.
 
 ![Callers invoke operations by name; stateless Ostrel nodes enforce the contract's policy and deliver to Responder groups; all shared state lives in the pluggable Backend.](docs/assets/architecture.svg)
