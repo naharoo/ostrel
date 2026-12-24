@@ -1,3 +1,27 @@
+-- The composite types the call path stores and answers with: created once, as a type has no IF NOT EXISTS.
+DO $$
+BEGIN
+    IF to_regtype('{schema}.outcome_t') IS NULL THEN
+        CREATE TYPE {schema}.outcome_t AS (code text, executed text, attempts integer, details bytea);
+    END IF;
+    IF to_regtype('{schema}.led_t') IS NULL THEN
+        CREATE TYPE {schema}.led_t AS (kind text, outcome {schema}.outcome_t, attempt integer, at bigint, grp text);
+    END IF;
+    IF to_regtype('{schema}.moved_t') IS NULL THEN
+        CREATE TYPE {schema}.moved_t AS (
+            tag text, kind text, made text, call_id text, left_state text, entered_state text, op text, pattern integer,
+            admitted_at bigint, sampled boolean, trace_id text,
+            out_code text, out_executed text, out_attempts integer, out_details bytea,
+            led_kind text, led_code text, led_executed text, led_attempts integer, led_details bytea, led_attempt integer,
+            led_at bigint, led_group text,
+            is_final boolean, detail text,
+            branch text, attempt integer, grp text, phase_left text, phase_entered text,
+            a_code text, a_executed text, a_attempts integer, a_details bytea
+        );
+    END IF;
+END
+$$;
+
 CREATE TABLE IF NOT EXISTS {schema}.calls (
     call_id text PRIMARY KEY,
     op text NOT NULL,
@@ -35,7 +59,20 @@ CREATE TABLE IF NOT EXISTS {schema}.calls (
     trace_id text NOT NULL,
     prefer_labels text[],
     prefer_wait bigint,
-    collect text
+    collect text,
+    cancel_at bigint,
+    cancel_reason text,
+    cancel_by text,
+    deadline_applied boolean NOT NULL DEFAULT false,
+    outcome {schema}.outcome_t,
+    decided {schema}.outcome_t,
+    decided_size bigint,
+    progress_percent integer,
+    progress_message text,
+    progress_at bigint,
+    result bytea,
+    result_size bigint,
+    completed_at bigint
 );
 CREATE INDEX IF NOT EXISTS calls_by_op ON {schema}.calls (op) WHERE state <> 'COMPLETED';
 -- The listing of calls reads the ids in byte order, which the primary key's collation does not give.
@@ -52,6 +89,18 @@ CREATE TABLE IF NOT EXISTS {schema}.call_branches (
     queued_group text,
     passed_over text[] NOT NULL DEFAULT '{}',
     position integer NOT NULL DEFAULT 0,
+    pending {schema}.outcome_t,
+    pending_kind text,
+    outcome {schema}.outcome_t,
+    payload bytea,
+    size bigint,
+    decided {schema}.outcome_t,
+    decided_payload bytea,
+    led {schema}.led_t,
+    retry_attempts integer[] NOT NULL DEFAULT '{}',
+    retry_scheduled bigint[] NOT NULL DEFAULT '{}',
+    retry_due_at bigint[] NOT NULL DEFAULT '{}',
+    progress_key text,
     PRIMARY KEY (call_id, branch)
 );
 
@@ -97,6 +146,9 @@ CREATE TABLE IF NOT EXISTS {schema}.dispatched_attempts (
     attempt integer NOT NULL,
     span_id text NOT NULL,
     queued_at bigint NOT NULL,
+    unclaimed_at bigint,
+    unclaimed_outcome {schema}.outcome_t,
+    unclaimed_group text,
     PRIMARY KEY (call_id, branch, attempt)
 );
 
@@ -136,6 +188,14 @@ CREATE TABLE IF NOT EXISTS {schema}.attempts (
     lease_expires_at bigint NOT NULL,
     span_id text NOT NULL,
     ended_at bigint,
+    stop_reason text,
+    stop_since bigint,
+    outcome {schema}.outcome_t,
+    progress_from bigint,
+    redelivered boolean NOT NULL DEFAULT false,
+    accepted bytea,
+    accepted_final boolean,
+    accepted_led {schema}.led_t,
     PRIMARY KEY (call_id, branch, attempt)
 );
 CREATE INDEX IF NOT EXISTS attempts_running ON {schema}.attempts (op, grp) WHERE ended_at IS NULL;
@@ -372,13 +432,99 @@ RETURNS TABLE (
     r_retries integer, r_redeliveries integer, r_wait_until bigint,
     r_kind text, r_queued_group text, r_passed text[], r_attempt integer, r_group text, r_reg text, r_client text,
     r_session text, r_node text, r_labels text[], r_at1 bigint, r_at2 bigint, r_attempt_span text, r_ended bigint,
-    r_label_values text[], r_collect text, r_position integer
+    r_label_values text[], r_collect text, r_position integer,
+    r_cancel_at bigint,
+    r_cancel_reason text,
+    r_cancel_by text,
+    r_progress_percent integer,
+    r_progress_message text,
+    r_progress_at bigint,
+    r_out_code text,
+    r_out_executed text,
+    r_out_attempts integer,
+    r_out_details bytea,
+    r_dec_code text,
+    r_dec_executed text,
+    r_dec_attempts integer,
+    r_dec_details bytea,
+    r_pend_code text,
+    r_pend_executed text,
+    r_pend_attempts integer,
+    r_pend_details bytea,
+    r_bout_code text,
+    r_bout_executed text,
+    r_bout_attempts integer,
+    r_bout_details bytea,
+    r_bdec_code text,
+    r_bdec_executed text,
+    r_bdec_attempts integer,
+    r_bdec_details bytea,
+    r_bdec_payload bytea,
+    r_retry_attempts integer[],
+    r_retry_scheduled bigint[],
+    r_retry_due bigint[],
+    r_unc_at bigint,
+    r_unc_code text,
+    r_unc_executed text,
+    r_unc_attempts integer,
+    r_unc_details bytea,
+    r_unc_group text,
+    r_stop_reason text,
+    r_stop_since bigint,
+    r_aout_code text,
+    r_aout_executed text,
+    r_aout_attempts integer,
+    r_aout_details bytea,
+    r_redelivered boolean
 )
 LANGUAGE sql STABLE AS $$
     SELECT c.init, c.admitted_at, c.deadline, c.state, c.dedup, c.expires_at, c.span_id, c.forwarded_token,
            b.branch, b.state, b.current_attempt, b.retries, b.redeliveries, c.wait_until,
            'branch'::text, b.queued_group, b.passed_over, NULL::integer, NULL::text, NULL::text, NULL::text,
-           NULL::text, NULL::text, NULL::text[], NULL::bigint, NULL::bigint, NULL::text, NULL::bigint, NULL::text[], c.collect, b.position
+           NULL::text, NULL::text, NULL::text[], NULL::bigint, NULL::bigint, NULL::text, NULL::bigint, NULL::text[], c.collect, b.position,
+           c.cancel_at,
+           c.cancel_reason,
+           c.cancel_by,
+           c.progress_percent,
+           c.progress_message,
+           c.progress_at,
+           (c.outcome).code,
+           (c.outcome).executed,
+           (c.outcome).attempts,
+           (c.outcome).details,
+           (c.decided).code,
+           (c.decided).executed,
+           (c.decided).attempts,
+           (c.decided).details,
+           (b.pending).code,
+           (b.pending).executed,
+           (b.pending).attempts,
+           (b.pending).details,
+           (b.outcome).code,
+           (b.outcome).executed,
+           (b.outcome).attempts,
+           (b.outcome).details,
+           (b.decided).code,
+           (b.decided).executed,
+           (b.decided).attempts,
+           (b.decided).details,
+           b.decided_payload,
+           b.retry_attempts,
+           b.retry_scheduled,
+           b.retry_due_at,
+           NULL::bigint,
+           NULL::text,
+           NULL::text,
+           NULL::integer,
+           NULL::bytea,
+           NULL::text,
+           NULL::text,
+           NULL::bigint,
+           NULL::text,
+           NULL::text,
+           NULL::integer,
+           NULL::bytea,
+           NULL::boolean
     FROM {schema}.calls c
     JOIN {schema}.call_branches b ON b.call_id = c.call_id
     WHERE c.call_id = p_call_id AND (c.expires_at IS NULL OR c.expires_at > {schema}.backend_now())
@@ -386,7 +532,50 @@ LANGUAGE sql STABLE AS $$
     UNION ALL
     SELECT c.init, c.admitted_at, c.deadline, c.state, c.dedup, c.expires_at, c.span_id, c.forwarded_token,
            d.branch, NULL, NULL, NULL, NULL, c.wait_until,
-           'dispatched', NULL, NULL, d.attempt, NULL, NULL, NULL, NULL, NULL, NULL, d.queued_at, NULL, d.span_id, NULL, NULL, c.collect, 0
+           'dispatched', NULL, NULL, d.attempt, NULL, NULL, NULL, NULL, NULL, NULL, d.queued_at, NULL, d.span_id, NULL, NULL, c.collect, 0,
+           c.cancel_at,
+           c.cancel_reason,
+           c.cancel_by,
+           c.progress_percent,
+           c.progress_message,
+           c.progress_at,
+           (c.outcome).code,
+           (c.outcome).executed,
+           (c.outcome).attempts,
+           (c.outcome).details,
+           (c.decided).code,
+           (c.decided).executed,
+           (c.decided).attempts,
+           (c.decided).details,
+           NULL::text,
+           NULL::text,
+           NULL::integer,
+           NULL::bytea,
+           NULL::text,
+           NULL::text,
+           NULL::integer,
+           NULL::bytea,
+           NULL::text,
+           NULL::text,
+           NULL::integer,
+           NULL::bytea,
+           NULL::bytea,
+           NULL::integer[],
+           NULL::bigint[],
+           NULL::bigint[],
+           d.unclaimed_at,
+           (d.unclaimed_outcome).code,
+           (d.unclaimed_outcome).executed,
+           (d.unclaimed_outcome).attempts,
+           (d.unclaimed_outcome).details,
+           d.unclaimed_group,
+           NULL::text,
+           NULL::bigint,
+           NULL::text,
+           NULL::text,
+           NULL::integer,
+           NULL::bytea,
+           NULL::boolean
     FROM {schema}.calls c
     JOIN {schema}.dispatched_attempts d ON d.call_id = c.call_id
     WHERE c.call_id = p_call_id AND (c.expires_at IS NULL OR c.expires_at > {schema}.backend_now())
@@ -394,7 +583,50 @@ LANGUAGE sql STABLE AS $$
     SELECT c.init, c.admitted_at, c.deadline, c.state, c.dedup, c.expires_at, c.span_id, c.forwarded_token,
            a.branch, NULL, NULL, NULL, NULL, c.wait_until,
            'attempt', NULL, NULL, a.attempt, a.grp, a.reg_id, a.client_id, a.session_id, a.node_id, a.label_names,
-           a.claimed_at, a.lease_expires_at, a.span_id, a.ended_at, a.label_values, c.collect, 0
+           a.claimed_at, a.lease_expires_at, a.span_id, a.ended_at, a.label_values, c.collect, 0,
+           c.cancel_at,
+           c.cancel_reason,
+           c.cancel_by,
+           c.progress_percent,
+           c.progress_message,
+           c.progress_at,
+           (c.outcome).code,
+           (c.outcome).executed,
+           (c.outcome).attempts,
+           (c.outcome).details,
+           (c.decided).code,
+           (c.decided).executed,
+           (c.decided).attempts,
+           (c.decided).details,
+           NULL::text,
+           NULL::text,
+           NULL::integer,
+           NULL::bytea,
+           NULL::text,
+           NULL::text,
+           NULL::integer,
+           NULL::bytea,
+           NULL::text,
+           NULL::text,
+           NULL::integer,
+           NULL::bytea,
+           NULL::bytea,
+           NULL::integer[],
+           NULL::bigint[],
+           NULL::bigint[],
+           NULL::bigint,
+           NULL::text,
+           NULL::text,
+           NULL::integer,
+           NULL::bytea,
+           NULL::text,
+           a.stop_reason,
+           a.stop_since,
+           (a.outcome).code,
+           (a.outcome).executed,
+           (a.outcome).attempts,
+           (a.outcome).details,
+           a.redelivered
     FROM {schema}.calls c
     JOIN {schema}.attempts a ON a.call_id = c.call_id
     WHERE c.call_id = p_call_id AND (c.expires_at IS NULL OR c.expires_at > {schema}.backend_now())
@@ -436,7 +668,7 @@ BEGIN
     INSERT INTO {schema}.expiry (kind, subject, due_at) VALUES ('Wait', p_call_id, p_due)
     ON CONFLICT (kind, subject) DO UPDATE SET due_at = EXCLUDED.due_at, claim_id = NULL, held_until = NULL;
     IF v_call.state = 'ADMITTED' THEN
-        PERFORM {schema}.publish_event('calls', jsonb_build_object('call_id', p_call_id, 'state', 'WAITING')::text);
+        PERFORM {schema}.publish_call_changed(p_call_id, 'WAITING');
     END IF;
     RETURN QUERY SELECT 'applied'::text, 'new'::text, v_call.state, NULL::bigint, v_call.op,
         v_call.exchange_pattern, v_call.admitted_at, v_call.sampled, v_call.trace_id;

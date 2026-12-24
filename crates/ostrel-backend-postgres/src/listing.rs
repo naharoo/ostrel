@@ -10,6 +10,7 @@ use crate::admission::name_of_hashes;
 use crate::backend::PostgresBackend;
 use crate::call_record::{CALL_STATES, call_state, parse_hash, state_name};
 use crate::functions::{column, parse_stored, unexpected};
+use crate::outcomes::outcome_at;
 use crate::ttl::instant;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -73,8 +74,9 @@ impl PostgresBackend {
         let mut items = rows
             .iter()
             .map(|row| {
+                let call_id: CallId = parse_stored(&column::<String>(row, 0)?, function)?;
                 Ok(CallSummary {
-                    call_id: parse_stored(&column::<String>(row, 0)?, function)?,
+                    call_id,
                     op: parse_stored(&column::<String>(row, 1)?, function)?,
                     state: call_state(&column::<String>(row, 2)?, function)?,
                     tenant: column(row, 3)?,
@@ -82,7 +84,7 @@ impl PostgresBackend {
                     client_id: column(row, 5)?,
                     admitted_at: instant(column(row, 6)?)?,
                     deadline: instant(column(row, 7)?)?,
-                    outcome: None,
+                    outcome: outcome_at(row, 8, &call_id.to_string(), function)?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -125,7 +127,7 @@ impl PostgresBackend {
     }
 }
 
-fn record_name_of(op: &OpId, scope: &str, key: &str) -> String {
+pub(crate) fn record_name_of(op: &OpId, scope: &str, key: &str) -> String {
     name_of_hashes(op, &dedup_hash(scope), &dedup_hash(key))
 }
 

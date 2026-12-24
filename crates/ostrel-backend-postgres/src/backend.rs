@@ -108,13 +108,15 @@ impl PostgresBackend {
     ///
     /// # Errors
     ///
-    /// Always: the calls are not built yet, so there is nothing to lose.
+    /// When the function is not executed.
     #[cfg(feature = "test-clock")]
-    pub fn lose_call(&self, _call_id: &CallId) -> impl Future<Output = Result<()>> + Send {
-        std::future::ready(Err(PostgresBackendError::NotImplemented {
-            method: "lose_call",
+    pub fn lose_call(&self, call_id: &CallId) -> impl Future<Output = Result<()>> + Send {
+        let call_id = call_id.to_string();
+        async move {
+            self.mutate("lose_call", &[(&call_id, Type::TEXT)])
+                .await
+                .map(drop)
         }
-        .into()))
     }
 
     /// Removes the facts the admission stores for `call_status` from the call, as a call admitted by a node that
@@ -333,25 +335,20 @@ impl Backend for PostgresBackend {
         self.dispatch_then_claim(call, &d, &claim).await
     }
 
-    async fn complete(
-        &self,
-        _a: &AttemptRef,
-        _r: AttemptResult,
-        _next: Next,
-    ) -> Result<Completion> {
-        Err(PostgresBackendError::NotImplemented { method: "complete" }.into())
+    async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
+        self.complete_attempt(a, &r, &next).await
     }
 
-    async fn resolve(&self, _r: Resolve) -> Result<Transition> {
-        Err(PostgresBackendError::NotImplemented { method: "resolve" }.into())
+    async fn resolve(&self, r: Resolve) -> Result<Transition> {
+        self.resolve_call(&r).await
     }
 
-    async fn progress(&self, _p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
-        Err(PostgresBackendError::NotImplemented { method: "progress" }.into())
+    async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
+        self.renew_attempts(p).await
     }
 
-    async fn cancel(&self, _s: CallSelector, _c: CancelRequest) -> Result<CancelResult> {
-        Err(PostgresBackendError::NotImplemented { method: "cancel" }.into())
+    async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult> {
+        self.cancel_call(&s, &c).await
     }
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {

@@ -50,7 +50,9 @@ DECLARE
     v_now bigint := {schema}.backend_now();
     v_call {schema}.calls%ROWTYPE;
     v_unicast {schema}.call_branches%ROWTYPE;
+    v_branch {schema}.call_branches%ROWTYPE;
     v_left text;
+    v_state text;
     v_index integer;
 BEGIN
     SELECT * INTO v_call FROM {schema}.calls
@@ -83,8 +85,24 @@ BEGIN
                 NULL::bigint, NULL::boolean, NULL::text, 'call ' || p_call_id || ' has no branch ' || p_branch;
             RETURN;
         END IF;
-        RETURN QUERY SELECT 'stale'::text, NULL::text, NULL::text, NULL::text, NULL::text, NULL::integer,
-            NULL::bigint, NULL::boolean, NULL::text, NULL::text;
+        SELECT * INTO v_branch FROM {schema}.call_branches WHERE call_id = p_call_id AND branch = p_branch;
+        IF (v_call.decided).code IS NOT NULL OR v_branch.state <> 'BACKOFF' OR v_branch.current_attempt <> p_attempt
+           OR coalesce(v_branch.retry_due, 0) > v_now THEN
+            RETURN QUERY SELECT 'stale'::text, NULL::text, NULL::text, NULL::text, NULL::text, NULL::integer,
+                NULL::bigint, NULL::boolean, NULL::text, NULL::text;
+            RETURN;
+        END IF;
+        DELETE FROM {schema}.expiry WHERE kind = 'RetryDue' AND subject = p_call_id || '|' || p_branch;
+        UPDATE {schema}.call_branches SET retry_due = NULL WHERE call_id = p_call_id AND branch = p_branch;
+        PERFORM {schema}.enqueue_invocation(v_call, p_branch, p_group, p_attempt, p_queue_expires_at, v_now, p_avoid,
+            NULL, p_span, NULL, NULL);
+        v_state := {schema}.derived_state(p_call_id);
+        IF v_state <> v_left THEN
+            UPDATE {schema}.calls SET state = v_state WHERE call_id = p_call_id;
+            PERFORM {schema}.publish_call_changed(p_call_id, v_state);
+        END IF;
+        RETURN QUERY SELECT 'applied'::text, 'new'::text, v_left, v_state, v_call.op, v_call.exchange_pattern,
+            v_call.admitted_at, v_call.sampled, v_call.trace_id, NULL::text;
         RETURN;
     END IF;
 
@@ -106,14 +124,20 @@ BEGIN
         UPDATE {schema}.call_branches SET state = 'COMPLETED' WHERE call_id = p_call_id AND branch = '';
         UPDATE {schema}.calls SET collect = p_collect WHERE call_id = p_call_id;
         FOR v_index IN 1 .. cardinality(p_names) LOOP
-            INSERT INTO {schema}.call_branches (call_id, branch, state, current_attempt, retries, redeliveries, position)
-            VALUES (p_call_id, p_names[v_index], 'QUEUED', p_attempt, p_attempt - 1, 0, v_index);
+            INSERT INTO {schema}.call_branches (
+                call_id, branch, state, current_attempt, retries, redeliveries, position, retry_attempts,
+                retry_scheduled, retry_due_at
+            ) VALUES (
+                p_call_id, p_names[v_index], 'QUEUED', p_attempt, p_attempt - 1, 0, v_index,
+                CASE WHEN v_index = 1 THEN v_unicast.retry_attempts ELSE '{}' END,
+                CASE WHEN v_index = 1 THEN v_unicast.retry_scheduled ELSE '{}' END,
+                CASE WHEN v_index = 1 THEN v_unicast.retry_due_at ELSE '{}' END);
             PERFORM {schema}.enqueue_invocation(v_call, p_names[v_index], p_names[v_index], p_attempt,
                 p_queue_expires_at, v_now, p_avoid, NULL, p_spans[v_index], NULL, NULL);
         END LOOP;
     END IF;
     UPDATE {schema}.calls SET state = 'QUEUED' WHERE call_id = p_call_id;
-    PERFORM {schema}.publish_event('calls', jsonb_build_object('call_id', p_call_id, 'state', 'QUEUED')::text);
+    PERFORM {schema}.publish_call_changed(p_call_id, 'QUEUED');
     RETURN QUERY SELECT 'applied'::text, 'new'::text, v_left, 'QUEUED'::text, v_call.op, v_call.exchange_pattern,
         v_call.admitted_at, v_call.sampled, v_call.trace_id, NULL::text;
 END

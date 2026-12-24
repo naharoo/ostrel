@@ -3,17 +3,20 @@ use std::num::NonZeroU32;
 
 use ostrel_backend::Result;
 use ostrel_backend::types::{
-    AttemptRecord, BranchRecord, CallRecord, CallState, CollectRule, DedupRef, DispatchedAttempt,
-    ForwardedToken, SessionId,
+    AttemptRecord, BranchRecord, CallRecord, CallState, CancelMark, CollectRule, DecidedOutcome,
+    DedupRef, DispatchedAttempt, ForwardedToken, ScheduledRetry, SessionId, StoppingMark,
+    UnclaimedEnd,
 };
 use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName};
+use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, Progress};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use postgres_types::Type;
 use prost::Message as _;
 use tokio_postgres::Row;
 
 use crate::backend::PostgresBackend;
-use crate::functions::{column, parse_stored, unexpected, within};
+use crate::functions::{column, field, parse_stored, unexpected, within};
+use crate::outcomes::outcome_named;
 use crate::ttl::instant;
 
 /// The group the unassigned queue of an op is stored under.
@@ -24,15 +27,27 @@ fn attempt_number(value: i32, function: &'static str) -> Result<AttemptNumber> {
         .map_err(|_zero| unexpected(function, "an attempt number above zero"))
 }
 
-fn dispatched(row: &Row) -> Result<(Branch, DispatchedAttempt)> {
+fn dispatched(row: &Row, call_id: &str) -> Result<(Branch, DispatchedAttempt)> {
     let function = "call_record";
+    let unclaimed_end = field::<Option<i64>>(row, "r_unc_at")?
+        .map(|at| {
+            Ok::<_, ostrel_backend::BackendError>(UnclaimedEnd {
+                at: instant(at)?,
+                outcome: outcome_named(row, "r_unc", call_id, function)?
+                    .ok_or_else(|| unexpected(function, "the outcome of an unclaimed attempt"))?,
+                group: field::<Option<String>>(row, "r_unc_group")?
+                    .map(|group| parse_stored::<GroupName>(&group, function))
+                    .transpose()?,
+            })
+        })
+        .transpose()?;
     Ok((
         parse_stored(&column::<String>(row, 8)?, function)?,
         DispatchedAttempt {
             attempt: attempt_number(column(row, 17)?, function)?,
             span_id: parse_stored(&column::<String>(row, 26)?, function)?,
             queued_at: instant(column(row, 24)?)?,
-            unclaimed_end: None,
+            unclaimed_end,
         },
     ))
 }
@@ -59,11 +74,18 @@ fn attempt(row: &Row) -> Result<(Branch, AttemptRecord)> {
                 .collect::<BTreeMap<_, _>>(),
             claimed_at: instant(column(row, 24)?)?,
             lease_expires_at: instant(column(row, 25)?)?,
-            stopping: None,
-            outcome: None,
+            stopping: field::<Option<i64>>(row, "r_stop_since")?
+                .map(|since| {
+                    Ok::<_, ostrel_backend::BackendError>(StoppingMark {
+                        reason: field::<Option<String>>(row, "r_stop_reason")?.unwrap_or_default(),
+                        since: instant(since)?,
+                    })
+                })
+                .transpose()?,
+            outcome: outcome_named(row, "r_aout", "", function)?,
             ended_at: ended.map(instant).transpose()?,
             span_id: parse_stored(&column::<String>(row, 26)?, function)?,
-            redelivered: false,
+            redelivered: field(row, "r_redelivered")?,
         },
     ))
 }
@@ -147,7 +169,7 @@ pub(crate) fn parse_hash(text: &str) -> Result<[u8; 32]> {
     Ok(hash)
 }
 
-fn branch(row: &Row) -> Result<BranchRecord> {
+fn branch(row: &Row, call_id: &str) -> Result<BranchRecord> {
     let function = "call_record";
     let current_attempt: i32 = column(row, 10)?;
     Ok(BranchRecord {
@@ -160,8 +182,8 @@ fn branch(row: &Row) -> Result<BranchRecord> {
         .map_err(|_zero| unexpected(function, "an attempt number above zero"))?,
         retries: within(i64::from(column::<i32>(row, 11)?), function)?,
         redeliveries: within(i64::from(column::<i32>(row, 12)?), function)?,
-        pending_outcome: None,
-        outcome: None,
+        pending_outcome: outcome_named(row, "r_pend", call_id, function)?,
+        outcome: outcome_named(row, "r_bout", call_id, function)?,
         attempts: Vec::new(),
         queued_group: column::<Option<String>>(row, 15)?
             .filter(|group| group != UNASSIGNED_QUEUE)
@@ -172,8 +194,72 @@ fn branch(row: &Row) -> Result<BranchRecord> {
             .map(|group| parse_stored::<GroupName>(group, function))
             .collect::<Result<_>>()?,
         dispatched: Vec::new(),
-        scheduled_retries: Vec::new(),
+        scheduled_retries: scheduled_retries(row, function)?,
     })
+}
+
+fn scheduled_retries(row: &Row, function: &'static str) -> Result<Vec<ScheduledRetry>> {
+    let attempts: Vec<i32> = field(row, "r_retry_attempts")?;
+    let scheduled: Vec<i64> = field(row, "r_retry_scheduled")?;
+    let due: Vec<i64> = field(row, "r_retry_due")?;
+    attempts
+        .into_iter()
+        .zip(scheduled)
+        .zip(due)
+        .map(|((attempt, scheduled_at), due_at)| {
+            Ok(ScheduledRetry {
+                attempt: attempt_number(attempt, function)?,
+                scheduled_at: instant(scheduled_at)?,
+                due_at: instant(due_at)?,
+            })
+        })
+        .collect()
+}
+
+fn progress(first: &Row) -> Result<Option<Progress>> {
+    let Some(at) = field::<Option<i64>>(first, "r_progress_at")? else {
+        return Ok(None);
+    };
+    let percent: Option<i32> = field(first, "r_progress_percent")?;
+    Ok(Some(Progress {
+        percent: percent
+            .map(|percent| within::<u32>(i64::from(percent), "call_record"))
+            .transpose()?,
+        message: field::<Option<String>>(first, "r_progress_message")?.unwrap_or_default(),
+        at: Some(instant(at)?.into()),
+    }))
+}
+
+fn cancel_mark(first: &Row) -> Result<Option<CancelMark>> {
+    field::<Option<i64>>(first, "r_cancel_at")?
+        .map(|at| {
+            Ok(CancelMark {
+                requested_at: instant(at)?,
+                reason: field::<Option<String>>(first, "r_cancel_reason")?.unwrap_or_default(),
+                by: field::<Option<String>>(first, "r_cancel_by")?.unwrap_or_default(),
+            })
+        })
+        .transpose()
+}
+
+fn decided_outcome(rows: &[Row], first: &Row, call_id: &str) -> Result<Option<DecidedOutcome>> {
+    let function = "call_record";
+    let Some(outcome) = outcome_named(first, "r_dec", call_id, function)? else {
+        return Ok(None);
+    };
+    let branches = rows
+        .iter()
+        .filter(|row| matches!(column::<String>(row, 14).as_deref(), Ok("branch")))
+        .filter(|row| matches!(column::<String>(row, 8).as_deref(), Ok(name) if !name.is_empty()))
+        .map(|row| {
+            Ok(BranchResult {
+                group: column(row, 8)?,
+                outcome: outcome_named(row, "r_bdec", call_id, function)?,
+                payload: field::<Option<Vec<u8>>>(row, "r_bdec_payload")?.unwrap_or_default(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Some(DecidedOutcome { outcome, branches }))
 }
 
 impl PostgresBackend {
@@ -188,12 +274,12 @@ impl PostgresBackend {
         let mut branches = Vec::new();
         for row in &rows {
             if column::<String>(row, 14)? == "branch" {
-                branches.push(branch(row)?);
+                branches.push(branch(row, &id.to_string())?);
             }
         }
         for row in &rows {
             let (owner, kind) = match column::<String>(row, 14)?.as_str() {
-                "dispatched" => (dispatched(row)?.0, Some(true)),
+                "dispatched" => (dispatched(row, &id.to_string())?.0, Some(true)),
                 "attempt" => (attempt(row)?.0, Some(false)),
                 _ => (Branch::Unicast, None),
             };
@@ -204,7 +290,7 @@ impl PostgresBackend {
                 continue;
             };
             match kind {
-                Some(true) => target.dispatched.push(dispatched(row)?.1),
+                Some(true) => target.dispatched.push(dispatched(row, &id.to_string())?.1),
                 Some(false) => target.attempts.push(attempt(row)?.1),
                 None => {}
             }
@@ -223,15 +309,15 @@ impl PostgresBackend {
             deadline: instant(column(first, 2)?)?,
             wait_until: column::<Option<i64>>(first, 13)?.map(instant).transpose()?,
             state: call_state(&column::<String>(first, 3)?, function)?,
-            cancel: None,
+            cancel: cancel_mark(first)?,
             collect: column::<Option<String>>(first, 29)?
                 .as_deref()
                 .map(collect_rule)
                 .transpose()?,
             branches,
-            decided_outcome: None,
-            progress: None,
-            outcome: None,
+            decided_outcome: decided_outcome(&rows, first, &id.to_string())?,
+            progress: progress(first)?,
+            outcome: outcome_named(first, "r_out", &id.to_string(), function)?,
             expires_at: expires_at.map(instant).transpose()?,
             span_id: parse_stored(&column::<String>(first, 6)?, function)?,
         }))

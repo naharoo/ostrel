@@ -46,6 +46,7 @@ fn every_part_is_idempotent_and_never_relies_on_the_search_path() {
                     || statement.starts_with("create index if not exists")
                     || statement.starts_with("create or replace function")
                     || statement.starts_with("create unique index if not exists")
+                    || statement == "do"
                     || (statement.starts_with("insert into") && statement.ends_with("do nothing")),
                 "not idempotent: {statement}"
             );

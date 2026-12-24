@@ -98,7 +98,7 @@ BEGIN
         INSERT INTO {schema}.expiry (kind, subject, due_at) VALUES ('StreamIdle', p_call.call_id, v_due)
         ON CONFLICT (kind, subject) DO UPDATE SET due_at = EXCLUDED.due_at, claim_id = NULL, held_until = NULL;
     END IF;
-    PERFORM {schema}.publish_event('calls', jsonb_build_object('call_id', p_call.call_id, 'state', 'RUNNING')::text);
+    PERFORM {schema}.publish_call_changed(p_call.call_id, 'RUNNING');
 END
 $$;
 
@@ -589,7 +589,7 @@ BEGIN
         PERFORM {schema}.enqueue_invocation(v_call, '', p_group, p_attempt, p_queue_expires_at, v_now, p_avoid,
             NULL, p_span, p_labels, p_wait);
         UPDATE {schema}.calls SET state = 'QUEUED' WHERE call_id = p_call_id;
-        PERFORM {schema}.publish_event('calls', jsonb_build_object('call_id', p_call_id, 'state', 'QUEUED')::text);
+        PERFORM {schema}.publish_call_changed(p_call_id, 'QUEUED');
         RETURN QUERY SELECT 'dispatched'::text, v_because, 'applied'::text, 'new'::text, v_left, 'QUEUED'::text,
             v_call.op, v_call.exchange_pattern, v_call.admitted_at, v_call.sampled, v_call.trace_id, NULL::bigint,
             NULL::text, NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;

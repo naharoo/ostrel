@@ -1,10 +1,14 @@
 //! A Postgres implementation of the Backend port.
 
 mod admission;
+mod attempt_progress;
 mod backend;
 mod call_record;
+mod cancellation;
 mod claiming;
+mod completion;
 mod connection;
+mod continuation;
 mod contracts;
 mod counts;
 mod dispatch_claiming;
@@ -15,7 +19,10 @@ mod layout;
 mod listing;
 mod membership;
 mod migrations;
+mod moved;
 mod nodes;
+mod outcomes;
+mod resolution;
 mod sampler;
 mod schema;
 mod settings;

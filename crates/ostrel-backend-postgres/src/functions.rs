@@ -65,6 +65,13 @@ pub(crate) fn column<'a, T: FromSql<'a>>(row: &'a Row, index: usize) -> Result<T
     })
 }
 
+/// The column `name` of `row`.
+pub(crate) fn field<'a, T: FromSql<'a>>(row: &'a Row, name: &str) -> Result<T> {
+    row.try_get(name).map_err(|source| BackendError::Internal {
+        source: Box::new(source),
+    })
+}
+
 /// The one row a function that answers a single row answered.
 pub(crate) fn only_row<'a>(rows: &'a [Row], function: &'static str) -> Result<&'a Row> {
     match rows {

@@ -13,10 +13,11 @@ CREATE OR REPLACE FUNCTION {schema}.list_calls(
     p_after text, p_wanted integer, p_op text, p_client text, p_tenant text, p_since bigint, p_states text[]
 ) RETURNS TABLE (
     r_call_id text, r_op text, r_state text, r_tenant text, r_scope text, r_client_id text, r_admitted_at bigint,
-    r_deadline bigint
+    r_deadline bigint, r_out_code text, r_out_executed text, r_out_attempts integer, r_out_details bytea
 )
 LANGUAGE sql STABLE AS $$
-    SELECT c.call_id, c.op, c.state, c.tenant, c.scope, c.client_id, c.admitted_at, c.deadline
+    SELECT c.call_id, c.op, c.state, c.tenant, c.scope, c.client_id, c.admitted_at, c.deadline,
+           (c.outcome).code, (c.outcome).executed, (c.outcome).attempts, (c.outcome).details
     FROM {schema}.calls c
     WHERE (c.expires_at IS NULL OR c.expires_at > {schema}.backend_now())
       AND c.call_id COLLATE "C" > coalesce(p_after, '') COLLATE "C"

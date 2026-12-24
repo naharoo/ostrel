@@ -285,7 +285,9 @@ async fn a_purge_waits_for_the_invocation_a_claim_holds_before_it_touches_any_en
         .await?;
 
     let mut purge = purging(&rig, &call_id.to_string()).await?;
-    let waiting = rig.until_waiting_in(&watcher, "purge_call", &mut purge).await;
+    let waiting = rig
+        .until_waiting_in(&watcher, "purge_call", &mut purge)
+        .await;
     let entry_is_free = watcher
         .client
         .batch_execute(&format!(
