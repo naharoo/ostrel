@@ -41,6 +41,7 @@ pub(crate) struct RecordingBackend {
     clock: Arc<ManualClock>,
     calls: Mutex<Vec<&'static str>>,
     notified: Mutex<Vec<Event>>,
+    accepts_acks: bool,
 }
 
 impl RecordingBackend {
@@ -49,7 +50,14 @@ impl RecordingBackend {
             clock,
             calls: Mutex::new(Vec::new()),
             notified: Mutex::new(Vec::new()),
+            accepts_acks: false,
         }
+    }
+
+    /// Answers `ack_expired` with success instead of refusing it.
+    pub(crate) fn accepting_acks(mut self) -> Self {
+        self.accepts_acks = true;
+        self
     }
 
     /// The methods that ran, in order.
@@ -345,7 +353,12 @@ impl Backend for RecordingBackend {
         _claim_id: &ClaimId,
         _ids: &[ExpiryId],
     ) -> Result<()> {
-        self.refuse("ack_expired")
+        if self.accepts_acks {
+            self.record("ack_expired");
+            Ok(())
+        } else {
+            self.refuse("ack_expired")
+        }
     }
 
     async fn sweep(&self, _kind: SweepKind, _batch: u32) -> Result<u64> {

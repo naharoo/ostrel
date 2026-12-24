@@ -351,3 +351,29 @@ async fn a_call_dropped_while_it_waits_at_a_hold_is_abandoned() {
     assert!(waiting.await.expect_err("it was aborted").is_cancelled());
     assert_eq!(hold.abandoned(), 1);
 }
+
+fn second(seconds: i64) -> ostrel_values::Ts {
+    ostrel_values::Ts::try_from(seconds * 1_000_000).expect("an instant")
+}
+
+#[test]
+fn an_ack_time_is_kept_once_for_a_kind_whose_claim_panicked_and_the_first_one_stays() {
+    let faults = Faults::default();
+    faults.record_claimed_at(ExpiryKind::Queue, second(7));
+
+    faults.record_acked_at(ExpiryKind::Queue, second(12));
+    faults.record_acked_at(ExpiryKind::Queue, second(20));
+
+    assert_eq!(faults.acked_at_of(ExpiryKind::Queue), Some(second(12)));
+}
+
+#[test]
+fn an_ack_time_is_not_kept_for_a_kind_whose_claim_did_not_panic() {
+    let faults = Faults::default();
+    faults.record_claimed_at(ExpiryKind::Queue, second(7));
+
+    faults.record_acked_at(ExpiryKind::Dispatch, second(12));
+
+    assert_eq!(faults.acked_at_of(ExpiryKind::Dispatch), None);
+    assert_eq!(faults.acked_at_of(ExpiryKind::Queue), None);
+}

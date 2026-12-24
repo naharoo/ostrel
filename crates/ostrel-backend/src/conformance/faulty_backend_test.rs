@@ -817,3 +817,178 @@ async fn an_ack_the_wrapped_backend_refuses_records_no_time_even_after_a_claim_p
     );
     assert_eq!(backend.faults().acked_at_of(ExpiryKind::Queue), None);
 }
+
+type Gated = FaultyBackend<FaultyBackend<RecordingBackend>>;
+
+fn gated(start: i64) -> (Arc<Gated>, Arc<ManualClock>) {
+    let clock = Arc::new(ManualClock::new(Ts::try_from(start).expect("an instant")));
+    let recording = RecordingBackend::new(Arc::clone(&clock)).accepting_acks();
+    (
+        Arc::new(FaultyBackend::new(FaultyBackend::new(recording))),
+        clock,
+    )
+}
+
+fn seconds(seconds: i64) -> Ts {
+    Ts::try_from(seconds * 1_000_000).expect("an instant")
+}
+
+/// Moves the clock as a test that holds the Backend's time still does.
+async fn step(backend: &Gated, clock: &ManualClock, by: Duration) {
+    let _still = backend.faults().hold_clock_still().await;
+    clock.advance(by).expect("the clock advances");
+}
+
+async fn panicking_claim(backend: &Arc<Gated>, kind: ExpiryKind) {
+    backend.faults().panic_after_claim_of(kind, 1);
+    let claim = tokio::spawn({
+        let backend = Arc::clone(backend);
+        async move {
+            backend
+                .claim_expired(ClaimId::generate(), kind, 1, Duration::from_secs(30))
+                .await
+        }
+    });
+    assert!(claim.await.expect_err("the claim panicked").is_panic());
+}
+
+async fn ack(backend: &Gated, kind: ExpiryKind) -> Result<()> {
+    backend.ack_expired(kind, &ClaimId::generate(), &[]).await
+}
+
+/// Polls `future` once, so that a step blocked behind the Backend's time is queued without being waited for;
+/// what is left is the step that did not finish.
+async fn polled_once<F: Future<Output = ()>>(
+    mut future: std::pin::Pin<Box<F>>,
+) -> Option<std::pin::Pin<Box<F>>> {
+    poll_fn(|cx| match future.as_mut().poll(cx) {
+        Poll::Ready(()) => Poll::Ready(None),
+        Poll::Pending => Poll::Ready(Some(())),
+    })
+    .await
+    .map(|()| future)
+}
+
+#[tokio::test]
+async fn a_clock_step_between_the_claim_and_the_reading_of_its_time_does_not_move_the_recorded_claim_time()
+ {
+    let (backend, clock) = gated(7_000_000);
+    backend.faults().panic_after_claim_of(ExpiryKind::Queue, 1);
+    let at_claim = backend.inner().faults().hold_calls();
+    let claim = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move {
+            backend
+                .claim_expired(
+                    ClaimId::generate(),
+                    ExpiryKind::Queue,
+                    1,
+                    Duration::from_secs(30),
+                )
+                .await
+        }
+    });
+    arrived(&at_claim, 1).await;
+    let at_reading = backend.inner().faults().hold_calls();
+    at_claim.release();
+    arrived(&at_reading, 1).await;
+
+    let stepping = polled_once(Box::pin(step(&backend, &clock, Duration::from_secs(5)))).await;
+    at_reading.release();
+    assert!(claim.await.expect_err("the claim panicked").is_panic());
+    if let Some(stepping) = stepping {
+        stepping.await;
+    }
+
+    assert_eq!(
+        backend.faults().claimed_at_of(ExpiryKind::Queue),
+        Some(seconds(7))
+    );
+    assert_eq!(clock.now(), seconds(12));
+}
+
+#[tokio::test]
+async fn a_clock_step_between_an_acknowledgement_and_the_reading_of_its_time_does_not_move_the_recorded_ack_time()
+ {
+    let (backend, clock) = gated(7_000_000);
+    panicking_claim(&backend, ExpiryKind::Queue).await;
+    let at_ack = backend.inner().faults().hold_calls();
+    let acknowledging = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move { ack(&backend, ExpiryKind::Queue).await }
+    });
+    arrived(&at_ack, 1).await;
+    let at_reading = backend.inner().faults().hold_calls();
+    at_ack.release();
+    arrived(&at_reading, 1).await;
+
+    let stepping = polled_once(Box::pin(step(&backend, &clock, Duration::from_secs(5)))).await;
+    at_reading.release();
+    acknowledging
+        .await
+        .expect("joined")
+        .expect("the ack succeeded");
+    if let Some(stepping) = stepping {
+        stepping.await;
+    }
+
+    assert_eq!(
+        backend.faults().acked_at_of(ExpiryKind::Queue),
+        Some(seconds(7))
+    );
+    assert_eq!(clock.now(), seconds(12));
+}
+
+#[tokio::test]
+async fn a_successful_acknowledgement_after_a_claim_that_panicked_records_the_time_it_took_effect() {
+    let (backend, clock) = gated(7_000_000);
+    panicking_claim(&backend, ExpiryKind::Queue).await;
+    step(&backend, &clock, Duration::from_secs(5)).await;
+
+    ack(&backend, ExpiryKind::Queue)
+        .await
+        .expect("the ack succeeded");
+
+    assert_eq!(
+        backend.faults().acked_at_of(ExpiryKind::Queue),
+        Some(seconds(12))
+    );
+}
+
+#[tokio::test]
+async fn an_acknowledgement_before_any_claim_panicked_records_no_time_and_neither_does_one_of_another_kind() {
+    let (backend, clock) = gated(7_000_000);
+    ack(&backend, ExpiryKind::Queue)
+        .await
+        .expect("the ack succeeded");
+    assert_eq!(backend.faults().acked_at_of(ExpiryKind::Queue), None);
+    panicking_claim(&backend, ExpiryKind::Queue).await;
+    step(&backend, &clock, Duration::from_secs(5)).await;
+
+    ack(&backend, ExpiryKind::Dispatch)
+        .await
+        .expect("the ack succeeded");
+
+    assert_eq!(backend.faults().acked_at_of(ExpiryKind::Dispatch), None);
+    assert_eq!(backend.faults().acked_at_of(ExpiryKind::Queue), None);
+}
+
+#[tokio::test]
+async fn only_the_first_acknowledgement_after_a_claim_that_panicked_is_timed() {
+    let (backend, clock) = gated(7_000_000);
+    panicking_claim(&backend, ExpiryKind::Queue).await;
+    step(&backend, &clock, Duration::from_secs(5)).await;
+    ack(&backend, ExpiryKind::Queue)
+        .await
+        .expect("the first ack succeeded");
+    step(&backend, &clock, Duration::from_secs(8)).await;
+
+    ack(&backend, ExpiryKind::Queue)
+        .await
+        .expect("the second ack succeeded");
+
+    assert_eq!(
+        backend.faults().acked_at_of(ExpiryKind::Queue),
+        Some(seconds(12))
+    );
+}
