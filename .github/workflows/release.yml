@@ -4,6 +4,10 @@
 # SDK on PyPI, one version everywhere: every release publishes every target, in ascending order of irreversibility
 # (image, PyPI, npm, crates.io, Maven Central), after a preflight of the credentials.
 #
+# Pushing the tag is the approval: no job waits for a click. The gate is the refusals of `just release` (only a clean,
+# up-to-date master with an unspent tag is tagged), the validation of the tag below, and the checks after the fact
+# of what each registry serves; a bad release is repaired as docs/guide/operations.md describes.
+#
 # A pull request, a push to master and a run by hand (workflow_dispatch) run every build, check and dry run up to the
 # publishing steps and send nothing anywhere: both binaries are built and checked, the image of each architecture is
 # started and probed and built as an OCI archive, each package is built, its contents checked against what the release
@@ -243,18 +247,6 @@ jobs:
       - run: scripts/release/publish-pypi.sh plan "$RUNNER_TEMP/artefacts/python"
       - run: scripts/release/publish-image.sh plan
 
-  # A release is approved once: this job runs in `release-approval`, the one environment with required reviewers,
-  # and everything that publishes descends from it through `preflight`. It holds no secret and no permission, so
-  # the click grants nothing but the go-ahead; the environment `release` below holds the secrets and the same
-  # tag rule, and no reviewers of its own.
-  approve:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment: release-approval
-    steps:
-      - run: echo "the release is approved"
-
   # The jobs that follow hold the environment `release` and each needs the one
   # before it: a release publishes in ascending order of irreversibility (an image and a PyPI release can be
   # deleted, an npm package only within 72 hours, a crate only yanked, a Maven Central version never), so that a
@@ -270,7 +262,7 @@ jobs:
   # token and the signing key signs.
   preflight:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [approve, binaries, image-test, package-image, package-crates, package-maven, package-npm, package-python]
+    needs: [binaries, image-test, package-image, package-crates, package-maven, package-npm, package-python]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
