@@ -1,79 +1,41 @@
 # Deferred work
 
-What is left out on purpose, and what a later change has to pick up. Every row names an owner that exists: a person, a change, or a milestone that is planned. The register lives here, outside `docs/milestones/`, because its rows outlive any milestone.
+What is left out on purpose lives in [GitHub issues labelled `deferred`](https://github.com/naharoo/ostrel/issues?q=is%3Aissue%20label%3Adeferred), one issue per item, each with the four parts a deferral names: what is missing, why it waits, who takes it, and what waiting costs. **A change that defers something opens its issue in the same change**; the change that does the work closes it (`Closes #n`). An issue closed by a decision instead of by the work cites the ADR that records the stance.
 
-**A change that defers something adds a row in the same change**, the way a change that adds a term updates the glossary. A row says what is missing, why it waits, who should take it, and what waiting costs. The change that does the work deletes the row.
-
-M8 closed every row it inherited: each was built, or closed by an ADR that records the stance the repository keeps from then on (a decision is reopened by a new ADR, not by a row). A new row goes in a table under a heading that says what kind of work it is, and needs an owner who exists, before the change that leaves it out is merged.
+This file stays as the stable address the ADRs and older documents cite. The register's rows moved to the issues below, under the headings they had.
 
 ## Proving a published package, not only an installed one
 
-After a tag, `check-published.sh` installs each package from its registry and loads it, and `check-released.sh` builds a consumer of each language from the files the registries serve and has it **call** through the released image, and runs each test kit's example tests against that image ([ADR 1098](adr/1098-the-post-tag-checks-fetch-what-each-registry-serves-into-the-directories-the-harness-takes-and-pull-the-image-first-so-that-an-answer-from-a-registry-is-what-a-green-says.md)). One thing is still loaded and never called.
-
-| What is missing | Why it waits | Who takes it | What waiting costs |
-|---|---|---|---|
-| **The published test kits are run, not only loaded.** The example tests run the kit of the tagged **source** (`sdks/python`, `sdks/ts`, `sdks/java`) against the released image; the `testkit` extra of `ostrel` from PyPI, `@naharoo/ostrel-testkit` from npm and `ostrel-testkit` from Maven Central are installed by `check-published.sh` and imported or resolved, and no test starts a node through them. The consumers install the SDKs, never the kits. | A consumer that depends on a kit and starts a node through it is a second harness: it needs the kit's own node source (`OSTREL_IMAGE`) and a stub contract of its own, which the example tests already have beside the source of each kit. | The maintainer, as a change of its own to the post-tag checks of `scripts/release`; nothing is scheduled. | A kit package that is broken as published and sound as source (a file missing from the tarball, a wheel without `ostrel/testkit`) is seen by the contents check before it is sent and by the load after it is published; a defect that only a started node shows would be found by the first user. |
+The published test kits are run, not only loaded: [#111](https://github.com/naharoo/ostrel/issues/111).
 
 ## The released image as a node
 
-The three test kits start the released image through its entrypoint as a `dev` node after every tag, and [ADR 1099](adr/1099-the-released-image-is-proven-as-a-dev-node-by-the-example-tests-of-the-three-kits-and-the-row-that-asked-for-the-consumer-harness-to-start-its-nodes-from-it-is-narrowed-to-the-serve-command-of-the-released-image-which-no-check-runs.md) records what that proves and what it does not.
-
-| What is missing | Why it waits | Who takes it | What waiting costs |
-|---|---|---|---|
-| **`ostrel serve` on the image the registry serves.** The kits replace the image's command (`serve`) with `dev ...`, so the default command and a mounted configuration are run on the image of the release only before the tag (`scripts/image-test.sh` in the `image-test` job, on a `memory` Backend, on an image built from the commit), never on the image pulled after it; Redis reached from inside a container is run only by the kind acceptance, likewise on an image built from the commit. | It is a job in the release workflow and a mode of `check-released.sh` that pulls the image and runs `scripts/image-test.sh <image> <version>`, which already takes an image; the release workflow was outside the work package that found the gap. | The maintainer, with the next change to the release pipeline. | A defect in what the registry serves and not in what was built (a manifest that names a different digest, the `linux/amd64` variant, which has been run only as the image of a commit) is found by the first user running `serve`. |
-| **A consumer on a host that is not Linux.** The consumer harness executes the Linux `ostrel` binary it copies out of the image, so `just consume-*` cannot run on a host whose operating system or architecture is not the image's; developers run it in the dev image. | Starting the consumer's nodes as containers on a network shared with Redis is the only way, two days in the shared harness, and CI is Linux. | The maintainer, as a change of its own to the consumer harness; nothing is scheduled. | A developer on another host runs the consumers in a container, as the dev image does. |
+`ostrel serve` on the image the registry serves: [#112](https://github.com/naharoo/ostrel/issues/112). A consumer on a host that is not Linux: [#113](https://github.com/naharoo/ostrel/issues/113).
 
 ## The Java build resolves Maven Central with no mirror
 
-The Java build is not hermetic: `gradlePluginPortal()` and `mavenCentral()` are resolved on every cold run, and five cold runs have now died on the network in two shapes (`Remote host terminated the handshake`, and `Received status code 429` for `kotlin-gradle-plugins-bom`), each of them in `:buildSrc` configuration before a line was compiled. [ADR 1087](adr/1087-the-java-builds-of-one-event-are-counted-and-pinned-and-restore-the-gradle-home-by-restore-keys-and-the-mirror-that-would-remove-the-cause-is-not-this-repositorys.md) reduces what the repository can: the Gradle builds of one pull-request event are six, counted by `xtask` and pinned, and every Gradle job restores the Gradle home by `setup-gradle`'s restore keys. What it cannot do is remove the cold resolution.
-
-| What is missing | Why it waits | Who takes it | What waiting costs |
-|---|---|---|---|
-| **A mirror or a repository proxy of Maven Central and the Gradle Plugin Portal**, with the repository declarations of `sdks/java` pointed at it. Until one exists a cold resolution reaches Maven Central: a cache that misses every key, an evicted entry, a changed wrapper, and every tag build, since `maven-validate`, which builds the artefact the release publishes, sets up no cache. | It needs a repository manager the project owns or rents and a decision about who operates it; nothing inside the repository provides one. The restore of the Gradle home narrows how often a run resolves cold on the strength of the action's documentation, and no run of it has been seen. | The maintainer, outside the repository; the declarations then change in a package of their own. | A Java job that fails on the network and not on the build, on a run that restores nothing: the first push of a branch, a tag. It costs a re-run, and the risk is habituation, a network red that stops being read. **The row is deleted when a real run on the default branch shows, in the job summary of `setup-gradle`, an entry written by one job restored by another and by a pull request that changed a version of the build.** |
+[#114](https://github.com/naharoo/ostrel/issues/114).
 
 ## The deprecation warning is not observed in the conformance vocabulary
 
-| What is missing | Why it waits | Who takes it | What waiting costs |
-|---|---|---|---|
-| **An observation of the deprecation warning in the conformance vocabulary**, so that a `Welcome.sdk_status` that is `DEPRECATED` is seen to warn, and a status the SDK cannot name is seen not to. Today the warning is a line in each SDK's own log, which no driver reports. | The reading of an unknown status (no warning) is decided in [ADR 1077](adr/1077-an-sdk-status-a-register-refusal-reason-and-a-stream-end-code-the-sdk-cannot-name-never-change-what-the-responder-does.md) and is asserted only in part: that the session registers and serves. A log capture in four drivers is a day for a warning that changes no delivery, safety or security guarantee. | The maintainer, with the next change that touches the logging of an SDK. | A port that read an unknown `sdk_status` as `DEPRECATED` would warn about a state nobody said, and no scenario would fail. |
+[#115](https://github.com/naharoo/ostrel/issues/115).
 
 ## Deleting `docs/milestones/` when the roadmap is delivered
 
-[ADR 0040](adr/0040-delivery-workflow.md) deletes `docs/milestones/` when the roadmap is delivered, and the roadmap now ends with [M13](milestones/M13.md) ([ADR 1200](adr/1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md), [ADR 1400](adr/1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md)), so the deletion falls due when M13 is delivered, not when M11 is.
-
-| What is missing | Why it waits | Who takes it | What waiting costs |
-|---|---|---|---|
-| **A way to delete `docs/milestones/` without voiding the citations of accepted ADRs.** 33 files outside the directory link into it: 28 accepted ADRs, which are immutable except their Status line, and five documents (`README.md`, `docs/guide/README.md`, `docs/design/ui/README.md`, `docs/spec/00-how-to-read.md`, `docs/spec/31-milestones.md`). Deleting the directory makes `cargo xtask links` fail the gate on each of them. | The deletion is not due before M13 is delivered, and how to keep 28 immutable ADRs true when what they cite is gone (point them at the commit that last held the files, move what they cite, or keep the directory) is the maintainer's to rule; an agent cannot rewrite an accepted ADR. | M13, the milestone whose delivery makes the deletion fall due. | Nothing is wrong while the directory stays. If the deletion is done without this, the link check fails on 33 files, or the ADRs are edited past their Status line, which the ADR rules forbid. |
+[#116](https://github.com/naharoo/ostrel/issues/116).
 
 ## The reset and the in-process benchmarks on the deployed environment (M11a)
 
-The remote rig runs the reset command of the bench environment before each benchmark and then waits for every node to answer ready ([ADR 1203](adr/1203-the-reset-command-runs-once-before-each-benchmark-and-a-node-that-is-not-ready-after-it-is-named.md), [ADR 1206](adr/1206-the-remote-rig-spreads-callers-and-responders-over-the-nodes-pushes-the-contracts-after-each-reset-reads-the-backends-info-around-each-run-and-holds-the-connections-itself-on-each-node.md)). The unlink it contains is built and tested (`prefix_unlink::unlink_prefix`), and the reset script of the bench environment calls it as the command line [ADR 1211](adr/1211-the-reset-unlinks-by-the-harnesss-unlink-command-once-for-each-prefix-and-the-address-of-every-node-changes.md) fixes, which the `unlink` subcommand of `ostrel-bench` serves ([ADR 1217](adr/1217-the-unlink-accepts-a-prefix-that-ends-in-a-dash-because-the-harnesss-own-prefix-is-one.md)).
-
-| What is missing | Why it waits | Who takes it | What waiting costs |
-|---|---|---|---|
-| **A reset that really replaces the nodes, run against real nodes.** The rig finds, checks and connects to the nodes again after each reset ([ADR 1209](adr/1209-a-reset-replaces-the-nodes-so-the-remote-rig-is-established-again-after-each-one.md)); that is tested through the `Access` seam with nodes that move ([ADR 1216](adr/1216-the-remote-rigs-reestablishing-is-tested-through-the-access-it-is-given-and-the-processes-of-a-test-or-a-reset-are-ended-as-a-group-by-the-kill-program.md)), and the end-to-end reset restarts no node. | A real service exists only after the maintainer's apply of the bench environment, and a local cluster whose nodes a command can restart at new ports is a harness `ostrel-e2e` does not have. | M11b, the maintainer's own run on the deployed environment, or a restartable local cluster harness if the maintainer asks for one first. | The first real reset is the first run of that path against real nodes; a fault there ends the run at the reset it fails. |
-| **The four in-process benchmarks under the `bench-runner` ACL on a real Valkey.** `claim`, `branches`, `waiters` and `herd` seed under `--key-prefix`, which the bench environment gives as `bench-remote:`, inside the runner's `~bench-*` and the reset's `bench-` ([ADR 1218](adr/1218-the-in-process-benchmarks-are-given-a-keyspace-of-their-own-under-the-runners-rule-and-not-the-nodes.md)); they need scripting and publish and subscribe on that keyspace. | `tofu test` pins the strings and the end-to-end test runs the four under a Redis user with the runner's rule and prefix; ElastiCache for Valkey, whose access strings differ from Redis's and which exists only after the maintainer's apply, has not been tried. | M11b, the maintainer's run on the deployed environment. | These four benchmarks are untried on ElastiCache: a command its ACL refuses ends the run at its first seed, and is recorded as an ADR and in the operations guide. |
+A reset that really replaces the nodes, run against real nodes: [#117](https://github.com/naharoo/ostrel/issues/117). The four in-process benchmarks under the `bench-runner` ACL on a real Valkey: [#118](https://github.com/naharoo/ostrel/issues/118).
 
 ## A node container a failed run leaves behind
 
-Cleaning up after M10, two containers were found still running an Ostrel node eleven and twelve hours after the runs that started them (`dev --data-bind 0.0.0.0:7700 --control-bind 0.0.0.0:7790`), each holding its bound ports. Cleanup is part of a test, also when the test fails; a leftover node answering on a port is exactly the shared, unguessed state the deterministic-tests rules forbid.
-
-| What is missing | Why it waits | Who takes it | What waiting costs |
-|---|---|---|---|
-| **A run that removes its node containers on every exit, the bad ones included.** The leaked pair was started outside the testcontainers harness (whose reaper removes what a run leaves), so some probe or test starts nodes directly and does not remove them when it is interrupted or fails. Finding that caller and giving it the same remove-on-drop guarantee is the work. | The two containers were found and removed during M10's cleanup, after M11's scope was fixed; which caller leaked them is not yet established, and a fix that guesses the caller would prove nothing. | The maintainer schedules it; it fits any milestone that touches the e2e harness next. | Until then an interrupted run can leave a node holding `7700`/`7790` on the machine that ran it, and the next run against those ports meets a stranger's node. |
+[#119](https://github.com/naharoo/ostrel/issues/119).
 
 ## The contract options as a buf module
 
-A contract repository vendors `ostrel/options.proto` from the release tag it targets, fetched raw from `https://raw.githubusercontent.com/naharoo/ostrel/v<X.Y.Z>/crates/ostrel-gateway-proto/proto/ostrel/options.proto` (the `proto/ostrel/options.proto` path of the repository root is a symlink, which a raw fetch returns as its link text); `buf.yaml` and a module on the Buf Schema Registry do not exist.
-
-| What is missing | Why it waits | Who takes it | What waiting costs |
-|---|---|---|---|
-| **`ostrel/options.proto` published as a buf module (BSR)**, so that a contract repository declares a dependency on it instead of vendoring the file. | Publishing needs a Buf organisation and a push step in the release pipeline, both outside the repository; vendoring from a release tag works with `protoc` and `buf` alike. | The maintainer, as a change of its own to the release pipeline; nothing is scheduled. | Each contract repository carries its own copy of the options file and updates it by hand when it moves to a newer release. |
+[#120](https://github.com/naharoo/ostrel/issues/120).
 
 ## More than one Backend engine thread
 
-Every node of a cluster sends its Backend work to one Redis or Valkey primary, whose commands run on one engine thread; the records of [aws-2026-12-23](benchmarks/aws-2026-12-23.md) found that thread saturated first in every cell. [M13](milestones/M13.md) lowers the cost of each call on it and does not add a second ([ADR 1400](adr/1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md)).
-
-| What is missing | Why it waits | Who takes it | What waiting costs |
-|---|---|---|---|
-| **A Backend spread over more than one engine thread**: sharding calls across several primaries, or Redis Cluster, which [§21](spec/21-backend-redis.md) does not support. | Every atomic step of a call assumes one primary holds all of the call's keys and the cross-call sets (queues, group places, quotas, dedup); spreading them needs a placement of keys by call or by op and a rule for the steps that read across calls. It is the next lever only if M13's measurements show the single thread still keeps unary throughput from the target. | The maintainer, after M13's AWS record and its decision on a thinner Backend port. | Unary throughput of a whole cluster stays bounded by one engine thread, whatever the number of nodes: about 1 000 calls/s on `cache.m7g.large` as last measured. |
+[#121](https://github.com/naharoo/ostrel/issues/121).

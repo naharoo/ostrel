@@ -15,7 +15,7 @@ Roadmap work in progress: read `docs/milestones/README.md` before implementing a
 | How to test | `docs/TESTING.md` |
 | How to write a test that cannot fail intermittently | `.opencode/skills/deterministic-tests/SKILL.md` |
 | How to write code and comments | `docs/CODESTYLE.md` |
-| What is deliberately left for later | `docs/DEFERRED.md` |
+| What is deliberately left for later | GitHub issues labelled `deferred` ([`docs/DEFERRED.md`](docs/DEFERRED.md) points to them) |
 
 ## Rules
 
@@ -47,4 +47,4 @@ All work goes through `just` (CI runs the same recipes):
 
 ## Git
 
-Conventional Commits (`feat(core): …`, `test(backend): …`, `docs: …`). One branch and one PR per work package; the maintainer reviews and merges. Never add AI attribution or session links to commits or PRs.
+Conventional Commits (`feat(core): …`, `test(backend): …`, `docs: …`). One branch and one PR per delivery — a work package, or a whole orchestrated delivery — whatever it covers; the maintainer reviews and merges. A change that defers something opens a GitHub issue labelled `deferred` in the same change ([`docs/DEFERRED.md`](docs/DEFERRED.md)); the change that does the work closes it. Never add AI attribution or session links to commits or PRs.

@@ -211,7 +211,7 @@ The last command should print `0` once the destroy has settled (the tag API lags
 
 ## What is left for the maintainer after the cells
 
-Two rows of [`DEFERRED.md`](../../../docs/DEFERRED.md) are assigned to the maintainer's run on the deployed environment: the first real reset against real nodes (`bench-cluster reset` replaces every node, and the rig finds them again), and `claim`, `branches`, `waiters` and `herd` under the `bench-runner` ACL on a real Valkey. A run that works through them closes them; the record says so, and a fault in either is recorded as an ADR and in the operations guide, not worked around quietly.
+Two deferred issues ([#117](https://github.com/naharoo/ostrel/issues/117) and [#118](https://github.com/naharoo/ostrel/issues/118), via [`DEFERRED.md`](../../../docs/DEFERRED.md)) are assigned to the maintainer's run on the deployed environment: the first real reset against real nodes (`bench-cluster reset` replaces every node, and the rig finds them again), and `claim`, `branches`, `waiters` and `herd` under the `bench-runner` ACL on a real Valkey. A run that works through them closes them; the record says so, and a fault in either is recorded as an ADR and in the operations guide, not worked around quietly.
 
 ## Cost
 
