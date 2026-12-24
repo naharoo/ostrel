@@ -10,9 +10,9 @@ use std::time::Duration;
 use ostrel_backend::conformance::BackendFactory;
 use ostrel_backend::types::{
     AttemptProgress, AttemptResult, CallFilter, CallSelector, CancelRequest, ClaimId, ClaimRequest,
-    DispatchSpec, DispatchedClaim, LocalClaim, Next, NodeInfo, Page, RegFilter, RegRenewal,
-    Registration, Resolve, ResolveReason, ResolveTarget, RevisionNumber, Seq, SpanId, SweepKind,
-    Target,
+    DispatchSpec, DispatchedClaim, Invocation, LocalClaim, Next, NodeInfo, Page, RegFilter,
+    RegRenewal, Registration, Resolve, ResolveReason, ResolveTarget, RevisionNumber, Seq, SpanId,
+    SweepKind, Target,
 };
 use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, ManualClock};
 use ostrel_backend_postgres::PostgresBackend;
@@ -183,6 +183,41 @@ async fn use_every_built_method(backend: &PostgresBackend) -> Result<(), BoxErro
     sweep_and_leave(backend, &package, &op, &node).await
 }
 
+async fn finish_claimed(
+    backend: &PostgresBackend,
+    responder: &Registration,
+    invocations: &[Invocation],
+) -> Result<(), BoxError> {
+    for invocation in invocations {
+        backend
+            .progress(&[AttemptProgress {
+                attempt_ref: invocation.attempt_ref.clone(),
+                session_id: responder.session_id.clone(),
+                node_id: responder.node_id,
+                lease_ttl: Duration::from_secs(30),
+                progress: None,
+            }])
+            .await?;
+        backend
+            .resolve(Resolve {
+                reason: ResolveReason::Deadline,
+                target: ResolveTarget::Call(invocation.attempt_ref.call_id),
+                next: Next::Final,
+            })
+            .await?;
+        backend
+            .complete(
+                &invocation.attempt_ref,
+                AttemptResult::Ok {
+                    result: bytes::Bytes::from_static(b"done"),
+                },
+                Next::Final,
+            )
+            .await?;
+    }
+    Ok(())
+}
+
 async fn use_every_call_method(
     backend: &PostgresBackend,
     responder: &Registration,
@@ -227,33 +262,7 @@ async fn use_every_call_method(
             continuation: None,
         })
         .await?;
-    for invocation in &claimed.invocations {
-        backend
-            .progress(&[AttemptProgress {
-                attempt_ref: invocation.attempt_ref.clone(),
-                session_id: responder.session_id.clone(),
-                node_id: responder.node_id,
-                lease_ttl: Duration::from_secs(30),
-                progress: None,
-            }])
-            .await?;
-        backend
-            .resolve(Resolve {
-                reason: ResolveReason::Deadline,
-                target: ResolveTarget::Call(invocation.attempt_ref.call_id),
-                next: Next::Final,
-            })
-            .await?;
-        backend
-            .complete(
-                &invocation.attempt_ref,
-                AttemptResult::Ok {
-                    result: bytes::Bytes::from_static(b"done"),
-                },
-                Next::Final,
-            )
-            .await?;
-    }
+    finish_claimed(backend, responder, &claimed.invocations).await?;
     let stepped = admitted()?;
     backend.admit(stepped.clone()).await?;
     let stepped_claim = backend

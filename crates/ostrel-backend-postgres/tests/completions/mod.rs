@@ -8,7 +8,7 @@ use crate::queues::{claiming, to_group};
 use bytes::Bytes;
 use ostrel_backend::types::{AttemptResult, DedupSpec, Next};
 use ostrel_backend::{Backend, BoxError};
-use ostrel_values::NodeId;
+use ostrel_values::{NodeId, Ts};
 
 const RETENTION_MS: u64 = 1_000;
 const WINDOW_MICROS: i64 = 600_000_000;
@@ -62,7 +62,7 @@ async fn a_call_that_completes_a_dedup_record_is_kept_as_long_as_the_record_when
         .await?
         .ok_or("the call is gone")?;
     assert_eq!(
-        record.expires_at.map(|at| at.unix_micros()),
+        record.expires_at.map(Ts::unix_micros),
         Some(START + WINDOW_MICROS),
         "the call outlives its retention of {RETENTION_MS} ms until its record expires"
     );
@@ -107,7 +107,7 @@ async fn a_call_whose_retention_is_longer_than_the_dedup_window_is_kept_for_its_
         .await?
         .ok_or("the call is gone")?;
     assert_eq!(
-        record.expires_at.map(|at| at.unix_micros()),
+        record.expires_at.map(Ts::unix_micros),
         Some(START + 86_400_000_000)
     );
     Ok(())

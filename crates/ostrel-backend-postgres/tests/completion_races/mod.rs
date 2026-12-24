@@ -125,14 +125,15 @@ fn completing(rig: &Rig, attempt: &AttemptRef) -> JoinHandle<Result<Completion, 
     })
 }
 
-fn dispatching(rig: &Rig, call_id: CallId) -> JoinHandle<Result<Transition, BackendError>> {
+fn dispatching(
+    rig: &Rig,
+    call_id: CallId,
+) -> Result<JoinHandle<Result<Transition, BackendError>>, BoxError> {
     let backend = Arc::clone(&rig.backend);
-    let spec = second_attempt(rig);
-    tokio::spawn(async move {
-        backend
-            .dispatch(&call_id, spec.expect("a dispatch spec"))
-            .await
-    })
+    let spec = second_attempt(rig)?;
+    Ok(tokio::spawn(async move {
+        backend.dispatch(&call_id, spec).await
+    }))
 }
 
 fn cancelling(rig: &Rig, call_id: CallId) -> JoinHandle<Result<CancelResult, BackendError>> {
@@ -260,7 +261,7 @@ async fn a_dispatch_that_takes_the_call_row_before_a_completion_is_applied_and_t
     let rig = rig(Duration::from_secs(60)).await?;
     let scene = backing_off_while_the_first_attempt_stops(&rig).await?;
     let (gate, watcher) = holding(&rig, &scene.call_id).await?;
-    let mut dispatch = dispatching(&rig, scene.call_id);
+    let mut dispatch = dispatching(&rig, scene.call_id)?;
     rig.until_waiting_in(&watcher, "dispatch_call", &mut dispatch)
         .await?;
     let mut completion = completing(&rig, &scene.attempt);
@@ -296,7 +297,7 @@ async fn a_dispatch_that_takes_the_call_row_after_a_completion_is_stale_and_queu
     let mut completion = completing(&rig, &scene.attempt);
     rig.until_waiting_in(&watcher, "complete_attempt", &mut completion)
         .await?;
-    let mut dispatch = dispatching(&rig, scene.call_id);
+    let mut dispatch = dispatching(&rig, scene.call_id)?;
     rig.until_waiting_in(&watcher, "dispatch_call", &mut dispatch)
         .await?;
 

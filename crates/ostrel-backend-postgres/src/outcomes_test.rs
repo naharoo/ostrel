@@ -100,7 +100,7 @@ fn a_cancelled_result_is_an_unrequested_cancel_while_running_and_cancelled_while
     assert_eq!(reported.running.code, "RESPONDER_FAILED");
     assert_eq!(running.detail_code, "UNREQUESTED_CANCEL");
     assert_eq!(reported.stopping.code, "CANCELLED");
-    assert!(reported.stopping.details.is_empty());
+    assert_eq!(reported.stopping.details.len(), 0);
 }
 
 #[test]
