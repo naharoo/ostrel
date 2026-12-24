@@ -12,7 +12,7 @@ use crate::queues::{admitted, claiming, queued, to_group};
 use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptResult, CallSelector, CancelRequest, ClaimId, DedupSpec, Expired, ExpiryId, ExpiryKind,
-    ExpirySubject, Next, NodeInfo, SweepKind, TtlError,
+    ExpirySubject, Next, NodeInfo, QuotaCheck, SweepKind, TtlError,
 };
 use ostrel_backend::{Backend, BackendError, BoxError, Clock};
 use ostrel_gateway_proto::identifiers::CallId;
@@ -676,6 +676,237 @@ async fn a_claim_sent_again_after_its_hold_lapsed_neither_repeats_nor_releases_a
         still_marked, 1,
         "releasing this claim leaves the entry of the hold that lapsed as it was"
     );
+}
+
+async fn lock_rows(gate: &Gate, rig: &Rig, table: &str, filter: &str) -> Result<(), BoxError> {
+    gate.client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".{table} WHERE {filter} FOR UPDATE",
+            rig.schema
+        ))
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_release_passes_an_entry_another_transaction_holds_and_leaves_it_held_by_the_claim() {
+    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    let held = admitted(&rig).await.unwrap();
+    rig.clock.advance(PAST_THE_DISPATCH_GRACE).unwrap();
+    claim_dispatches(&rig, "reaper-a").await.unwrap();
+    let gate = rig.gate().await.unwrap();
+    lock_entry(&gate, &rig, "Dispatch", &held.to_string())
+        .await
+        .unwrap();
+
+    let backend = Arc::clone(&rig.backend);
+    let claim = claim_id("reaper-a").unwrap();
+    passing(&rig, "release_expired", async move {
+        backend.release_expired(ExpiryKind::Dispatch, &claim).await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let still_marked = rig
+        .count(&format!(
+            "SELECT count(*) FROM \"{}\".expiry WHERE kind = 'Dispatch' AND claim_id = 'reaper-a'",
+            rig.schema
+        ))
+        .await
+        .unwrap();
+    gate.client.batch_execute("ROLLBACK").await.unwrap();
+    let before_the_hold_ends = claim_dispatches(&rig, "reaper-b").await.unwrap();
+
+    assert_eq!(still_marked, 1, "the entry the transition held was passed");
+    assert_eq!(
+        before_the_hold_ends,
+        Vec::new(),
+        "the entry stays hidden for the hold of the claim that was released"
+    );
+}
+
+#[tokio::test]
+async fn a_claim_passes_the_lapsed_record_of_another_claim_that_a_transaction_holds_and_deletes_it_once_released()
+ {
+    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    admitted(&rig).await.unwrap();
+    rig.clock.advance(PAST_THE_DISPATCH_GRACE).unwrap();
+    claim_dispatches(&rig, "reaper-a").await.unwrap();
+    rig.clock.advance(CLAIM_TTL).unwrap();
+    let gate = rig.gate().await.unwrap();
+    lock_rows(&gate, &rig, "expiry_claims", "claim_id = 'reaper-a'")
+        .await
+        .unwrap();
+    let records_of_a = format!(
+        "SELECT count(*) FROM \"{}\".expiry_claims WHERE claim_id = 'reaper-a'",
+        rig.schema
+    );
+
+    claim_passing(&rig, ExpiryKind::Dispatch, "reaper-b")
+        .await
+        .unwrap();
+    let kept = rig.count(&records_of_a).await.unwrap();
+    gate.client.batch_execute("ROLLBACK").await.unwrap();
+    claim_dispatches(&rig, "reaper-c").await.unwrap();
+
+    assert_eq!(kept, 1, "the record a transaction held was passed");
+    assert_eq!(rig.count(&records_of_a).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_sweep_of_results_passes_a_call_another_transaction_holds_and_takes_it_once_released() {
+    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    let held = ended(&rig).await.unwrap();
+    rig.clock.advance(PAST_THE_RESULT_RETENTION).unwrap();
+    let gate = rig.gate().await.unwrap();
+    crate::queues::lock_call(&gate, &rig, &held).await.unwrap();
+
+    let while_held = sweep_passing(&rig, SweepKind::Results, "sweep_results")
+        .await
+        .unwrap();
+    gate.client.batch_execute("ROLLBACK").await.unwrap();
+    let once_released = rig.backend.sweep(SweepKind::Results, 10).await.unwrap();
+
+    assert_eq!((while_held, once_released), (0, 1));
+}
+
+#[tokio::test]
+async fn a_sweep_of_dedup_passes_an_answer_another_transaction_holds_and_takes_it_once_released() {
+    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    completed(
+        &rig,
+        Some(DedupSpec::of("client-a", "key-1", [1; 32])),
+        "claim-1",
+    )
+    .await
+    .unwrap();
+    let mut attaching = call(None).unwrap();
+    attaching.dedup = Some(DedupSpec::of("client-a", "key-1", [1; 32]));
+    rig.backend.admit(attaching).await.unwrap();
+    rig.clock.advance(PAST_THE_RESULT_RETENTION).unwrap();
+    let gate = rig.gate().await.unwrap();
+    lock_rows(&gate, &rig, "admit_answers", "true")
+        .await
+        .unwrap();
+
+    let while_held = sweep_passing(&rig, SweepKind::Dedup, "sweep_dedup")
+        .await
+        .unwrap();
+    let kept = rows(&rig, "admit_answers").await.unwrap();
+    gate.client.batch_execute("ROLLBACK").await.unwrap();
+    let once_released = rig.backend.sweep(SweepKind::Dedup, 10).await.unwrap();
+
+    assert_eq!(
+        (while_held, kept),
+        (1, 1),
+        "the expired record was deleted and the answer a transaction held was passed"
+    );
+    assert_eq!(once_released, 1);
+    assert_eq!(rows(&rig, "admit_answers").await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_sweep_of_dedup_passes_the_in_flight_record_of_a_gone_call_another_transaction_holds_and_takes_it_once_released()
+ {
+    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    let mut keyed = call(None).unwrap();
+    keyed.dedup = Some(DedupSpec::of("client-a", "lost", [1; 32]));
+    rig.backend.admit(keyed.clone()).await.unwrap();
+    rig.backend.lose_call(&keyed.call_id).await.unwrap();
+    let gate = rig.gate().await.unwrap();
+    lock_rows(&gate, &rig, "dedup_records", "state = 'IN_FLIGHT'")
+        .await
+        .unwrap();
+
+    let while_held = sweep_passing(&rig, SweepKind::Dedup, "sweep_dedup")
+        .await
+        .unwrap();
+    let kept = rows(&rig, "dedup_records").await.unwrap();
+    gate.client.batch_execute("ROLLBACK").await.unwrap();
+    let once_released = rig.backend.sweep(SweepKind::Dedup, 10).await.unwrap();
+
+    assert_eq!((while_held, kept), (0, 1));
+    assert_eq!(once_released, 1);
+    assert_eq!(rows(&rig, "dedup_records").await.unwrap(), 0);
+}
+
+/// A call that took the quotas and was cancelled, a second later.
+async fn cancelled_with(rig: &Rig, quotas: Vec<QuotaCheck>) -> Result<(), BoxError> {
+    let mut new = call(None)?;
+    new.quotas = quotas;
+    rig.backend.admit(new.clone()).await?;
+    rig.backend
+        .cancel(
+            CallSelector::CallId(new.call_id),
+            CancelRequest {
+                reason: "no longer wanted".to_owned(),
+                by: "test".to_owned(),
+            },
+        )
+        .await?;
+    rig.clock.advance(Duration::from_secs(2))?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sweep_of_quotas_passes_a_rate_state_another_transaction_holds_and_takes_it_once_released()
+ {
+    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    cancelled_with(&rig, vec![rate("rate-a")]).await.unwrap();
+    let gate = rig.gate().await.unwrap();
+    lock_rows(&gate, &rig, "quota_rates", "true").await.unwrap();
+
+    let while_held = sweep_passing(&rig, SweepKind::Quotas, "sweep_quotas")
+        .await
+        .unwrap();
+    let kept = rows(&rig, "quota_rates").await.unwrap();
+    gate.client.batch_execute("ROLLBACK").await.unwrap();
+    let once_released = rig.backend.sweep(SweepKind::Quotas, 10).await.unwrap();
+
+    assert_eq!((while_held, kept), (0, 1));
+    assert_eq!(once_released, 1);
+    assert_eq!(rows(&rig, "quota_rates").await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_sweep_of_quotas_passes_a_slot_another_transaction_holds_and_takes_it_once_released() {
+    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    cancelled_with(&rig, vec![slots("slots", 10)])
+        .await
+        .unwrap();
+    let gate = rig.gate().await.unwrap();
+    lock_rows(&gate, &rig, "quota_slots", "true").await.unwrap();
+
+    let while_held = sweep_passing(&rig, SweepKind::Quotas, "sweep_quotas")
+        .await
+        .unwrap();
+    let kept = rows(&rig, "quota_slots").await.unwrap();
+    gate.client.batch_execute("ROLLBACK").await.unwrap();
+    let once_released = rig.backend.sweep(SweepKind::Quotas, 10).await.unwrap();
+
+    assert_eq!((while_held, kept), (0, 1));
+    assert_eq!(once_released, 1);
+    assert_eq!(rows(&rig, "quota_slots").await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_sweep_of_calls_passes_the_claim_rows_another_transaction_holds_and_deletes_them_once_released()
+ {
+    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    three_claims(&rig).await.unwrap();
+    rig.clock.advance(REPLAY_WINDOW).unwrap();
+    let gate = rig.gate().await.unwrap();
+    lock_rows(&gate, &rig, "claims", "true").await.unwrap();
+
+    let while_held = sweep_passing(&rig, SweepKind::Calls, "sweep_calls")
+        .await
+        .unwrap();
+    let kept = rows(&rig, "claims").await.unwrap();
+    gate.client.batch_execute("ROLLBACK").await.unwrap();
+    rig.backend.sweep(SweepKind::Calls, 10).await.unwrap();
+
+    assert_eq!((while_held, kept), (0, 3));
+    assert_eq!(rows(&rig, "claims").await.unwrap(), 0);
 }
 
 #[tokio::test]
