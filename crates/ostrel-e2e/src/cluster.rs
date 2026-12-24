@@ -396,7 +396,7 @@ impl Deployment {
     }
 
     /// Moves the clock file by `by` and tells no node, so that no node reads the move until something nudges it:
-    /// the state every node is in between the nudge of [`Cluster::move_clock`] and the moment its probe thread
+    /// the state every node is in between the nudge of [`Deployment::move_clock`] and the moment its probe thread
     /// has adopted the move, held open for as long as the scenario needs.
     pub fn move_clock_without_telling_the_nodes(&self, by: Duration) -> Result<(), ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
@@ -529,7 +529,7 @@ impl Deployment {
             .await
     }
 
-    /// As [`Cluster::client_on_the_manual_clock`], of the gateway at `endpoint`, such as a proxy's, which asks
+    /// As [`Deployment::client_on_the_manual_clock`], of the gateway at `endpoint`, such as a proxy's, which asks
     /// `node` for its tokens.
     pub async fn client_through_on_the_manual_clock(
         &self,
@@ -552,7 +552,7 @@ impl Deployment {
     }
 
     /// Answers once exactly `count` timers of the SDK named `wait` (see `ostrel_sdk::time::waits`) are asleep in
-    /// this process, the callers made by [`Cluster::client_on_the_manual_clock`] among them.
+    /// this process, the callers made by [`Deployment::client_on_the_manual_clock`] among them.
     pub async fn until_sdk_asleep(&self, wait: Wait, count: usize) -> Result<(), ClusterError> {
         Ok(until(
             "the SDK's timers asleep on their waits",
@@ -585,7 +585,7 @@ impl Deployment {
         .await?)
     }
 
-    /// As [`Cluster::until_sdk_wait_settled`], in the responder process `responder`, which follows the manual
+    /// As [`Deployment::until_sdk_wait_settled`], in the responder process `responder`, which follows the manual
     /// clock.
     pub async fn until_responder_wait_settled(
         &self,
@@ -667,7 +667,7 @@ impl Deployment {
 
     /// Starts a responder process of the group `group` that reaches the cluster through `node` and whose timers
     /// (its Session's heartbeat and silence against the lease, its reconnect back-off, the deadline of its
-    /// handlers) read the manual clock of the cluster, as [`Cluster::client_on_the_manual_clock`] does for a
+    /// handlers) read the manual clock of the cluster, as [`Deployment::client_on_the_manual_clock`] does for a
     /// caller.
     pub fn responder_on_the_manual_clock(
         &self,
@@ -683,7 +683,7 @@ impl Deployment {
         )
     }
 
-    /// As [`Cluster::responder_on_the_manual_clock`], of the gateway at `endpoint`, such as a proxy's, with its
+    /// As [`Deployment::responder_on_the_manual_clock`], of the gateway at `endpoint`, such as a proxy's, with its
     /// tokens from the server at `token_server`.
     pub fn responder_on_the_manual_clock_via(
         &self,
@@ -697,7 +697,7 @@ impl Deployment {
         self.start_following_the_manual_clock(&args)
     }
 
-    /// As [`Cluster::responder_on_the_manual_clock`], of a responder that also serves the `Feed` streaming ops of
+    /// As [`Deployment::responder_on_the_manual_clock`], of a responder that also serves the `Feed` streaming ops of
     /// the orders contract: its heartbeat renews its registrations only when a scenario moves the clock, so the
     /// credits it advertises change only then.
     pub fn feed_responder_on_the_manual_clock(
@@ -840,7 +840,7 @@ impl Deployment {
         .await?)
     }
 
-    /// As [`Cluster::until_exactly_instances_asleep_after`] for the first move.
+    /// As [`Deployment::until_exactly_instances_asleep_after`] for the first move.
     pub async fn until_exactly_instances_asleep(
         &self,
         node: usize,
@@ -994,7 +994,7 @@ impl Deployment {
             .await
     }
 
-    /// As [`Cluster::until_every_instance_asleep_after`] for the first move: every live instance sleeps.
+    /// As [`Deployment::until_every_instance_asleep_after`] for the first move: every live instance sleeps.
     pub async fn until_every_instance_asleep(
         &self,
         node: usize,
@@ -1004,7 +1004,7 @@ impl Deployment {
             .await
     }
 
-    /// Moves the clock by `by` as [`Cluster::advance_clock`] does, once the heartbeat of the lease of every running
+    /// Moves the clock by `by` as [`Deployment::advance_clock`] does, once the heartbeat of the lease of every running
     /// node sleeps. The heartbeat renews the lease only when a move reaches it, so a move that lands while it is
     /// inside a renewal is one it misses: the lease then ends in the new time and the node is given up although it
     /// is alive. A scenario that moves the clock by the lease of a node and needs the nodes it did not kill to stay
@@ -1026,7 +1026,7 @@ impl Deployment {
         self.launch.timing.invoke_keepalive_interval
     }
 
-    /// Answers once the loop `label` of every running node sleeps on its wait, as [`Cluster::until_asleep`] says
+    /// Answers once the loop `label` of every running node sleeps on its wait, as [`Deployment::until_asleep`] says
     /// for one node.
     pub async fn until_every_node_asleep(&self, label: &str) -> Result<(), ClusterError> {
         let asleep: Vec<Option<u64>> = self
@@ -1072,7 +1072,7 @@ impl Deployment {
         Ok(asleep)
     }
 
-    /// Moves the clock by `by` as [`Cluster::advance_clock`] does, once the reaper of `kind` of every running node
+    /// Moves the clock by `by` as [`Deployment::advance_clock`] does, once the reaper of `kind` of every running node
     /// sleeps: a reaper applies what a move brings due only when the move reaches it asleep, and a move that lands
     /// while it is inside a pass is one it misses.
     pub async fn advance_clock_once_reapers_sleep(
@@ -1102,7 +1102,7 @@ impl Deployment {
         .await
     }
 
-    /// As [`Cluster::until_reapers_passed`] for the sweeper of the record family `kind`. The Backend expires its own records, so
+    /// As [`Deployment::until_reapers_passed`] for the sweeper of the record family `kind`. The Backend expires its own records, so
     /// a sweeper waits ten intervals and time moves by the longest of them (12 s at the default interval).
     pub async fn until_sweeps_passed(&self, kind: SweepKind) -> Result<(), ClusterError> {
         let counted = ostrel_core::metrics::sweep_kind_label(kind);
@@ -1423,7 +1423,7 @@ impl Deployment {
         .await?)
     }
 
-    /// As [`Cluster::client_through`], whose channel awaits `hook` after each connection it dials and before the
+    /// As [`Deployment::client_through`], whose channel awaits `hook` after each connection it dials and before the
     /// request that needed it is written: the hook can break a connection at the one moment no network gives on
     /// demand.
     pub async fn client_through_hooked(
@@ -1851,7 +1851,7 @@ impl Deployment {
 impl Cluster {
     /// The Session of the one responder of `group` that serves `op` and whose Session no node has ended: read it
     /// while a single responder of the group serves `op`, before another that serves it starts, and hand it to
-    /// [`Cluster::kill_responder`]. Several live Sessions are an error: the harness never guesses which one is
+    /// [`Deployment::kill_responder`]. Several live Sessions are an error: the harness never guesses which one is
     /// a responder's.
     pub async fn session_serving(
         &self,
@@ -1867,7 +1867,7 @@ impl Cluster {
     /// renewal and its responder binds it again in a new Session after a backoff that no scenario orders.
     ///
     /// `dead` names each killed responder whose attempt must lapse, with the call it ran: a [`Dead`] is made of
-    /// the [`Ended`] that [`Cluster::kill_responder`] answers, so every one of them has had its Session ended at
+    /// the [`Ended`] that [`Deployment::kill_responder`] answers, so every one of them has had its Session ended at
     /// the node before the first jump. Before the second, the lease of each such attempt is read from the Backend
     /// and must be behind the clock the second jump reaches.
     pub async fn advance_clock_past_the_lease(
@@ -1880,7 +1880,7 @@ impl Cluster {
             .await
     }
 
-    /// Moves the clock by `by` as [`Cluster::advance_clock`] does and answers once `registrations` registrations
+    /// Moves the clock by `by` as [`Deployment::advance_clock`] does and answers once `registrations` registrations
     /// serving `op` hold a lease that ends later than any lease held before the move could. A responder renews its lease by a heartbeat that runs
     /// on real time, so a scenario that moves the clock by more than a lease in all, between two heartbeats, finds
     /// the registration lapsed and the call it dispatches next ended `NO_RESPONDERS`.
