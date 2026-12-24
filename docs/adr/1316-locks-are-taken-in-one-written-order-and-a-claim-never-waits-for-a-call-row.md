@@ -48,15 +48,17 @@ A function takes the locks it needs in this order, and only ever later ones afte
 8. The group locks (`group:<op>:<group>`), in the order of their hashes, taken by a claim for every op of its
    registration and by a step for its op, after the step holds its call row: claimers of one group count the
    attempts running in it one at a time, so the group limit of a call holds exactly.
-9. The rows of the queues, attempts, expiry entries and counters a transition writes after the call row, and the
-   rows of an expired call that `admit` deletes after its call row. Among them one order is written: an invocation
-   is deleted before its `Queue` entry, because a claim that finds an invocation stale takes the invocation row
-   without waiting and then deletes the entry; `dequeue`, a reselection and `purge_call` all delete the invocation
-   first, and no other deleter touches a `Queue` entry (`enqueue_invocation` and a reselection insert or move one, and
-   every writer writes the invocation first, so the order holds for all of them). Every other row of the class is written only by holders of its
-   call row, which orders those writers, so no order is written among them: `complete_attempt` ends the attempt and
-   drops its entries before it deletes the invocations of the branch, while `back_off` and `stop_one` drop entries
-   and touch no invocation, and none of this can wait in a cycle.
+9. The rows of the queues, attempts, expiry entries and counters a transition writes after the call row, and the rows of
+   an expired call that `admit` deletes after its call row. Among them one order is written: an invocation is deleted
+   before its `Queue` entry, because a claim that finds an invocation stale takes the invocation row without waiting and
+   then deletes the entry; `dequeue`, a reselection and `purge_call` all delete the invocation first, and no other
+   deleter touches a `Queue` entry (`enqueue_invocation` and a reselection insert or move one, and every other writer
+   writes the invocation first, so the order holds for all of them; the expiry machinery is the one exception, since its
+   claim, release and acknowledgement write or delete `Queue` entries without touching the invocation, which is safe
+   because they take the entry `SKIP LOCKED` and never wait after). Every other row of the class is written only by
+   holders of its call row, which orders those writers, so no order is written among them: `complete_attempt` ends the
+   attempt and drops its entries before it deletes the invocations of the branch, while `back_off` and `stop_one` drop
+   entries and touch no invocation, and none of this can wait in a cycle.
 
 Why none of the feared deadlocks can arise: a lock is waited for only when it is of a later class than every lock
 the waiter holds, or of the same class taken in the one sorted order, so a wait never points to a holder that waits
@@ -75,9 +77,10 @@ A heartbeat batch holds the rows of all its calls from its start to its end, so 
 holds passes it over, as it passes one a completion holds. The claim's position advances past the passed-over
 invocation, so the same claim does not offer it again and a continuation chain skips it; only a fresh claim, which
 starts from the head of the queue, takes it. The window is the length of one batch's transaction, and a call whose
-heartbeats keep arriving is not starved, since a batch ends before the next one is due. Locking a call row only for the entries that write to the call (progress reports) and holding the
-attempt row alone for a renewal would shorten the window, but it adds the attempt rows to the order across calls;
-that is not done, and the window is recorded in the register of deferred work.
+heartbeats keep arriving is not starved, since a batch ends before the next one is due. Locking a call row only for the
+entries that write to the call (progress reports) and holding the attempt row alone for a renewal would shorten the
+window, but it adds the attempt rows to the order across calls; that is not done, and the window is recorded in the
+register of deferred work.
 
 A claim reads the calls of the invocations it passes over without a lock, so a call it passes over (one it is kept
 from, one its group may not claim, one its group has no room for) is not kept from a claimer for whom the invocation
@@ -87,14 +90,14 @@ is claimable while the first claim is still open.
 
 Claimers of one group and op serialise on the group lock for the length of their transaction; that is the price of an
 exact limit without a counter row, and a claim reads each queue of an op, the group's own and the unassigned one, at
-most `CLAIM_PASS_BOUND` entries deep. A round of a claim offers one invocation of each op, the older of the heads of
-its two queues, and a head that cannot be taken when its turn comes (its call is held, gone or has no room) is a pass
-that the bound counts; the continuation leaves each queue at the last entry the claim passed over or took, never at a
-head it found and did not take. A claim does not give oldest-first order across concurrent claimers: a call another claim holds is passed, not waited
-for, and so are the other branches of a Broadcast call while a claim that took one of them has not ended. A
-later function takes the next class it needs from this list; a function that needs a lock of an earlier class than
-one it holds is the defect the order exists to find. The deterministic tests of the queues hold each contested point
-open on a second connection.
+most `CLAIM_PASS_BOUND` entries deep. A round of a claim offers one invocation of each op, the older of the heads of its
+two queues, and a head that cannot be taken when its turn comes (its call is held, gone or has no room) is a pass that
+the bound counts; the continuation leaves each queue at the last entry the claim passed over or took, never at a head it
+found and did not take. A claim does not give oldest-first order across concurrent claimers: a call another claim holds
+is passed, not waited for, and so are the other branches of a Broadcast call while a claim that took one of them has not
+ended. A later function takes the next class it needs from this list; a function that needs a lock of an earlier class
+than one it holds is the defect the order exists to find. The deterministic tests of the queues hold each contested
+point open on a second connection.
 
 The enqueue time of an invocation is the start of the transaction that queued it, as every time of a function is. A
 dispatch that waited for its call row therefore commits an invocation whose time lies before entries a chain of

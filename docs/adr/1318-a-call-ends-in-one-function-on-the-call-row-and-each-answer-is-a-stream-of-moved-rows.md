@@ -12,12 +12,12 @@ expiry rows.
 
 ## Decision
 
-- **One function for each mutating method**, in `completion.sql`: `complete_attempt`, `resolve_call`, `progress_attempts`,
-  and `cancel_call`. Each takes the call rows it works on `FOR UPDATE` before it changes anything, reads the time from
-  the database clock once, and sets nothing on the session; a cancel by key first reads which call the Dedup Record
-  names and then locks that call, and a heartbeat batch that names a lease beyond the time range answers so before it
-  locks. The test-only `lose_call` is not among them: it is installed only for a Backend on an injected clock
-  (`test_support.sql`), and a migration on the database clock leaves it out.
+- **One function for each mutating method**, in `completion.sql`: `complete_attempt`, `resolve_call`,
+  `progress_attempts`, and `cancel_call`. Each takes the call rows it works on `FOR UPDATE` before it changes anything,
+  reads the time from the database clock once, and sets nothing on the session; a cancel by key first reads which call
+  the Dedup Record names and then locks that call, and a heartbeat batch that names a lease beyond the time range
+  answers so before it locks. The test-only `lose_call` is not among them: it is installed only for a Backend on an
+  injected clock (`test_support.sql`), and a migration on the database clock leaves it out.
 - **An answer is a stream of `moved_t` rows**: a head row naming the kind of answer, then one row for each attempt the
   call moved. The Rust side reads the columns by position. The detail, the final mark and the outcome of an attempt
   are columns of the row; a cancel that finds the call finished reuses the outcome columns for the call's outcome.
@@ -42,7 +42,8 @@ expiry rows.
   last branch. A Broadcast dispatched after a back-off hands its retry log to its first branch.
 - **A call that ends writes its `expires_at`** from its result retention, no sooner than the Dedup Record it completes
   and its window (only when the call still owns an in-flight record its end completes, as the Redis Backend does; the
-  memory Backend floors by the window whether or not it found one, and the catalogue is silent on the difference), and an end of an attempt nobody claimed is recorded on the call.
+  memory Backend floors by the window whether or not it found one, and the catalogue is silent on the difference), and
+  an end of an attempt nobody claimed is recorded on the call.
 - **`purge_call` deletes the invocations before the expiry entries and includes the stop-grace entries**, as the
   lock order puts an invocation before its `Queue` entry; 1316 states that order and why no other is written among
   the rows a transition writes under the call row.

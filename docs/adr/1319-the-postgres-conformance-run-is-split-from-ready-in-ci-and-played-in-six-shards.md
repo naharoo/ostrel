@@ -19,13 +19,13 @@ dependency checks, so a run that doubles would reach the timeout and make every 
   `OSTREL_POSTGRES_CONFORMANCE_IN_SHARDS` is set, which the workflow sets for the job `ready` alone. The unit tests of
   the crate (`src/*_test.rs`), the other adapters' conformance runs and every other test stay in `ready`.
 - **Six shards**, measured on the development rig (12 CPUs for the Docker VM, tests in the Postgres containers it
-  starts): one sixth of the binary, 291 tests, took 224 s with four test threads, the thread count of a hosted
-  runner of a public repository (the repository is public; a private repository's runner has two vCPUs, and the
-  sizing would then need the measurement redone); a quarter, 436 tests, took 316 s with four threads and 238 s with twelve. The whole binary is the sum, about
-  1340 s with four threads. A hosted runner is slower than this rig by a factor not measured here; at three times the
-  measured 224 s a shard still runs in about eleven minutes, and the job's timeout of 30 minutes covers a cold build
-  of the crate and its dependencies, which the shards share through one cache key. Fewer shards would leave the
-  slowest with little margin under 15 minutes; more would spend a cold build on each.
+  starts): one sixth of the binary, 291 tests, took 224 s with four test threads, the thread count of a hosted runner of
+  a public repository (the repository is public; a private repository's runner has two vCPUs, and the sizing would then
+  need the measurement redone); a quarter, 436 tests, took 316 s with four threads and 238 s with twelve. The whole
+  binary is the sum, about 1340 s with four threads. A hosted runner is slower than this rig by a factor not measured
+  here; at three times the measured 224 s a shard still runs in about eleven minutes, and the job's timeout of 30
+  minutes covers a cold build of the crate and its dependencies, which the shards share through one cache key. Fewer
+  shards would leave the slowest with little margin under 15 minutes; more would spend a cold build on each.
 - The shards split by count, which balances the number of tests (290 or 291 in each of six) and not their durations;
   one shard was timed at each count, so the spread between shards is not measured. A shard that is persistently
   slower is a reason to change the count, not the split.
