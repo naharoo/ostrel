@@ -57,10 +57,9 @@ impl Shared {
                 None,
             ));
         };
-        let role = caller.principal.role;
         let tools = self
             .offered()
-            .filter(|tool| role.holds(tool.role))
+            .filter(|tool| caller.principal.holds(tool.role))
             .map(|tool| McpTool::new(tool.name, tool.description(), tool.input_schema()))
             .collect();
         Ok(ListToolsResult::with_all_items(tools))

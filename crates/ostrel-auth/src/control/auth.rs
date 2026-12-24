@@ -121,7 +121,7 @@ impl ControlAuth {
         ControlPrincipal {
             subject: OPEN_SUBJECT.to_owned(),
             control: Attributes::default(),
-            role: ControlRole::Admin,
+            role: Some(ControlRole::Admin),
         }
     }
 
@@ -142,7 +142,7 @@ impl ControlAuth {
         Ok(ControlPrincipal {
             subject,
             control,
-            role,
+            role: Some(role),
         })
     }
 }

@@ -216,7 +216,7 @@ async fn a_dev_start_replaces_whatever_control_auth_it_was_given_with_an_open_on
         Ok(ControlPrincipal {
             subject: "dev".to_owned(),
             control: Attributes::default(),
-            role: ControlRole::Admin,
+            role: Some(ControlRole::Admin),
         })
     );
 }

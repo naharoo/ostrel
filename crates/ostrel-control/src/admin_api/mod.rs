@@ -562,10 +562,10 @@ async fn authorize(
         },
         None => authenticate(&state.gate(), token, arrival).await?,
     };
-    let held = caller.principal.role;
-    if held.holds(required) {
+    if caller.principal.holds(required) {
         return Ok(caller);
     }
+    let held = caller.principal.role.map_or("no role", ControlRole::name);
     let reason = format!("the `{required}` role is required and the bearer token grants `{held}`");
     let detail =
         format!("{method} {path} needs the `{required}` role and the bearer token grants `{held}`");

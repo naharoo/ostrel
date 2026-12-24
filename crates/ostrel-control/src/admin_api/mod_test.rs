@@ -266,7 +266,7 @@ async fn a_check_reports_the_contract_it_checked() {
     );
     let recorded = calls.calls();
     assert_eq!(recorded.len(), 1);
-    assert_eq!(recorded[0].0.role, ControlRole::Viewer);
+    assert_eq!(recorded[0].0.role, Some(ControlRole::Viewer));
     assert_eq!(recorded[0].1.package, PACKAGE);
     assert_eq!(recorded[0].1.mode, PushMode::Normal);
 }
@@ -398,7 +398,7 @@ async fn a_push_reports_the_revision_it_wrote() {
     assert!(log.text().contains("subject=root"));
     let recorded = calls.calls();
     assert_eq!(recorded.len(), 1);
-    assert_eq!(recorded[0].0.role, ControlRole::Admin);
+    assert_eq!(recorded[0].0.role, Some(ControlRole::Admin));
 }
 
 #[tokio::test]

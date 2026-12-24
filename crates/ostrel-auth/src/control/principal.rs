@@ -9,7 +9,15 @@ pub struct ControlPrincipal {
     pub subject: String,
     /// The `control` attributes `registry.ownership` rules are evaluated over.
     pub control: Attributes,
-    pub role: ControlRole,
+    /// The role `auth.control.roles` gives the principal; none for a token that is valid and matches no role.
+    pub role: Option<ControlRole>,
+}
+
+impl ControlPrincipal {
+    /// Whether the principal holds a role that does what `required` allows.
+    pub fn holds(&self, required: ControlRole) -> bool {
+        self.role.is_some_and(|held| held.holds(required))
+    }
 }
 
 /// A control-plane role, resolved by the control plane from `auth.control.roles`. The roles are ordered by

@@ -98,7 +98,7 @@ fn admin() -> ControlPrincipal {
     ControlPrincipal {
         subject: "an-operator".to_owned(),
         control: Attributes::default(),
-        role: ControlRole::Admin,
+        role: Some(ControlRole::Admin),
     }
 }
 

@@ -188,7 +188,7 @@ async fn the_dev_control_auth_makes_an_admin_named_dev_of_any_bearer_token() {
         Ok(ControlPrincipal {
             subject: "dev".to_owned(),
             control: Attributes::default(),
-            role: ControlRole::Admin,
+            role: Some(ControlRole::Admin),
         })
     );
 }
