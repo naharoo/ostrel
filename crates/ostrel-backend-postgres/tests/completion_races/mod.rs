@@ -186,6 +186,7 @@ async fn a_claim_that_meets_the_call_a_completion_holds_passes_it_over_and_finds
         .await?;
     gate.client.batch_execute("ROLLBACK").await?;
     let completed = done(completion).await??;
+    let left_queued = queued_invocations(&rig, &scene.call_id).await?;
     let after = rig
         .backend
         .claim_invocations(claiming(&scene.responder, "claim-3", 1)?)
@@ -200,8 +201,11 @@ async fn a_claim_that_meets_the_call_a_completion_holds_passes_it_over_and_finds
         matches!(completed, Completion::Accepted { is_final: true, .. }),
         "{completed:?}"
     );
+    assert_eq!(
+        left_queued, 0,
+        "the completion deleted the invocation itself"
+    );
     assert_eq!(after.invocations.len(), 0);
-    assert_eq!(queued_invocations(&rig, &scene.call_id).await?, 0);
     assert_eq!(
         state_and_outcome(&rig, &scene.call_id).await?,
         (CallState::Completed, Some(OutcomeCode::Ok))
