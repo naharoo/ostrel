@@ -187,6 +187,31 @@ LANGUAGE sql AS $$
     ON CONFLICT (key) DO UPDATE SET tat = EXCLUDED.tat
 $$;
 
+-- Deletes a call and everything that hangs on it, as the Redis Backend deletes its call hash: the call row first,
+-- the rows of its branches, attempts, queued invocations and timers after it. A call id that is admitted again once
+-- its call has expired starts from nothing, with no row of the first call left to meet the new one.
+CREATE OR REPLACE FUNCTION {schema}.purge_call(p_call_id text) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_attempts text[];
+BEGIN
+    DELETE FROM {schema}.calls WHERE call_id = p_call_id;
+    SELECT coalesce(array_agg(ids.id), '{}') INTO v_attempts FROM (
+        SELECT d.call_id || '|' || d.branch || '|' || d.attempt AS id
+        FROM {schema}.dispatched_attempts d WHERE d.call_id = p_call_id
+        UNION
+        SELECT a.call_id || '|' || a.branch || '|' || a.attempt FROM {schema}.attempts a WHERE a.call_id = p_call_id
+    ) AS ids;
+    DELETE FROM {schema}.expiry
+    WHERE (kind IN ('Dispatch', 'CallDeadline', 'Wait', 'StreamIdle') AND subject = p_call_id)
+       OR (kind IN ('AttemptLease', 'AttemptTimeout', 'Progress', 'Queue', 'RetryDue') AND subject = ANY (v_attempts));
+    DELETE FROM {schema}.invocations WHERE call_id = p_call_id;
+    DELETE FROM {schema}.attempts WHERE call_id = p_call_id;
+    DELETE FROM {schema}.dispatched_attempts WHERE call_id = p_call_id;
+    DELETE FROM {schema}.call_branches WHERE call_id = p_call_id;
+END
+$$;
+
 CREATE OR REPLACE FUNCTION {schema}.admit(
     p_call_id text, p_op text, p_init bytea, p_deadline bigint, p_dispatch_grace bigint,
     p_attempt_timeout bigint, p_progress_interval bigint, p_stop_grace bigint, p_result_retention bigint,
@@ -293,7 +318,9 @@ BEGIN
         END IF;
     END LOOP;
 
-    DELETE FROM {schema}.call_branches WHERE call_id = p_call_id;
+    IF v_stored.call_id IS NOT NULL THEN
+        PERFORM {schema}.purge_call(p_call_id);
+    END IF;
     INSERT INTO {schema}.calls (
         call_id, op, init, forwarded_token, admitted_at, deadline, dispatch_grace, state, expires_at, span_id,
         tenant, scope, client_id, exchange_pattern, timeout_ms, encrypt_payloads, attempt_timeout,
@@ -304,21 +331,7 @@ BEGIN
         p_tenant, p_scope, p_client_id, p_exchange_pattern, p_timeout_ms, p_encrypt, p_attempt_timeout,
         p_progress_interval, p_stop_grace, p_stream_idle, p_result_retention, p_caller_node, p_broadcast,
         p_group_limit_default, p_group_limit_groups, p_group_limit_values, p_dedup, p_request_hash, p_dedup_window, p_max_cached, p_sampled, p_trace_id
-    ) ON CONFLICT (call_id) DO UPDATE SET
-        op = EXCLUDED.op, init = EXCLUDED.init, forwarded_token = EXCLUDED.forwarded_token,
-        admitted_at = EXCLUDED.admitted_at, deadline = EXCLUDED.deadline,
-        dispatch_grace = EXCLUDED.dispatch_grace, state = EXCLUDED.state, expires_at = EXCLUDED.expires_at,
-        span_id = EXCLUDED.span_id, tenant = EXCLUDED.tenant, scope = EXCLUDED.scope,
-        client_id = EXCLUDED.client_id, exchange_pattern = EXCLUDED.exchange_pattern,
-        timeout_ms = EXCLUDED.timeout_ms, encrypt_payloads = EXCLUDED.encrypt_payloads,
-        attempt_timeout = EXCLUDED.attempt_timeout, progress_interval = EXCLUDED.progress_interval,
-        stop_grace = EXCLUDED.stop_grace, stream_idle = EXCLUDED.stream_idle,
-        result_retention = EXCLUDED.result_retention, caller_node = EXCLUDED.caller_node,
-        broadcast = EXCLUDED.broadcast, group_limit_default = EXCLUDED.group_limit_default,
-        group_limit_groups = EXCLUDED.group_limit_groups, group_limit_values = EXCLUDED.group_limit_values,
-        dedup = EXCLUDED.dedup,
-        request_hash = EXCLUDED.request_hash, dedup_window = EXCLUDED.dedup_window,
-        max_cached = EXCLUDED.max_cached, sampled = EXCLUDED.sampled, trace_id = EXCLUDED.trace_id;
+    );
     INSERT INTO {schema}.call_branches (call_id, branch, state, current_attempt, retries, redeliveries)
     VALUES (p_call_id, '', 'ADMITTED', 1, 0, 0);
     IF p_dedup IS NOT NULL THEN

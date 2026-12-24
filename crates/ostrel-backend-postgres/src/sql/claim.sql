@@ -474,6 +474,12 @@ BEGIN
     END IF;
     SELECT * INTO v_call FROM {schema}.calls
     WHERE call_id = p_call_id AND (expires_at IS NULL OR expires_at > v_now) FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 'dispatched'::text, 'call_not_admitted'::text, 'stale'::text, NULL::text, NULL::text,
+            NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::boolean, NULL::text, NULL::bigint,
+            NULL::text, NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;
+        RETURN;
+    END IF;
     SELECT * INTO v_unicast FROM {schema}.call_branches WHERE call_id = p_call_id AND branch = '';
     IF NOT FOUND OR v_now >= v_call.deadline THEN
         RETURN QUERY SELECT 'dispatched'::text, 'call_not_admitted'::text, 'stale'::text, NULL::text, NULL::text,
