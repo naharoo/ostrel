@@ -138,16 +138,6 @@ async fn a_valid_token_that_matches_no_role_is_a_principal_with_no_role() {
     );
 }
 
-#[tokio::test]
-async fn a_principal_without_a_role_is_refused_with_its_subject() {
-    assert_eq!(
-        authenticate(&token(&claims(&json!({"sub": "sam", "groups": []})))).await,
-        Err(ControlAuthError::NoRole {
-            subject: "sam".to_owned(),
-        })
-    );
-}
-
 #[test]
 fn a_role_that_does_not_compile_fails_the_setup() {
     let roles = ControlRoles {

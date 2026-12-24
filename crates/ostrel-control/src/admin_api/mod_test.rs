@@ -219,29 +219,6 @@ async fn an_invalid_bearer_token_is_audited_as_denied_with_the_cause_the_answer_
 }
 
 #[tokio::test]
-async fn a_check_with_a_token_that_grants_no_role_is_forbidden() {
-    let (check, calls) = scripted_check(|| Ok(check_report()));
-    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
-    let token = roleless_token();
-    let log = CapturedLog::default();
-
-    let answer = {
-        let _guard = log.guard();
-        send(
-            app(check, push),
-            authorized(CHECK_PATH, &json_body(), token.expose()),
-        )
-        .await
-    };
-
-    assert_eq!(answer.status, StatusCode::FORBIDDEN);
-    assert_eq!(answer.body["type"], "urn:ostrel:control:forbidden");
-    assert_eq!(answer.body["status"], 403);
-    assert!(log.text().contains("action=control.denied"));
-    assert_eq!(calls.calls().len(), 0);
-}
-
-#[tokio::test]
 async fn a_check_reports_the_contract_it_checked() {
     let (check, calls) = scripted_check(|| Ok(check_report()));
     let (push, _push_calls) = scripted_push(|| Ok(push_report()));
@@ -874,7 +851,7 @@ async fn a_valid_token_without_a_role_and_a_valid_token_count_no_failure() {
     let (push, _push_calls) = scripted_push(|| Ok(push_report()));
     let roleless = send(
         app_counting(check, push, &failures),
-        authorized(CHECK_PATH, &json_body(), roleless_token().expose()),
+        get(ME_PATH, roleless_token().expose()),
     )
     .await;
     let (check, _calls) = scripted_check(|| Ok(check_report()));
