@@ -106,6 +106,73 @@ async fn ended(rig: &Rig) -> Result<CallId, BoxError> {
     Ok(call_id)
 }
 
+/// Subjects that sort one way by their bytes and another by the common locales: the capital letter is first by bytes
+/// and last by the locale, and the punctuation is ignored at first by the locale.
+const SUBJECTS_BY_BYTES: [&str; 4] = ["B", "a-b", "a_b", "ab"];
+
+/// The subjects `claim_expired` answers, in the order it answers them, for a claim sent `times` times in one
+/// transaction over entries of one kind that are all due at the same instant, on a table whose subject sorts by a
+/// locale, as it does in a database created with one (the test servers' own default is byte order).
+async fn claimed_over_tied_entries(
+    rig: &Rig,
+    batch: i64,
+    times: usize,
+) -> Result<Vec<Vec<String>>, BoxError> {
+    let gate = rig.gate().await?;
+    gate.client
+        .batch_execute(&format!(
+            "ALTER TABLE \"{}\".expiry ALTER COLUMN subject TYPE text COLLATE \"en-US-x-icu\"",
+            rig.schema
+        ))
+        .await?;
+    for subject in SUBJECTS_BY_BYTES.iter().rev() {
+        gate.client
+            .batch_execute(&format!(
+                "INSERT INTO \"{}\".expiry (kind, subject, due_at) VALUES ('Dispatch', '{subject}', 1)",
+                rig.schema
+            ))
+            .await?;
+    }
+    let mut answers = Vec::new();
+    for _ in 0..times {
+        let rows = gate
+            .client
+            .query_typed(
+                &format!(
+                    "SELECT r_id FROM \"{}\".claim_expired('reaper-a', 'Dispatch', {batch}, {CLAIM_TTL_MICROS}) \
+                     WHERE r_tag = 'entry'",
+                    rig.schema
+                ),
+                &[],
+            )
+            .await?;
+        answers.push(rows.iter().map(|row| row.get::<_, String>(0)).collect());
+    }
+    gate.client.batch_execute("ROLLBACK").await?;
+    Ok(answers)
+}
+
+#[tokio::test]
+async fn a_claim_that_takes_part_of_the_entries_due_at_one_instant_takes_those_first_by_the_bytes_of_the_subject()
+ {
+    let rig = rig(Duration::from_secs(5)).await.unwrap();
+
+    let answers = claimed_over_tied_entries(&rig, 1, 1).await.unwrap();
+
+    assert_eq!(answers, vec![vec!["B".to_owned()]]);
+}
+
+#[tokio::test]
+async fn a_claim_answers_the_entries_due_at_one_instant_in_the_byte_order_of_the_subject_and_so_does_its_repeat()
+ {
+    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    let in_bytes: Vec<String> = SUBJECTS_BY_BYTES.iter().map(ToString::to_string).collect();
+
+    let answers = claimed_over_tied_entries(&rig, 10, 2).await.unwrap();
+
+    assert_eq!(answers, vec![in_bytes.clone(), in_bytes]);
+}
+
 #[tokio::test]
 async fn a_claim_passes_an_entry_another_transaction_holds_and_takes_it_once_it_is_released() {
     let rig = rig(Duration::from_secs(5)).await.unwrap();
