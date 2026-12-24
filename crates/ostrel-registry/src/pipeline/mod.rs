@@ -1,5 +1,5 @@
 //! The contract check and push pipeline. Both run the same steps in order and stop at the first that fails:
-//! parse and link, ownership, naming, options, semantic rules, CEL, caps, servability and the breaking-change
+//! parse, ownership, link, naming, options, semantic rules, CEL, caps, servability and the breaking-change
 //! check against the latest revision; a push then writes the revision with optimistic concurrency.
 
 /// A list of the errors one step found, never empty.
@@ -61,7 +61,7 @@ pub use request::{PushMode, PushRequest};
 
 use breaking::{BreakingVerdict, judge, ops_in_use};
 use expressions::compile_contract_expressions;
-use linked::link;
+use linked::{link_canonical, parse};
 use naming::check_naming;
 
 use crate::ContractRules;
@@ -236,13 +236,14 @@ impl ContractPipeline {
         principal: &ControlPrincipal,
         request: &PushRequest,
     ) -> Result<Validated, PipelineError> {
-        let linked = link(&request.descriptor_set, &request.package)?;
+        let canonical = parse(&request.descriptor_set)?;
         self.ownership.authorize(
             principal,
             &request.package,
             request.mode,
             system_time(self.clock.wall_now()),
         )?;
+        let linked = link_canonical(canonical, &request.package)?;
         let package = check_naming(&request.package, linked.pool())?;
         let read = read_contract_ops(linked.pool(), &package, self.rules.policy());
         if let Some(errors) = OptionsErrors::new(read.errors) {
