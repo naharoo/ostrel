@@ -86,7 +86,7 @@ pub(crate) fn pipeline() -> ContractPipeline {
     .expect("test ownership rules compile")
 }
 
-fn principal(subject: &str, groups: &[&str], role: ControlRole) -> ControlPrincipal {
+fn principal(subject: &str, groups: &[&str], role: Option<ControlRole>) -> ControlPrincipal {
     let mut control = Attributes::default();
     control.insert(
         "groups".to_owned(),
@@ -95,26 +95,36 @@ fn principal(subject: &str, groups: &[&str], role: ControlRole) -> ControlPrinci
     ControlPrincipal {
         subject: subject.to_owned(),
         control,
-        role: Some(role),
+        role,
     }
 }
 
 pub(crate) fn admin() -> ControlPrincipal {
-    principal("root", &[], ControlRole::Admin)
+    principal("root", &[], Some(ControlRole::Admin))
 }
 
 /// A member of team `orders`, which owns `acme.orders.`.
 pub(crate) fn orders_team() -> ControlPrincipal {
-    principal("olga", &["team-orders"], ControlRole::Operator)
+    principal("olga", &["team-orders"], Some(ControlRole::Operator))
 }
 
 /// A member of team `acme`, which owns `acme.` but not `acme.orders.`.
 pub(crate) fn acme_team() -> ControlPrincipal {
-    principal("ann", &["team-acme"], ControlRole::Viewer)
+    principal("ann", &["team-acme"], Some(ControlRole::Viewer))
 }
 
 pub(crate) fn stranger() -> ControlPrincipal {
-    principal("sam", &["team-other"], ControlRole::Operator)
+    principal("sam", &["team-other"], Some(ControlRole::Operator))
+}
+
+/// A CI identity of team `orders` that `auth.control.roles` gives no role.
+pub(crate) fn orders_ci() -> ControlPrincipal {
+    principal("ci-orders", &["team-orders"], None)
+}
+
+/// A CI identity of team `other`, which owns nothing, that `auth.control.roles` gives no role.
+pub(crate) fn stranger_ci() -> ControlPrincipal {
+    principal("ci-other", &["team-other"], None)
 }
 
 /// The encoded descriptor set of the `acme.orders.v1` contract `body`, with its dependencies.
