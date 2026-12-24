@@ -48,7 +48,7 @@ use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, post};
 use ostrel_auth::client::RateLimited;
-use ostrel_auth::control::{ControlAuth, ControlAuthError, ControlPrincipal, ControlRole};
+use ostrel_auth::control::{ControlAuth, ControlPrincipal, ControlRole};
 use ostrel_auth::token_issuers::BearerToken;
 use ostrel_core::audit::AuditLog;
 use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface, UnreadableBearer};
@@ -638,21 +638,17 @@ async fn authenticate(
             },
             principal,
         }),
-        Err(error) => Err(match error {
-            ControlAuthError::Token(_)
-            | ControlAuthError::MissingSubject
-            | ControlAuthError::NoRole { .. } => {
-                if let Some(reason) = AuthFailureReason::of_control(&error) {
-                    gate.failures.refused(AuthSurface::Control, reason);
-                }
-                let actor = Actor::unauthenticated(ip, trace, surface);
-                audit::record_control_denied(gate.audit, &actor, &error.to_string());
-                match gate.source.charge(source) {
-                    Ok(()) => unauthorized(INVALID_TOKEN_DETAIL.to_owned()),
-                    Err(limited) => limited_response(gate.audit, &actor, limited),
-                }
+        Err(error) => {
+            if let Some(reason) = AuthFailureReason::of_control(&error) {
+                gate.failures.refused(AuthSurface::Control, reason);
             }
-        }),
+            let actor = Actor::unauthenticated(ip, trace, surface);
+            audit::record_control_denied(gate.audit, &actor, &error.to_string());
+            Err(match gate.source.charge(source) {
+                Ok(()) => unauthorized(INVALID_TOKEN_DETAIL.to_owned()),
+                Err(limited) => limited_response(gate.audit, &actor, limited),
+            })
+        }
     }
 }
 

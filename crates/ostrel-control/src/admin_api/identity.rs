@@ -19,7 +19,11 @@ pub(super) fn me(caller: &Caller) -> Response {
     let principal = &caller.principal;
     Json(Me {
         subject: principal.subject.clone(),
-        role: principal.role.map_or("none", ControlRole::name),
+        role: [ControlRole::Admin, ControlRole::Operator]
+            .into_iter()
+            .find(|held| principal.holds(*held))
+            .unwrap_or(ControlRole::Viewer)
+            .name(),
         roles: [
             ControlRole::Viewer,
             ControlRole::Operator,

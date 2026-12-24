@@ -104,19 +104,13 @@ impl UiState {
             });
         }
         match self.auth.principal_of(&session.attributes, (self.now)()) {
-            Ok(principal) => match principal.role {
-                Some(role) => Ok(Signed {
-                    csrf_token: self.key.csrf_token(&session),
-                    principal,
-                    role,
-                    session,
-                    fresh_cookie,
-                }),
-                None => Err(Turn::NoRole {
-                    subject: session.subject.clone(),
-                    session: Box::new(session),
-                }),
-            },
+            Ok((principal, role)) => Ok(Signed {
+                csrf_token: self.key.csrf_token(&session),
+                principal,
+                role,
+                session,
+                fresh_cookie,
+            }),
             Err(
                 ControlAuthError::NoRole { .. }
                 | ControlAuthError::MissingSubject
