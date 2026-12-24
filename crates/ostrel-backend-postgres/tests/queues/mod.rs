@@ -158,6 +158,41 @@ async fn a_dispatch_that_waits_for_its_call_is_not_seen_by_a_claim_until_it_has_
 }
 
 #[tokio::test]
+async fn a_dispatch_that_waited_for_a_call_another_transaction_ended_decides_on_the_state_it_found_after_the_wait() {
+    let rig = rig(Duration::from_secs(30)).await.unwrap();
+    let call_id = admitted(&rig).await.unwrap();
+    let gate = rig.gate().await.unwrap();
+    let watcher = rig.watcher().await.unwrap();
+    gate.client
+        .batch_execute(&format!(
+            "UPDATE \"{}\".calls SET state = 'COMPLETED' WHERE call_id = '{call_id}'",
+            rig.schema
+        ))
+        .await
+        .unwrap();
+    let mut dispatching: JoinHandle<Result<Transition, BackendError>> = {
+        let backend = Arc::clone(&rig.backend);
+        let spec = to_group("default", 1).unwrap();
+        tokio::spawn(async move { backend.dispatch(&call_id, spec).await })
+    };
+    rig.until_waiting_in(&watcher, "dispatch_call", &mut dispatching)
+        .await
+        .unwrap();
+
+    gate.client.batch_execute("COMMIT").await.unwrap();
+    let transition = done(dispatching).await.unwrap().unwrap();
+
+    assert_eq!(transition, Transition::Stale);
+    assert_eq!(
+        rig.count(&format!("SELECT count(*) FROM \"{}\".invocations", rig.schema))
+            .await
+            .unwrap(),
+        0,
+        "nothing was queued"
+    );
+}
+
+#[tokio::test]
 async fn a_serialization_failure_in_a_dispatch_rolled_it_back_and_leaves_it_not_executed() {
     let rig = rig(Duration::from_secs(30)).await.unwrap();
     let call_id = admitted(&rig).await.unwrap();
