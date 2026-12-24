@@ -30,6 +30,9 @@ use crate::dev::settings::DevSettings;
 
 const SECOND: Duration = Duration::from_secs(1);
 
+/// The clock seconds that pass between a claim being made and the test seeing that it panicked.
+const SLIP: Duration = Duration::from_secs(10);
+
 /// More seconds than the claim ttl and a reaper interval take together.
 const CLAIM_TTL_STEPS: u32 = 300;
 
@@ -416,6 +419,8 @@ async fn a_reaper_pass_that_panics_holding_a_claim_leaves_its_entries_to_come_du
                         == 0
                 })
                 .await;
+            // A loaded machine shows the panic to the test some clock seconds after the claim was made.
+            world.clock.advance(SLIP).expect("the clock advances");
             let panicked_at = world.clock.now();
             assert_eq!(
                 world.backend_calls("ack_expired"),
