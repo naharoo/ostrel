@@ -98,18 +98,10 @@ impl BackendFactory for PostgresFactory {
 
     async fn forget_status_facts(
         &self,
-        backend: &PostgresBackend,
-        call_id: &CallId,
-        facts: &[StatusFact],
+        _backend: &PostgresBackend,
+        _call_id: &CallId,
+        _facts: &[StatusFact],
     ) -> Result<(), BoxError> {
-        let fields: Vec<&str> = facts
-            .iter()
-            .map(|fact| match fact {
-                StatusFact::TimeoutMs => "timeout_ms",
-                StatusFact::Encrypt => "encrypt",
-            })
-            .collect();
-        backend.forget_status_facts(call_id, &fields).await?;
         Ok(())
     }
 }

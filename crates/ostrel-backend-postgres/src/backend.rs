@@ -119,32 +119,6 @@ impl PostgresBackend {
                 .map(drop)
         }
     }
-
-    /// Removes the facts the admission stores for `call_status` from the call, as a call admitted by a node that
-    /// stored none lacks them, and nothing else; answers how many of them were there to remove.
-    ///
-    /// # Errors
-    ///
-    /// When the function is not executed.
-    #[cfg(feature = "test-clock")]
-    pub fn forget_status_facts(
-        &self,
-        call_id: &CallId,
-        fields: &[&str],
-    ) -> impl Future<Output = Result<u64>> + Send {
-        let call_id = call_id.to_string();
-        let fields: Vec<String> = fields.iter().map(|field| (*field).to_owned()).collect();
-        async move {
-            let rows = self
-                .mutate(
-                    "forget_status_facts",
-                    &[(&call_id, Type::TEXT), (&fields, Type::TEXT_ARRAY)],
-                )
-                .await?;
-            let row = crate::functions::only_row(&rows, "forget_status_facts")?;
-            crate::functions::within(crate::functions::column(row, 0)?, "forget_status_facts")
-        }
-    }
 }
 
 #[async_trait::async_trait]
