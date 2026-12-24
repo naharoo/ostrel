@@ -239,11 +239,11 @@ async fn a_claim_that_meets_the_call_a_completion_holds_passes_it_over_and_finds
     assert_eq!(
         while_held.invocations.len(),
         0,
-        "the claim passes the call the waiting completion holds over"
+        "the claim passes over the call row the waiting completion holds, though the invocation still reads as queued"
     );
     assert_eq!(
         still_queued, 1,
-        "the completion had not yet reached the invocation, so only its hold on the call row kept the claim off it"
+        "the completion's dequeue of the invocation is uncommitted, so the invocation still reads as queued"
     );
     assert!(
         matches!(completed, Completion::Accepted { is_final: true, .. }),
@@ -1063,5 +1063,87 @@ async fn a_completion_of_an_expired_call_answers_gone_without_waiting_for_the_ad
             (CallState::Admitted, None)
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_completion_of_an_expired_call_answers_gone_while_the_admission_that_purges_it_holds_its_row_mid_purge()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let responder = registration(ostrel_values::NodeId::generate())?;
+    rig.backend.register(responder.clone()).await?;
+    let new = call(None)?;
+    rig.backend.admit(new.clone()).await?;
+    rig.backend
+        .dispatch(&new.call_id, to_group("default", 1)?)
+        .await?;
+    let claimed = rig
+        .backend
+        .claim_invocations(claiming(&responder, "claim-1", 1)?)
+        .await?;
+    let attempt = claimed
+        .invocations
+        .first()
+        .ok_or("the claim took no invocation")?
+        .attempt_ref
+        .clone();
+    let first = rig
+        .backend
+        .complete(&attempt, winning_result(), Next::Final)
+        .await?;
+    assert!(matches!(first, Completion::Accepted { .. }), "{first:?}");
+    rig.connection()
+        .await?
+        .client
+        .batch_execute(&format!(
+            "UPDATE \"{}\".calls SET expires_at = {} WHERE call_id = '{}'",
+            rig.schema,
+            rig.clock.now().unix_micros() - 1,
+            new.call_id
+        ))
+        .await?;
+    let gate = rig.gate().await?;
+    gate.client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".attempts WHERE call_id = '{}' FOR UPDATE",
+            rig.schema, new.call_id
+        ))
+        .await?;
+    let watcher = rig.watcher().await?;
+    let backend = Arc::clone(&rig.backend);
+    let again = new.clone();
+    let mut admitted = tokio::spawn(async move { backend.admit(again).await });
+    rig.until_waiting_in(&watcher, "admit", &mut admitted)
+        .await?;
+
+    let replay = completing(&rig, &attempt);
+    rig.until_waiting_or_ended(&watcher, "complete_attempt", &replay)
+        .await?;
+    assert!(
+        replay.is_finished(),
+        "the completion waited for a call the admission had deleted and not yet committed"
+    );
+    let answered = done(replay).await??;
+    let rows_while_held = attempts_of(&rig, &new.call_id).await?;
+    gate.client.batch_execute("ROLLBACK").await?;
+    let admitted = done(admitted).await??;
+
+    assert_eq!(answered, Completion::Gone);
+    assert_eq!(
+        rows_while_held, 1,
+        "the purge had not reached the attempt row when the completion answered"
+    );
+    assert_eq!(
+        admitted,
+        Admission::Admitted {
+            call_id: new.call_id,
+            made: Made::New
+        }
+    );
+    assert_eq!(attempts_of(&rig, &new.call_id).await?, 0);
+    assert_eq!(
+        state_and_outcome(&rig, &new.call_id).await?,
+        (CallState::Admitted, None)
+    );
     Ok(())
 }
