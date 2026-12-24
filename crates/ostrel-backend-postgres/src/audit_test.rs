@@ -69,6 +69,7 @@ fn a_cursor_the_listing_did_not_hand_out_is_refused() {
         "audit:x",
         "audit:-1x",
         "audit:-1",
+        "audit:-0",
         "audit:-9223372036854775808",
         "call:5",
         "5",
