@@ -183,12 +183,28 @@ enum Verb {
     Delete,
 }
 
-/// A route that answers a request once its principal holds the role the route declares.
-fn gated<H, Fut>(verb: Verb, required: ControlRole, handler: H) -> MethodRouter<AdminApiState>
+/// What a route asks of the principal of a request.
+#[derive(Clone, Copy)]
+enum Access {
+    /// The principal holds this role or a higher one.
+    Role(ControlRole),
+    /// Any principal whose bearer token verifies, with or without a role: the route decides further itself.
+    Authenticated,
+}
+
+impl From<ControlRole> for Access {
+    fn from(role: ControlRole) -> Self {
+        Self::Role(role)
+    }
+}
+
+/// A route that answers a request once its principal has the access the route declares.
+fn gated<H, Fut>(verb: Verb, required: impl Into<Access>, handler: H) -> MethodRouter<AdminApiState>
 where
     H: Fn(AdminApiState, Caller, Request) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = Response> + Send + 'static,
 {
+    let required = required.into();
     let serve = move |State(state): State<AdminApiState>, request: Request| {
         let handler = handler.clone();
         let method = request.method().clone();
@@ -214,16 +230,16 @@ where
     }
 }
 
-/// The Admin API's routes. Every route declares the role it needs, through `gated`.
+/// The Admin API's routes. Every route declares the access it needs, through `gated`.
 pub fn router(state: AdminApiState) -> Router {
     Router::new()
         .route(
             CONTRACT_CHECK_PATH,
-            gated(Verb::Post, ControlRole::Viewer, check_contract),
+            gated(Verb::Post, Access::Authenticated, check_contract),
         )
         .route(
             CONTRACT_PUSH_PATH,
-            gated(Verb::Post, ControlRole::Viewer, push_contract),
+            gated(Verb::Post, Access::Authenticated, push_contract),
         )
         .route(
             ME_PATH,
@@ -539,13 +555,13 @@ struct Arrival {
     surface: &'static str,
 }
 
-/// The caller of a request whose principal holds `required`, or the refusal to answer with.
+/// The caller of a request whose principal has the `required` access, or the refusal to answer with.
 async fn authorize(
     state: &AdminApiState,
     token: Result<BearerToken, Unreadable>,
     in_process: Option<InProcess>,
     arrival: Arrival,
-    required: ControlRole,
+    required: Access,
     method: &Method,
     path: &str,
 ) -> Result<Caller, Response> {
@@ -562,10 +578,16 @@ async fn authorize(
         },
         None => authenticate(&state.gate(), token, arrival).await?,
     };
+    let Access::Role(required) = required else {
+        return Ok(caller);
+    };
     if caller.principal.holds(required) {
         return Ok(caller);
     }
-    let held = caller.principal.role.map_or("no role", ControlRole::name);
+    let Some(held) = caller.principal.role else {
+        audit::record_control_denied(&state.audit, &caller.actor, NO_ROLE_DETAIL);
+        return Err(forbidden(NO_ROLE_DETAIL.to_owned()));
+    };
     let reason = format!("the `{required}` role is required and the bearer token grants `{held}`");
     let detail =
         format!("{method} {path} needs the `{required}` role and the bearer token grants `{held}`");
@@ -617,18 +639,9 @@ async fn authenticate(
             principal,
         }),
         Err(error) => Err(match error {
-            ControlAuthError::NoRole { subject } => {
-                let actor = Actor {
-                    subject,
-                    ip,
-                    verified: true,
-                    trace,
-                    surface,
-                };
-                audit::record_control_denied(gate.audit, &actor, NO_ROLE_DETAIL);
-                forbidden(NO_ROLE_DETAIL.to_owned())
-            }
-            ControlAuthError::Token(_) | ControlAuthError::MissingSubject => {
+            ControlAuthError::Token(_)
+            | ControlAuthError::MissingSubject
+            | ControlAuthError::NoRole { .. } => {
                 if let Some(reason) = AuthFailureReason::of_control(&error) {
                     gate.failures.refused(AuthSurface::Control, reason);
                 }

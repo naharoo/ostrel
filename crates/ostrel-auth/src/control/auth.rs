@@ -35,7 +35,7 @@ pub enum ControlAuthError {
     Token(#[from] IssuedTokenError),
     #[error("the bearer token maps to no string `subject` attribute")]
     MissingSubject,
-    /// The token is valid, but grants no control role.
+    /// The session's attributes give no control role.
     #[error("{subject} holds no control role")]
     NoRole { subject: String },
 }
@@ -87,7 +87,8 @@ impl ControlAuth {
     }
 
     /// The principal a session of stored `control` attributes is now: the roles are evaluated again, so a change
-    /// of `auth.control.roles` reaches a session that began before it.
+    /// of `auth.control.roles` reaches a session that began before it. A session needs a role, which a bearer
+    /// token does not.
     pub fn principal_of(
         &self,
         control: &Attributes,
@@ -96,7 +97,13 @@ impl ControlAuth {
         let Who::Issuers { roles, .. } = &self.who else {
             return Ok(Self::open_principal());
         };
-        Self::principal(roles, control.clone(), now)
+        let principal = Self::principal(roles, control.clone(), now)?;
+        if principal.role.is_none() {
+            return Err(ControlAuthError::NoRole {
+                subject: principal.subject,
+            });
+        }
+        Ok(principal)
     }
 
     /// Verifies the ID token of a UI login, issued by the control issuer named `issuer_name` to `audience`.
@@ -133,16 +140,11 @@ impl ControlAuth {
         let Some(AttributeValue::String(subject)) = control.get(SUBJECT_ATTRIBUTE).cloned() else {
             return Err(ControlAuthError::MissingSubject);
         };
-        let role: ControlRole =
-            roles
-                .resolve(&control, now)
-                .ok_or_else(|| ControlAuthError::NoRole {
-                    subject: subject.clone(),
-                })?;
+        let role = roles.resolve(&control, now);
         Ok(ControlPrincipal {
             subject,
             control,
-            role: Some(role),
+            role,
         })
     }
 }
