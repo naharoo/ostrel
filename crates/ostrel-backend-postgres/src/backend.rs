@@ -75,7 +75,7 @@ impl PostgresBackend {
     ///
     /// When the server cannot be reached, refuses the node or is too old.
     pub async fn connect(settings: PostgresSettings) -> std::result::Result<Self, ConnectError> {
-        Self::connect_with_time(settings, TimeSource::Database).await
+        Self::connect_with_time(settings, TimeSource::for_connection()).await
     }
 
     /// Connects as a node that only migrates: no listen connection is opened and no self-test runs, whatever the

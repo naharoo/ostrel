@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock};
-use ostrel_config::{BackendConfig, BackendKind, ClusterConfig, SecretSource};
+use ostrel_config::{BackendConfig, BackendKind, ClusterConfig, PostgresConfig, SecretSource};
 use ostrel_values::Ts;
 
 use super::*;
@@ -371,15 +371,176 @@ async fn a_postgres_backend_without_its_own_section_is_refused() {
     );
 }
 
+const POSTGRES_URL_VAR: &str = "OSTREL_POSTGRES_URL";
+
+fn postgres_config() -> PostgresConfig {
+    postgres()
+        .postgres
+        .expect("the fixture configures postgres")
+}
+
+/// A node whose Postgres URL is `url`.
+fn postgres_at(url: String) -> impl Fn(&str) -> Option<OsString> {
+    move |name| (name == POSTGRES_URL_VAR).then(|| OsString::from(url.clone()))
+}
+
 #[tokio::test]
-async fn a_postgres_backend_is_not_opened_by_this_build_yet() {
+async fn a_postgres_whose_url_cannot_be_read_is_refused_before_a_connection_is_tried() {
     let error = open(&postgres(), &NOTHING)
         .await
         .err()
-        .expect("no adapter is wired into the node yet");
+        .expect("the url cannot be read");
 
     assert_eq!(
         error.to_string(),
-        "`backend.kind` is postgres, which a node cannot open yet"
+        "the backend settings are unusable: cannot read backend.postgres.url"
+    );
+}
+
+#[tokio::test]
+async fn a_postgres_url_of_another_scheme_is_refused_before_a_connection_is_tried() {
+    let at = postgres_at("redis://redis.invalid:6379/".to_owned());
+    let secrets = SecretSource {
+        env_var: &at,
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+
+    let error = open(&postgres(), &secrets)
+        .await
+        .err()
+        .expect("the scheme is not Postgres");
+
+    assert_eq!(
+        error.to_string(),
+        "the backend settings are unusable: backend.postgres.url must be a postgres:// or postgresql:// URL"
+    );
+}
+
+/// The error a connection to a Postgres nothing listens on fails with.
+async fn refused_by_postgres() -> BackendOpenError {
+    let (_held, address) = crate::test_support::refusing();
+    let at = postgres_at(format!("postgres://ostrel:secret@{address}/ostrel"));
+    let secrets = SecretSource {
+        env_var: &at,
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+    open(&postgres(), &secrets)
+        .await
+        .err()
+        .expect("nothing listens there")
+}
+
+const POSTGRES_UNREACHABLE: &str = "the backend cannot be reached: cannot connect to Postgres: ";
+
+#[tokio::test]
+async fn a_postgres_nothing_listens_on_cannot_be_reached() {
+    let message = refused_by_postgres().await.to_string();
+
+    assert!(message.starts_with(POSTGRES_UNREACHABLE), "{message}");
+    assert!(message.len() > POSTGRES_UNREACHABLE.len(), "{message}");
+}
+
+#[tokio::test]
+async fn a_postgres_that_cannot_be_reached_is_attempted_again_with_doubling_waits() {
+    let first = refused_by_postgres().await;
+    let second = refused_by_postgres().await;
+    let failures = std::cell::RefCell::new(vec![first, second]);
+    tokio::time::pause();
+    let attempts = Cell::new(0_u32);
+    let started = tokio::time::Instant::now();
+
+    let outcome = retrying(retry_of(5), || async {
+        attempts.set(attempts.get() + 1);
+        if attempts.get() < 3 {
+            Err(failures.borrow_mut().remove(0))
+        } else {
+            Ok("connected")
+        }
+    })
+    .await;
+
+    assert_eq!(outcome.expect("the third attempt connects"), "connected");
+    assert_eq!(attempts.get(), 3);
+    assert_waited(started, 2 + 4);
+}
+
+#[tokio::test]
+async fn a_postgres_that_refuses_the_node_is_not_attempted_again() {
+    let attempts = Cell::new(0_u32);
+    let started = tokio::time::Instant::now();
+
+    let outcome: Result<(), _> = retrying(retry_of(5), || async {
+        attempts.set(attempts.get() + 1);
+        Err(BackendOpenError::PostgresUnreachable(
+            ostrel_backend_postgres::ConnectError::ServerTooOld {
+                found: "14.1".to_owned(),
+                required: 15,
+            },
+        ))
+    })
+    .await;
+
+    assert_eq!(
+        outcome.expect_err("no attempt connects").to_string(),
+        "the backend cannot be reached: Postgres 14.1 is older than the Postgres 15 this node needs"
+    );
+    assert_eq!(attempts.get(), 1);
+    assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn migrating_a_postgres_nothing_listens_on_attempts_the_connection_five_times_over_thirty_seconds()
+{
+    let (_held, address) = crate::test_support::refusing();
+    let at = postgres_at(format!("postgres://ostrel:secret@{address}/ostrel"));
+    let secrets = SecretSource {
+        env_var: &at,
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+    let started = tokio::time::Instant::now();
+
+    let error = open_for_migration(&postgres(), &secrets)
+        .await
+        .err()
+        .expect("nothing listens there");
+
+    assert!(error.to_string().starts_with(POSTGRES_UNREACHABLE), "{error}");
+    assert_waited(started, 2 + 4 + 8 + 16);
+}
+
+#[test]
+fn a_postgres_without_tls_is_set_up_with_the_warning_that_says_so() {
+    let at = postgres_at("postgres://ostrel:secret@db.invalid:5432/ostrel".to_owned());
+    let secrets = SecretSource {
+        env_var: &at,
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+
+    let (_settings, warning) =
+        postgres_settings(&postgres_config(), &secrets).expect("the url reads");
+
+    assert_eq!(
+        warning,
+        Some("Postgres connections are not encrypted; enable backend.postgres.tls")
+    );
+}
+
+#[test]
+fn a_postgres_whose_schema_is_not_an_identifier_is_refused() {
+    let mut config = postgres_config();
+    config.schema = "not an identifier".to_owned();
+    let at = postgres_at("postgres://ostrel:secret@db.invalid:5432/ostrel".to_owned());
+    let secrets = SecretSource {
+        env_var: &at,
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+
+    let error = postgres_settings(&config, &secrets)
+        .err()
+        .expect("the schema is refused");
+
+    assert_eq!(
+        error.to_string(),
+        "the backend settings are unusable: backend.postgres.schema \"not an identifier\" is not a plain identifier: it is 1 to 63 bytes, begins with a lowercase letter or an underscore, holds only lowercase letters, digits and underscores, and does not begin with pg_"
     );
 }

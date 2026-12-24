@@ -44,7 +44,12 @@ mod ttl;
 mod waiting;
 
 pub use backend::PostgresBackend;
+
+/// Whether this build of the crate has `test-clock` on, which a shipped binary never has.
+pub const COMPILED_WITH_TEST_CLOCK: bool = cfg!(feature = "test-clock");
 pub use error::{ConnectError, PostgresBackendError};
 pub use schema::{SchemaName, SchemaNameError};
 pub use settings::{PostgresSettings, SettingsError};
+#[cfg(feature = "test-clock")]
+pub use time::{install_process_clock, remove_process_clock};
 pub use tls::{CertificateProblem, InvalidPem, PostgresTls, ServerCheck, Transport};
