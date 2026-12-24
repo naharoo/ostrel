@@ -478,7 +478,8 @@ async fn a_serialization_failure_in_a_push_rolled_it_back_and_leaves_it_not_exec
 }
 
 #[tokio::test]
-async fn a_database_whose_default_isolation_is_repeatable_read_does_not_change_what_a_waiting_push_reads() {
+async fn a_database_whose_default_isolation_is_repeatable_read_does_not_change_what_a_waiting_push_reads()
+ {
     let running = support::start(Variant::Plain, NEWEST).await.unwrap();
     support::administer(
         running.admin_url(),
