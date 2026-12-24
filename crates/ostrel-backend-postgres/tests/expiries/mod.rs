@@ -144,7 +144,8 @@ async fn ended(rig: &Rig) -> Result<CallId, BoxError> {
 }
 
 /// Subjects that sort one way by their bytes and another by the common locales: the capital letter is first by bytes
-/// and last by the locale, and the punctuation is ignored at first by the locale.
+/// and last by the locale, and the punctuation sorts before the letters by the locale, with `_` before `-` where the
+/// bytes put `-` first.
 const SUBJECTS_BY_BYTES: [&str; 4] = ["B", "a-b", "a_b", "ab"];
 
 /// The subjects `claim_expired` answers, in the order it answers them, for a claim sent `times` times in one
