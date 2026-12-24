@@ -7,6 +7,10 @@ use crate::ports::Ports;
 
 /// The environment variable the node reads its Redis URL from.
 pub const REDIS_URL_VAR: &str = "OSTREL_E2E_REDIS_URL";
+/// The environment variable the node reads its Postgres URL from.
+pub const POSTGRES_URL_VAR: &str = "OSTREL_E2E_POSTGRES_URL";
+/// The environment variable the node reads the URL its Postgres listen connections go to from.
+pub const POSTGRES_LISTEN_URL_VAR: &str = "OSTREL_E2E_POSTGRES_LISTEN_URL";
 /// The environment variable the node reads its signing keys from.
 pub const SIGNING_KEYS_VAR: &str = "OSTREL_E2E_SIGNING_KEYS";
 
@@ -92,9 +96,69 @@ pub struct NodeConfig {
     pub extra: Extra,
 }
 
+/// Which Backend the nodes of a cluster share, and how the node config names it.
+#[derive(Debug, Clone, Default)]
+pub enum BackendChoice {
+    #[default]
+    Redis,
+    Postgres(PostgresSection),
+}
+
+/// The keys of the `backend.postgres` section a scenario sets.
+#[derive(Debug, Clone)]
+pub struct PostgresSection {
+    /// The schema of the deployment. A deployment's tag is a hash of it, so scenarios that share a database each
+    /// take a schema of their own.
+    pub schema: String,
+    /// Whether the nodes listen for notices at all: `backend.postgres.notifications.enabled`.
+    pub notifications: bool,
+    /// Where the listen connections go when that is not where commands go.
+    pub listen_url: Option<String>,
+    /// How many connections listen; unset leaves the node's default.
+    pub listen_connections: Option<u32>,
+    /// How long a node waits for the answer of one command, which also bounds the self-test that refuses a
+    /// start; unset is [`REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES`].
+    pub command_timeout: Option<Duration>,
+    /// How many command connections each node opens; unset leaves the node's default.
+    pub pool_size: Option<u32>,
+}
+
+impl PostgresSection {
+    /// A section that names `schema`, listens for notices on the server commands go to, and leaves every other
+    /// key at the node's default.
+    pub fn in_schema(schema: &str) -> Self {
+        Self {
+            schema: schema.to_owned(),
+            notifications: true,
+            listen_url: None,
+            listen_connections: None,
+            command_timeout: None,
+            pool_size: None,
+        }
+    }
+}
+
+impl BackendChoice {
+    /// The environment a process that reads the config reaches the Backend by, given the URL commands go to.
+    pub fn environment(&self, url: &str) -> Vec<(&'static str, String)> {
+        match self {
+            Self::Redis => vec![(REDIS_URL_VAR, url.to_owned())],
+            Self::Postgres(section) => {
+                let mut variables = vec![(POSTGRES_URL_VAR, url.to_owned())];
+                if let Some(listen) = &section.listen_url {
+                    variables.push((POSTGRES_LISTEN_URL_VAR, listen.clone()));
+                }
+                variables
+            }
+        }
+    }
+}
+
 /// Settings a scenario adds to the common config.
 #[derive(Debug, Clone, Default)]
 pub struct Extra {
+    /// The Backend the nodes share; the `redis_*` settings below are the Redis one's.
+    pub backend: BackendChoice,
     /// The typed options: clients, authz, tokens, keys, federation, control principals and limits.
     pub options: ConfigOptions,
     /// Lines appended under `auth:` after the common keys, indented by two spaces already.
@@ -206,11 +270,7 @@ node:
   stream_drain_grace: {stream_drain_grace}
   shutdown_grace: {shutdown_grace}
   ready_grace: {ready_grace}
-backend:
-  kind: redis
-  redis:
-    url_env: {REDIS_URL_VAR}
-{redis_lines}listeners:
+{backend_lines}listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:{data}
@@ -253,7 +313,7 @@ housekeeping:
             claim = millis(claim_grace),
             sweep = millis(sweep_interval),
             keepalive = millis(invoke_keepalive_interval),
-            redis_lines = redis_lines(&self.extra),
+            backend_lines = backend_lines(&self.extra),
             listener_lines = listener_lines(&self.extra),
             housekeeping_extra = housekeeping_extra(wait_recheck_interval, stop_grace),
             client_lines = self.extra.options.client_lines(SIGNING_KEYS_VAR),
@@ -273,6 +333,40 @@ housekeeping:
         }
         yaml
     }
+}
+
+/// The `backend:` section, ending its last line.
+fn backend_lines(extra: &Extra) -> String {
+    match &extra.backend {
+        BackendChoice::Redis => format!(
+            "backend:\n  kind: redis\n  redis:\n    url_env: {REDIS_URL_VAR}\n{}",
+            redis_lines(extra)
+        ),
+        BackendChoice::Postgres(section) => postgres_lines(section),
+    }
+}
+
+fn postgres_lines(section: &PostgresSection) -> String {
+    let timeout = section
+        .command_timeout
+        .unwrap_or(REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES);
+    let mut lines = format!(
+        "backend:\n  kind: postgres\n  postgres:\n    url_env: {POSTGRES_URL_VAR}\n    schema: {}\n    command_timeout: {}\n",
+        section.schema,
+        millis(timeout)
+    );
+    if let Some(size) = section.pool_size {
+        lines.extend(["    pool_size: ", &size.to_string(), "\n"]);
+    }
+    lines.push_str("    notifications:\n");
+    lines.extend(["      enabled: ", &section.notifications.to_string(), "\n"]);
+    if section.listen_url.is_some() {
+        lines.extend(["      url_env: ", POSTGRES_LISTEN_URL_VAR, "\n"]);
+    }
+    if let Some(connections) = section.listen_connections {
+        lines.extend(["      connections: ", &connections.to_string(), "\n"]);
+    }
+    lines
 }
 
 /// The keys of the `backend.redis` section a scenario sets, each ending its line: the command timeout always, the

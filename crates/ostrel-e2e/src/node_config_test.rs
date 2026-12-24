@@ -453,3 +453,95 @@ fn the_control_port_trusts_the_clients_tokens_where_the_extra_says_and_only_the_
         ))
     );
 }
+
+fn postgres_config(section: PostgresSection) -> ClusterConfig {
+    let rendered = NodeConfig {
+        extra: Extra {
+            backend: BackendChoice::Postgres(section),
+            ..Extra::default()
+        },
+        ..config()
+    }
+    .render();
+    let loaded = ClusterConfig::from_yaml(&rendered).expect("the rendered config parses");
+    loaded.validate().expect("the rendered config holds");
+    loaded
+}
+
+#[test]
+fn a_postgres_backend_renders_its_schema_and_listens_for_notices_unless_told_not_to() {
+    let loaded = postgres_config(PostgresSection::in_schema("e2e_one"));
+
+    let postgres = loaded.backend.postgres.expect("the section is there");
+    assert_eq!(loaded.backend.kind, ostrel_config::BackendKind::Postgres);
+    assert!(loaded.backend.redis.is_none());
+    assert_eq!(postgres.schema, "e2e_one");
+    assert!(postgres.notifications.enabled);
+    assert_eq!(postgres.notifications.url, None);
+    assert_eq!(postgres.notifications.connections(), 1);
+    assert_eq!(
+        Duration::from(postgres.command_timeout),
+        REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES
+    );
+}
+
+#[test]
+fn a_postgres_backend_without_notifications_renders_them_off() {
+    let loaded = postgres_config(PostgresSection {
+        notifications: false,
+        ..PostgresSection::in_schema("e2e_two")
+    });
+
+    let postgres = loaded.backend.postgres.expect("the section is there");
+    assert!(!postgres.notifications.enabled);
+}
+
+#[test]
+fn a_postgres_backend_names_the_listen_url_the_connections_the_pool_and_the_timeout_the_section_gives()
+ {
+    let loaded = postgres_config(PostgresSection {
+        listen_url: Some("postgres://direct".to_owned()),
+        listen_connections: Some(4),
+        pool_size: Some(9),
+        command_timeout: Some(Duration::from_secs(3)),
+        ..PostgresSection::in_schema("e2e_three")
+    });
+
+    let postgres = loaded.backend.postgres.expect("the section is there");
+    assert_eq!(
+        postgres.notifications.url,
+        Some(ostrel_config::SecretRef::Env(
+            POSTGRES_LISTEN_URL_VAR.to_owned()
+        ))
+    );
+    assert_eq!(postgres.notifications.connections(), 4);
+    assert_eq!(postgres.pool_size, 9);
+    assert_eq!(
+        Duration::from(postgres.command_timeout),
+        Duration::from_secs(3)
+    );
+}
+
+#[test]
+fn the_environment_of_a_redis_backend_is_its_url_and_of_a_postgres_backend_its_urls() {
+    assert_eq!(
+        BackendChoice::Redis.environment("redis://r"),
+        [(REDIS_URL_VAR, "redis://r".to_owned())]
+    );
+    let direct = BackendChoice::Postgres(PostgresSection::in_schema("e2e_four"));
+    assert_eq!(
+        direct.environment("postgres://p"),
+        [(POSTGRES_URL_VAR, "postgres://p".to_owned())]
+    );
+    let split = BackendChoice::Postgres(PostgresSection {
+        listen_url: Some("postgres://l".to_owned()),
+        ..PostgresSection::in_schema("e2e_five")
+    });
+    assert_eq!(
+        split.environment("postgres://p"),
+        [
+            (POSTGRES_URL_VAR, "postgres://p".to_owned()),
+            (POSTGRES_LISTEN_URL_VAR, "postgres://l".to_owned()),
+        ]
+    );
+}

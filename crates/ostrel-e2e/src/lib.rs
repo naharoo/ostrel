@@ -31,6 +31,7 @@ pub mod node_records;
 pub mod persistence;
 pub mod polyglot;
 pub mod ports;
+pub mod postgres;
 pub mod probe;
 pub mod proxy;
 pub mod published_port;

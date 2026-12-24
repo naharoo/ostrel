@@ -1,0 +1,219 @@
+//! The Postgres server of a test cluster, and the `PgBouncer` that may stand in front of it, in containers that go
+//! when the values do, and the cluster whose nodes share them.
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use ostrel_backend_postgres::{PostgresBackend, PostgresSettings, SchemaName};
+use testcontainers::core::{IntoContainerPort, WaitFor};
+use testcontainers::runners::AsyncRunner;
+use testcontainers::{ContainerAsync, GenericImage, ImageExt as _};
+
+use crate::cluster::{ClusterError, ClusterOptions, Deployment, Migration};
+use crate::node_config::{BackendChoice, PostgresSection};
+use crate::wait::{GRACE, Stalled, until};
+
+const PORT: u16 = 5432;
+const SERVER: (&str, &str) = ("postgres", "18-alpine");
+/// The release the `PgBouncer` of the conformance variants is pinned to.
+const PGBOUNCER: (&str, &str) = ("edoburu/pgbouncer", "v1.25.1-p0");
+const PASSWORD: &str = "ostrel-e2e";
+const SERVER_READY: &str = "database system is ready to accept connections";
+const BOUNCER_READY: &str = "process up";
+/// Server sessions `PgBouncer` keeps for the nodes of a cluster: enough for the connections of every node's pool
+/// to take turns.
+const BOUNCER_POOL_SIZE: u32 = 16;
+
+/// Why Postgres, or the pooler in front of it, did not start.
+#[derive(Debug, thiserror::Error)]
+pub enum PostgresUnavailable {
+    #[error("the end-to-end tests need Docker: start the daemon or mount its socket ({0})")]
+    Docker(#[from] testcontainers::TestcontainersError),
+    #[error(transparent)]
+    Stalled(#[from] Stalled),
+}
+
+/// How the nodes reach the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// Straight to the server, which listens for notices on the connections commands use.
+    Direct,
+    /// Through `PgBouncer` in transaction pooling, with notifications off: the polling-only deployment.
+    PgBouncer,
+    /// Through `PgBouncer` for commands, and straight to the server for the connections that listen.
+    PgBouncerWithDirectListenUrl,
+}
+
+struct Container {
+    url: String,
+    _container: ContainerAsync<GenericImage>,
+}
+
+/// The server and whatever stands between it and the nodes.
+pub struct PostgresStack {
+    route: Route,
+    server: Container,
+    bouncer: Option<Container>,
+}
+
+impl PostgresStack {
+    /// Starts a server that has answered a connection, and the `PgBouncer` that `route` names, which has too.
+    pub async fn start(route: Route) -> Result<Arc<Self>, PostgresUnavailable> {
+        let name = crate::container_name::unique("postgres");
+        let container = GenericImage::new(SERVER.0, SERVER.1)
+            .with_exposed_port(PORT.tcp())
+            .with_wait_for(WaitFor::message_on_stderr(SERVER_READY))
+            .with_env_var("POSTGRES_PASSWORD", PASSWORD)
+            .with_container_name(&name)
+            .start()
+            .await?;
+        let host = container.get_host().await?;
+        let port = container.get_host_port_ipv4(PORT).await?;
+        let url = format!("postgres://postgres:{PASSWORD}@{host}:{port}/postgres");
+        until_it_answers(&url).await?;
+        let bouncer = if route == Route::Direct {
+            None
+        } else {
+            let bridge = container.get_bridge_ip_address().await?;
+            Some(start_bouncer(&bridge.to_string()).await?)
+        };
+        Ok(Arc::new(Self {
+            route,
+            server: Container {
+                url,
+                _container: container,
+            },
+            bouncer,
+        }))
+    }
+
+    /// Where an administrator reaches the server, never through a pooler.
+    pub fn direct_url(&self) -> &str {
+        &self.server.url
+    }
+
+    /// Where the nodes send their commands.
+    pub fn node_url(&self) -> &str {
+        self.bouncer
+            .as_ref()
+            .map_or(&self.server.url, |bouncer| &bouncer.url)
+    }
+
+    /// The `backend.postgres` section of a deployment in a schema of its own, as the route needs it: polling-only
+    /// behind `PgBouncer`, listening straight at the server where the route says so. A deployment's tag is a hash
+    /// of its schema name, so deployments that share a database never share a schema.
+    pub fn section(&self) -> PostgresSection {
+        let schema = format!("e2e_{}", uuid::Uuid::now_v7().simple());
+        let section = PostgresSection::in_schema(&schema);
+        match self.route {
+            Route::Direct => section,
+            Route::PgBouncer => PostgresSection {
+                notifications: false,
+                ..section
+            },
+            Route::PgBouncerWithDirectListenUrl => PostgresSection {
+                listen_url: Some(self.server.url.clone()),
+                ..section
+            },
+        }
+    }
+}
+
+async fn start_bouncer(server_address: &str) -> Result<Container, PostgresUnavailable> {
+    let name = crate::container_name::unique("pgbouncer");
+    let container = GenericImage::new(PGBOUNCER.0, PGBOUNCER.1)
+        .with_exposed_port(PORT.tcp())
+        .with_wait_for(WaitFor::message_on_stderr(BOUNCER_READY))
+        .with_env_var(
+            "DATABASE_URL",
+            format!("postgres://postgres:{PASSWORD}@{server_address}:{PORT}"),
+        )
+        .with_env_var("AUTH_TYPE", "scram-sha-256")
+        .with_env_var("POOL_MODE", "transaction")
+        .with_env_var("MAX_PREPARED_STATEMENTS", "200")
+        .with_env_var("MAX_CLIENT_CONN", "400")
+        .with_env_var("DEFAULT_POOL_SIZE", BOUNCER_POOL_SIZE.to_string())
+        .with_container_name(&name)
+        .start()
+        .await?;
+    let host = container.get_host().await?;
+    let port = container.get_host_port_ipv4(PORT).await?;
+    let url = format!("postgres://postgres:{PASSWORD}@{host}:{port}/postgres");
+    until_it_answers(&url).await?;
+    Ok(Container {
+        url,
+        _container: container,
+    })
+}
+
+/// A service that said it is ready is taken as accepting once the adapter has connected to it and read its
+/// version: the ready line of the server's image is logged by its init server too, and a published port opens
+/// before the service behind it answers.
+async fn until_it_answers(url: &str) -> Result<(), PostgresUnavailable> {
+    until("Postgres answering a connection", GRACE * 3, || async {
+        let settings = PostgresSettings::new(
+            url,
+            None,
+            SchemaName::new("e2e_probe").ok()?,
+            NonZeroU32::MIN,
+            GRACE,
+        )
+        .ok()?;
+        PostgresBackend::connect_for_migration(settings)
+            .await
+            .ok()
+            .map(drop)
+    })
+    .await?;
+    Ok(())
+}
+
+/// Nodes and the issuer of a test on a Postgres of their own, which `ostrel migrate` wrote the layout of.
+pub struct PostgresCluster {
+    pub stack: Arc<PostgresStack>,
+    /// The `backend.postgres` section the nodes were configured with.
+    pub section: PostgresSection,
+    deployment: Deployment,
+}
+
+impl std::ops::Deref for PostgresCluster {
+    type Target = Deployment;
+
+    fn deref(&self) -> &Deployment {
+        &self.deployment
+    }
+}
+
+impl std::ops::DerefMut for PostgresCluster {
+    fn deref_mut(&mut self) -> &mut Deployment {
+        &mut self.deployment
+    }
+}
+
+impl PostgresCluster {
+    /// Starts a server and the pooler `route` names, migrates a schema of the cluster's own, and starts
+    /// `options.nodes` nodes that all answer `/readyz` with 200.
+    pub async fn start(options: ClusterOptions, route: Route) -> Result<Self, ClusterError> {
+        let stack = PostgresStack::start(route).await?;
+        let section = stack.section();
+        Self::start_on(&stack, section, options, Migration::Run).await
+    }
+
+    /// As [`PostgresCluster::start`], on a stack that is already running, configured as `section` says and with
+    /// the layout migrated or not as `migration` says. A start that fails leaves the stack, and whatever
+    /// `ostrel migrate` wrote in it, as it was.
+    pub async fn start_on(
+        stack: &Arc<PostgresStack>,
+        section: PostgresSection,
+        mut options: ClusterOptions,
+        migration: Migration,
+    ) -> Result<Self, ClusterError> {
+        options.extra.backend = BackendChoice::Postgres(section.clone());
+        let deployment = Deployment::start(options, stack.node_url(), None, migration).await?;
+        Ok(Self {
+            stack: Arc::clone(stack),
+            section,
+            deployment,
+        })
+    }
+}

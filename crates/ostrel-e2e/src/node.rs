@@ -10,7 +10,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
 use crate::interference::{CHAOS_DIR_VAR, LAUNCH_TOKEN_VAR};
-use crate::node_config::{Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing};
+use crate::node_config::{Extra, NodeConfig, SIGNING_KEYS_VAR, Timing};
 use crate::ports::Ports;
 use crate::proxy::Proxy;
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR};
@@ -31,7 +31,7 @@ pub struct Launch {
     pub binary: PathBuf,
     pub dir: PathBuf,
     pub cluster_name: String,
-    pub redis_url: String,
+    pub backend_url: String,
     pub control_issuer: String,
     pub control_jwks_uri: String,
     pub timing: Timing,
@@ -230,29 +230,29 @@ pub struct Node {
 
 impl Node {
     /// Starts a node that binds ports of its own choosing and returns once it is ready.
-    pub async fn start(launch: &Launch, redis_url: &str) -> Result<Self, StartError> {
-        Self::start_on(launch, redis_url, Ports::ANY).await
+    pub async fn start(launch: &Launch, backend_url: &str) -> Result<Self, StartError> {
+        Self::start_on(launch, backend_url, Ports::ANY).await
     }
 
     /// Starts a node whose ports are `binds`, where port zero leaves a port to the node, and says why it did not
     /// start. A node that exits while it starts is not started again.
     pub async fn start_on(
         launch: &Launch,
-        redis_url: &str,
+        backend_url: &str,
         binds: Ports,
     ) -> Result<Self, StartError> {
         let redis_relay = if launch.extra.redis_relay || launch.extra.redis_latency.is_some() {
             let latency = launch.extra.redis_latency.unwrap_or(Duration::ZERO);
             Some(
-                relay_to(redis_url, latency)
+                relay_to(backend_url, latency)
                     .await
                     .map_err(StartError::Relay)?,
             )
         } else {
             None
         };
-        let redis_url = redis_relay.as_ref().map_or_else(
-            || redis_url.to_owned(),
+        let backend_url = redis_relay.as_ref().map_or_else(
+            || backend_url.to_owned(),
             |relay| format!("redis://{}", relay.address()),
         );
         let config = NodeConfig {
@@ -276,7 +276,7 @@ impl Node {
             .arg("--config")
             .arg(&config_path)
             .arg("serve")
-            .env(REDIS_URL_VAR, &redis_url)
+            .envs(launch.extra.backend.environment(&backend_url))
             .env(SIGNING_KEYS_VAR, launch.extra.options.signing_keys_json())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
