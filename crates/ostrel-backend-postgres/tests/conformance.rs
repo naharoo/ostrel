@@ -96,13 +96,13 @@ impl BackendFactory for PostgresFactory {
         Ok(backend.lose_call(call_id).await?)
     }
 
-    async fn forget_status_facts(
+    fn forget_status_facts(
         &self,
         _backend: &PostgresBackend,
         _call_id: &CallId,
         _facts: &[StatusFact],
-    ) -> Result<(), BoxError> {
-        Ok(())
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        std::future::ready(Ok(()))
     }
 }
 
