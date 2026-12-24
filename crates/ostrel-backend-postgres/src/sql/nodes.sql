@@ -40,7 +40,7 @@ DECLARE
 BEGIN
     DELETE FROM {schema}.nodes WHERE node_id = p_node_id;
     UPDATE {schema}.expiry SET due_at = v_now, claim_id = NULL, held_until = NULL
-    WHERE kind = 'NodeLease' AND subject = p_node_id AND due_at > v_now;
+    WHERE kind = 'NodeLease' AND subject = p_node_id AND (due_at > v_now OR held_until > v_now);
 END
 $$;
 

@@ -28,6 +28,12 @@ schema leaves open whether an expiry entry is a column of its record or a table 
   the same table, and the stage that claims entries reads it.
 - **Time** is `backend_now()`, which reads `now()`, the start of the transaction, so a function and every row it
   filters see one instant ([ADR 1315](1315-time-is-one-sql-function-whose-body-the-build-chooses-and-a-test-clock-sets-it-through-a-transaction-local-setting.md)), never a node's.
+- **A node that leaves** makes its `NodeLease` entry due now and frees it of any claim, whenever the entry's due time or
+  the end of a live hold lies ahead of now, as the memory and Redis adapters do (they bring the entry forward, which
+  frees a held one, because a claim hides an entry by moving its time ahead). An entry that is due and unheld, or whose
+  hold has lapsed, is already due and is left as it is. This is the entry a claim of the expiry stage holds, and that
+  stage's `ack_expired` relies on a leave freeing it. Decided in the review of the fifth stage, which found the
+  adapter keeping a claim on an entry that had come due.
 
 ## Consequences
 
