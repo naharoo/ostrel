@@ -5,7 +5,7 @@ use ostrel_config::{CelExpression, OwnershipRule};
 
 use super::*;
 use crate::pipeline::test_support::{
-    acme_team, admin, cel_compiler, config, orders_team, stranger,
+    acme_team, admin, cel_compiler, config, orders_ci, orders_team, stranger, stranger_ci,
 };
 
 fn ownership() -> Ownership {
@@ -125,6 +125,43 @@ fn force_by_a_non_admin_is_rejected_before_ownership_is_looked_at() {
         authorize(&stranger(), "globex.v1", PushMode::Force),
         Err(OwnershipError::ForceRequiresAdmin {
             subject: "sam".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_principal_with_no_role_is_decided_by_the_rule_of_its_prefix_alone() {
+    assert_eq!(
+        (
+            authorize(&orders_ci(), "acme.orders.v1", PushMode::Normal),
+            authorize(&stranger_ci(), "acme.orders.v1", PushMode::Normal),
+        ),
+        (
+            Ok(()),
+            Err(OwnershipError::NotOwner {
+                package: "acme.orders.v1".to_owned(),
+                prefix: "acme.orders.".to_owned(),
+            })
+        )
+    );
+}
+
+#[test]
+fn a_package_no_prefix_matches_is_not_pushed_by_a_principal_with_no_role() {
+    assert_eq!(
+        authorize(&orders_ci(), "globex.v1", PushMode::Normal),
+        Err(OwnershipError::AdminOnly {
+            package: "globex.v1".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_principal_with_no_role_never_forces_a_push_even_under_a_prefix_it_owns() {
+    assert_eq!(
+        authorize(&orders_ci(), "acme.orders.v1", PushMode::Force),
+        Err(OwnershipError::ForceRequiresAdmin {
+            subject: "ci-orders".to_owned(),
         })
     );
 }

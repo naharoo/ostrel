@@ -129,6 +129,16 @@ async fn a_subject_attribute_that_is_not_a_string_is_refused() {
 }
 
 #[tokio::test]
+async fn a_valid_token_that_matches_no_role_is_a_principal_with_no_role() {
+    let principal = authenticate(&token(&claims(&json!({"sub": "sam", "groups": []})))).await;
+
+    assert_eq!(
+        principal.map(|principal| (principal.subject, principal.role)),
+        Ok(("sam".to_owned(), None))
+    );
+}
+
+#[tokio::test]
 async fn a_principal_without_a_role_is_refused_with_its_subject() {
     assert_eq!(
         authenticate(&token(&claims(&json!({"sub": "sam", "groups": []})))).await,
