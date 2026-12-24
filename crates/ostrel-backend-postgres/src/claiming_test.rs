@@ -31,7 +31,8 @@ fn a_lease_longer_than_the_time_before_it_ends_has_no_claim_time() {
 }
 
 #[test]
-fn a_claim_of_no_invocations_and_a_continuation_of_another_registration_are_invalid_and_a_reused_id_is_a_conflict() {
+fn a_claim_of_no_invocations_and_a_continuation_of_another_registration_are_invalid_and_a_reused_id_is_a_conflict()
+ {
     let reg_id = RegId::generate();
     let claim_id = ClaimId::try_from("claim-1").unwrap();
 

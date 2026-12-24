@@ -120,7 +120,8 @@ async fn a_claim_passes_over_an_invocation_whose_call_another_transaction_holds_
 }
 
 #[tokio::test]
-async fn a_claim_is_not_held_up_by_a_dispatch_that_waits_for_its_call_and_takes_the_call_once_the_dispatch_has_landed() {
+async fn a_claim_is_not_held_up_by_a_dispatch_that_waits_for_its_call_and_takes_the_call_once_the_dispatch_has_landed()
+ {
     let rig = rig(Duration::from_secs(30)).await.unwrap();
     let registered = registration(NodeId::generate()).unwrap();
     rig.backend.register(registered.clone()).await.unwrap();
@@ -409,7 +410,10 @@ async fn the_counts_of_the_cluster_name_the_unassigned_queue_apart_from_the_queu
     assert_eq!(
         counts.queue_depth,
         std::collections::BTreeMap::from([
-            ((op().unwrap(), QueueGroup::Group("default".parse().unwrap())), 1),
+            (
+                (op().unwrap(), QueueGroup::Group("default".parse().unwrap())),
+                1
+            ),
             ((op().unwrap(), QueueGroup::Unassigned), 2),
         ])
     );

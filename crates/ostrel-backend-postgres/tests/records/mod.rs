@@ -59,7 +59,10 @@ async fn a_broadcast_record_reports_the_collect_policy_it_was_dispatched_with_wh
             .backend
             .dispatch(&new.call_id, to_groups(&["eu", "us"], rule)?)
             .await?;
-        assert!(matches!(dispatched, Transition::Applied(_)), "{dispatched:?}");
+        assert!(
+            matches!(dispatched, Transition::Applied(_)),
+            "{dispatched:?}"
+        );
         let after = rig.backend.call(&new.call_id).await?.ok_or("no record")?;
         read.push((before.collect, after.collect));
     }
@@ -69,7 +72,10 @@ async fn a_broadcast_record_reports_the_collect_policy_it_was_dispatched_with_wh
         vec![
             (None, Some(CollectRule::All)),
             (None, Some(CollectRule::FirstOk)),
-            (None, Some(CollectRule::Quorum(NonZeroU32::new(2).ok_or("two votes")?))),
+            (
+                None,
+                Some(CollectRule::Quorum(NonZeroU32::new(2).ok_or("two votes")?))
+            ),
         ]
     );
     Ok(())
@@ -88,7 +94,11 @@ async fn the_branches_of_a_broadcast_record_are_in_the_order_the_dispatch_named_
         .await?;
 
     let record = rig.backend.call(&new.call_id).await?.ok_or("no record")?;
-    let branches: Vec<Branch> = record.branches.iter().map(|branch| branch.branch.clone()).collect();
+    let branches: Vec<Branch> = record
+        .branches
+        .iter()
+        .map(|branch| branch.branch.clone())
+        .collect();
     assert_eq!(
         branches,
         names

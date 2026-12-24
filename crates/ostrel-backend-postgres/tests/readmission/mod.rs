@@ -106,8 +106,8 @@ async fn a_call_id_admitted_again_after_its_expiry_leaves_nothing_of_the_first_c
 }
 
 #[tokio::test]
-async fn a_call_id_admitted_again_while_its_invocation_still_waits_in_a_queue_is_queued_once() -> Result<(), BoxError>
-{
+async fn a_call_id_admitted_again_while_its_invocation_still_waits_in_a_queue_is_queued_once()
+-> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(30)).await?;
     let registered = registration(NodeId::generate())?;
     rig.backend.register(registered.clone()).await?;

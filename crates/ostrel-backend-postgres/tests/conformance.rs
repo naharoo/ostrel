@@ -6,13 +6,13 @@
 //! implements so far.
 
 mod admission;
-mod claim_paths;
 mod backend_time;
+mod claim_paths;
 mod contention;
 mod lapses;
-mod lock_families;
 mod leases;
 mod listing;
+mod lock_families;
 mod migrate;
 mod plans;
 mod queues;

@@ -8,7 +8,8 @@ use crate::queues::{admitted, calls_of, claiming, lock_call, queued, to_group};
 use std::sync::Arc;
 
 use ostrel_backend::types::{
-    ClaimContinuation, ClaimId, DispatchSpec, DispatchedClaim, LocalClaim, Registration, SessionId, SpanId, Target,
+    ClaimContinuation, ClaimId, DispatchSpec, DispatchedClaim, LocalClaim, Registration, SessionId,
+    SpanId, Target,
 };
 use ostrel_backend::{Backend, BackendError, BoxError};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName, RegId};
@@ -181,7 +182,8 @@ async fn a_claim_that_was_kept_from_an_invocation_by_its_session_does_not_keep_a
 }
 
 #[tokio::test]
-async fn a_claim_of_a_group_does_not_wait_behind_a_step_that_waits_for_its_call() -> Result<(), BoxError> {
+async fn a_claim_of_a_group_does_not_wait_behind_a_step_that_waits_for_its_call()
+-> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
     let stepping = registered_in("default", "session-a")?;
     let claimer = registered_in("default", "session-b")?;
@@ -204,14 +206,16 @@ async fn a_claim_of_a_group_does_not_wait_behind_a_step_that_waits_for_its_call(
         };
         tokio::spawn(async move { backend.dispatch_and_claim(&waiting, spec, local).await })
     };
-    rig.until_waiting_in(&watcher, "dispatch_and_claim", &mut step).await?;
+    rig.until_waiting_in(&watcher, "dispatch_and_claim", &mut step)
+        .await?;
     let claim = {
         let backend = Arc::clone(&rig.backend);
         let request = claiming(&claimer, "claim-1", 1)?;
         tokio::spawn(async move { backend.claim_invocations(request).await })
     };
 
-    rig.until_waiting_or_ended(&watcher, "claim_invocations", &claim).await?;
+    rig.until_waiting_or_ended(&watcher, "claim_invocations", &claim)
+        .await?;
     let ended_without_waiting = claim.is_finished();
     gate.client.batch_execute("ROLLBACK").await?;
 
@@ -219,10 +223,13 @@ async fn a_claim_of_a_group_does_not_wait_behind_a_step_that_waits_for_its_call(
         ended_without_waiting,
         "the claim waited for a lock while the step waited for its call"
     );
-    let claimed = crate::contention::done(claim).await??;
-    assert_eq!(calls_of(&claimed), vec![queued_call]);
+    let taken = crate::contention::done(claim).await??;
+    assert_eq!(calls_of(&taken), vec![queued_call]);
     let stepped = crate::contention::done(step).await??;
-    assert!(matches!(stepped, DispatchedClaim::Claimed { .. }), "{stepped:?}");
+    assert!(
+        matches!(stepped, DispatchedClaim::Claimed { .. }),
+        "{stepped:?}"
+    );
     Ok(())
 }
 
@@ -253,13 +260,13 @@ async fn a_claim_that_finds_a_head_in_each_queue_of_an_op_takes_only_as_many_as_
         rig.backend.dispatch(&new.call_id, spec).await?;
     }
 
-    let claimed = rig
+    let taken = rig
         .backend
         .claim_invocations(claiming(&claimer, "claim-1", 2)?)
         .await?;
 
     assert_eq!(
-        calls_of(&claimed),
+        calls_of(&taken),
         vec![in_the_group.call_id],
         "the second head had room when the claim read it and none once the first was taken"
     );
@@ -295,14 +302,18 @@ async fn an_invocation_whose_call_is_gone_is_dropped_with_its_timer_by_the_claim
         "SELECT count(*) FROM \"{}\".expiry WHERE kind = 'Queue' AND starts_with(subject, '{lost}|')",
         rig.schema
     );
-    assert_eq!(rig.count(&timers).await?, 1, "the lost call's invocation has its queue timer");
+    assert_eq!(
+        rig.count(&timers).await?,
+        1,
+        "the lost call's invocation has its queue timer"
+    );
 
-    let claimed = rig
+    let taken = rig
         .backend
         .claim_invocations(claiming(&claimer, "claim-1", 2)?)
         .await?;
 
-    assert_eq!(calls_of(&claimed), vec![kept]);
+    assert_eq!(calls_of(&taken), vec![kept]);
     assert_eq!(rows_of(&rig, "invocations", &lost).await?, 0);
     assert_eq!(rig.count(&timers).await?, 0);
     Ok(())

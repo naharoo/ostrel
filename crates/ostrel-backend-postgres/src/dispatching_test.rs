@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    BranchTarget, CollectRule, DispatchSpec, InstancePreference, MAX_BACKEND_TIME_MICROS, QueueGroup,
-    SessionId, SpanId, Target,
+    BranchTarget, CollectRule, DispatchSpec, InstancePreference, MAX_BACKEND_TIME_MICROS,
+    QueueGroup, SessionId, SpanId, Target,
 };
 use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName};
 use ostrel_values::Ts;
@@ -132,7 +132,10 @@ fn a_branch_is_retried_in_its_own_group_only() {
         span_id: span(1),
     });
 
-    assert_eq!(refused(&other), "branch eu of call <call> is retried in group us, not its own");
+    assert_eq!(
+        refused(&other),
+        "branch eu of call <call> is retried in group us, not its own"
+    );
 }
 
 #[test]
@@ -170,8 +173,20 @@ fn a_quorum_is_reachable_by_the_branches_when_it_does_not_exceed_them() {
         refused(&broadcast(&["eu", "us"], Some(quorum(3)))),
         "a quorum of 3 cannot be reached by the 2 branches of call <call>"
     );
-    assert!(Dispatching::new(CallId::generate(), &broadcast(&["eu", "us"], Some(quorum(2)))).is_ok());
-    assert!(Dispatching::new(CallId::generate(), &broadcast(&["eu", "us"], Some(quorum(1)))).is_ok());
+    assert!(
+        Dispatching::new(
+            CallId::generate(),
+            &broadcast(&["eu", "us"], Some(quorum(2)))
+        )
+        .is_ok()
+    );
+    assert!(
+        Dispatching::new(
+            CallId::generate(),
+            &broadcast(&["eu", "us"], Some(quorum(1)))
+        )
+        .is_ok()
+    );
 }
 
 #[test]
@@ -193,11 +208,15 @@ fn a_preference_goes_with_one_group_and_never_with_every_group_or_a_branch() {
 
     let preferring = Dispatching::new(CallId::generate(), &to_one).unwrap();
 
-    let text = "a Broadcast of call <call> dispatches to every group and takes no instance preference";
+    let text =
+        "a Broadcast of call <call> dispatches to every group and takes no instance preference";
     assert_eq!(refused(&with_broadcast), text);
     assert_eq!(refused(&with_branch), text);
     assert_eq!(
-        (preferring.prefer_labels().cloned(), preferring.prefer_wait()),
+        (
+            preferring.prefer_labels().cloned(),
+            preferring.prefer_wait()
+        ),
         (Some(vec!["zone".to_owned(), "a".to_owned()]), Some(40_000))
     );
 }
@@ -213,7 +232,10 @@ fn a_preference_of_no_labels_is_a_wait_without_labels() {
     let dispatching = Dispatching::new(CallId::generate(), &to_one).unwrap();
 
     assert_eq!(
-        (dispatching.prefer_labels().cloned(), dispatching.prefer_wait()),
+        (
+            dispatching.prefer_labels().cloned(),
+            dispatching.prefer_wait()
+        ),
         (None, Some(7))
     );
 }

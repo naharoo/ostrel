@@ -72,46 +72,85 @@ async fn waits_for<T: std::fmt::Debug + Send + 'static>(
 }
 
 #[tokio::test]
-async fn a_claim_waits_for_the_group_lock_of_each_op_it_serves_and_takes_it_once_released() -> Result<(), BoxError>
-{
+async fn a_claim_waits_for_the_group_lock_of_each_op_it_serves_and_takes_it_once_released()
+-> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
     let claimer = registration(NodeId::generate())?;
     rig.backend.register(claimer.clone()).await?;
 
-    let claimed = waits_for(&rig, &key_text(&rig, "group", &format!("{OP}:default")), "claim_invocations", || {
-        let backend = Arc::clone(&rig.backend);
-        let request = claiming(&claimer, "claim-1", 1).expect("a claim request");
-        tokio::spawn(async move { backend.claim_invocations(request).await })
-    })
+    let outcome = waits_for(
+        &rig,
+        &key_text(&rig, "group", &format!("{OP}:default")),
+        "claim_invocations",
+        || {
+            let backend = Arc::clone(&rig.backend);
+            let request = claiming(&claimer, "claim-1", 1).expect("a claim request");
+            tokio::spawn(async move { backend.claim_invocations(request).await })
+        },
+    )
     .await?;
 
-    assert_eq!(claimed?.invocations.len(), 0);
+    assert_eq!(outcome?.invocations.len(), 0);
     Ok(())
 }
 
 #[tokio::test]
-async fn a_claim_waits_for_the_lock_of_its_claim_id_and_is_the_one_claim_once_released() -> Result<(), BoxError> {
+async fn a_claim_waits_for_the_lock_of_its_claim_id_and_is_the_one_claim_once_released()
+-> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
     let claimer = registration(NodeId::generate())?;
     rig.backend.register(claimer.clone()).await?;
 
-    let claimed = waits_for(&rig, &key_text(&rig, "claim", "claim-1"), "claim_invocations", || {
-        let backend = Arc::clone(&rig.backend);
-        let request = claiming(&claimer, "claim-1", 1).expect("a claim request");
-        tokio::spawn(async move { backend.claim_invocations(request).await })
-    })
+    let outcome = waits_for(
+        &rig,
+        &key_text(&rig, "claim", "claim-1"),
+        "claim_invocations",
+        || {
+            let backend = Arc::clone(&rig.backend);
+            let request = claiming(&claimer, "claim-1", 1).expect("a claim request");
+            tokio::spawn(async move { backend.claim_invocations(request).await })
+        },
+    )
     .await?;
 
-    assert_eq!(claimed?.invocations.len(), 0);
+    assert_eq!(outcome?.invocations.len(), 0);
     Ok(())
 }
 
 #[tokio::test]
-async fn an_admission_waits_for_the_lock_of_its_call_id_and_is_admitted_once_released() -> Result<(), BoxError> {
+async fn an_admission_waits_for_the_lock_of_its_call_id_and_is_admitted_once_released()
+-> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
     let new = call(None)?;
 
-    let admitted = waits_for(&rig, &key_text(&rig, "call", &new.call_id.to_string()), "admit", || {
+    let admitted = waits_for(
+        &rig,
+        &key_text(&rig, "call", &new.call_id.to_string()),
+        "admit",
+        || admitting(&rig, new.clone()),
+    )
+    .await?;
+
+    assert_eq!(
+        admitted?,
+        Admission::Admitted {
+            call_id: new.call_id,
+            made: Made::New
+        }
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_admission_waits_for_the_lock_of_its_dedup_record_and_is_admitted_once_released()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let mut new = call(None)?;
+    let spec = DedupSpec::of("client-a", "key-1", [7; 32]);
+    let name = format!("{OP}:{}:{}", hex(&spec.scope_hash), hex(&spec.key_hash));
+    new.dedup = Some(spec);
+
+    let admitted = waits_for(&rig, &key_text(&rig, "dedup", &name), "admit", || {
         admitting(&rig, new.clone())
     })
     .await?;
@@ -127,27 +166,8 @@ async fn an_admission_waits_for_the_lock_of_its_call_id_and_is_admitted_once_rel
 }
 
 #[tokio::test]
-async fn an_admission_waits_for_the_lock_of_its_dedup_record_and_is_admitted_once_released() -> Result<(), BoxError> {
-    let rig = rig(Duration::from_secs(60)).await?;
-    let mut new = call(None)?;
-    let spec = DedupSpec::of("client-a", "key-1", [7; 32]);
-    let name = format!("{OP}:{}:{}", hex(&spec.scope_hash), hex(&spec.key_hash));
-    new.dedup = Some(spec);
-
-    let admitted = waits_for(&rig, &key_text(&rig, "dedup", &name), "admit", || admitting(&rig, new.clone())).await?;
-
-    assert_eq!(
-        admitted?,
-        Admission::Admitted {
-            call_id: new.call_id,
-            made: Made::New
-        }
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn an_admission_waits_for_the_lock_of_each_kind_of_quota_key_and_is_admitted_once_released() -> Result<(), BoxError> {
+async fn an_admission_waits_for_the_lock_of_each_kind_of_quota_key_and_is_admitted_once_released()
+-> Result<(), BoxError> {
     for (kind, name, quota) in [
         ("rate", "per_tenant", rate("per_tenant")),
         ("slots", "in_flight", slots("in_flight")),
@@ -157,9 +177,12 @@ async fn an_admission_waits_for_the_lock_of_each_kind_of_quota_key_and_is_admitt
         let key = hex(&quota_key_hash(name, "tenant-a"));
         new.quotas = vec![quota];
 
-        let admitted = waits_for(&rig, &key_text(&rig, "quota", &format!("{kind}:{key}")), "admit", || {
-            admitting(&rig, new.clone())
-        })
+        let admitted = waits_for(
+            &rig,
+            &key_text(&rig, "quota", &format!("{kind}:{key}")),
+            "admit",
+            || admitting(&rig, new.clone()),
+        )
         .await?;
 
         assert_eq!(
@@ -175,7 +198,8 @@ async fn an_admission_waits_for_the_lock_of_each_kind_of_quota_key_and_is_admitt
 }
 
 #[tokio::test]
-async fn quota_keys_are_locked_in_the_order_of_their_hashes_whatever_order_the_call_lists_them_in() -> Result<(), BoxError> {
+async fn quota_keys_are_locked_in_the_order_of_their_hashes_whatever_order_the_call_lists_them_in()
+-> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
     let mut keyed = Vec::new();
     for name in ["per_tenant", "per_client"] {
@@ -191,8 +215,8 @@ async fn quota_keys_are_locked_in_the_order_of_their_hashes_whatever_order_the_c
         keyed.push((hash, text, quota));
     }
     keyed.sort_by_key(|(hash, _text, _quota)| *hash);
-    let [(_, first_text, first_quota), (_, last_text, last_quota)] = <[_; 2]>::try_from(keyed)
-        .map_err(|_other| "two quotas")?;
+    let [(_, first_text, first_quota), (_, last_text, last_quota)] =
+        <[_; 2]>::try_from(keyed).map_err(|_other| "two quotas")?;
     let mut new = call(None)?;
     new.quotas = vec![last_quota, first_quota];
     let holder = rig.gate().await?;
@@ -205,7 +229,9 @@ async fn quota_keys_are_locked_in_the_order_of_their_hashes_whatever_order_the_c
         ))
         .await?;
     let mut admitting = admitting(&rig, new.clone());
-    let waiting = rig.until_waiting_in(&watcher, "admit", &mut admitting).await;
+    let waiting = rig
+        .until_waiting_in(&watcher, "admit", &mut admitting)
+        .await;
 
     let rows = probe
         .client

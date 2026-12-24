@@ -11,9 +11,9 @@ const CLAIM_SQL: &str = include_str!("../../src/sql/claim.sql");
 
 /// The text between two markers of a shipped SQL file, with the schema filled in.
 fn between(file: &str, from: &str, to: &str, schema: &str) -> Result<String, BoxError> {
-    let start = file.find(from).ok_or("no start marker")? + from.len();
-    let end = start + file[start..].find(to).ok_or("no end marker")?;
-    Ok(file[start..end].replace("{schema}", &format!("\"{schema}\"")))
+    let (_, after) = file.split_once(from).ok_or("no start marker")?;
+    let (between, _) = after.split_once(to).ok_or("no end marker")?;
+    Ok(between.replace("{schema}", &format!("\"{schema}\"")))
 }
 
 async fn plan(rig: &Rig, prepare: &str, execute: &str) -> Result<String, BoxError> {
@@ -34,7 +34,9 @@ async fn plan(rig: &Rig, prepare: &str, execute: &str) -> Result<String, BoxErro
         .iter()
         .filter_map(|message| match message {
             SimpleQueryMessage::Row(row) => row.get(0).map(str::to_owned),
-            _ => None,
+            SimpleQueryMessage::CommandComplete(_) | SimpleQueryMessage::RowDescription(_) | _ => {
+                None
+            }
         })
         .collect::<Vec<_>>()
         .join("\n"))
