@@ -14,7 +14,8 @@ use super::test_support::{BASE, Reply, Setup, app, rpc, rpc_from, send, tool_nam
 use crate::admin_api::calls_test::summary;
 use crate::admin_api::test_support::{
     CapturedLog, Commands, Queries, admin_token, forged_token, held_write, operator_token,
-    scripted_read, scripted_write, unreachable_reads, unreachable_writes, viewer_token,
+    roleless_token, scripted_read, scripted_write, unreachable_reads, unreachable_writes,
+    viewer_token,
 };
 use crate::admin_api::{AdminReads, AdminWrites, CancelAnswer};
 
@@ -410,6 +411,21 @@ async fn a_request_without_a_token_is_a_401_that_names_the_resource_metadata() {
         reply.headers["www-authenticate"],
         format!("Bearer resource_metadata=\"{BASE}/.well-known/oauth-protected-resource\"")
     );
+}
+
+#[tokio::test]
+async fn a_token_that_grants_no_role_is_refused_at_the_endpoint_and_audited_as_a_denial() {
+    let app = nothing_to_reach();
+    let log = CapturedLog::default();
+
+    let reply = {
+        let _guard = log.guard();
+        rpc(&app, Some(&roleless_token()), "tools/list", json!({})).await
+    };
+
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert!(log.text().contains("action=control.denied"));
+    assert!(log.text().contains("surface=mcp"));
 }
 
 #[tokio::test]
