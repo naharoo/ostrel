@@ -584,10 +584,49 @@ async fn a_panic_set_after_the_claim_of_a_reaper_kind_leaves_the_entries_claimed
     );
     assert_eq!(
         backend.inner().calls(),
-        vec!["claim_expired"; 3],
-        "the claim that panicked reached the Backend first, which a panic at the start of the pass never does"
+        vec!["claim_expired", "claim_expired", "now", "claim_expired"],
+        "the claim that panicked reached the Backend first, which a panic at the start of the pass never does, and the Backend was then asked the time"
     );
     assert_eq!(backend.faults().claims_to_panic_of(ExpiryKind::Queue), 0);
+}
+
+#[tokio::test]
+async fn a_panic_set_after_the_claim_of_a_reaper_kind_records_the_time_the_claim_took_its_entries()
+{
+    let clock = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
+    let backend = Arc::new(FaultyBackend::new(RecordingBackend::new(Arc::clone(
+        &clock,
+    ))));
+    backend.faults().panic_after_claim_of(ExpiryKind::Queue, 1);
+    let claim = |kind| {
+        let backend = Arc::clone(&backend);
+        tokio::spawn(async move {
+            backend
+                .claim_expired(ClaimId::generate(), kind, 1, Duration::from_secs(30))
+                .await
+        })
+    };
+    assert_eq!(backend.faults().claimed_at_of(ExpiryKind::Queue), None);
+    clock
+        .advance(Duration::from_secs(7))
+        .expect("the clock advances");
+
+    let other = claim(ExpiryKind::Dispatch).await;
+    assert_eq!(backend.faults().claimed_at_of(ExpiryKind::Queue), None);
+    let panicked = claim(ExpiryKind::Queue).await;
+    clock
+        .advance(Duration::from_secs(5))
+        .expect("the clock advances");
+    let after = claim(ExpiryKind::Queue).await;
+
+    assert!(other.expect("the other kind ran").is_ok());
+    assert!(panicked.expect_err("the claim panicked").is_panic());
+    assert!(after.expect("the panic was spent").is_ok());
+    assert_eq!(
+        backend.faults().claimed_at_of(ExpiryKind::Queue),
+        Some(Ts::try_from(7_000_000).expect("an instant"))
+    );
+    assert_eq!(backend.faults().claimed_at_of(ExpiryKind::Dispatch), None);
 }
 
 #[tokio::test]
@@ -746,4 +785,35 @@ async fn a_hold_set_on_one_sweeper_kind_holds_that_sweep_only_until_released() {
             .map_err(|error| error.to_string()),
         Err(NOT_SCRIPTED.to_owned())
     );
+}
+
+#[tokio::test]
+async fn an_ack_the_wrapped_backend_refuses_records_no_time_even_after_a_claim_panicked() {
+    let backend = Arc::new(faulty());
+    backend.faults().panic_after_claim_of(ExpiryKind::Queue, 1);
+    let panicked = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move {
+            backend
+                .claim_expired(
+                    ClaimId::generate(),
+                    ExpiryKind::Queue,
+                    1,
+                    Duration::from_secs(30),
+                )
+                .await
+        }
+    })
+    .await;
+    assert!(panicked.expect_err("the claim panicked").is_panic());
+
+    let refused = backend
+        .ack_expired(ExpiryKind::Queue, &ClaimId::generate(), &[])
+        .await;
+
+    assert_eq!(
+        refused.map_err(|error| error.to_string()),
+        Err("backend rejected the request as invalid: ack_expired is not scripted".to_owned())
+    );
+    assert_eq!(backend.faults().acked_at_of(ExpiryKind::Queue), None);
 }

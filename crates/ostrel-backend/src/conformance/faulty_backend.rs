@@ -332,8 +332,12 @@ impl<B: Backend> Backend for FaultyBackend<B> {
             })
             .await;
         let took_entries = claimed.as_ref().is_ok_and(|due| !due.is_empty());
+        let panics = took_entries && self.faults.take_panic_after_claim(kind);
+        if panics && let Ok(claimed_at) = self.inner.now().await {
+            self.faults.record_claimed_at(kind, claimed_at);
+        }
         assert!(
-            !(took_entries && self.faults.take_panic_after_claim(kind)),
+            !panics,
             "a claim of {kind:?} panicked after it took entries (injected fault)"
         );
         claimed
@@ -350,8 +354,16 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         claim_id: &ClaimId,
         ids: &[ExpiryId],
     ) -> Result<()> {
-        self.deliver(|| self.inner.ack_expired(kind, claim_id, ids))
-            .await
+        let acked = self
+            .deliver(|| self.inner.ack_expired(kind, claim_id, ids))
+            .await;
+        if acked.is_ok()
+            && self.faults.awaits_ack_time(kind)
+            && let Ok(acked_at) = self.inner.now().await
+        {
+            self.faults.record_acked_at(kind, acked_at);
+        }
+        acked
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {

@@ -4,6 +4,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::{Notify, watch};
 
+use ostrel_values::Ts;
+
 use crate::types::{ExpiryKind, SweepKind};
 
 /// The faults a [`FaultyBackend`](super::FaultyBackend) injects into the calls passing through it. Each count
@@ -27,6 +29,8 @@ struct FaultPlan {
     pass_blocks: BTreeMap<PassOf, Arc<Block>>,
     pass_panics: BTreeMap<PassOf, u32>,
     claim_panics: BTreeMap<ExpiryKind, u32>,
+    claimed_at: BTreeMap<ExpiryKind, Ts>,
+    acked_at: BTreeMap<ExpiryKind, Ts>,
 }
 
 /// One pass of a node's housekeeping as the Backend sees it: the claim of a reaper kind or the sweep of a family.
@@ -312,6 +316,32 @@ impl Faults {
     /// How many claims of `kind` are still to panic after they were made.
     pub fn claims_to_panic_of(&self, kind: ExpiryKind) -> u32 {
         self.plan().claim_panics.get(&kind).copied().unwrap_or(0)
+    }
+
+    /// The Backend's time right after the latest claim of `kind` that panicked once it had taken its entries,
+    /// which is when the claim ttl of those entries began; none before such a claim.
+    pub fn claimed_at_of(&self, kind: ExpiryKind) -> Option<Ts> {
+        self.plan().claimed_at.get(&kind).copied()
+    }
+
+    /// The Backend's time right after the first `ack_expired` of `kind` that followed a claim of `kind` that
+    /// panicked once it had taken its entries; none before such an acknowledgement.
+    pub fn acked_at_of(&self, kind: ExpiryKind) -> Option<Ts> {
+        self.plan().acked_at.get(&kind).copied()
+    }
+
+    /// Whether an `ack_expired` of `kind` is to be timed: a claim of it panicked and none was timed since.
+    pub(crate) fn awaits_ack_time(&self, kind: ExpiryKind) -> bool {
+        let plan = self.plan();
+        plan.claimed_at.contains_key(&kind) && !plan.acked_at.contains_key(&kind)
+    }
+
+    pub(crate) fn record_acked_at(&self, kind: ExpiryKind, at: Ts) {
+        let _replaced = self.plan().acked_at.insert(kind, at);
+    }
+
+    pub(crate) fn record_claimed_at(&self, kind: ExpiryKind, at: Ts) {
+        let _replaced = self.plan().claimed_at.insert(kind, at);
     }
 
     pub(crate) fn take_panic_after_claim(&self, kind: ExpiryKind) -> bool {
