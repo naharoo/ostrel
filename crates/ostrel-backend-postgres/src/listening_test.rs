@@ -2,10 +2,12 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::Backend;
-use ostrel_backend::types::{Channel, Event, Seq};
+use ostrel_backend::types::{Channel, Event, QueueGroup, Seq};
+use ostrel_gateway_proto::identifiers::OpId;
 
 use super::*;
 use crate::backend::PostgresBackend;
+use crate::notices::{NOTICE_CHANNELS, notice_channel, notice_prefix};
 use crate::schema::SchemaName;
 use crate::settings::PostgresSettings;
 use crate::test_server::TestServer;
@@ -148,4 +150,54 @@ async fn a_node_on_the_oldest_server_publishes_and_hears_its_own_notice() {
     .await
     .unwrap();
     assert_eq!(arrived, Some(event));
+}
+
+#[tokio::test]
+async fn the_notices_of_many_channels_are_spread_over_the_postgres_channels_of_the_deployment() {
+    let server = TestServer::start("15-alpine").await.unwrap();
+    let backend = PostgresBackend::connect(settings(&server, "ostrel"))
+        .await
+        .unwrap();
+    backend
+        .migrate(ostrel_backend::LAYOUT_VERSION)
+        .await
+        .unwrap();
+    let (client, connection) = tokio_postgres::connect(&server.url, NoTls).await.unwrap();
+    let (sender, mut received) = mpsc::unbounded_channel();
+    let driver = drive(connection, sender);
+    let prefix = notice_prefix(&SchemaName::new("ostrel").unwrap());
+    let listens: Vec<String> = (0..NOTICE_CHANNELS)
+        .map(|index| format!("LISTEN \"{}\"", notice_channel(&prefix, index)))
+        .collect();
+    client.batch_execute(&listens.join("; ")).await.unwrap();
+    let op: OpId = "acme.orders.v1.Orders/Create".parse().unwrap();
+
+    for number in 0..64 {
+        let group = QueueGroup::Group(format!("group{number}").parse().unwrap());
+        backend
+            .notify(
+                Channel::Queue {
+                    op: op.clone(),
+                    group: group.clone(),
+                },
+                Event::Enqueued {
+                    op: op.clone(),
+                    group,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    client.simple_query("SELECT 1").await.unwrap();
+    let mut used = std::collections::BTreeSet::new();
+    while let Ok((channel, _payload)) = received.try_recv() {
+        used.insert(channel);
+    }
+
+    assert!(
+        used.len() >= 8,
+        "64 channels used only {} of the {NOTICE_CHANNELS} Postgres channels: {used:?}",
+        used.len()
+    );
+    driver.abort();
 }
