@@ -15,7 +15,7 @@ use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_values::Ts;
 
-fn broadcast() -> Result<NewCall, BoxError> {
+pub(crate) fn broadcast() -> Result<NewCall, BoxError> {
     let mut broadcast = call(None)?;
     if let Some(policy) = broadcast.record.policy.as_mut() {
         policy.dispatch = Dispatch::Broadcast.into();
@@ -23,7 +23,7 @@ fn broadcast() -> Result<NewCall, BoxError> {
     Ok(broadcast)
 }
 
-fn to_both_regions(attempt: u32) -> Result<DispatchSpec, BoxError> {
+pub(crate) fn to_both_regions(attempt: u32) -> Result<DispatchSpec, BoxError> {
     let mut branches = Vec::new();
     for (index, name) in ["eu", "us"].iter().enumerate() {
         branches.push(BranchTarget {
