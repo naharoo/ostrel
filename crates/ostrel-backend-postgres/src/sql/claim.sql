@@ -118,12 +118,12 @@ BEGIN
 END
 $$;
 
--- The oldest invocation of an op that a registration of p_group may claim, read from after a position and from the
--- queues of the group and the unassigned one together, passing over at most p_bound invocations: the stale ones are
--- deleted where they are found, the call row of every one read is locked without waiting, and one whose call
--- another transaction holds is passed. r_reading says why it stopped: open with a head, ended or bound.
+-- The oldest invocation of one queue of an op (p_queue: a group's own or the unassigned one) that a registration of
+-- p_group may claim, read from after a position, passing over at most p_bound invocations of that queue: the stale
+-- ones are deleted where they are found, the call row of every one read is locked without waiting, and one whose
+-- call another transaction holds is passed. r_reading says why it stopped: open with a head, ended or bound.
 CREATE OR REPLACE FUNCTION {schema}.claim_scan(
-    p_op text, p_group text, p_session text, p_names text[], p_values text[], p_now bigint,
+    p_op text, p_queue text, p_group text, p_session text, p_names text[], p_values text[], p_now bigint,
     p_pos_at bigint, p_pos_id bigint, p_passed integer, p_bound integer
 ) RETURNS TABLE (
     r_inv_id bigint, r_at bigint, r_pos_at bigint, r_pos_id bigint, r_passed integer, r_reading text, r_kept boolean
@@ -141,27 +141,22 @@ DECLARE
     v_allowed boolean;
     v_avoided boolean;
     v_deferred boolean;
+    v_stale boolean;
 BEGIN
     FOR v_row IN
         SELECT * FROM {schema}.invocations i
-        WHERE i.op = p_op AND i.grp IN (p_group, '*')
+        WHERE i.op = p_op AND i.grp = p_queue
           AND (v_pos_at IS NULL OR (i.enqueued_at, i.inv_id) > (v_pos_at, v_pos_id))
         ORDER BY i.enqueued_at, i.inv_id
     LOOP
-        IF v_passed >= p_bound THEN
-            RETURN QUERY SELECT NULL::bigint, NULL::bigint, v_pos_at, v_pos_id, v_passed, 'bound'::text, v_kept;
-            RETURN;
-        END IF;
+        v_stale := false;
         SELECT * INTO v_call FROM {schema}.calls WHERE call_id = v_row.call_id FOR UPDATE SKIP LOCKED;
         IF FOUND THEN
             SELECT b.state, b.current_attempt INTO v_state, v_current
             FROM {schema}.call_branches b WHERE b.call_id = v_row.call_id AND b.branch = v_row.branch;
-            IF v_state IS DISTINCT FROM 'QUEUED' OR v_current IS DISTINCT FROM v_row.attempt
-                OR (v_call.expires_at IS NOT NULL AND v_call.expires_at <= p_now) THEN
-                DELETE FROM {schema}.invocations WHERE inv_id = v_row.inv_id;
-                DELETE FROM {schema}.expiry
-                WHERE kind = 'Queue' AND subject = v_row.call_id || '|' || v_row.branch || '|' || v_row.attempt;
-            ELSE
+            v_stale := v_state IS DISTINCT FROM 'QUEUED' OR v_current IS DISTINCT FROM v_row.attempt
+                OR (v_call.expires_at IS NOT NULL AND v_call.expires_at <= p_now);
+            IF NOT v_stale THEN
                 v_allowed := v_row.allowed_groups IS NULL OR p_group = ANY (v_row.allowed_groups);
                 v_avoided := v_row.avoid_session = p_session AND p_now < v_row.enqueued_at + 1000000;
                 v_deferred := {schema}.lacks_preferred(v_row.prefer_labels, p_names, p_values)
@@ -176,6 +171,15 @@ BEGIN
                     v_kept := true;
                 END IF;
             END IF;
+        END IF;
+        IF v_passed >= p_bound THEN
+            RETURN QUERY SELECT NULL::bigint, NULL::bigint, v_pos_at, v_pos_id, v_passed, 'bound'::text, v_kept;
+            RETURN;
+        END IF;
+        IF v_stale THEN
+            DELETE FROM {schema}.invocations WHERE inv_id = v_row.inv_id;
+            DELETE FROM {schema}.expiry
+            WHERE kind = 'Queue' AND subject = v_row.call_id || '|' || v_row.branch || '|' || v_row.attempt;
         END IF;
         v_passed := v_passed + 1;
         v_pos_at := v_row.enqueued_at;
@@ -203,7 +207,10 @@ DECLARE
     v_bad boolean := false;
     v_ops text[];
     v_count integer;
+    v_slots integer;
     v_i integer;
+    v_op_at integer;
+    v_queue text;
     v_row {schema}.invocations%ROWTYPE;
     v_call {schema}.calls%ROWTYPE;
     v_position jsonb;
@@ -223,8 +230,8 @@ DECLARE
     v_found boolean;
     v_stopped boolean := false;
     v_q jsonb;
+    v_op_q jsonb;
     v_scan record;
-    v_name text;
 BEGIN
     IF v_lease IS NULL THEN
         RETURN QUERY SELECT 'beyond_time_range'::text, v_now, NULL::text, NULL::boolean, NULL::text, NULL::text,
@@ -241,11 +248,14 @@ BEGIN
             OR (SELECT count(*) FROM jsonb_object_keys(v_cont)) <> 2
             OR v_cont->>'r' IS DISTINCT FROM p_reg_id OR jsonb_typeof(v_cont->'q') IS DISTINCT FROM 'object'
             OR EXISTS (
-                SELECT FROM jsonb_each(v_cont->'q') AS e
-                WHERE NOT (e.value = '"e"'::jsonb OR (
-                    jsonb_typeof(e.value) = 'array' AND jsonb_array_length(e.value) = 2
-                    AND jsonb_typeof(e.value->0) = 'string' AND jsonb_typeof(e.value->1) = 'string'
-                    AND (e.value->>0) ~ '^[0-9]+$' AND (e.value->>1) ~ '^[0-9]+$'))
+                SELECT FROM jsonb_each(v_cont->'q') AS o
+                WHERE jsonb_typeof(o.value) <> 'object' OR EXISTS (
+                    SELECT FROM jsonb_each(o.value) AS e
+                    WHERE NOT (e.value = '"e"'::jsonb OR (
+                        jsonb_typeof(e.value) = 'array' AND jsonb_array_length(e.value) = 2
+                        AND jsonb_typeof(e.value->0) = 'string' AND jsonb_typeof(e.value->1) = 'string'
+                        AND (e.value->>0) ~ '^[0-9]{1,18}$' AND (e.value->>1) ~ '^[0-9]{1,18}$'))
+                )
             );
         IF v_bad THEN
             RETURN QUERY SELECT 'not_served'::text, NULL::bigint, NULL::text, NULL::boolean, NULL::text,
@@ -277,22 +287,24 @@ BEGIN
     IF FOUND AND v_reg.session_id = p_session AND v_reg.expires_at > v_now THEN
         SELECT array_agg(o ORDER BY o) INTO v_ops FROM unnest(v_reg.ops) AS o;
         v_count := cardinality(v_ops);
-        v_pos_at := array_fill(NULL::bigint, ARRAY[v_count]);
-        v_pos_id := array_fill(NULL::bigint, ARRAY[v_count]);
-        v_head_id := array_fill(NULL::bigint, ARRAY[v_count]);
-        v_head_at := array_fill(NULL::bigint, ARRAY[v_count]);
-        v_passed := array_fill(0, ARRAY[v_count]);
-        v_reading := array_fill('open'::text, ARRAY[v_count]);
+        v_slots := v_count * 2;
+        v_pos_at := array_fill(NULL::bigint, ARRAY[v_slots]);
+        v_pos_id := array_fill(NULL::bigint, ARRAY[v_slots]);
+        v_head_id := array_fill(NULL::bigint, ARRAY[v_slots]);
+        v_head_at := array_fill(NULL::bigint, ARRAY[v_slots]);
+        v_passed := array_fill(0, ARRAY[v_slots]);
+        v_reading := array_fill('open'::text, ARRAY[v_slots]);
         IF v_cont IS NOT NULL THEN
-            FOR v_name IN SELECT jsonb_object_keys(v_cont->'q') LOOP
-                IF NOT v_name = ANY (v_ops) THEN
-                    RETURN QUERY SELECT 'not_served'::text, NULL::bigint, NULL::text, NULL::boolean, NULL::text,
-                        NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;
-                    RETURN;
-                END IF;
-            END LOOP;
-            FOR v_i IN 1 .. v_count LOOP
-                v_position := v_cont->'q'->v_ops[v_i];
+            IF EXISTS (
+                SELECT FROM jsonb_each(v_cont->'q') AS o, LATERAL jsonb_each(o.value) AS e
+                WHERE NOT o.key = ANY (v_ops) OR e.key NOT IN (v_reg.grp, '*')
+            ) THEN
+                RETURN QUERY SELECT 'not_served'::text, NULL::bigint, NULL::text, NULL::boolean, NULL::text,
+                    NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;
+                RETURN;
+            END IF;
+            FOR v_i IN 1 .. v_slots LOOP
+                v_position := v_cont->'q'->v_ops[(v_i + 1) / 2]->(CASE v_i % 2 WHEN 1 THEN v_reg.grp ELSE '*' END);
                 IF v_position = '"e"'::jsonb THEN
                     v_reading[v_i] := 'ended';
                 ELSIF v_position IS NOT NULL THEN
@@ -306,10 +318,10 @@ BEGIN
         LOOP
             EXIT WHEN cardinality(v_claimed_calls) >= p_max;
             v_found := false;
-            FOR v_i IN 1 .. v_count LOOP
+            FOR v_i IN 1 .. v_slots LOOP
                 CONTINUE WHEN v_head_id[v_i] IS NOT NULL OR v_reading[v_i] <> 'open';
                 SELECT * INTO v_scan FROM {schema}.claim_scan(
-                    v_ops[v_i], v_reg.grp, p_session, v_reg.label_names, v_reg.label_values, v_now,
+                    v_ops[(v_i + 1) / 2], CASE v_i % 2 WHEN 1 THEN v_reg.grp ELSE '*' END, v_reg.grp, p_session, v_reg.label_names, v_reg.label_values, v_now,
                     v_pos_at[v_i], v_pos_id[v_i], v_passed[v_i], p_pass_bound);
                 v_pos_at[v_i] := v_scan.r_pos_at;
                 v_pos_id[v_i] := v_scan.r_pos_id;
@@ -326,7 +338,7 @@ BEGIN
             LOOP
                 EXIT WHEN cardinality(v_claimed_calls) >= p_max;
                 v_best := NULL;
-                FOR v_i IN 1 .. v_count LOOP
+                FOR v_i IN 1 .. v_slots LOOP
                     IF v_head_id[v_i] IS NOT NULL AND (v_best IS NULL
                         OR (v_head_at[v_i], v_head_id[v_i]) < (v_head_at[v_best], v_head_id[v_best])) THEN
                         v_best := v_i;
@@ -355,11 +367,19 @@ BEGIN
         v_stopped := 'bound' = ANY (v_reading);
         IF v_stopped THEN
             v_q := '{}'::jsonb;
-            FOR v_i IN 1 .. v_count LOOP
-                IF v_reading[v_i] = 'ended' THEN
-                    v_q := v_q || jsonb_build_object(v_ops[v_i], 'e');
-                ELSIF v_pos_at[v_i] IS NOT NULL THEN
-                    v_q := v_q || jsonb_build_object(v_ops[v_i], jsonb_build_array(v_pos_at[v_i]::text, v_pos_id[v_i]::text));
+            FOR v_op_at IN 1 .. v_count LOOP
+                v_op_q := '{}'::jsonb;
+                FOR v_i IN v_op_at * 2 - 1 .. v_op_at * 2 LOOP
+                    v_queue := CASE v_i % 2 WHEN 1 THEN v_reg.grp ELSE '*' END;
+                    IF v_reading[v_i] = 'ended' THEN
+                        v_op_q := v_op_q || jsonb_build_object(v_queue, 'e');
+                    ELSIF v_pos_at[v_i] IS NOT NULL THEN
+                        v_op_q := v_op_q
+                            || jsonb_build_object(v_queue, jsonb_build_array(v_pos_at[v_i]::text, v_pos_id[v_i]::text));
+                    END IF;
+                END LOOP;
+                IF v_op_q <> '{}'::jsonb THEN
+                    v_q := v_q || jsonb_build_object(v_ops[v_op_at], v_op_q);
                 END IF;
             END LOOP;
             v_next := jsonb_build_object('r', p_reg_id, 'q', v_q)::text;
@@ -412,6 +432,7 @@ DECLARE
     v_left text;
     v_because text := NULL;
     v_op_served text;
+    v_queue text;
     v_scan record;
 BEGIN
     IF v_lease IS NULL THEN
@@ -514,13 +535,16 @@ BEGIN
         v_because := 'kept_from_the_registration';
     ELSE
         FOR v_op_served IN SELECT o FROM unnest(v_reg.ops) AS o ORDER BY o LOOP
-            SELECT * INTO v_scan FROM {schema}.claim_scan(
-                v_op_served, p_group, p_session, v_reg.label_names, v_reg.label_values, v_now,
-                NULL, NULL, 0, p_pass_bound);
-            IF v_scan.r_inv_id IS NOT NULL OR v_scan.r_reading = 'bound' THEN
-                v_because := 'older_invocation_waits';
-                EXIT;
-            END IF;
+            FOREACH v_queue IN ARRAY ARRAY[p_group, '*'] LOOP
+                SELECT * INTO v_scan FROM {schema}.claim_scan(
+                    v_op_served, v_queue, p_group, p_session, v_reg.label_names, v_reg.label_values, v_now,
+                    NULL, NULL, 0, p_pass_bound);
+                IF v_scan.r_inv_id IS NOT NULL OR v_scan.r_reading = 'bound' THEN
+                    v_because := 'older_invocation_waits';
+                    EXIT;
+                END IF;
+            END LOOP;
+            EXIT WHEN v_because IS NOT NULL;
         END LOOP;
     END IF;
 
