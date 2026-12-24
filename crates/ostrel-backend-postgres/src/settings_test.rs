@@ -106,6 +106,14 @@ fn notifications_can_be_switched_off() {
 }
 
 #[test]
+fn settings_can_ask_for_several_listen_connections() {
+    let settings = settings(PLAIN_URL).with_listen_connections(NonZeroU32::new(3).unwrap());
+
+    assert_eq!(settings.notifications.connections.get(), 3);
+    assert!(settings.notifications.enabled);
+}
+
+#[test]
 fn a_zero_pool_size_is_refused() {
     let error = read("pool_size: 0\n", &at(PLAIN_URL)).unwrap_err();
 

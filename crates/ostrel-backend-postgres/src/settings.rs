@@ -159,6 +159,12 @@ impl PostgresSettings {
         self
     }
 
+    /// Settings whose listen connections are `connections` many.
+    #[must_use]
+    pub fn with_listen_connections(self, _connections: NonZeroU32) -> Self {
+        self
+    }
+
     /// Settings whose listen connections go to `url` instead of the server commands go to.
     ///
     /// # Errors

@@ -2882,6 +2882,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "deadpool-postgres",
+ "futures-core",
  "ostrel-backend",
  "ostrel-config",
  "ostrel-gateway-proto",

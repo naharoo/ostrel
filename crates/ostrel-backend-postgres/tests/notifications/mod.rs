@@ -1,0 +1,512 @@
+//! Notifications against real servers: what a node publishes reaches the subscribers of every node on its
+//! deployment and of no other, a listen connection that is lost is told as `Interrupted` and `Resumed` and nothing
+//! published while it was down is claimed, the start is refused where `LISTEN` cannot work, and a node whose
+//! notifications are off subscribes to nothing and still publishes for the others. Every wait is for a condition
+//! the test names, and ends by a bound that calls the test hung.
+
+mod proxy;
+
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use ostrel_backend::types::{Channel, Delivery, Event, EventStream, QueueGroup, Seq};
+use ostrel_backend::{Backend, BackendError, BoxError, LAYOUT_VERSION};
+use ostrel_backend_postgres::{PostgresBackend, PostgresSettings, SchemaName};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, OpId};
+use ostrel_values::NodeId;
+use proxy::Proxy;
+
+use crate::contention::CONDITION_WITHIN;
+use crate::support::{self, NEWEST, Running, Variant};
+
+const LISTEN_CONNECTIONS: &str =
+    "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'ostrel-listen'";
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(1);
+
+fn changed(seq: u64) -> Event {
+    Event::ContractsChanged {
+        seq: Seq::from(seq),
+    }
+}
+
+fn interrupted() -> Event {
+    Event::Delivery(Delivery::Interrupted)
+}
+
+fn resumed() -> Event {
+    Event::Delivery(Delivery::Resumed)
+}
+
+fn schema_name() -> String {
+    format!("notices_{}", uuid::Uuid::now_v7().simple())
+}
+
+/// A migrated node on a schema of its own, as `settings` reach the server.
+async fn node(settings: PostgresSettings) -> Result<PostgresBackend, BoxError> {
+    let backend = PostgresBackend::connect(settings).await?;
+    backend.migrate(LAYOUT_VERSION).await?;
+    Ok(backend)
+}
+
+async fn plain_node(running: &Running, schema: &str) -> Result<PostgresBackend, BoxError> {
+    node(running.settings(schema)?).await
+}
+
+/// The next event of `events`, or an error once the bound that calls the test hung has passed.
+async fn next(events: &mut EventStream) -> Result<Event, BoxError> {
+    let arrived = tokio::time::timeout(
+        CONDITION_WITHIN,
+        std::future::poll_fn(|cx| events.as_mut().poll_next(cx)),
+    )
+    .await?;
+    arrived.ok_or_else(|| "the subscription ended".into())
+}
+
+/// What `events` holds at this moment, nothing if it holds nothing.
+async fn held(events: &mut EventStream) -> Option<Event> {
+    std::future::poll_fn(|cx| match events.as_mut().poll_next(cx) {
+        std::task::Poll::Ready(event) => std::task::Poll::Ready(event),
+        std::task::Poll::Pending => std::task::Poll::Ready(None),
+    })
+    .await
+}
+
+async fn listen_connections(running: &Running) -> Result<String, BoxError> {
+    support::ask(running.admin_url(), LISTEN_CONNECTIONS).await
+}
+
+fn address_of(url: &str) -> Result<&str, BoxError> {
+    let after_credentials = url.split_once('@').ok_or("the URL has no credentials")?.1;
+    Ok(after_credentials
+        .split_once('/')
+        .ok_or("the URL names no database")?
+        .0)
+}
+
+/// `url` with the host and port `address`.
+fn reaching(url: &str, address: &str) -> Result<String, BoxError> {
+    Ok(url.replace(address_of(url)?, address))
+}
+
+/// A node that commands go to `running` directly and whose listen connections go through `proxy`.
+async fn node_listening_through(
+    running: &Running,
+    proxy: &Proxy,
+    schema: &str,
+) -> Result<PostgresBackend, BoxError> {
+    let settings = PostgresSettings::new(
+        running.admin_url(),
+        None,
+        SchemaName::new(schema)?,
+        NonZeroU32::new(4).ok_or("a pool needs a connection")?,
+        COMMAND_TIMEOUT,
+    )?
+    .with_listen_url(&reaching(running.admin_url(), &proxy.address())?, None)?;
+    node(settings).await
+}
+
+/// Until `proxy` has accepted `count` connections.
+async fn until_accepted(proxy: &Proxy, count: usize) -> Result<(), BoxError> {
+    tokio::time::timeout(CONDITION_WITHIN, async {
+        while proxy.accepted() < count {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_one_node_publishes_reaches_a_subscriber_on_another() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let schema = schema_name();
+    let publishing = plain_node(&running, &schema).await.unwrap();
+    let listening = plain_node(&running, &schema).await.unwrap();
+    let mut events = listening.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    publishing
+        .notify(Channel::Contracts, changed(5))
+        .await
+        .unwrap();
+
+    assert_eq!(next(&mut events).await.unwrap(), changed(5));
+}
+
+#[tokio::test]
+async fn deployments_in_one_database_do_not_hear_each_other() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let ours = plain_node(&running, &schema_name()).await.unwrap();
+    let theirs = plain_node(&running, &schema_name()).await.unwrap();
+    let mut events = ours.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    theirs.notify(Channel::Contracts, changed(1)).await.unwrap();
+    ours.notify(Channel::Contracts, changed(2)).await.unwrap();
+
+    assert_eq!(next(&mut events).await.unwrap(), changed(2));
+    assert_eq!(held(&mut events).await, None);
+}
+
+#[tokio::test]
+async fn a_node_whose_notifications_are_off_subscribes_to_nothing_and_publishes_for_the_others() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let schema = schema_name();
+    let off = node(
+        running.settings(&schema).unwrap().without_notifications(),
+    )
+    .await
+    .unwrap();
+    let on = plain_node(&running, &schema).await.unwrap();
+    let mut events = on.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    let refused = off.subscribe(&[Channel::Contracts]).await.err().unwrap();
+    off.notify(Channel::Contracts, changed(5)).await.unwrap();
+
+    assert_eq!(
+        refused.to_string(),
+        "backend rejected the request as invalid: backend.postgres.notifications.enabled is false, so the Backend holds no subscription"
+    );
+    assert_eq!(next(&mut events).await.unwrap(), changed(5));
+    assert!(!off.capabilities().notifications);
+    assert_eq!(listen_connections(&running).await.unwrap(), "1");
+}
+
+#[tokio::test]
+async fn a_node_whose_notifications_are_off_unsubscribes_from_nothing_and_still_refuses_an_empty_list()
+ {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let off = node(
+        running
+            .settings(&schema_name())
+            .unwrap()
+            .without_notifications(),
+    )
+    .await
+    .unwrap();
+
+    let unsubscribed = off.unsubscribe(&[Channel::Contracts]).await;
+    let empty = off.unsubscribe(&[]).await.unwrap_err();
+
+    assert!(unsubscribed.is_ok(), "{unsubscribed:?}");
+    assert!(matches!(empty, BackendError::Invalid { .. }), "{empty:?}");
+}
+
+#[tokio::test]
+async fn a_node_with_notifications_on_listens_on_one_connection_and_one_that_is_off_on_none() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let off = node(
+        running
+            .settings(&schema_name())
+            .unwrap()
+            .without_notifications(),
+    )
+    .await
+    .unwrap();
+    let before = listen_connections(&running).await.unwrap();
+
+    let _on = plain_node(&running, &schema_name()).await.unwrap();
+
+    assert_eq!(
+        (before, listen_connections(&running).await.unwrap()),
+        ("0".to_owned(), "1".to_owned())
+    );
+    drop(off);
+}
+
+#[tokio::test]
+async fn a_notice_longer_than_postgres_takes_is_refused_as_invalid_and_nothing_is_sent() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let backend = plain_node(&running, &schema_name()).await.unwrap();
+    let node_id = NodeId::generate();
+    let mut events = backend.subscribe(&[Channel::Node(node_id)]).await.unwrap();
+    let cancel = |reason: String| Event::CancelAttempt {
+        attempt: AttemptRef {
+            call_id: CallId::generate(),
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        },
+        reason,
+    };
+
+    let refused = backend
+        .notify(Channel::Node(node_id), cancel("r".repeat(8000)))
+        .await
+        .unwrap_err();
+    let sentinel = cancel("after".to_owned());
+    backend
+        .notify(Channel::Node(node_id), sentinel.clone())
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(&refused, BackendError::Invalid { detail } if detail.starts_with("a notice of ") && detail.ends_with(" bytes is longer than the 7999 bytes Postgres takes")),
+        "{refused:?}"
+    );
+    assert_eq!(next(&mut events).await.unwrap(), sentinel);
+}
+
+#[tokio::test]
+async fn with_a_direct_listen_url_behind_a_pooler_notifications_are_delivered() {
+    let running = support::start(Variant::PgBouncerWithDirectListenUrl, NEWEST)
+        .await
+        .unwrap();
+    let backend = plain_node(&running, &schema_name()).await.unwrap();
+    let mut events = backend.subscribe(&[Channel::Membership]).await.unwrap();
+    let op: OpId = "acme.orders.v1.Orders/Create".parse().unwrap();
+
+    backend
+        .notify(
+            Channel::Membership,
+            Event::MembershipChanged { op: op.clone() },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        next(&mut events).await.unwrap(),
+        Event::MembershipChanged { op }
+    );
+    assert!(backend.capabilities().notifications);
+}
+
+#[tokio::test]
+async fn a_start_whose_notice_does_not_arrive_is_refused_naming_the_notifications_setting() {
+    let running = support::start(Variant::PgBouncer, NEWEST).await.unwrap();
+    let settings = PostgresSettings::new(
+        running.node_url(),
+        None,
+        SchemaName::new(&schema_name()).unwrap(),
+        NonZeroU32::new(4).unwrap(),
+        COMMAND_TIMEOUT,
+    )
+    .unwrap();
+
+    let refused = PostgresBackend::connect(settings).await.err().unwrap();
+
+    assert_eq!(
+        refused.to_string(),
+        "a notice sent on a Postgres connection did not arrive on a connection that listens within 1s; \
+         LISTEN does not work through a transaction pooler or on another database: set \
+         backend.postgres.notifications.enabled to false, or give backend.postgres.notifications.url \
+         a URL that reaches the server directly"
+    );
+}
+
+#[tokio::test]
+async fn a_listen_connection_that_is_lost_is_interrupted_and_resumed_and_delivers_again() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let proxy = Proxy::start(address_of(running.admin_url()).unwrap())
+        .await
+        .unwrap();
+    let schema = schema_name();
+    let backend = node_listening_through(&running, &proxy, &schema)
+        .await
+        .unwrap();
+    let mut events = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    proxy.cut();
+    let first = next(&mut events).await.unwrap();
+    let second = next(&mut events).await.unwrap();
+    backend
+        .notify(Channel::Contracts, changed(3))
+        .await
+        .unwrap();
+
+    assert_eq!((first, second), (interrupted(), resumed()));
+    assert_eq!(next(&mut events).await.unwrap(), changed(3));
+    assert_eq!(held(&mut events).await, None);
+}
+
+#[tokio::test]
+async fn what_was_published_while_the_listen_connection_was_down_is_not_claimed_and_resumed_says_so()
+ {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let proxy = Proxy::start(address_of(running.admin_url()).unwrap())
+        .await
+        .unwrap();
+    let schema = schema_name();
+    let listening = node_listening_through(&running, &proxy, &schema)
+        .await
+        .unwrap();
+    let publishing = plain_node(&running, &schema).await.unwrap();
+    let mut events = listening.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    proxy.refuse(true);
+    proxy.cut();
+    let told_down = next(&mut events).await.unwrap();
+    publishing
+        .notify(Channel::Contracts, changed(1))
+        .await
+        .unwrap();
+    let held_while_down = held(&mut events).await;
+    proxy.refuse(false);
+    let told_up = next(&mut events).await.unwrap();
+    publishing
+        .notify(Channel::Contracts, changed(2))
+        .await
+        .unwrap();
+
+    assert_eq!(told_down, interrupted());
+    assert_eq!(held_while_down, None);
+    assert_eq!(told_up, resumed());
+    assert_eq!(next(&mut events).await.unwrap(), changed(2));
+}
+
+#[tokio::test]
+async fn a_subscription_made_while_delivery_is_down_starts_interrupted_and_is_resumed_with_the_rest()
+ {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let proxy = Proxy::start(address_of(running.admin_url()).unwrap())
+        .await
+        .unwrap();
+    let backend = node_listening_through(&running, &proxy, &schema_name())
+        .await
+        .unwrap();
+    let mut early = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    proxy.refuse(true);
+    proxy.cut();
+    let early_told = next(&mut early).await.unwrap();
+    let mut late = backend.subscribe(&[Channel::Membership]).await.unwrap();
+    let late_at_the_start = next(&mut late).await.unwrap();
+    proxy.refuse(false);
+
+    assert_eq!(early_told, interrupted());
+    assert_eq!(late_at_the_start, interrupted());
+    assert_eq!(next(&mut early).await.unwrap(), resumed());
+    assert_eq!(next(&mut late).await.unwrap(), resumed());
+}
+
+#[tokio::test]
+async fn a_reconnect_whose_self_test_fails_holds_interrupted_until_one_passes() {
+    let running = support::start(Variant::PgBouncer, NEWEST).await.unwrap();
+    let direct = address_of(running.admin_url()).unwrap().to_owned();
+    let pooled = address_of(running.node_url()).unwrap().to_owned();
+    let proxy = Proxy::start(&direct).await.unwrap();
+    let backend = node_listening_through(&running, &proxy, &schema_name())
+        .await
+        .unwrap();
+    let mut events = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    proxy.retarget(&pooled);
+    let before = proxy.accepted();
+    proxy.cut();
+    let told_down = next(&mut events).await.unwrap();
+    until_accepted(&proxy, before + 2).await.unwrap();
+    let held_while_the_self_test_fails = held(&mut events).await;
+    proxy.retarget(&direct);
+    let told_up = next(&mut events).await.unwrap();
+
+    assert_eq!(told_down, interrupted());
+    assert_eq!(held_while_the_self_test_fails, None);
+    assert_eq!(told_up, resumed());
+    backend
+        .notify(Channel::Contracts, changed(4))
+        .await
+        .unwrap();
+    assert_eq!(next(&mut events).await.unwrap(), changed(4));
+}
+
+#[tokio::test]
+async fn several_listen_connections_deliver_every_channel_and_each_channel_in_order() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let backend = node(
+        running
+            .settings(&schema_name())
+            .unwrap()
+            .with_listen_connections(NonZeroU32::new(3).unwrap()),
+    )
+    .await
+    .unwrap();
+    let op: OpId = "acme.orders.v1.Orders/Create".parse().unwrap();
+    let queues: Vec<Channel> = (0..40)
+        .map(|number| Channel::Queue {
+            op: op.clone(),
+            group: QueueGroup::Group(format!("group{number}").parse().unwrap()),
+        })
+        .collect();
+    let mut everything = backend.subscribe(&queues).await.unwrap();
+    let mut contracts = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    for channel in &queues {
+        let Channel::Queue { op, group } = channel else {
+            unreachable!("only queue channels are made")
+        };
+        backend
+            .notify(
+                channel.clone(),
+                Event::Enqueued {
+                    op: op.clone(),
+                    group: group.clone(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    for seq in 1..=10 {
+        backend
+            .notify(Channel::Contracts, changed(seq))
+            .await
+            .unwrap();
+    }
+
+    let mut arrived = Vec::new();
+    for _ in &queues {
+        arrived.push(next(&mut everything).await.unwrap());
+    }
+    arrived.sort_by_key(|event| format!("{event:?}"));
+    let mut expected: Vec<Event> = queues
+        .iter()
+        .map(|channel| match channel {
+            Channel::Queue { op, group } => Event::Enqueued {
+                op: op.clone(),
+                group: group.clone(),
+            },
+            other => unreachable!("{other:?}"),
+        })
+        .collect();
+    expected.sort_by_key(|event| format!("{event:?}"));
+    assert_eq!(arrived, expected);
+    for seq in 1..=10 {
+        assert_eq!(next(&mut contracts).await.unwrap(), changed(seq));
+    }
+    assert_eq!(listen_connections(&running).await.unwrap(), "3");
+}
+
+#[tokio::test]
+async fn losing_one_of_three_listen_connections_interrupts_and_resumes_every_subscription_once() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let backend = node(
+        running
+            .settings(&schema_name())
+            .unwrap()
+            .with_listen_connections(NonZeroU32::new(3).unwrap()),
+    )
+    .await
+    .unwrap();
+    let mut first = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+    let mut second = backend.subscribe(&[Channel::Membership]).await.unwrap();
+
+    support::administer(
+        running.admin_url(),
+        "SELECT pg_terminate_backend(pid) FROM (SELECT pid FROM pg_stat_activity \
+         WHERE application_name = 'ostrel-listen' ORDER BY backend_start LIMIT 1) AS one",
+    )
+    .await
+    .unwrap();
+    let first_told = (
+        next(&mut first).await.unwrap(),
+        next(&mut first).await.unwrap(),
+    );
+    let second_told = (
+        next(&mut second).await.unwrap(),
+        next(&mut second).await.unwrap(),
+    );
+    backend
+        .notify(Channel::Contracts, changed(9))
+        .await
+        .unwrap();
+
+    assert_eq!(first_told, (interrupted(), resumed()));
+    assert_eq!(second_told, (interrupted(), resumed()));
+    assert_eq!(next(&mut first).await.unwrap(), changed(9));
+}
