@@ -68,7 +68,7 @@ How to read an entry: the **prompt**, the **skill** expected to trigger, the **r
 
 - Skills: `ostrel-ops` and `ostrel-clients` (this prompt spans both; the ops side is the cluster configuration, the clients side is the workflow and `contract push`).
 - References: `references/configuration.md` (`auth.control.issuers`, `registry.ownership`), `references/operations.md` (ostrel contract push, roles); on the clients side `ostrel-clients` `references/registry.md` (publishing from CI with GitHub Actions OIDC, with the workflow example).
-- Must contain: a control issuer for `https://token.actions.githubusercontent.com` with `repository` as an attribute; the push needs the ownership rule AND a `roles` entry granting viewer (check and push are viewer-gated; no matching prefix means only an admin may push); `registry.ownership` with prefix `acme.orders.` and an `allow` CEL expression on `control.repository`; the workflow's `id-token: write` permission and the audience; `ostrel contract check --package acme.orders.v1 …` then `push` with the same `--package` from CI; no cluster mutation without confirmation.
+- Must contain: a control issuer for `https://token.actions.githubusercontent.com` with `repository` as an attribute; check and push need the ownership rule and no `roles` entry (the rule alone authorizes both; no matching prefix means only an admin may push); `registry.ownership` with prefix `acme.orders.` and an `allow` CEL expression on `control.repository`; the workflow's `id-token: write` permission and the audience; `ostrel contract check --package acme.orders.v1 …` then `push` with the same `--package` from CI; no cluster mutation without confirmation.
 
 ## ostrel-clients
 
@@ -126,7 +126,7 @@ How to read an entry: the **prompt**, the **skill** expected to trigger, the **r
 
 - Skills: `ostrel-clients` (workflow) and `ostrel-ops` (cluster side).
 - References: `references/registry.md` (CI publication), `SKILL.md` (safety rule).
-- Must contain: a workflow with `permissions: id-token: write`, an OIDC token request with the audience the cluster's `auth.control` issuer lists, `OSTREL_TOKEN` and `OSTREL_CONTROL_URL` from the environment, the `ostrel` binary pinned to the deployed version with its checksum verified, `ostrel contract check --package <pkg> -I ... <file>` then `ostrel contract push --package <pkg> ...` (both with `--package`); a push needs the `registry.ownership` rule AND a `roles` entry granting viewer (no matching prefix means only an admin may push); `OSTREL_CONTROL_URL` is an https address (TLS-terminating proxy), not `--insecure-http`; the control port must be reachable from the runner; on pull requests only `check`; the cluster YAML is shown to the operator, not applied.
+- Must contain: a workflow with `permissions: id-token: write`, an OIDC token request with the audience the cluster's `auth.control` issuer lists, `OSTREL_TOKEN` and `OSTREL_CONTROL_URL` from the environment, the `ostrel` binary pinned to the deployed version with its checksum verified, `ostrel contract check --package <pkg> -I ... <file>` then `ostrel contract push --package <pkg> ...` (both with `--package`); check and push need the `registry.ownership` rule and no `roles` entry (no matching prefix means only an admin may push); `OSTREL_CONTROL_URL` is an https address (TLS-terminating proxy), not `--insecure-http`; the control port must be reachable from the runner; on pull requests only `check`; the cluster YAML is shown to the operator, not applied.
 
 ### 8. Fan out to every group and read the answers
 

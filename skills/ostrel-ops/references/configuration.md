@@ -334,7 +334,7 @@ Limits on every CEL expression.
 |---|---|---|---|
 | `registry.retained_revisions` | int | `20` | Revisions kept per contract. |
 | `registry.ownership[].prefix` | string | required | Package prefix, e.g. `acme.orders.`. |
-| `registry.ownership[].allow` | CEL bool over `control` and `now` | required | Who may push contracts under the prefix, e.g. `has(control.repository) && control.repository == 'acme/orders-service'`; for GitHub Actions OIDC also pin the branch (map the token's `ref`, require `refs/heads/main`) and `repository_owner`, since a repository-only rule admits any branch, pull request and workflow of that repository (recipe in the clients skill's `references/registry.md`). The expression sees only `control` and `now`, so it cannot tell a `check` from a `push`: a token it admits can do both, and pull requests check with `ostrel contract check --offline` instead. The longest matching prefix decides; a package with no matching prefix may be pushed only by an `admin`; an `admin` may push any prefix and use `--force`. The Admin API also gates contract check and push behind the `viewer` role, so a CI identity needs a control issuer, a `roles.viewer` expression it satisfies, and a matching `allow` rule. |
+| `registry.ownership[].allow` | CEL bool over `control` and `now` | required | Who may push contracts under the prefix, e.g. `has(control.repository) && control.repository == 'acme/orders-service'`; for GitHub Actions OIDC also pin the branch (map the token's `ref`, require `refs/heads/main`) and `repository_owner`, since a repository-only rule admits any branch, pull request and workflow of that repository (recipe in the clients skill's `references/registry.md`). The expression sees only `control` and `now`, so it cannot tell a `check` from a `push`: a token it admits can do both, and pull requests check with `ostrel contract check --offline` instead. The longest matching prefix decides; a package with no matching prefix may be pushed only by an `admin`; an `admin` may push any prefix and use `--force`. The rule alone authorizes `check` and `push` under its prefix: a CI identity needs a control issuer and a matching `allow` rule, and no `auth.control.roles` entry (a role would open the Admin API's read surface to it). |
 
 ## quotas
 
@@ -522,13 +522,13 @@ auth:
         audiences: [ostrel-control]
         attributes: { subject: "claims.sub", repository: "claims.repository", owner: "claims.repository_owner", ref: "claims.ref" }
     roles:
-      viewer: "has(control.email) || (has(control.repository) && control.repository == 'acme/orders-service')"
+      viewer: "has(control.email)"
       operator: "has(control.groups) && 'ostrel-operators' in control.groups"
       admin: "has(control.groups) && 'ostrel-admins' in control.groups"
     ui: { issuer: corp, client_id: ostrel-ui, client_secret_env: OSTREL_UI_CLIENT_SECRET, scopes: [openid, email, groups], redirect_path: /ui/auth/callback }
     cli: { issuer: corp, client_id: ostrel-cli }
     # Never grant a role on mere presence of a claim from a shared public issuer: every GitHub OIDC token
-    # carries `sub`. Pin the repository (or subject prefix), as the viewer expression above does.
+    # carries `sub`. CI needs no role: pin the repository (or subject prefix) and the branch in the `registry.ownership` rule that grants it its prefix.
   authz:
     default_call: "false"            # deny when an op defines no rule
     default_serve: "false"
