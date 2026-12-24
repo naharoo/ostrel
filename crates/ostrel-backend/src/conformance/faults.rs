@@ -13,6 +13,7 @@ use crate::types::{ExpiryKind, SweepKind};
 #[derive(Debug, Default)]
 pub struct Faults {
     plan: Mutex<FaultPlan>,
+    clock_still: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug, Default)]
@@ -311,6 +312,13 @@ impl Faults {
     /// entries are held and the claimer never read the answer, which replaces the remaining count of `kind`.
     pub fn panic_after_claim_of(&self, kind: ExpiryKind, claims: u32) {
         let _replaced = self.plan().claim_panics.insert(kind, claims);
+    }
+
+    /// Waits until no timed claim or acknowledgement is between the Backend's work and its reading of the
+    /// Backend's time, and keeps any from starting while the guard lives. A test that moves the clock it injected
+    /// into the wrapped Backend does so holding it, so that a recorded time is the time the call took effect.
+    pub async fn hold_clock_still(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.clock_still.lock().await
     }
 
     /// How many claims of `kind` are still to panic after they were made.
