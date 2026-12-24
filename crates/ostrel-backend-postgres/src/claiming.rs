@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use bytes::Bytes;
 use ostrel_backend::types::{
     ClaimContinuation, ClaimId, ClaimRequest, Claimed, ForwardedToken, Invocation, RevisionNumber,
     expires_at,
@@ -90,10 +89,10 @@ pub(crate) fn invocation(
         exchange_pattern,
         deadline: ts_from_micros(column(row, first + 3)?)?,
         idempotency_key: Some(record.idempotency_key.clone()).filter(|key| !key.is_empty()),
-        payload: Bytes::from(record.request.clone()),
-        metadata: Bytes::from(record.metadata.clone()),
-        forward: Bytes::from(record.forward.clone()),
-        forwarded_token: token.map(|token| ForwardedToken::new(Bytes::from(token))),
+        payload: record.request.clone().into(),
+        metadata: record.metadata.clone().into(),
+        forward: record.forward.clone().into(),
+        forwarded_token: token.map(|token| ForwardedToken::new(token.into())),
         trace: record.trace.clone().unwrap_or_default(),
         lease_expires_at,
         tenant: record.tenant.clone(),

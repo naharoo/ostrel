@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use bytes::Bytes;
 use ostrel_backend::Result;
 use ostrel_backend::types::{
     AttemptRecord, BranchRecord, CallRecord, CallState, DedupRef, DispatchedAttempt,
@@ -192,7 +191,7 @@ impl PostgresBackend {
         let token: Option<Vec<u8>> = column(first, 7)?;
         Ok(Some(CallRecord {
             init,
-            forwarded_token: token.map(|token| ForwardedToken::new(Bytes::from(token))),
+            forwarded_token: token.map(|token| ForwardedToken::new(token.into())),
             dedup: dedup.as_deref().map(dedup_ref).transpose()?,
             admitted_at: instant(column(first, 1)?)?,
             deadline: instant(column(first, 2)?)?,

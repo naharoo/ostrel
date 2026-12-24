@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use bytes::Bytes;
 use ostrel_backend::types::{
     ContractChange, ContractChanges, ContractDeletion, PutRevision, Revision, RevisionMeta,
     RevisionNumber, RevisionWrite, Seq,
@@ -116,7 +115,7 @@ impl PostgresBackend {
             .map(|row| {
                 Ok(Revision {
                     meta: revision_meta(row, 0, package)?,
-                    descriptor_set: Bytes::from(column::<Vec<u8>>(row, 6)?),
+                    descriptor_set: column::<Vec<u8>>(row, 6)?.into(),
                 })
             })
             .transpose()
@@ -214,7 +213,7 @@ fn contract_change(row: &Row) -> Result<ContractChange> {
     }
     Ok(ContractChange::Latest(Revision {
         meta: revision_meta(row, 3, &package)?,
-        descriptor_set: Bytes::from(column::<Vec<u8>>(row, 9)?),
+        descriptor_set: column::<Vec<u8>>(row, 9)?.into(),
     }))
 }
 

@@ -99,10 +99,6 @@ BEGIN
         RETURN QUERY SELECT 'seq_mismatch'::text, v_seq, NULL::bigint, NULL::text[];
         RETURN;
     END IF;
-    IF v_seq = 9223372036854775807 THEN
-        RETURN QUERY SELECT 'seq_exhausted'::text, NULL::bigint, NULL::bigint, NULL::text[];
-        RETURN;
-    END IF;
     PERFORM {schema}.lock_ops(p_ops, true);
     SELECT coalesce(array_agg(served ORDER BY served), ARRAY[]::text[]) INTO v_in_use
     FROM unnest(p_ops) AS served
@@ -117,6 +113,10 @@ BEGIN
     );
     IF cardinality(v_in_use) > 0 THEN
         RETURN QUERY SELECT 'in_use'::text, NULL::bigint, NULL::bigint, v_in_use;
+        RETURN;
+    END IF;
+    IF v_seq = 9223372036854775807 THEN
+        RETURN QUERY SELECT 'seq_exhausted'::text, NULL::bigint, NULL::bigint, NULL::text[];
         RETURN;
     END IF;
     DELETE FROM {schema}.revisions WHERE package = p_package;
