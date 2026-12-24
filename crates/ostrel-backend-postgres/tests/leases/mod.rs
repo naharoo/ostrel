@@ -160,6 +160,31 @@ async fn a_node_whose_due_entry_is_unheld_or_whose_hold_has_lapsed_keeps_both_wh
 }
 
 #[tokio::test]
+async fn a_node_is_listed_until_its_lease_ends_and_absent_at_the_microsecond_it_does() {
+    let rig = rig(Duration::from_secs(30)).await.unwrap();
+    let leasing = node().unwrap();
+    rig.backend.node_heartbeat(&leasing, TTL).await.unwrap();
+    let listed = |nodes: Vec<NodeInfo>| {
+        nodes
+            .into_iter()
+            .map(|node| node.node_id)
+            .collect::<Vec<_>>()
+    };
+
+    rig.clock.advance(TTL - Duration::from_micros(1)).unwrap();
+    let one_microsecond_before = listed(rig.backend.nodes().await.unwrap());
+    rig.clock.advance(Duration::from_micros(1)).unwrap();
+    let at_the_end = listed(rig.backend.nodes().await.unwrap());
+
+    assert_eq!(one_microsecond_before, vec![leasing.node_id]);
+    assert_eq!(
+        at_the_end,
+        Vec::new(),
+        "a node whose lease ends now is absent, without a sweep"
+    );
+}
+
+#[tokio::test]
 async fn a_sweep_of_nodes_deletes_the_lapsed_ones_up_to_its_batch_and_leaves_the_live_one() {
     let rig = rig(Duration::from_secs(30)).await.unwrap();
     for _ in 0..3 {
