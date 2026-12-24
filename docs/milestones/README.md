@@ -1,6 +1,6 @@
 # Milestones and work packages
 
-This directory is **transient**: it drives the implementation of the roadmap in [spec §31](../spec/31-milestones.md) and is deleted, together with its pointer line in `AGENTS.md`, once the roadmap is delivered — which is now the delivery of M11, M10 being delivered ([ADR 0040](../adr/0040-delivery-workflow.md), [ADR 1052](../adr/1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md), [ADR 1200](../adr/1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md)).
+This directory is **transient**: it drives the implementation of the roadmap in [spec §31](../spec/31-milestones.md) and is deleted, together with its pointer line in `AGENTS.md`, once the roadmap is delivered — which is now the delivery of M13, M10 being delivered ([ADR 0040](../adr/0040-delivery-workflow.md), [ADR 1052](../adr/1052-the-roadmap-continues-past-m9-with-m10-the-milestone-of-the-deferred-work.md), [ADR 1200](../adr/1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md), [ADR 1400](../adr/1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md)).
 
 | Milestone | Plan | Status |
 |---|---|---|
@@ -16,6 +16,7 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 | M9 — Polyglot SDKs | [M9.md](M9.md) | Delivered: four SDKs, the conformance suite played 125 scenarios against all four ports with no failure, in one pull request; the TypeScript port's 6 failures on CI were fixed and re-measured on the runtime CI pins, and the confirming CI run (`50750068203` on `294b8a5a1`) is green on all four `sdk-conformance` legs |
 | M10 — What the roadmap deferred | [M10.md](M10.md) | Delivered, on the maintainer's ruling of 2026-12-22: ten of eleven packages delivered and M10f struck with no work; acceptance clause 12 (`DEFERRED.md` holds no row M10 inherited) and the Maven Central clause of M10e were **waived by the maintainer**, not met, and the rows of [`DEFERRED.md`](../DEFERRED.md) stay |
 | M11 — Measured on AWS | [M11.md](M11.md) | M11a delivered: the harness's remote rig, an OpenTofu bench environment of three ECS nodes on ElastiCache for Valkey, and its runbook; M11b, the matrix measured on it, waits for the maintainer's apply |
+| M13 — Backend efficiency | [M13.md](M13.md) | Planned and approved 2026-12-24, [ADR 1400](../adr/1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md); built beside M12, the Postgres Backend, which is planned on its own branch |
 
 A milestone starts only after the previous milestone's acceptance criteria pass. M2-5 is not a milestone of §31: it is the step that closes what M1 and M2 deferred, and M3 waits for it. A milestone's plan is approved by the maintainer before its first work package starts.
 

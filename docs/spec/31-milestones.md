@@ -69,6 +69,24 @@ Acceptance:
 
 Not in M11: any protocol, frame, capability or product behaviour; a change to the targets; an open-loop load generator; Responders on compute of their own; an agent applying or destroying infrastructure.
 
+## M13 — Backend efficiency
+Scope ([ADR 1400](../adr/1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md), the plan in [`docs/milestones/M13.md`](../milestones/M13.md)), with no delivery, safety or security guarantee weakened:
+- the claim's count of a group's running attempts made only when a group limit needs it, on Redis and the in-memory Backend;
+- the shared library of the Redis scripts evaluated once rather than on every script, by Redis Functions or by trimmed scripts;
+- the waiter pass renewing many waiters in one `wait` request, which also returns each call's state;
+- admission pacing in the node: a bounded queue, a cap on admissions in flight to the Backend, refusal `UNAVAILABLE` with `executed: NO` before any Backend command, and capacity kept for calls already running;
+- a baseline and a record on a local Valkey 8.0 after each step, one run on AWS at the end, and a measured decision on a thinner Backend port.
+
+Acceptance:
+1. A claim's Redis commands do not grow with the running attempts of an op that has no group limit, from 0 to 10 000; every group-concurrency conformance test passes unchanged on every adapter.
+2. `now` and `admit` each cost at least 15 µs less on the local Valkey 8.0, and the suite passes on Redis 7.0 and Valkey 7.2.
+3. The waiter pass's Redis time per waiter falls against the baseline.
+4. Locally, one node holds 20 000 calls to the end with none lost or unconfirmed, and a burst beyond what it takes is refused `executed: NO` with no running call lost.
+5. The AWS record of three nodes on `cache.m7g.large` states each target of ADR 0028 met or missed, with its condition.
+6. The decision on a thinner Backend port is written, as a Proposed ADR with a milestone's plan or as a `DEFERRED.md` row with its measurements.
+
+Not in M13: sharding the Backend or Redis Cluster; a node owning a call's state; a generic commit or compare-and-set in the `Backend` trait; a change to the targets; any protocol, frame or SDK behaviour; compatibility with nodes of an earlier layout; an agent applying or destroying infrastructure.
+
 ## Performance targets (all milestones)
 
 Non-binding, not a CI gate ([ADR 0028](../adr/0028-performance-targets.md)): ≤ 5 ms p99 added latency per unary call in-cluster with Redis; ≥ 5 000 unary calls/s per 2-vCPU node; ≥ 20 000 concurrent connections per node. A benchmark harness exists from M2 onward and also runs against a resource-constrained Redis comparable to AWS ElastiCache `cache.t4g.medium` (2 vCPU, ~3 GiB memory), e.g. a container with matching CPU and memory limits, to validate behaviour and sizing guidance on small instances. From M11 a remote rig of the same harness also measures an already-running three-node cluster, on real ElastiCache for Valkey across a real network, from a separate host; its benchmark bodies are the local rig's, so its figures are comparable with the records of the container rig ([`docs/milestones/M11.md`](../milestones/M11.md)).
