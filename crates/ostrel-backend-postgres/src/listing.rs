@@ -26,6 +26,15 @@ impl From<ListCallsError> for BackendError {
     }
 }
 
+/// The call id a cursor of this listing stands for: the listing hands out the id of the last call of a page.
+fn call_after(cursor: Cursor) -> std::result::Result<String, ListCallsError> {
+    cursor
+        .as_str()
+        .parse::<CallId>()
+        .map(|call_id| call_id.to_string())
+        .map_err(|_not_a_call_id| ListCallsError::ForeignCursor { cursor })
+}
+
 fn names_matching(state: StateFilter) -> Vec<&'static str> {
     CALL_STATES
         .into_iter()
@@ -41,16 +50,7 @@ impl PostgresBackend {
         page: Page,
     ) -> Result<Paged<CallSummary>> {
         let function = "list_calls";
-        let after = page
-            .after
-            .map(|cursor| {
-                cursor
-                    .as_str()
-                    .parse::<CallId>()
-                    .map(|call_id| call_id.to_string())
-                    .map_err(|_not_a_call_id| ListCallsError::ForeignCursor { cursor })
-            })
-            .transpose()?;
+        let after = page.after.map(call_after).transpose()?;
         let limit = usize::try_from(page.limit.get()).unwrap_or(usize::MAX);
         let wanted = i32::try_from(page.limit.get().saturating_add(1)).unwrap_or(i32::MAX);
         let op = filter.op.as_ref().map(ToString::to_string);
@@ -128,3 +128,7 @@ impl PostgresBackend {
 fn record_name_of(op: &OpId, scope: &str, key: &str) -> String {
     name_of_hashes(op, &dedup_hash(scope), &dedup_hash(key))
 }
+
+#[cfg(test)]
+#[path = "listing_test.rs"]
+mod listing_test;

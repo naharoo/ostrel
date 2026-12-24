@@ -356,3 +356,7 @@ impl PostgresBackend {
         Dispatching::new(*call_id, spec)?.run(self).await
     }
 }
+
+#[cfg(test)]
+#[path = "dispatching_test.rs"]
+mod dispatching_test;

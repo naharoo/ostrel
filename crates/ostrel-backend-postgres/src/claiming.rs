@@ -172,3 +172,7 @@ impl PostgresBackend {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "claiming_test.rs"]
+mod claiming_test;
