@@ -6,6 +6,7 @@
 //! implements so far.
 
 mod admission;
+mod claim_paths;
 mod backend_time;
 mod contention;
 mod lapses;
