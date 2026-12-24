@@ -143,51 +143,59 @@ DECLARE
     v_avoided boolean;
     v_deferred boolean;
     v_stale boolean;
+    v_seen integer;
+    v_min constant bigint := -9223372036854775807 - 1;
 BEGIN
-    FOR v_row IN
-        SELECT * FROM {schema}.invocations i
-        WHERE i.op = p_op AND i.grp = p_queue
-          AND (v_pos_at IS NULL OR (i.enqueued_at, i.inv_id) > (v_pos_at, v_pos_id))
-        ORDER BY i.enqueued_at, i.inv_id
     LOOP
-        SELECT * INTO v_call FROM {schema}.calls WHERE call_id = v_row.call_id;
-        v_stale := NOT FOUND;
-        IF FOUND THEN
-            SELECT b.state, b.current_attempt INTO v_state, v_current
-            FROM {schema}.call_branches b WHERE b.call_id = v_row.call_id AND b.branch = v_row.branch;
-            v_stale := v_state IS DISTINCT FROM 'QUEUED' OR v_current IS DISTINCT FROM v_row.attempt
-                OR (v_call.expires_at IS NOT NULL AND v_call.expires_at <= p_now);
-            IF NOT v_stale THEN
-                v_allowed := v_row.allowed_groups IS NULL OR p_group = ANY (v_row.allowed_groups);
-                v_avoided := v_row.avoid_session = p_session AND p_now < v_row.enqueued_at + 1000000;
-                v_deferred := {schema}.lacks_preferred(v_row.prefer_labels, p_names, p_values)
-                    AND p_now < v_row.enqueued_at + coalesce(v_row.prefer_wait, 0);
-                IF v_row.expires_at > p_now AND v_allowed AND NOT v_avoided AND NOT v_deferred
-                    AND {schema}.group_has_room(v_call, p_group, p_now) THEN
-                    RETURN QUERY SELECT v_row.inv_id, v_row.enqueued_at, v_row.enqueued_at, v_row.inv_id, v_passed,
-                        'open'::text, v_kept;
-                    RETURN;
-                END IF;
-                IF v_row.expires_at > p_now AND v_allowed AND (v_avoided OR v_deferred) THEN
-                    v_kept := true;
-                END IF;
-            END IF;
-        END IF;
-        IF v_passed >= p_bound THEN
-            RETURN QUERY SELECT NULL::bigint, NULL::bigint, v_pos_at, v_pos_id, v_passed, 'bound'::text, v_kept;
-            RETURN;
-        END IF;
-        IF v_stale THEN
-            PERFORM FROM {schema}.invocations WHERE inv_id = v_row.inv_id FOR UPDATE SKIP LOCKED;
+        v_seen := 0;
+        FOR v_row IN
+            SELECT * FROM {schema}.invocations i
+            WHERE i.op = p_op AND i.grp = p_queue
+              AND (i.enqueued_at, i.inv_id) > (coalesce(v_pos_at, v_min), coalesce(v_pos_id, v_min))
+            ORDER BY i.enqueued_at, i.inv_id
+            LIMIT 64
+        LOOP
+            v_seen := v_seen + 1;
+            SELECT * INTO v_call FROM {schema}.calls WHERE call_id = v_row.call_id;
+            v_stale := NOT FOUND;
             IF FOUND THEN
-                DELETE FROM {schema}.invocations WHERE inv_id = v_row.inv_id;
-                DELETE FROM {schema}.expiry
-                WHERE kind = 'Queue' AND subject = v_row.call_id || '|' || v_row.branch || '|' || v_row.attempt;
+                SELECT b.state, b.current_attempt INTO v_state, v_current
+                FROM {schema}.call_branches b WHERE b.call_id = v_row.call_id AND b.branch = v_row.branch;
+                v_stale := v_state IS DISTINCT FROM 'QUEUED' OR v_current IS DISTINCT FROM v_row.attempt
+                    OR (v_call.expires_at IS NOT NULL AND v_call.expires_at <= p_now);
+                IF NOT v_stale THEN
+                    v_allowed := v_row.allowed_groups IS NULL OR p_group = ANY (v_row.allowed_groups);
+                    v_avoided := v_row.avoid_session = p_session AND p_now < v_row.enqueued_at + 1000000;
+                    v_deferred := {schema}.lacks_preferred(v_row.prefer_labels, p_names, p_values)
+                        AND p_now < v_row.enqueued_at + coalesce(v_row.prefer_wait, 0);
+                    IF v_row.expires_at > p_now AND v_allowed AND NOT v_avoided AND NOT v_deferred
+                        AND {schema}.group_has_room(v_call, p_group, p_now) THEN
+                        RETURN QUERY SELECT v_row.inv_id, v_row.enqueued_at, v_row.enqueued_at, v_row.inv_id, v_passed,
+                            'open'::text, v_kept;
+                        RETURN;
+                    END IF;
+                    IF v_row.expires_at > p_now AND v_allowed AND (v_avoided OR v_deferred) THEN
+                        v_kept := true;
+                    END IF;
+                END IF;
             END IF;
-        END IF;
-        v_passed := v_passed + 1;
-        v_pos_at := v_row.enqueued_at;
-        v_pos_id := v_row.inv_id;
+            IF v_passed >= p_bound THEN
+                RETURN QUERY SELECT NULL::bigint, NULL::bigint, v_pos_at, v_pos_id, v_passed, 'bound'::text, v_kept;
+                RETURN;
+            END IF;
+            IF v_stale THEN
+                PERFORM FROM {schema}.invocations WHERE inv_id = v_row.inv_id FOR UPDATE SKIP LOCKED;
+                IF FOUND THEN
+                    DELETE FROM {schema}.invocations WHERE inv_id = v_row.inv_id;
+                    DELETE FROM {schema}.expiry
+                    WHERE kind = 'Queue' AND subject = v_row.call_id || '|' || v_row.branch || '|' || v_row.attempt;
+                END IF;
+            END IF;
+            v_passed := v_passed + 1;
+            v_pos_at := v_row.enqueued_at;
+            v_pos_id := v_row.inv_id;
+        END LOOP;
+        EXIT WHEN v_seen < 64;
     END LOOP;
     RETURN QUERY SELECT NULL::bigint, NULL::bigint, v_pos_at, v_pos_id, v_passed, 'ended'::text, v_kept;
 END

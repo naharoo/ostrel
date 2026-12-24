@@ -19,7 +19,7 @@ LANGUAGE sql STABLE AS $$
     SELECT c.call_id, c.op, c.state, c.tenant, c.scope, c.client_id, c.admitted_at, c.deadline
     FROM {schema}.calls c
     WHERE (c.expires_at IS NULL OR c.expires_at > {schema}.backend_now())
-      AND (p_after IS NULL OR c.call_id COLLATE "C" > p_after COLLATE "C")
+      AND c.call_id COLLATE "C" > coalesce(p_after, '') COLLATE "C"
       AND (p_op IS NULL OR c.op = p_op)
       AND (p_client IS NULL OR c.client_id = p_client)
       AND (p_tenant IS NULL OR c.tenant = p_tenant)

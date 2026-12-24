@@ -69,10 +69,11 @@ async fn a_claim_reads_one_queue_in_order_from_the_index_and_from_its_position_w
     fill(&rig).await?;
     let query = between(
         CLAIM_SQL,
-        "FOR v_row IN\n        ",
-        "\n    LOOP",
+        "FOR v_row IN\n            ",
+        "\n        LOOP",
         &rig.schema,
     )?
+    .replace("v_min", "(-9223372036854775807 - 1)")
     .replace("p_op", "$1")
     .replace("p_queue", "$2")
     .replace("v_pos_at", "$3")
@@ -87,7 +88,9 @@ async fn a_claim_reads_one_queue_in_order_from_the_index_and_from_its_position_w
 
     assert!(
         planned.contains("Index Scan using invocations_queue")
-            && planned.contains("enqueued_at")
+            && planned
+                .lines()
+                .any(|line| line.contains("Index Cond") && line.contains("enqueued_at"))
             && !planned.contains("Sort")
             && !planned.contains("Seq Scan"),
         "{planned}"
@@ -113,7 +116,12 @@ async fn the_listing_of_calls_reads_the_byte_order_of_their_ids_from_an_index_af
     .await?;
 
     assert!(
-        planned.contains("Index Scan") && !planned.contains("Sort") && !planned.contains("Seq Scan"),
+        planned.contains("Index Scan using calls_by_id_bytes")
+            && planned
+                .lines()
+                .any(|line| line.contains("Index Cond") && line.contains("call_id"))
+            && !planned.contains("Sort")
+            && !planned.contains("Seq Scan"),
         "{planned}"
     );
     Ok(())

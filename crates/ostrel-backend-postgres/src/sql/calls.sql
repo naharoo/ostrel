@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS {schema}.calls (
     collect text
 );
 CREATE INDEX IF NOT EXISTS calls_by_op ON {schema}.calls (op) WHERE state <> 'COMPLETED';
+-- The listing of calls reads the ids in byte order, which the primary key's collation does not give.
+CREATE INDEX IF NOT EXISTS calls_by_id_bytes ON {schema}.calls (call_id COLLATE "C");
 
 CREATE TABLE IF NOT EXISTS {schema}.call_branches (
     call_id text NOT NULL,
