@@ -17,7 +17,7 @@ use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use crate::support::{BILLING_PACKAGE, LONG_CALL, Test, accepted, invoice_of, issue_call, options};
 
 /// Far beyond what any scenario waits, so a call that ends in time was woken by a notification.
-const POLL_FAR_AWAY: Duration = Duration::from_mins(10);
+const FAR_AWAY: Duration = Duration::from_mins(10);
 const QUEUE_WATCH_OPEN: &str = "a registration's queue watch is open";
 const CALL_WATCH_OPEN: &str = "a call watch is open";
 const GROUP: &str = "warehouse";
@@ -31,11 +31,15 @@ fn debug_logging() -> Extra {
     }
 }
 
-/// Nodes whose poll no scenario waits for.
+/// Nodes whose every periodic wake is out of reach: the poll, the reapers, the sweeps and the keepalive of an open
+/// call, whose tick reads the call again for the party that waits on it.
 fn notified(nodes: usize) -> ClusterOptions {
     ClusterOptions {
         timing: Timing {
-            poll_interval: POLL_FAR_AWAY,
+            poll_interval: FAR_AWAY,
+            reaper_interval: FAR_AWAY,
+            sweep_interval: FAR_AWAY,
+            invoke_keepalive_interval: FAR_AWAY,
             ..Timing::default()
         },
         extra: debug_logging(),
@@ -89,13 +93,26 @@ fn any_node_says(deployment: &Deployment, message: &str, field: &str, value: &st
         .any(|node| node.logs.says(message, field, value))
 }
 
+/// Ends every node of `deployment` and returns once the output of each is complete, so that a line a node never
+/// logged is read as absent from everything it logged, and not from what the reader of its pipe had reached.
+async fn after_the_nodes_ended(deployment: &mut Deployment) -> Test {
+    for node in &mut deployment.nodes {
+        node.kill().await?;
+    }
+    Ok(())
+}
+
 /// A call from the caller's node to a responder of the other node, held at a gate until the caller's watch of
-/// the call is open and then released, and the order id it carried. The call ends by whatever wakes the parties.
-async fn held_call_answered(cluster: &Deployment) -> Result<String, Box<dyn std::error::Error>> {
+/// the call is open and then released, and the call id it carried. The order is named by `tag`, and the answer
+/// must carry the invoice number of that order alone. The call ends by whatever wakes the parties.
+async fn held_call_answered(
+    cluster: &Deployment,
+    tag: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
     let mut responder = cluster.responder(RESPONDER_NODE, GROUP, 2)?;
     let caller = cluster.client(CALLER_NODE).await?;
     responder.until_ready(GRACE).await?;
-    let order = Behaviour::Gate("held".to_owned()).order_id("o-postgres");
+    let order = Behaviour::Gate("held".to_owned()).order_id(tag);
 
     let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id().to_string();
@@ -169,7 +186,8 @@ async fn a_call_queued_for_an_idle_responder_on_another_node_is_claimed_and_answ
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn notifications_spread_over_several_listen_connections_still_reach_every_node() -> Test {
+async fn notifications_reach_every_node_when_the_section_asks_for_four_listen_connections() -> Test
+{
     let stack = PostgresStack::start(Route::Direct).await?;
     let section = PostgresSection {
         listen_connections: Some(4),
@@ -193,10 +211,11 @@ async fn notifications_reach_every_node_through_a_pooler_when_the_listen_connect
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_is_answered_by_the_poll_alone_behind_a_transaction_pooler_with_notifications_off()
 -> Test {
-    let cluster = PostgresCluster::start(polling(3), Route::PgBouncer).await?;
+    let mut cluster = PostgresCluster::start(polling(3), Route::PgBouncer).await?;
     serving_contracts(&cluster).await?;
 
-    let call_id = held_call_answered(&cluster).await?;
+    let call_id = held_call_answered(&cluster, "o-postgres").await?;
+    after_the_nodes_ended(&mut cluster).await?;
 
     assert!(
         !any_node_says(&cluster, CALL_WATCH_OPEN, "call_id", &call_id),
@@ -220,8 +239,10 @@ async fn two_deployments_in_one_database_keep_their_calls_apart() -> Test {
     serving_contracts(&second).await?;
     assert_ne!(first.section.schema, second.section.schema);
 
-    let (answered_first, answered_second) =
-        tokio::join!(held_call_answered(&first), held_call_answered(&second));
+    let (answered_first, answered_second) = tokio::join!(
+        held_call_answered(&first, "o-first"),
+        held_call_answered(&second, "o-second")
+    );
 
     answered_first?;
     answered_second?;
@@ -248,7 +269,7 @@ async fn a_node_refuses_to_start_on_a_schema_nobody_migrated_and_serves_once_ost
 
     let cluster = PostgresCluster::start_on(&stack, section, polling(2), Migration::Run).await?;
     serving_contracts(&cluster).await?;
-    held_call_answered(&cluster).await?;
+    held_call_answered(&cluster, "o-postgres").await?;
     Ok(())
 }
 
@@ -286,7 +307,7 @@ async fn ostrel_migrate_opens_no_listen_connection_where_a_serving_node_refuses_
     };
     let cluster = PostgresCluster::start_on(&stack, section, polling(2), Migration::Skip).await?;
     serving_contracts(&cluster).await?;
-    held_call_answered(&cluster).await?;
+    held_call_answered(&cluster, "o-postgres").await?;
     Ok(())
 }
 
