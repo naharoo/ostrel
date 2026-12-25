@@ -1,6 +1,6 @@
 # 1301. The Postgres config reads a plain schema name, and is an inert section until its adapter reads it
 
-- Status: Accepted. The inert list entry left with the adapter's settings reader; `BackendOpenError::NotAvailable` stays until the composition root opens the Postgres Backend.
+- Status: Accepted. The inert list entry left with the adapter's settings reader; `BackendOpenError::NotAvailable` was deleted when the composition root began to open the Postgres Backend. Amended by [1323](1323-the-node-opens-postgres-as-it-opens-redis-migrate-opens-it-without-listeners-and-the-end-to-end-harness-takes-a-backend-choice.md)
 - Date: 2026-12-23
 
 ## Context

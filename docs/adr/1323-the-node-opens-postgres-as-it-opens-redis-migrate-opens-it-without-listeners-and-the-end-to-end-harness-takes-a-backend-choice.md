@@ -1,6 +1,6 @@
 # 1323. The node opens Postgres as it opens Redis, `migrate` opens it without listeners, and the end-to-end harness takes a Backend choice
 
-- Status: Accepted
+- Status: Accepted. Amends [1301](1301-the-postgres-config-reads-a-plain-schema-name-and-is-inert-until-its-adapter-reads-it.md)
 - Date: 2026-12-25
 
 ## Context
@@ -13,10 +13,15 @@ hundred call sites.
 ## Decision
 
 - **The node opens Postgres from `backend.postgres` as it opens Redis**: settings read from the section (`PostgresSettings::from_section`; a
-  section is what the composition root holds, not the whole cluster config), the plaintext or unverified-TLS warning at
-  start, the retention of the node, one attempt again with doubling waits when the server cannot be reached
-  (`ConnectError::Unreachable`, the only Postgres refusal waiting can cure). Every other refusal (a server too old, a
-  rejected certificate, a failed self-test) is not attempted again.
+  section is what the composition root holds, not the whole cluster config), a warning at start when the commands'
+  connections, or the listen connections where `notifications.url` gives them a target of their own, are plaintext
+  or do not verify the server (`PostgresSettings::warning`, which names the listen connections when they are the
+  ones), and the retention of the node. The node starts once and fails when the server cannot be reached; only
+  `ostrel migrate` attempts the first connection again, up to four more times with doubling waits
+  (`ConnectRetry::FIRST_CONNECTION`), when the failure is `ConnectError::Unreachable`: the only Postgres refusal
+  waiting can cure, a refused or a hung connect (the pool's create timeout included) and a refused password, which
+  the driver reports the same way. Every other refusal (a server too old, a rejected certificate, a failed
+  self-test, a server that answers nothing) is not attempted again.
 - **Time follows the Redis adapter.** The clock `open_on` is given is the in-memory Backend's; Postgres keeps the time
   of its own server. A binary built with the `test-clock` feature (the end-to-end node) installs a process clock
   (`install_process_clock`), which every connection made after reads instead of the database, and `ostrel version`
@@ -40,6 +45,6 @@ hundred call sites.
 
 A Postgres end-to-end scenario is written like a Redis one, with `PostgresCluster::start(options, route)`. A scenario
 that needs the Postgres counterpart of a Redis-only probe (a registration list, an attempt lease) has none yet and
-adds it to `PostgresCluster`. The manual clock works on Postgres through the process clock, with no scenario of it yet.
+adds it to `PostgresCluster`. A build with `test-clock` reads the process clock the end-to-end node installs instead of the database's time; that a manual clock moves a cluster on Postgres is not shown by any scenario yet.
 `config check --with-backend` on a Postgres behind a pooler without a direct listen URL fails with the self-test's
 error, which names `backend.postgres.notifications`: that is the answer a node would give.

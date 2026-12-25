@@ -18,6 +18,9 @@ pub(crate) enum TimeSource {
 }
 
 /// The clock a binary installed for its process, which every connection made after reads instead of the database.
+///
+/// It is a process-wide static, so it is safe only where each test has a process of its own, as under nextest, the
+/// repository's only runner; two tests of one process would read each other's clock.
 #[cfg(feature = "test-clock")]
 static PROCESS_CLOCK: Mutex<Option<Arc<dyn Clock>>> = Mutex::new(None);
 
