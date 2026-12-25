@@ -209,7 +209,7 @@ impl PostgresCluster {
         migration: Migration,
     ) -> Result<Self, ClusterError> {
         options.extra.backend = BackendChoice::Postgres(section.clone());
-        let deployment = Deployment::start(options, stack.node_url(), None, migration).await?;
+        let deployment = Deployment::start(options, stack.node_url(), migration).await?;
         Ok(Self {
             stack: Arc::clone(stack),
             section,

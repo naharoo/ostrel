@@ -210,8 +210,29 @@ pub struct Extra {
 
 impl Extra {
     /// Refuses a setting of a cluster on Redis beside a Postgres Backend, where it would be ignored.
-    pub fn validate_backend(&self, _server: Server) -> Result<(), OptionsError> {
-        Ok(())
+    ///
+    /// # Errors
+    ///
+    /// When the Backend is Postgres and a Redis setting, or a server other than the default, is set.
+    pub fn validate_backend(&self, server: Server) -> Result<(), OptionsError> {
+        if !matches!(self.backend, BackendChoice::Postgres(_)) {
+            return Ok(());
+        }
+        let set = [
+            ("server", server != Server::default()),
+            (
+                "redis_command_timeout",
+                self.redis_command_timeout.is_some(),
+            ),
+            ("redis_relay", self.redis_relay),
+            ("redis_latency", self.redis_latency.is_some()),
+            ("redis_pool_size", self.redis_pool_size.is_some()),
+            ("redis_sentinels", self.redis_sentinels.is_some()),
+        ];
+        match set.into_iter().find(|(_setting, set)| *set) {
+            Some((setting, _set)) => Err(OptionsError::RedisSettingOnPostgres { setting }),
+            None => Ok(()),
+        }
     }
 }
 

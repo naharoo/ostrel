@@ -293,7 +293,6 @@ impl Cluster {
         behind_sentinels: bool,
     ) -> Result<Self, ClusterError> {
         let mut options = options;
-        let federated_issuer = federated_issuer_of(&mut options).await?;
         let redis = Redis::start_limited(options.server, limits).await?;
         let (replica, sentinels) = if behind_sentinels {
             let (replica, sentinels) = Box::pin(watched_by_sentinels(&redis)).await?;
@@ -305,8 +304,7 @@ impl Cluster {
         } else {
             (None, None)
         };
-        let deployment =
-            Deployment::start(options, redis.url(), federated_issuer, Migration::Run).await?;
+        let deployment = Deployment::start(options, redis.url(), Migration::Run).await?;
         Ok(Self {
             redis,
             replica,
@@ -317,7 +315,7 @@ impl Cluster {
 }
 
 /// The issuer of the client assertions that the options name a federation of, bound into them, after the options
-/// are checked.
+/// are checked, and the Redis settings are refused beside a Postgres Backend.
 async fn federated_issuer_of(options: &mut ClusterOptions) -> Result<Option<Issuer>, ClusterError> {
     let issuer = match options.extra.options.federation.as_mut() {
         Some(federation) => {
@@ -328,18 +326,20 @@ async fn federated_issuer_of(options: &mut ClusterOptions) -> Result<Option<Issu
         None => None,
     };
     options.extra.options.validate(&options.timing)?;
+    options.extra.validate_backend(options.server)?;
     Ok(issuer)
 }
 
 impl Deployment {
-    /// Writes the config of the nodes, migrates the Backend at `backend_url` with `ostrel migrate` and starts
+    /// Refuses options that cannot make a cluster on the Backend the options name, binds the federation they name,
+    /// writes the config of the nodes, migrates the Backend at `backend_url` with `ostrel migrate` and starts
     /// `options.nodes` nodes that all answer `/readyz` with 200.
     pub async fn start(
-        options: ClusterOptions,
+        mut options: ClusterOptions,
         backend_url: &str,
-        federated_issuer: Option<Issuer>,
         migration: Migration,
     ) -> Result<Self, ClusterError> {
+        let federated_issuer = federated_issuer_of(&mut options).await?;
         let issuer = Issuer::start_serving(if options.extra.control_trusts_clients {
             options
                 .extra
