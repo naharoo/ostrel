@@ -7,6 +7,7 @@ use std::time::Duration;
 use ostrel_contract_fixtures::billing_contract;
 use ostrel_contract_fixtures::example_contract;
 use ostrel_e2e::cluster::{ClusterError, ClusterOptions, Deployment, Migration};
+use ostrel_e2e::config_options::{ClientSpec, ConfigOptions, OptionsError};
 use ostrel_e2e::node::StartError;
 use ostrel_e2e::node_config::{Extra, PostgresSection, Timing};
 use ostrel_e2e::postgres::{PostgresCluster, PostgresStack, Route};
@@ -286,5 +287,34 @@ async fn ostrel_migrate_opens_no_listen_connection_where_a_serving_node_refuses_
     let cluster = PostgresCluster::start_on(&stack, section, polling(2), Migration::Skip).await?;
     serving_contracts(&cluster).await?;
     held_call_answered(&cluster).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn options_that_contradict_each_other_stop_a_cluster_on_postgres_as_they_stop_one_on_redis()
+-> Test {
+    let doubled = ClientSpec::with_secret("e2e-other", "other-secret")?;
+    let contradicting = ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                clients: vec![doubled.clone(), doubled],
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        ..options(1)
+    };
+
+    let started = PostgresCluster::start(contradicting, Route::Direct).await;
+
+    let Err(ClusterError::Options(refused)) = started else {
+        return Err("a cluster of two clients with one id started on Postgres".into());
+    };
+    assert_eq!(
+        refused,
+        OptionsError::DuplicateClient {
+            client: "e2e-other".to_owned()
+        }
+    );
     Ok(())
 }
