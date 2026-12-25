@@ -11,7 +11,7 @@ use ostrel_config::{
 use tokio_postgres::config::{Host, SslMode};
 
 use crate::schema::{SchemaName, SchemaNameError};
-use crate::tls::{InvalidPem, PostgresTls, Transport};
+use crate::tls::{InvalidPem, PostgresTls, ServerCheck, Transport};
 
 /// How the adapter reaches Postgres and names its objects, with every secret resolved.
 #[derive(Debug)]
@@ -313,6 +313,8 @@ enum Asked {
     Unset,
     Plain,
     Tls,
+    /// A mode that also promises the server certificate is verified, which `insecure_skip_verify` contradicts.
+    Verifies(String),
     /// A mode that may fall back to plaintext, or is none at all.
     Refused(String),
 }
@@ -322,7 +324,8 @@ impl Asked {
         match mode {
             None => Self::Unset,
             Some("disable") => Self::Plain,
-            Some("require" | "verify-ca" | "verify-full") => Self::Tls,
+            Some("require") => Self::Tls,
+            Some(verifying @ ("verify-ca" | "verify-full")) => Self::Verifies(verifying.to_owned()),
             Some(other) => Self::Refused(other.to_owned()),
         }
     }
@@ -333,6 +336,7 @@ enum TargetError {
     Invalid(String),
     SslMode(String),
     DisablesTls,
+    ContradictsSkipVerify(String),
     UnixSocket,
 }
 
@@ -347,6 +351,12 @@ impl TargetError {
             (Self::SslMode(mode), UrlKey::Listen) => SettingsError::ListenSslModeRefused { mode },
             (Self::DisablesTls, UrlKey::Main) => SettingsError::SslModeDisablesTls,
             (Self::DisablesTls, UrlKey::Listen) => SettingsError::ListenSslModeDisablesTls,
+            (Self::ContradictsSkipVerify(mode), UrlKey::Main) => {
+                SettingsError::SslModeContradictsSkipVerify { mode }
+            }
+            (Self::ContradictsSkipVerify(mode), UrlKey::Listen) => {
+                SettingsError::ListenSslModeContradictsSkipVerify { mode }
+            }
             (Self::UnixSocket, UrlKey::Main) => SettingsError::TlsOverUnixSocket,
             (Self::UnixSocket, UrlKey::Listen) => SettingsError::ListenTlsOverUnixSocket,
         }
@@ -405,8 +415,14 @@ impl Target {
             return Err(TargetError::Scheme);
         }
         let (without_sslmode, sslmode) = take_sslmode(url);
-        let secured = match (Asked::of(sslmode.as_deref()), tls.is_some()) {
-            (Asked::Tls, _) | (Asked::Unset, true) => true,
+        let asked = Asked::of(sslmode.as_deref());
+        if let Asked::Verifies(mode) = &asked
+            && tls.is_some_and(|tls| tls.server_check == ServerCheck::Skip)
+        {
+            return Err(TargetError::ContradictsSkipVerify(mode.clone()));
+        }
+        let secured = match (asked, tls.is_some()) {
+            (Asked::Tls | Asked::Verifies(_), _) | (Asked::Unset, true) => true,
             (Asked::Unset | Asked::Plain, false) => false,
             (Asked::Plain, true) => return Err(TargetError::DisablesTls),
             (Asked::Refused(mode), forced) if forced && is_fallback(&mode) => true,

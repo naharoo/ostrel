@@ -70,7 +70,7 @@ Graceful drain of one node.
 | `backend.postgres.tls.ca_file` | path | unset | CA bundle that verifies Postgres's certificate, instead of the system roots. Requires `tls.enabled: true` (`config check` refuses it otherwise, even when the URL's `sslmode` asks for TLS). |
 | `backend.postgres.tls.client_cert.cert_file` | path | unset | Certificate chain the node presents to Postgres (client certificate). Requires `tls.enabled: true`. |
 | `backend.postgres.tls.client_cert.key_env` / `key_file` | secret | required when `client_cert` is set | The private key of that certificate. |
-| `backend.postgres.tls.insecure_skip_verify` | bool | `false` | Skip verification of Postgres's certificate. Never in production. Requires `tls.enabled: true`. |
+| `backend.postgres.tls.insecure_skip_verify` | bool | `false` | Skip verification of Postgres's certificate. Never in production. Requires `tls.enabled: true`; refused beside a URL `sslmode` of `verify-ca` or `verify-full`, which promises verification. |
 | `backend.postgres.notifications.enabled` | bool | `true` | `false` is polling-only: no `LISTEN`, the adapter reports `notifications: false`, and every waiting party polls at `housekeeping.poll_interval` (set it to about 100 ms then). |
 | `backend.postgres.notifications.url_env` / `url_file` | secret | unset | A direct URL for the `LISTEN` connections alone: a pooled main URL with a direct listen URL keeps notifications on behind a transaction pooler. Setting it while `enabled: false` is refused. |
 | `backend.postgres.notifications.connections` | int | `1` | `LISTEN` connections per node, 1 to 16. Setting it while `enabled: false` is refused. |
