@@ -37,9 +37,12 @@ to the label it carries, so each choice below is the one that never lets a figur
    lists, because it starts no server.
 7. **Readings.** A local Postgres row tells, as `valkey over` does on Redis, the difference over its window of the
    statistics of the database and of `pg_stat_statements` (the harness's own statements left out by their text) and of
-   the CPU the container's cgroup counted, read by `psql` and `cat` in the container. The counters of
-   `pg_stat_database` are flushed lazily by each backend, so the last moments of a window may be missing from them; the
-   other two are exact. A rig that did not start the server reads none of it.
+   the CPU the container's cgroup counted, read by `psql` and `cat` in the container. Each reading counts what it
+   counts and no more: the cgroup CPU window includes the reading's own two `psql` executions; `commits` and the
+   other counters of `pg_stat_database` include the reading's own transactions and are flushed lazily by each backend,
+   so the last moments of a window may be missing from them; `statements` counts every statement the server ran,
+   `BEGIN` and `COMMIT` among them (utility statements are tracked), so a large share of them are not calls of Ostrel to a
+   function. A rig that did not start the server reads none of it.
 
 ## Consequences
 
