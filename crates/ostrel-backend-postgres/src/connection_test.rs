@@ -265,9 +265,11 @@ async fn a_batch_whose_statements_each_run_close_to_the_command_timeout_is_not_c
     let timeout = Duration::from_secs(1);
     let pool = pool_on(&server, 1, timeout).await;
     let mut connection = pool.connection().await.unwrap();
-    // Three statements of 0.8 s each: every one finishes under the server's statement_timeout of one second,
-    // and together they pass the two-second bound of a single command.
-    let part = "SELECT pg_sleep(0.8); SELECT pg_sleep(0.8); SELECT pg_sleep(0.8)";
+    // Five statements of 0.5 s each: every one finishes at half the server's statement_timeout of one
+    // second, and together they pass the two-second bound of a single command while staying far under the
+    // batch's own bound of six seconds.
+    let part = "SELECT pg_sleep(0.5); SELECT pg_sleep(0.5); SELECT pg_sleep(0.5); \
+                SELECT pg_sleep(0.5); SELECT pg_sleep(0.5)";
 
     let transaction = pool.bounded_transaction(&mut connection).await.unwrap();
     let finished = pool
