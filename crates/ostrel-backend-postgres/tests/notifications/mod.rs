@@ -1048,6 +1048,30 @@ async fn a_connection_that_went_silent_is_never_lent_again_and_the_next_command_
 }
 
 #[tokio::test]
+async fn a_connection_a_migration_found_silent_is_never_lent_again() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let commands = Proxy::start(address_of(running.admin_url()).unwrap())
+        .await
+        .unwrap();
+    let backend = node(
+        settings_commanding_through_pool_of(&running, &commands, &schema_name(), 1).unwrap(),
+    )
+    .await
+    .unwrap();
+    commands.freeze(true);
+    tokio::time::timeout(CONDITION_WITHIN, backend.migrate(LAYOUT_VERSION))
+        .await
+        .expect("a migration hung on a server that answers nothing")
+        .expect_err("a server that answers nothing answered a migration");
+    let opened_before = commands.accepted();
+
+    commands.freeze(false);
+    backend.now().await.unwrap();
+
+    assert_eq!(commands.accepted(), opened_before + 1);
+}
+
+#[tokio::test]
 async fn a_migration_a_server_that_went_silent_never_answers_is_ambiguous_within_twice_the_command_timeout()
  {
     let (_running, commands, backend) = node_whose_server_has_gone_silent().await.unwrap();
