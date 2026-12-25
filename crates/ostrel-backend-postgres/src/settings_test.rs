@@ -648,6 +648,45 @@ fn the_listen_target_is_warned_of_when_the_commands_are_secured_and_it_is_not() 
     );
 }
 
+/// The plain-identifier rule lives in `ostrel-config`'s check and in [`SchemaName::new`]; this holds the two
+/// to one verdict across the rule's edges, so neither can drift without the other.
+#[test]
+fn the_schema_name_rule_of_config_check_is_the_adapters_rule() {
+    let longest = "a".repeat(63);
+    let too_long = "a".repeat(64);
+    let names = [
+        "ostrel",
+        "_a",
+        "a1_",
+        "tenant_a",
+        "pgx",
+        longest.as_str(),
+        "",
+        "A",
+        "1a",
+        "a-b",
+        "a.b",
+        "pg_x",
+        "päx",
+        too_long.as_str(),
+    ];
+    for name in names {
+        let config = cluster(&postgres_block(&format!("schema: \"{name}\"")));
+        let refused_by_config = config.validate().is_err_and(|violations| {
+            violations
+                .violations()
+                .iter()
+                .any(|violation| violation.key() == "backend.postgres.schema")
+        });
+
+        assert_eq!(
+            SchemaName::new(name).is_err(),
+            refused_by_config,
+            "{name:?}: config check and the adapter must agree"
+        );
+    }
+}
+
 #[test]
 fn the_migration_warning_is_that_of_the_commands_alone() {
     let secured = settings(SECURED_URL)
