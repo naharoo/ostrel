@@ -913,7 +913,8 @@ async fn a_reopen_whose_probe_notice_is_never_answered_fails_and_the_next_one_re
     assert_eq!(held(&mut events).await, None);
 }
 
-/// A node whose one command connection is open and which a server that answers nothing from now on is behind.
+/// A migrated node whose command pool and listen connections all go through one proxy, which from now on holds
+/// every byte: a server that answers nothing.
 async fn node_whose_server_has_gone_silent() -> Result<(Running, Proxy, PostgresBackend), BoxError>
 {
     let running = support::start(Variant::Plain, NEWEST).await?;
