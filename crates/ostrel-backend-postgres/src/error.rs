@@ -61,6 +61,10 @@ pub enum ConnectError {
         #[source]
         source: deadpool_postgres::PoolError,
     },
+    #[error(
+        "a connection to Postgres answered nothing within {within:?}; check that backend.postgres.url reaches a server that answers"
+    )]
+    CommandUnanswered { within: std::time::Duration },
     #[error("Postgres {found} is older than the Postgres {required} this node needs")]
     ServerTooOld { found: String, required: u32 },
     #[error("Postgres reported the version {reported:?}, which is not a version number")]

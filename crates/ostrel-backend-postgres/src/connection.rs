@@ -2,7 +2,8 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use deadpool_postgres::{
-    Client, Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime, Transaction,
+    Client, Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime, TimeoutType,
+    Transaction,
 };
 use ostrel_backend::BackendError;
 use postgres_types::Type;
@@ -43,13 +44,15 @@ impl CommandPool {
         };
         let pool = Self::build(manager, size, timeout);
         let connection = pool.get().await.map_err(start_error)?;
-        let version = connection
-            .query_typed(
+        let version = answered(
+            timeout,
+            |source| ConnectError::Command(command_failed(source)),
+            connection.query_typed(
                 "SELECT current_setting('server_version'), current_setting('server_version_num')",
                 &[],
-            )
-            .await
-            .map_err(|source| ConnectError::Command(command_failed(source)))?;
+            ),
+        )
+        .await?;
         let [row] = version.as_slice() else {
             return Err(ConnectError::VersionUnreadable {
                 reported: String::new(),
@@ -120,6 +123,19 @@ impl CommandPool {
     }
 }
 
+/// Runs `step`, which fails with `failed` of what went wrong, for no longer than `limit`: a server that accepts a
+/// connection and then answers nothing never fails a command by itself, as TCP keepalive takes hours.
+pub(crate) async fn answered<T, E>(
+    limit: Duration,
+    failed: impl FnOnce(E) -> ConnectError,
+    step: impl Future<Output = Result<T, E>>,
+) -> Result<T, ConnectError> {
+    match tokio::time::timeout(limit, step).await {
+        Ok(done) => done.map_err(failed),
+        Err(_elapsed) => Err(ConnectError::CommandUnanswered { within: limit }),
+    }
+}
+
 /// Why the first connection of a pool could not be had.
 #[expect(
     clippy::wildcard_enum_match_arm,
@@ -128,6 +144,11 @@ impl CommandPool {
 fn start_error(error: PoolError) -> ConnectError {
     match error {
         PoolError::Backend(source) => connect_error(source),
+        // The pool's create timeout fires before the driver's own, so the driver reports nothing; its timeout
+        // error is the one that says the same.
+        PoolError::Timeout(TimeoutType::Create) => ConnectError::Unreachable {
+            source: tokio_postgres::Error::__private_api_timeout(),
+        },
         other => ConnectError::Pool { source: other },
     }
 }

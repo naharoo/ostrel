@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_postgres::{AsyncMessage, Client, Connection, NoTls, Socket};
 
-use crate::connection::CommandPool;
+use crate::connection::{CommandPool, answered};
 use crate::error::{ConnectError, connect_error};
 use crate::hub::Hub;
 use crate::notices::{listen_indexes, notice_channel};
@@ -266,7 +266,12 @@ impl Session {
             RandomState::new().build_hasher().finish()
         );
         self.execute(shared, &format!("LISTEN \"{probe}\"")).await?;
-        shared.pool.notify(&probe, &probe).await?;
+        answered(
+            shared.settings.timeout,
+            ConnectError::Command,
+            shared.pool.notify(&probe, &probe),
+        )
+        .await?;
         let arrived = async {
             while let Some((channel, payload)) = self.received.recv().await {
                 if channel == probe {
