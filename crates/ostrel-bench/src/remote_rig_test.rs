@@ -1,4 +1,11 @@
-use super::{node_of, push_refusal};
+use std::path::{Path, PathBuf};
+
+use ostrel_bench::args::Options;
+use ostrel_bench::postgres::PostgresRig;
+
+use super::{RemoteRig, node_of, push_refusal};
+use crate::cloud::Connected;
+use crate::rig::{Backend, Rig as _};
 
 #[test]
 fn things_go_round_the_nodes_in_turn() {
@@ -138,4 +145,70 @@ fn a_refused_contract_is_told_with_the_status_and_the_problem_the_node_gave() {
         ),
         r#"acme.billing.v1 was refused by http://10.0.0.1:7790: 401 Unauthorized: {"detail":"the bearer token is not valid"}"#
     );
+}
+
+fn postgres_rig() -> RemoteRig {
+    let env = |name: &str| match name {
+        "BENCH_SECRET" => Some("client-secret-value".to_owned()),
+        "ADMIN_SECRET" => Some("admin-secret-value".to_owned()),
+        "POSTGRES_URL" => Some("postgres://runner:pw@db.invalid:5432/bench".to_owned()),
+        _unset => None,
+    };
+    let args = [
+        "remote",
+        "--node",
+        "http://n1.invalid:7700,http://n1.invalid:7710,http://n1.invalid:9090",
+        "--client-id",
+        "bench",
+        "--client-secret-env",
+        "BENCH_SECRET",
+        "--admin-id",
+        "bench-admin",
+        "--admin-secret-env",
+        "ADMIN_SECRET",
+        "--reset-command",
+        "./reset.sh",
+        "--expected-nodes",
+        "1",
+        "--data-listener",
+        "internal",
+        "--backend",
+        "postgres",
+        "--backend-url-env",
+        "POSTGRES_URL",
+        "--schema-prefix",
+        "bench_",
+    ];
+    let options = Options::parse_with_env(
+        args.iter().map(|arg| (*arg).to_owned()),
+        Path::new("/target/release"),
+        &env,
+    )
+    .unwrap();
+    let input = options.remote.unwrap();
+    RemoteRig::new(
+        &input,
+        Connected {
+            nodes: Vec::new(),
+            control_token: String::new(),
+            callers: Vec::new(),
+        },
+        PathBuf::from("/target/release/ostrel-e2e-responder"),
+        reqwest::Client::new(),
+        Backend::Postgres(PostgresRig::default()),
+    )
+}
+
+#[tokio::test]
+async fn a_remote_rig_on_postgres_reads_nothing_of_a_server_it_did_not_start() {
+    let rig = postgres_rig();
+
+    assert_eq!(rig.backend_reading().await.unwrap(), None);
+    assert_eq!(rig.redis_limits().await.unwrap(), None);
+    assert_eq!(rig.redis_info("everything").await.unwrap(), None);
+    assert_eq!(rig.redis_info("stats").await.unwrap(), None);
+    assert_eq!(rig.redis_command_stats().await.unwrap(), None);
+    assert_eq!(rig.stream_entries("call", "down").await.unwrap(), None);
+    assert_eq!(rig.call_field("call", "s:down:last").await.unwrap(), None);
+    assert!(rig.process().unwrap().is_none());
 }
