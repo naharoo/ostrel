@@ -1,8 +1,9 @@
 # The Backend: ElastiCache for Valkey, cluster mode disabled, one primary in the hot-path zone, TLS in transit and
 # RBAC with the mandatory default user switched off.
 #
-# Every resource here gained a count when RDS became an alternative, and each carries a moved block: a state applied
-# before that plans a move to the counted address, never a destroy-and-create of a live cache.
+# Every resource here gained a count when RDS became an alternative, and each carries a moved block: on a cell that
+# keeps the cache (valkey_enabled = true) a state applied before that plans a move to the counted address, never a
+# destroy-and-create of a live cache. Switching the cell to RDS destroys the cache, as it must.
 
 moved {
   from = aws_elasticache_subnet_group.bench

@@ -728,7 +728,7 @@ run "every_cache_resource_that_became_counted_carries_a_moved_block" {
       strcontains(file("${path.module}/valkey.tf"), "from = ${address}\n"),
       strcontains(file("${path.module}/valkey.tf"), "to   = ${address}[0]\n"),
     ]]))
-    error_message = "every cache resource that gained a count carries a moved block, so an applied M11 state plans a move and never a destroy-and-create"
+    error_message = "every cache resource that gained a count carries a moved block, so a state applied before the count plans a move on a cell that keeps the cache (valkey_enabled = true), never a destroy-and-create"
   }
   assert {
     condition     = strcontains(file("${path.module}/security.tf"), "from = aws_security_group.valkey\n") && strcontains(file("${path.module}/security.tf"), "to   = aws_security_group.valkey[0]\n")
