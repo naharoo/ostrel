@@ -198,8 +198,9 @@ parse_postgres_url() {
             parsed_port=5432
             ;;
     esac
-    [ -n "$parsed_user" ] && [ -n "$parsed_password" ] && [ -n "$parsed_host" ] && [ -n "$parsed_database" ] \
-        || fail "the secret $2 is missing a part of its URL"
+    for part in "$parsed_user" "$parsed_password" "$parsed_host" "$parsed_database"; do
+        [ -n "$part" ] || fail "the secret $2 is missing a part of its URL"
+    done
     is_identifier "$parsed_user" || fail "the secret $2 names a role this script cannot carry into SQL"
     is_identifier "$parsed_database" || fail "the secret $2 names a database this script cannot carry into SQL"
     case "$parsed_password" in
