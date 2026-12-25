@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use ostrel_backend_postgres::{PostgresBackend, PostgresSettings, SchemaName};
-use testcontainers::core::{IntoContainerPort, WaitFor};
+use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, ContainerRequest, GenericImage, ImageExt as _};
 
@@ -32,6 +32,8 @@ pub enum PostgresUnavailable {
     Docker(#[from] testcontainers::TestcontainersError),
     #[error(transparent)]
     Stalled(#[from] Stalled),
+    #[error("`{command}` in the server's container failed: {detail}")]
+    Command { command: String, detail: String },
 }
 
 /// Where the server reads its configuration file when a stack is given one.
@@ -67,6 +69,14 @@ fn server_command(settings: &ServerSettings) -> Vec<String> {
         command.extend(["-c".to_owned(), "synchronous_commit=off".to_owned()]);
     }
     command
+}
+
+/// The microseconds of CPU the `usage_usec` line of a cgroup's `cpu.stat` says were used.
+fn usage_micros_of(cpu_stat: &str) -> Option<u64> {
+    cpu_stat
+        .lines()
+        .find_map(|line| line.strip_prefix("usage_usec "))
+        .and_then(|micros| micros.trim().parse().ok())
 }
 
 /// The container request of a server started as `settings` say: its command, the CPU and memory it may use, and the
@@ -105,7 +115,7 @@ pub enum Route {
 
 struct Container {
     url: String,
-    _container: ContainerAsync<GenericImage>,
+    container: ContainerAsync<GenericImage>,
 }
 
 /// The server and whatever stands between it and the nodes.
@@ -140,10 +150,7 @@ impl PostgresStack {
         };
         Ok(Arc::new(Self {
             route,
-            server: Container {
-                url,
-                _container: container,
-            },
+            server: Container { url, container },
             bouncer,
         }))
     }
@@ -151,6 +158,66 @@ impl PostgresStack {
     /// Where an administrator reaches the server, never through a pooler.
     pub fn direct_url(&self) -> &str {
         &self.server.url
+    }
+
+    /// What `psql` printed for `statement` run by the server's superuser over the container's own socket, one row
+    /// to a line and the columns of a row apart by `|`, never through a pooler.
+    ///
+    /// # Errors
+    ///
+    /// When the container cannot be asked, or `psql` ended with an error, which the error carries.
+    pub async fn sql(&self, statement: &str) -> Result<String, PostgresUnavailable> {
+        self.in_server(&[
+            "psql", "-U", "postgres", "-d", "postgres", "-At", "-F", "|", "-c", statement,
+        ])
+        .await
+    }
+
+    /// What the server's container may use by its cgroup: the CPU quota and period, then the memory limit.
+    ///
+    /// # Errors
+    ///
+    /// When the container cannot be asked or has no cgroup files.
+    pub async fn cgroup_limits(&self) -> Result<String, PostgresUnavailable> {
+        let report = self
+            .in_server(&["cat", "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/memory.max"])
+            .await?;
+        Ok(report.replace('\n', " ").trim().to_owned())
+    }
+
+    /// The microseconds of CPU every process of the server's container has used since it started.
+    ///
+    /// # Errors
+    ///
+    /// When the container cannot be asked, or its `cpu.stat` has no usage line.
+    pub async fn cgroup_cpu_micros(&self) -> Result<u64, PostgresUnavailable> {
+        let stat = self.in_server(&["cat", "/sys/fs/cgroup/cpu.stat"]).await?;
+        usage_micros_of(&stat).ok_or_else(|| PostgresUnavailable::Command {
+            command: "cat /sys/fs/cgroup/cpu.stat".to_owned(),
+            detail: format!("no usage_usec line in {stat:?}"),
+        })
+    }
+
+    async fn in_server(&self, command: &[&str]) -> Result<String, PostgresUnavailable> {
+        let failed = |detail: String| PostgresUnavailable::Command {
+            command: command.join(" "),
+            detail,
+        };
+        let mut ran = self
+            .server
+            .container
+            .exec(ExecCommand::new(command.iter().copied()))
+            .await?;
+        let stdout = ran.stdout_to_vec().await?;
+        let stderr = ran.stderr_to_vec().await?;
+        match ran.exit_code().await? {
+            Some(0) => Ok(String::from_utf8_lossy(&stdout).into_owned()),
+            Some(code) => Err(failed(format!(
+                "exit code {code}: {}",
+                String::from_utf8_lossy(&stderr).trim()
+            ))),
+            None => Err(failed("it did not end".to_owned())),
+        }
     }
 
     /// Where the nodes send their commands.
@@ -201,10 +268,7 @@ async fn start_bouncer(server_address: &str) -> Result<Container, PostgresUnavai
     let port = container.get_host_port_ipv4(PORT).await?;
     let url = format!("postgres://postgres:{PASSWORD}@{host}:{port}/postgres");
     until_it_answers(&url).await?;
-    Ok(Container {
-        url,
-        _container: container,
-    })
+    Ok(Container { url, container })
 }
 
 /// A service that said it is ready is taken as accepting once the adapter has connected to it and read its
