@@ -15,6 +15,8 @@ The adapter runs every command on a pooled connection and must bound the wait fo
 
 Pool sizing is the `pool_size` of the settings; `notifications.connections` is the number of `LISTEN` connections, which are not pooled. A pool that cannot give a connection within the command timeout is a NotExecuted error, as nothing ran.
 
+The socket options have edges an operator should know. "Unless the URL sets them" is read from the driver's parsed configuration, which leaves two holes: a URL that sets `keepalives_idle` to the driver's own default (two hours) is indistinguishable from one that set nothing and is overwritten, and a URL `tcp_user_timeout=0` cannot opt out of the user timeout, since the driver does not apply a zero. `tcp_user_timeout` is a Linux socket option; elsewhere only the keepalive probes and the client's own bound hold. Through PgBouncer, the keepalives and the user timeout cover only the socket between the node and the pooler: a dead Postgres behind a live PgBouncer is caught only by the client's bound of twice the command timeout. And after a real partition the server keeps the dead session's `pg_advisory_xact_lock` until its own keepalive notices the peer is gone (about two hours at Postgres defaults), so re-running `migrate` stays safe but not prompt: each re-run fails at the command timeout on the lock until the server lets it go.
+
 ## Alternatives considered
 
 `bb8` and `r2d2`: no gain over deadpool for this adapter. A hand-written pool: more code to own for no benefit.
