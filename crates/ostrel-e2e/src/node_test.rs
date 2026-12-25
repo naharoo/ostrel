@@ -556,8 +556,8 @@ fn two_launches_of_one_key_service_are_two_callers_of_it() {
     );
 }
 
-fn relay_at(port: u16) -> std::net::SocketAddr {
-    std::net::SocketAddr::from(([127, 0, 0, 1], port))
+fn relay_at(port: u16) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], port))
 }
 
 #[test]
