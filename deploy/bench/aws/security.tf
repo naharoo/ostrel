@@ -24,6 +24,13 @@ resource "aws_security_group" "node" {
   tags = merge(local.tags, { Name = "ostrel-bench-node" })
 }
 
+# As the cache resources of valkey.tf: the group gained a count when RDS became an alternative, and a state applied
+# before that plans a move, never a destroy-and-create.
+moved {
+  from = aws_security_group.valkey
+  to   = aws_security_group.valkey[0]
+}
+
 resource "aws_security_group" "valkey" {
   count = var.valkey_enabled ? 1 : 0
 

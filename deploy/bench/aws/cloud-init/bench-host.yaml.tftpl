@@ -47,14 +47,24 @@ write_files:
       * hard nofile 1048576
       root soft nofile 1048576
       root hard nofile 1048576
+# One sh -e script: a failed step ends it, fails cloud-init, and so fails the `cloud-init status --wait` that
+# `bench-aws.sh up` reads; the ready marker is the last command, so it exists only when every step succeeded.
 runcmd:
-  - [sysctl, --system]
-  - [dnf, install, -y, gcc, gcc-c++, make, cmake, openssl-devel, pkgconf-pkg-config, git, rsync, tar, gzip, unzip]
-  - [sh, -c, "curl -fsSLo /tmp/protoc.zip https://github.com/protocolbuffers/protobuf/releases/download/v${protoc_version}/protoc-${protoc_version}-linux-x86_64.zip && echo '${protoc_sha256}  /tmp/protoc.zip' | sha256sum --check && unzip -o /tmp/protoc.zip -d /usr/local bin/protoc 'include/*' && chmod 755 /usr/local/bin/protoc"]
-  - [su, ec2-user, -c, "curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal"]
-  - [su, ec2-user, -c, ". $HOME/.cargo/env && rustup toolchain install stable --profile minimal && cargo install just --locked --version ${just_version}"]
+  - - sh
+    - -ec
+    - |
+      sysctl --system
+      dnf install -y gcc gcc-c++ make cmake openssl-devel pkgconf-pkg-config git rsync tar gzip unzip
+      curl -fsSLo /tmp/protoc.zip https://github.com/protocolbuffers/protobuf/releases/download/v${protoc_version}/protoc-${protoc_version}-linux-x86_64.zip
+      echo '${protoc_sha256}  /tmp/protoc.zip' | sha256sum --check
+      unzip -o /tmp/protoc.zip -d /usr/local bin/protoc 'include/*'
+      chmod 755 /usr/local/bin/protoc
+      su ec2-user -c "curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal"
+      su ec2-user -c '. $HOME/.cargo/env && rustup toolchain install stable --profile minimal && cargo install just --locked --version ${just_version}'
 %{ if rds_enabled ~}
-  - [sh, -c, "dnf install -y postgresql17 || dnf install -y postgresql16 || dnf install -y postgresql15"]
-  - [sh, -c, "curl -fsSL https://truststore.pki.rds.amazonaws.com/${region}/${region}-bundle.pem -o /etc/pki/ca-trust/source/anchors/rds-${region}.pem && update-ca-trust"]
+      dnf install -y postgresql17 || dnf install -y postgresql16 || dnf install -y postgresql15
+      curl -fsSL https://truststore.pki.rds.amazonaws.com/${region}/${region}-bundle.pem -o /etc/pki/ca-trust/source/anchors/rds-${region}.pem
+      update-ca-trust
 %{ endif ~}
-  - [sh, -c, "mkdir -p /var/lib/ostrel-bench && touch /var/lib/ostrel-bench/ready"]
+      mkdir -p /var/lib/ostrel-bench
+      touch /var/lib/ostrel-bench/ready

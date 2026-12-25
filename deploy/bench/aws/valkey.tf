@@ -1,5 +1,48 @@
 # The Backend: ElastiCache for Valkey, cluster mode disabled, one primary in the hot-path zone, TLS in transit and
 # RBAC with the mandatory default user switched off.
+#
+# Every resource here gained a count when RDS became an alternative, and each carries a moved block: a state applied
+# before that plans a move to the counted address, never a destroy-and-create of a live cache.
+
+moved {
+  from = aws_elasticache_subnet_group.bench
+  to   = aws_elasticache_subnet_group.bench[0]
+}
+
+moved {
+  from = aws_elasticache_parameter_group.bench
+  to   = aws_elasticache_parameter_group.bench[0]
+}
+
+moved {
+  from = aws_elasticache_user.default
+  to   = aws_elasticache_user.default[0]
+}
+
+moved {
+  from = aws_elasticache_user.node
+  to   = aws_elasticache_user.node[0]
+}
+
+moved {
+  from = aws_elasticache_user.bench_admin
+  to   = aws_elasticache_user.bench_admin[0]
+}
+
+moved {
+  from = aws_elasticache_user.bench_runner
+  to   = aws_elasticache_user.bench_runner[0]
+}
+
+moved {
+  from = aws_elasticache_user_group.bench
+  to   = aws_elasticache_user_group.bench[0]
+}
+
+moved {
+  from = aws_elasticache_replication_group.bench
+  to   = aws_elasticache_replication_group.bench[0]
+}
 
 resource "aws_elasticache_subnet_group" "bench" {
   count = var.valkey_enabled ? 1 : 0
