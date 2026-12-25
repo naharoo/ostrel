@@ -725,6 +725,79 @@ fn a_postgres_whose_commands_are_not_secured_is_warned_of_whatever_its_listen_co
     assert_eq!(warning_of(plaintext, Some(SECURED_LISTEN)), warning);
 }
 
+#[derive(Clone, Copy)]
+enum Opening {
+    Serving,
+    Migrating,
+}
+
+const PLAINTEXT_WARNING: &str =
+    "Postgres connections are not encrypted; enable backend.postgres.tls";
+const LISTEN_WARNING: &str = "Postgres listen connections are not encrypted";
+
+/// What opening a Postgres whose commands go to `main_query` of an address that refuses every connection, and
+/// whose listen connections go to `listen_url` when it has one, logs before the connection is refused.
+async fn logged_opening(opening: Opening, main_query: &str, listen_url: Option<&str>) -> String {
+    let (_held, address) = crate::test_support::refusing();
+    let url = format!("postgres://ostrel:secret@{address}/ostrel{main_query}");
+    let mut config = postgres();
+    if let Some(postgres) = config.postgres.as_mut() {
+        postgres.notifications.url =
+            listen_url.map(|_| SecretRef::Env(POSTGRES_LISTEN_URL_VAR.to_owned()));
+    }
+    let at = |name: &str| match name {
+        POSTGRES_URL_VAR => Some(OsString::from(url.clone())),
+        POSTGRES_LISTEN_URL_VAR => listen_url.map(OsString::from),
+        _ => None,
+    };
+    let secrets = SecretSource {
+        env_var: &at,
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+    let (logs, _guard) = crate::test_support::logging();
+
+    let opened = match opening {
+        Opening::Serving => open(&config, &secrets).await,
+        Opening::Migrating => open_for_migration(&config, &secrets, retry_in_milliseconds(1)).await,
+    };
+
+    assert!(opened.is_err(), "nothing listens there");
+    logs.text()
+}
+
+#[tokio::test]
+async fn opening_a_postgres_whose_commands_are_plaintext_logs_the_warning_and_a_secured_one_logs_none()
+ {
+    for opening in [Opening::Serving, Opening::Migrating] {
+        let plaintext = logged_opening(opening, "", None).await;
+        let secured = logged_opening(opening, "?sslmode=require", None).await;
+
+        assert_eq!(
+            plaintext.matches(PLAINTEXT_WARNING).count(),
+            1,
+            "{plaintext}"
+        );
+        assert!(plaintext.contains("WARN"), "{plaintext}");
+        assert!(!secured.contains("not encrypted"), "{secured}");
+    }
+}
+
+#[tokio::test]
+async fn a_serving_postgres_logs_the_warning_about_listen_connections_it_opens_and_a_migrating_one_none()
+ {
+    let serving =
+        logged_opening(Opening::Serving, "?sslmode=require", Some(PLAINTEXT_LISTEN)).await;
+    let migrating = logged_opening(
+        Opening::Migrating,
+        "?sslmode=require",
+        Some(PLAINTEXT_LISTEN),
+    )
+    .await;
+
+    assert_eq!(serving.matches(LISTEN_WARNING).count(), 1, "{serving}");
+    assert!(!migrating.contains("not encrypted"), "{migrating}");
+}
+
 #[test]
 fn a_postgres_whose_schema_is_not_an_identifier_is_refused() {
     let mut config = postgres_config();
