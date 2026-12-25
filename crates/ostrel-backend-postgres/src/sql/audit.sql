@@ -9,26 +9,14 @@ CREATE TABLE IF NOT EXISTS {schema}.audit (
 );
 CREATE INDEX IF NOT EXISTS audit_by_appended ON {schema}.audit (appended_ms, seq);
 
--- Deletes the oldest events whose retention ended, as many as p_batch (every one when it is null), up to the first
--- that is kept; answers how many. The events it deletes are taken in the order of their seq, passing one another
--- transaction holds, so that two writers that meet on the same front never wait for each other.
+-- Deletes the oldest events whose retention ended, as many as p_batch, up to the first that is kept; answers how
+-- many. The events it deletes are taken in the order of their seq, passing one another transaction holds, so that
+-- two writers that meet on the same front never wait for each other.
 CREATE OR REPLACE FUNCTION {schema}.expire_audit(p_batch bigint, p_retention bigint, p_now bigint) RETURNS bigint
 LANGUAGE plpgsql AS $$
 DECLARE
     v_deleted bigint;
 BEGIN
-    IF p_batch IS NULL THEN
-        WITH due AS (
-            SELECT a.seq FROM {schema}.audit a
-            WHERE a.seq < coalesce((SELECT min(k.seq) FROM {schema}.audit k WHERE k.at_us > p_now - p_retention),
-                                   9223372036854775807)
-            ORDER BY a.seq FOR UPDATE SKIP LOCKED
-        ), deleted AS (
-            DELETE FROM {schema}.audit a USING due d WHERE a.seq = d.seq RETURNING 1
-        )
-        SELECT count(*) INTO v_deleted FROM deleted;
-        RETURN v_deleted;
-    END IF;
     WITH front AS (
         SELECT a.seq, a.at_us FROM {schema}.audit a ORDER BY a.seq LIMIT p_batch
     ), kept AS (
@@ -46,9 +34,11 @@ BEGIN
 END
 $$;
 
--- Keeps the event after the ones kept before it, once the events whose retention ended are deleted.
+-- Keeps the event after the ones kept before it, once as many as p_scan of the events whose retention ended are
+-- deleted: an append does a bounded sliver of the expiry and the batched sweep remains the backstop, so a large
+-- expired backlog never holds an append past its command timeout.
 CREATE OR REPLACE FUNCTION {schema}.append_audit(
-    p_at bigint, p_action text, p_payload bytea, p_retention bigint, p_bound bigint
+    p_at bigint, p_action text, p_payload bytea, p_retention bigint, p_bound bigint, p_scan bigint
 ) RETURNS text
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -57,7 +47,7 @@ BEGIN
     IF p_at > v_now + p_bound THEN
         RETURN 'beyond_bound';
     END IF;
-    PERFORM {schema}.expire_audit(NULL, p_retention, v_now);
+    PERFORM {schema}.expire_audit(p_scan, p_retention, v_now);
     INSERT INTO {schema}.audit (appended_ms, at_us, action, payload)
     VALUES (v_now / 1000, p_at, p_action, p_payload);
     RETURN 'ok';

@@ -83,6 +83,8 @@ impl PostgresBackend {
     pub(crate) async fn keep_audit_event(&self, event: AuditEvent) -> Result<()> {
         let function = "append_audit";
         check_event(&event)?;
+        let scan = i64::try_from(AUDIT_SCAN_BUDGET)
+            .map_err(|_beyond| unexpected(function, "a scan budget in range"))?;
         let rows = self
             .mutate(
                 function,
@@ -92,6 +94,7 @@ impl PostgresBackend {
                     (&event.encode_to_vec(), Type::BYTEA),
                     (&micros(self.retention.audit), Type::INT8),
                     (&micros(AUDIT_FUTURE_BOUND), Type::INT8),
+                    (&scan, Type::INT8),
                 ],
             )
             .await?;
