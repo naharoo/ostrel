@@ -579,7 +579,8 @@ async fn a_reopen_that_authenticates_and_then_answers_nothing_fails_and_the_next
 
     assert_eq!(told_down, interrupted());
     assert_eq!(told_up, resumed());
-    assert_eq!(next(&mut events).await.unwrap(), changed(6));    assert_eq!(held(&mut events).await, None);
+    assert_eq!(next(&mut events).await.unwrap(), changed(6));
+    assert_eq!(held(&mut events).await, None);
 }
 
 #[tokio::test]
@@ -974,4 +975,25 @@ async fn a_notice_with_a_null_field_or_channel_is_refused_by_the_server_and_neve
         .collect();
     assert_eq!(refusals, expected);
     assert_eq!(next(&mut events).await.unwrap(), changed(8));
+}
+
+#[tokio::test]
+async fn a_notice_sent_with_no_channel_or_no_payload_is_refused_naming_which_is_null() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let schema = schema_name();
+    let _backend = plain_node(&running, &schema).await.unwrap();
+
+    let no_channel = refusal_of(
+        &running,
+        &format!("SELECT {schema}.publish_event(NULL, 'x')"),
+    )
+    .await;
+    let no_payload = refusal_of(
+        &running,
+        &format!("SELECT {schema}.publish_event('c', NULL)"),
+    )
+    .await;
+
+    assert_eq!(no_channel.as_deref(), Some("a notice has a NULL channel"));
+    assert_eq!(no_payload.as_deref(), Some("a notice has a NULL payload"));
 }
