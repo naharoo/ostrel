@@ -176,8 +176,8 @@ run "tls_is_forced_and_the_parameter_group_keeps_the_durable_defaults_with_pg_st
     error_message = "pg_stat_statements is preloaded; a static parameter applies at the first boot"
   }
   assert {
-    condition     = length([for p in aws_db_parameter_group.bench[0].parameter : p if contains(["synchronous_commit", "fsync", "full_page_writes", "wal_level"], p.name)]) == 0
-    error_message = "the durable defaults stay: no parameter loosens durability"
+    condition     = toset([for p in aws_db_parameter_group.bench[0].parameter : p.name]) == toset(["rds.force_ssl", "shared_preload_libraries"])
+    error_message = "the parameter group holds exactly rds.force_ssl and shared_preload_libraries: the durable defaults stay because no third parameter exists to loosen them"
   }
   assert {
     condition     = startswith(aws_db_parameter_group.bench[0].family, "postgres18")
@@ -328,6 +328,10 @@ run "the_host_bootstraps_the_roles_and_reads_the_nodes_url_for_it" {
   assert {
     condition     = strcontains(aws_instance.bench_host.user_data, "postgresql17") && strcontains(aws_instance.bench_host.user_data, "truststore.pki.rds.amazonaws.com/us-east-1/us-east-1-bundle.pem") && strcontains(aws_instance.bench_host.user_data, "update-ca-trust")
     error_message = "cloud-init installs psql for the reset and the bootstrap, and the region's RDS truststore so the harness verifies the server"
+  }
+  assert {
+    condition     = length(yamldecode(aws_instance.bench_host.user_data).runcmd) == 1 && strcontains(yamldecode(aws_instance.bench_host.user_data).runcmd[0][2], "update-ca-trust")
+    error_message = "the truststore install is a step of the host's one sh -e script, so a failed fetch fails cloud-init"
   }
 }
 

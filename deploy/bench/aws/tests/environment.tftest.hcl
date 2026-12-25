@@ -553,6 +553,10 @@ run "the_bench_host_is_x86_64_in_the_private_subnet_with_no_way_in" {
     error_message = "a change to the bench host's cloud-init or scripts replaces it, because cloud-init runs once and a host that kept its first boot would run scripts that are not the repository's"
   }
   assert {
+    condition     = length(aws_instance.bench_host.user_data) < 16384
+    error_message = "EC2 takes 16 KB of user data: the rendered cloud-init must stay under it"
+  }
+  assert {
     condition     = strcontains(aws_instance.bench_host.user_data, "nofile") && strcontains(aws_instance.bench_host.user_data, "1048576") && strcontains(aws_instance.bench_host.user_data, "net.ipv4.ip_local_port_range = 1024 65535") && strcontains(aws_instance.bench_host.user_data, "net.core.somaxconn") && strcontains(aws_instance.bench_host.user_data, "net.ipv4.tcp_mem")
     error_message = "cloud-init raises nofile, the port range, somaxconn and the TCP memory limits"
   }
@@ -587,8 +591,16 @@ run "cloud_init_is_valid_and_writes_the_scripts_that_are_in_the_repository_and_t
     error_message = "cloud-init is YAML that writes these seven files"
   }
   assert {
-    condition     = one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/usr/local/lib/ostrel-bench/bench-cluster.sh"]) == base64gzip(file("${path.module}/scripts/bench-cluster.sh")) && one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/usr/local/lib/ostrel-bench/bench-env.sh"]) == base64gzip(file("${path.module}/scripts/bench-env.sh")) && length([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f if f.path == "/usr/local/lib/ostrel-bench/bench-cluster.sh" && f.encoding == "gz+b64"]) == 1
-    error_message = "the scripts on the host are the scripts of the repository, byte for byte, compressed under EC2's 16 KB of user data"
+    condition     = one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/usr/local/lib/ostrel-bench/bench-cluster.sh"]) == base64gzip(file("${path.module}/scripts/bench-cluster.sh")) && one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/usr/local/lib/ostrel-bench/bench-env.sh"]) == base64gzip(file("${path.module}/scripts/bench-env.sh")) && length([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f if f.path == "/usr/local/lib/ostrel-bench/bench-cluster.sh" && f.encoding == "gz+b64"]) == 1 && length([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f if f.path == "/usr/local/lib/ostrel-bench/bench-env.sh" && f.encoding == "gz+b64"]) == 1
+    error_message = "the scripts on the host are the scripts of the repository, byte for byte, both declared gz+b64 and compressed under EC2's 16 KB of user data"
+  }
+  assert {
+    condition     = length(yamldecode(aws_instance.bench_host.user_data).runcmd) == 1 && yamldecode(aws_instance.bench_host.user_data).runcmd[0][0] == "sh" && yamldecode(aws_instance.bench_host.user_data).runcmd[0][1] == "-ec"
+    error_message = "the host's commands are one sh -e script: a failed step ends it and fails cloud-init status --wait, which up reads"
+  }
+  assert {
+    condition     = endswith(trimspace(yamldecode(aws_instance.bench_host.user_data).runcmd[0][2]), "touch /var/lib/ostrel-bench/ready")
+    error_message = "the ready marker is the script's last command, touched only when every step before it succeeded"
   }
   assert {
     condition     = { for line in split("\n", trimspace(one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/etc/ostrel-bench/bench.env"]))) : split("=", line)[0] => trimsuffix(trimprefix(join("=", slice(split("=", line), 1, length(split("=", line)))), "\""), "\"") } == { BENCH_REGION = "us-east-1", BENCH_CLUSTER = "ostrel-bench", BENCH_SERVICE = "ostrel-bench-nodes", BENCH_MIGRATE_FAMILY = "ostrel-bench-migrate", BENCH_SUBNET_ID = "subnet-private", BENCH_SECURITY_GROUP_ID = "sg-node", BENCH_NODE_DESIRED_COUNT = "3", BENCH_BACKEND = "redis", BENCH_UNLINK_PREFIXES = "ostrel: bench-", BENCH_ADMIN_URL_SECRET = "ostrel-bench/bench_admin_url", BENCH_RUNNER_URL_SECRET = "ostrel-bench/bench_runner_url", BENCH_CLIENT_SECRET_SECRET = "ostrel-bench/client_secret", BENCH_ADMIN_CLIENT_SECRET_SECRET = "ostrel-bench/admin_client_secret", BENCH_NODES_NAME = "nodes.ostrel-bench.internal", BENCH_KEY_PREFIX = "ostrel:", BENCH_HARNESS_KEY_PREFIX = "bench-remote:", BENCH_HARNESS = "/home/ec2-user/ostrel/target/release/ostrel-bench" }
@@ -696,6 +708,31 @@ run "with_valkey_on_there_is_no_database" {
   assert {
     condition     = length([for key, rule in aws_vpc_security_group_ingress_rule.allowed : key if startswith(key, "postgres")]) == 0
     error_message = "a plan with the cache opens no database port"
+  }
+}
+
+run "every_cache_resource_that_became_counted_carries_a_moved_block" {
+  command = apply
+
+  assert {
+    condition = alltrue(flatten([for address in [
+      "aws_elasticache_subnet_group.bench",
+      "aws_elasticache_parameter_group.bench",
+      "aws_elasticache_user.default",
+      "aws_elasticache_user.node",
+      "aws_elasticache_user.bench_admin",
+      "aws_elasticache_user.bench_runner",
+      "aws_elasticache_user_group.bench",
+      "aws_elasticache_replication_group.bench",
+      ] : [
+      strcontains(file("${path.module}/valkey.tf"), "from = ${address}\n"),
+      strcontains(file("${path.module}/valkey.tf"), "to   = ${address}[0]\n"),
+    ]]))
+    error_message = "every cache resource that gained a count carries a moved block, so an applied M11 state plans a move and never a destroy-and-create"
+  }
+  assert {
+    condition     = strcontains(file("${path.module}/security.tf"), "from = aws_security_group.valkey\n") && strcontains(file("${path.module}/security.tf"), "to   = aws_security_group.valkey[0]\n")
+    error_message = "the cache's security group gained a count too, and moves with the rest"
   }
 }
 
