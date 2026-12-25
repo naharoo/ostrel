@@ -323,7 +323,10 @@ fn a_connection_is_kept_alive_so_that_a_peer_that_vanished_is_noticed_within_a_m
 
     assert!(config.get_keepalives());
     assert_eq!(config.get_keepalives_idle(), Duration::from_secs(30));
-    assert_eq!(config.get_keepalives_interval(), Some(Duration::from_secs(10)));
+    assert_eq!(
+        config.get_keepalives_interval(),
+        Some(Duration::from_secs(10))
+    );
     assert_eq!(config.get_keepalives_retries(), Some(3));
 }
 
@@ -339,7 +342,10 @@ fn unacknowledged_data_ends_a_connection_after_four_command_timeouts() {
         default.get_tcp_user_timeout(),
         Some(&Duration::from_secs(8))
     );
-    assert_eq!(longer.get_tcp_user_timeout(), Some(&Duration::from_secs(20)));
+    assert_eq!(
+        longer.get_tcp_user_timeout(),
+        Some(&Duration::from_secs(20))
+    );
 }
 
 #[test]
@@ -351,7 +357,10 @@ fn a_keepalive_or_user_timeout_the_url_sets_is_kept() {
     .config;
 
     assert_eq!(config.get_keepalives_idle(), Duration::from_secs(7));
-    assert_eq!(config.get_keepalives_interval(), Some(Duration::from_secs(2)));
+    assert_eq!(
+        config.get_keepalives_interval(),
+        Some(Duration::from_secs(2))
+    );
     assert_eq!(config.get_keepalives_retries(), Some(9));
     assert_eq!(config.get_tcp_user_timeout(), Some(&Duration::from_secs(3)));
 }

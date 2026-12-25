@@ -9,9 +9,7 @@ mod proxy;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_backend::types::{
-    Channel, Delivery, Event, EventStream, NodeInfo, QueueGroup, Seq,
-};
+use ostrel_backend::types::{Channel, Delivery, Event, EventStream, NodeInfo, QueueGroup, Seq};
 use ostrel_backend::{Backend, BackendError, BoxError, LAYOUT_VERSION};
 use ostrel_backend_postgres::{
     PostgresBackend, PostgresBackendError, PostgresSettings, SchemaName,
@@ -1030,11 +1028,10 @@ async fn a_connection_that_went_silent_is_never_lent_again_and_the_next_command_
     let commands = Proxy::start(address_of(running.admin_url()).unwrap())
         .await
         .unwrap();
-    let backend = node(
-        settings_commanding_through_pool_of(&running, &commands, &schema_name(), 1).unwrap(),
-    )
-    .await
-    .unwrap();
+    let backend =
+        node(settings_commanding_through_pool_of(&running, &commands, &schema_name(), 1).unwrap())
+            .await
+            .unwrap();
     commands.freeze(true);
     tokio::time::timeout(CONDITION_WITHIN, backend.now())
         .await
@@ -1054,11 +1051,10 @@ async fn a_connection_a_migration_found_silent_is_never_lent_again() {
     let commands = Proxy::start(address_of(running.admin_url()).unwrap())
         .await
         .unwrap();
-    let backend = node(
-        settings_commanding_through_pool_of(&running, &commands, &schema_name(), 1).unwrap(),
-    )
-    .await
-    .unwrap();
+    let backend =
+        node(settings_commanding_through_pool_of(&running, &commands, &schema_name(), 1).unwrap())
+            .await
+            .unwrap();
     commands.freeze(true);
     tokio::time::timeout(CONDITION_WITHIN, backend.migrate(LAYOUT_VERSION))
         .await
