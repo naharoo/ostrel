@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{Channel, Delivery, Event, EventStream, QueueGroup, Seq};
 use ostrel_backend::{Backend, BackendError, BoxError, LAYOUT_VERSION};
-use ostrel_backend_postgres::{PostgresBackend, PostgresSettings, SchemaName};
+use ostrel_backend_postgres::{PostgresBackend, PostgresBackendError, PostgresSettings, SchemaName};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, OpId};
 use ostrel_values::NodeId;
 use proxy::Proxy;
@@ -896,6 +896,61 @@ async fn a_reopen_whose_probe_notice_is_never_answered_fails_and_the_next_one_re
     assert_eq!(told_up, resumed());
     assert_eq!(next(&mut events).await.unwrap(), changed(5));
     assert_eq!(held(&mut events).await, None);
+}
+
+/// A node whose one command connection is open and which a server that answers nothing from now on is behind.
+async fn node_whose_server_has_gone_silent() -> (Running, Proxy, PostgresBackend) {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let commands = Proxy::start(address_of(running.admin_url()).unwrap())
+        .await
+        .unwrap();
+    let backend = node(settings_commanding_through(&running, &commands, &schema_name()).unwrap())
+        .await
+        .unwrap();
+    commands.freeze(true);
+    (running, commands, backend)
+}
+
+#[tokio::test]
+async fn a_read_a_server_that_went_silent_never_answers_is_not_executed_within_twice_the_command_timeout()
+ {
+    let (_running, commands, backend) = node_whose_server_has_gone_silent().await;
+
+    let answered = tokio::time::timeout(CONDITION_WITHIN, backend.now()).await;
+
+    let error = answered
+        .expect("a read hung on a server that answers nothing")
+        .expect_err("a server that answers nothing answered a read");
+    assert!(
+        matches!(&error, BackendError::NotExecuted { source }
+            if source.downcast_ref::<PostgresBackendError>()
+                == Some(&PostgresBackendError::CommandUnanswered { within: COMMAND_TIMEOUT * 2 })),
+        "{error:?}"
+    );
+    commands.freeze(false);
+    assert!(backend.now().await.is_ok(), "the node serves again");
+}
+
+#[tokio::test]
+async fn a_write_a_server_that_went_silent_never_answers_is_ambiguous_within_twice_the_command_timeout()
+ {
+    let (_running, commands, backend) = node_whose_server_has_gone_silent().await;
+
+    let answered =
+        tokio::time::timeout(CONDITION_WITHIN, backend.notify(Channel::Contracts, changed(1)))
+            .await;
+
+    let error = answered
+        .expect("a write hung on a server that answers nothing")
+        .expect_err("a server that answers nothing answered a write");
+    assert!(
+        matches!(&error, BackendError::Ambiguous { source }
+            if source.downcast_ref::<PostgresBackendError>()
+                == Some(&PostgresBackendError::CommandUnanswered { within: COMMAND_TIMEOUT * 2 })),
+        "{error:?}"
+    );
+    commands.freeze(false);
+    assert!(backend.now().await.is_ok(), "the node serves again");
 }
 
 /// The message of the server's refusal, if it refuses, when `sql` is run as the superuser.
