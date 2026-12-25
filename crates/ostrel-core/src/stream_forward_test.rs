@@ -160,9 +160,11 @@ async fn the_end_marker_ends_the_reading_and_is_passed_last() {
     let script = Script::default();
     script.read(Ok(batch(vec![entry(1), StreamItem::End { seq: 2 }], true)));
 
-    let (forward, passed) = forwarding()
-        .pass(script.reading(), script.telling(), Cause::Woken)
-        .await;
+    let call_id = CallId::generate();
+    let (forward, passed) =
+        StreamForward::new(Some(ChannelReader::down(plain_place(call_id))), None)
+            .pass(script.reading(), script.telling(), Cause::Woken)
+            .await;
     let (forward, again) = forward
         .pass(script.reading(), script.telling(), Cause::Woken)
         .await;
@@ -251,19 +253,21 @@ async fn the_grant_is_read_on_a_wake_and_its_credits_are_passed() {
 }
 
 #[tokio::test]
-async fn the_grant_is_not_read_at_a_poll_while_the_client_has_credit_left() {
+async fn the_grant_is_read_at_a_poll_while_the_client_has_credit_left() {
     let script = Script::default();
+    script.tell(Ok(grant(2, false)));
 
     let (_forward, passed) = forwarding()
         .pass(script.reading(), script.telling(), Cause::Due)
         .await;
 
-    assert_eq!(passed.credits, None);
-    assert_eq!(script.tells(), 0);
+    assert_eq!(passed.credits, Some(Credits { items: 2, bytes: 0 }));
+    assert_eq!(script.tells(), 1);
 }
 
 #[tokio::test]
-async fn the_grant_is_read_at_every_poll_while_the_client_has_used_all_it_was_told() {
+async fn the_grant_is_read_at_every_poll_whether_or_not_the_client_was_blocked_when_it_was_last_read()
+ {
     let script = Script::default();
     script.tell(Ok(grant(0, true)));
     script.tell(Ok(grant(3, false)));
@@ -281,11 +285,28 @@ async fn the_grant_is_read_at_every_poll_while_the_client_has_used_all_it_was_to
 
     assert_eq!(second.credits, Some(Credits { items: 3, bytes: 0 }));
     assert_eq!(third.credits, None);
-    assert_eq!(
-        script.tells(),
-        2,
-        "the poll after credit came reads nothing"
-    );
+    assert_eq!(script.tells(), 3, "the poll after credit came reads too");
+}
+
+#[tokio::test]
+async fn credit_granted_after_a_read_that_found_the_client_unblocked_is_passed_at_the_next_poll() {
+    let script = Script::default();
+    script.tell(Ok(grant(0, false)));
+    script.tell(Ok(grant(4, false)));
+    let (forward, woken) = StreamForward::new(
+        None,
+        Some(CreditForwarder::down(CallId::generate(), 4, 100)),
+    )
+    .pass(script.reading(), script.telling(), Cause::Woken)
+    .await;
+    assert_eq!(woken.credits, Some(Credits { items: 0, bytes: 0 }));
+    assert!(forward.polls(), "a stream that may be granted credit polls");
+
+    let (_forward, due) = forward
+        .pass(script.reading(), script.telling(), Cause::Due)
+        .await;
+
+    assert_eq!(due.credits, Some(Credits { items: 4, bytes: 0 }));
 }
 
 #[tokio::test]
