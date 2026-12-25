@@ -339,3 +339,7 @@ fn writeln_flood(streams: usize, delivered: usize, over: Duration) -> Result<(),
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "stream_benches_test.rs"]
+mod stream_benches_test;
