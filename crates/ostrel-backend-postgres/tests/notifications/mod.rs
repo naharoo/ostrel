@@ -1028,10 +1028,15 @@ async fn a_connection_that_went_silent_is_never_lent_again_and_the_next_command_
     let commands = Proxy::start(address_of(running.admin_url()).unwrap())
         .await
         .unwrap();
-    let backend =
-        node(settings_commanding_through_pool_of(&running, &commands, &schema_name(), 1).unwrap())
-            .await
-            .unwrap();
+    // Notifications are off so that the accepted count holds only the pool's connections: a listener that
+    // notices the freeze would reopen its own through the same proxy.
+    let backend = node(
+        settings_commanding_through_pool_of(&running, &commands, &schema_name(), 1)
+            .unwrap()
+            .without_notifications(),
+    )
+    .await
+    .unwrap();
     commands.freeze(true);
     tokio::time::timeout(CONDITION_WITHIN, backend.now())
         .await
@@ -1051,10 +1056,15 @@ async fn a_connection_a_migration_found_silent_is_never_lent_again() {
     let commands = Proxy::start(address_of(running.admin_url()).unwrap())
         .await
         .unwrap();
-    let backend =
-        node(settings_commanding_through_pool_of(&running, &commands, &schema_name(), 1).unwrap())
-            .await
-            .unwrap();
+    // Notifications are off so that the accepted count holds only the pool's connections: a listener that
+    // notices the freeze would reopen its own through the same proxy.
+    let backend = node(
+        settings_commanding_through_pool_of(&running, &commands, &schema_name(), 1)
+            .unwrap()
+            .without_notifications(),
+    )
+    .await
+    .unwrap();
     commands.freeze(true);
     tokio::time::timeout(CONDITION_WITHIN, backend.migrate(LAYOUT_VERSION))
         .await
