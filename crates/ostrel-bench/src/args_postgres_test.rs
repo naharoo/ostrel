@@ -43,13 +43,7 @@ fn the_route_and_the_synchronous_commit_of_the_postgres_rows_are_flags() {
 
 #[test]
 fn the_flags_of_the_postgres_rows_may_come_before_the_backend() {
-    let options = parse(&[
-        "--postgres-route",
-        "pgbouncer",
-        "--backend",
-        "postgres",
-    ])
-    .unwrap();
+    let options = parse(&["--postgres-route", "pgbouncer", "--backend", "postgres"]).unwrap();
 
     assert_eq!(
         options.backends,
@@ -62,9 +56,18 @@ fn the_flags_of_the_postgres_rows_may_come_before_the_backend() {
 
 #[test]
 fn the_other_backends_are_unchanged() {
-    assert_eq!(parse(&["--backend", "redis"]).unwrap().backends, Backends::Redis);
-    assert_eq!(parse(&["--backend", "memory"]).unwrap().backends, Backends::Memory);
-    assert_eq!(parse(&["--backend", "both"]).unwrap().backends, Backends::Both);
+    assert_eq!(
+        parse(&["--backend", "redis"]).unwrap().backends,
+        Backends::Redis
+    );
+    assert_eq!(
+        parse(&["--backend", "memory"]).unwrap().backends,
+        Backends::Memory
+    );
+    assert_eq!(
+        parse(&["--backend", "both"]).unwrap().backends,
+        Backends::Both
+    );
     assert_eq!(parse(&[]).unwrap().backends, Backends::Both);
 }
 
@@ -107,7 +110,11 @@ fn an_unknown_synchronous_commit_is_refused_by_name() {
 
 #[test]
 fn a_flag_of_the_postgres_rows_without_postgres_is_refused() {
-    for backend in [&["--backend", "redis"][..], &["--backend", "both"][..], &[][..]] {
+    for backend in [
+        &["--backend", "redis"][..],
+        &["--backend", "both"][..],
+        &[][..],
+    ] {
         let mut args = backend.to_vec();
         args.extend(["--postgres-route", "pgbouncer"]);
         let refused = parse(&args).unwrap_err();

@@ -48,13 +48,17 @@ pub enum ArgsError {
     UnknownBackend(String),
     #[error(transparent)]
     UnknownPostgresSetting(#[from] crate::postgres::UnknownSetting),
-    #[error(
-        "`{flag}` is for `--backend postgres`: the Backend it names no Postgres to put it on"
-    )]
+    #[error("`{flag}` is for `--backend postgres`: the Backend it names no Postgres to put it on")]
     PostgresFlagWithoutPostgres { flag: &'static str },
-    #[error("`decomposition` is not run on Postgres: {}", crate::postgres::DECOMPOSITION)]
+    #[error(
+        "`decomposition` is not run on Postgres: {}",
+        crate::postgres::DECOMPOSITION
+    )]
     DecompositionOnPostgres,
-    #[error("`slow-backend` is not run on Postgres: {}", crate::postgres::SLOW_BACKEND)]
+    #[error(
+        "`slow-backend` is not run on Postgres: {}",
+        crate::postgres::SLOW_BACKEND
+    )]
     SlowBackendOnPostgres,
     #[error(
         "`--backend-latency-ms` is not run on Postgres: the latency is put on the link to Redis, and Postgres has no relay for it"

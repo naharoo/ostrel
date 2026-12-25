@@ -1,6 +1,6 @@
 use ostrel_e2e::postgres::Durability;
 
-use crate::postgres::{PostgresRig, Route, SchemaError, SERVER_CONFIG, schema_of, skipped};
+use crate::postgres::{PostgresRig, Route, SERVER_CONFIG, SchemaError, schema_of, skipped};
 
 #[test]
 fn the_default_rig_is_the_durable_server_commands_reach_directly() {
@@ -67,7 +67,9 @@ fn every_other_benchmark_runs_on_postgres() {
 #[test]
 fn a_benchmarks_schema_is_its_prefix_its_name_and_an_id() {
     assert_eq!(
-        schema_of("bench_", "claim", "0a1b2c3d4e5f").unwrap().as_str(),
+        schema_of("bench_", "claim", "0a1b2c3d4e5f")
+            .unwrap()
+            .as_str(),
         "bench_claim_0a1b2c3d4e5f"
     );
     assert_eq!(

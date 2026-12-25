@@ -70,10 +70,7 @@ fn the_remote_rig_accepts_a_postgres_url_and_a_schema_prefix() {
     ])
     .unwrap();
 
-    assert_eq!(
-        options.backends,
-        Backends::Postgres(PostgresRig::default())
-    );
+    assert_eq!(options.backends, Backends::Postgres(PostgresRig::default()));
     let input = options.remote.unwrap();
     assert_eq!(
         input.backend_url,
@@ -98,13 +95,7 @@ fn the_remote_rig_accepts_the_postgresql_scheme_too() {
 
 #[test]
 fn the_remote_rig_without_a_backend_flag_still_measures_redis() {
-    let options = remote(&[
-        "--backend-url-env",
-        "REDIS_URL",
-        "--key-prefix",
-        "bench:",
-    ])
-    .unwrap();
+    let options = remote(&["--backend-url-env", "REDIS_URL", "--key-prefix", "bench:"]).unwrap();
 
     assert_eq!(options.backends, Backends::Redis);
 }
@@ -288,12 +279,7 @@ fn the_flags_that_start_a_postgres_are_refused_remotely() {
 
 #[test]
 fn what_the_remote_rig_refused_before_it_still_refuses_on_postgres() {
-    let decomposition = remote(&[
-        "--backend",
-        "postgres",
-        "--only",
-        "decomposition",
-    ]);
+    let decomposition = remote(&["--backend", "postgres", "--only", "decomposition"]);
     assert_eq!(refusal(decomposition), RemoteRefusal::Decomposition);
 
     for backend in ["memory", "both"] {

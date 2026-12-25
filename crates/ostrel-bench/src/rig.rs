@@ -7,9 +7,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::ThreadStat;
+use ostrel_bench::postgres::{Durability, PostgresRig, Route, SERVER_CONFIG};
 use ostrel_bench::valkey_reading::Reading;
 use ostrel_contract_fixtures::{billing_contract, example_contract};
-use ostrel_bench::postgres::{Durability, PostgresRig, Route, SERVER_CONFIG};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions, Deployment, Migration};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::dev_node::DevNode;
@@ -244,7 +244,7 @@ impl LocalRig {
         settings: Settings,
         node_cpus: &[usize],
     ) -> Result<Self, BenchError> {
-        let rig = Self::start_unlimited(backend, options, settings, node_cpus).await?;
+        let rig = Box::pin(Self::start_unlimited(backend, options, settings, node_cpus)).await?;
         rig.limit_node()?;
         Ok(rig)
     }
@@ -267,7 +267,7 @@ impl LocalRig {
                 dev.terminate()?;
                 dev.exited_within(STOP_BOUND).await?
             }
-            clustered => {
+            clustered @ (Node::Cluster(_) | Node::Postgres(_)) => {
                 let node = clustered
                     .deployment_mut()
                     .and_then(|deployment| deployment.nodes.first_mut())
@@ -436,7 +436,9 @@ fn cluster_options_of(options: &Options, settings: &Settings) -> ClusterOptions 
 /// The orders and billing contracts, pushed to the one node of `deployment`.
 async fn push_contracts(deployment: &Deployment) -> Result<(), BenchError> {
     for (package, descriptor_set) in contracts() {
-        let pushed = deployment.push_everywhere(0, package, descriptor_set).await?;
+        let pushed = deployment
+            .push_everywhere(0, package, descriptor_set)
+            .await?;
         if pushed.status != 200 {
             return Err(format!("{package} was refused: {:?}", pushed.body).into());
         }

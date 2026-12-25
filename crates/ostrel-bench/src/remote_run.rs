@@ -47,11 +47,7 @@ fn backend_of(options: &Options) -> crate::rig::Backend {
 }
 
 /// Where the in-process benchmarks write on the remote Backend.
-fn keyspace_of<'a>(
-    backend: crate::rig::Backend,
-    url: &'a str,
-    prefix: &'a str,
-) -> Keyspace<'a> {
+fn keyspace_of<'a>(backend: crate::rig::Backend, url: &'a str, prefix: &'a str) -> Keyspace<'a> {
     match backend {
         crate::rig::Backend::Postgres(_) => Keyspace::postgres_under(url, prefix),
         crate::rig::Backend::Redis | crate::rig::Backend::Memory => Keyspace::under(url, prefix),
@@ -285,7 +281,10 @@ async fn body(
             Box::pin(windowed(
                 rig,
                 &label,
-                in_process_costs_on(keyspace_of(backend, rig.backend_url(), &input.key_prefix), name),
+                in_process_costs_on(
+                    keyspace_of(backend, rig.backend_url(), &input.key_prefix),
+                    name,
+                ),
             ))
             .await?,
         ));

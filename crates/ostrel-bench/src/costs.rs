@@ -9,15 +9,15 @@ use std::time::{Duration, Instant};
 
 use crate::keyspace::{Keyspace, Store};
 use bytes::Bytes;
-use ostrel_bench::postgres::{SCHEMA_ID_LENGTH, schema_of};
 use ostrel_backend::Backend;
+use ostrel_backend::types::Retention;
 use ostrel_backend::types::{
     AttemptResult, BranchTarget, ClaimId, ClaimRequest, CollectRule, DispatchSpec, NewCall, Next,
     Registration, SessionId, SpanId, Target,
 };
-use ostrel_backend::types::Retention;
 use ostrel_backend_postgres::{PostgresBackend, PostgresSettings};
 use ostrel_backend_redis::{KeyPrefix, RedisBackend, RedisSettings, RedisTarget};
+use ostrel_bench::postgres::{SCHEMA_ID_LENGTH, schema_of};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_gateway_proto::ostrel::{Delivery, Dispatch};

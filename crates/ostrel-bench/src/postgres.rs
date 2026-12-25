@@ -10,7 +10,8 @@ pub const SERVER_CONFIG: &str = include_str!("../postgresql.conf");
 
 pub(crate) const DECOMPOSITION: &str =
     "it counts what Redis ran and used, and what it would read from Postgres is not designed";
-pub(crate) const SLOW_BACKEND: &str = "a latency is put on the link to Redis, which Postgres has no relay for";
+pub(crate) const SLOW_BACKEND: &str =
+    "a latency is put on the link to Redis, which Postgres has no relay for";
 
 /// The longest name of a schema Postgres takes.
 const LONGEST_SCHEMA: usize = 63;
@@ -98,7 +99,8 @@ pub enum SchemaError {
 ///
 /// When the prefix is no start of a schema name, or leaves no room for the longest benchmark name and an id.
 pub fn schema_of(prefix: &str, name: &str, id: &str) -> Result<SchemaName, SchemaError> {
-    let not_an_identifier = |_refused: SchemaNameError| SchemaError::NotAnIdentifier(prefix.to_owned());
+    let not_an_identifier =
+        |_refused: SchemaNameError| SchemaError::NotAnIdentifier(prefix.to_owned());
     SchemaName::new(prefix).map_err(not_an_identifier)?;
     if prefix.len() > LONGEST_PREFIX {
         return Err(SchemaError::TooLong {

@@ -192,7 +192,9 @@ pub enum RemoteRefusal {
         "`--postgres-route` is not run remotely: the remote rig starts no Postgres and no pooler"
     )]
     PostgresRoute,
-    #[error("`--postgres-synchronous-commit` is not run remotely: the remote rig starts no Postgres")]
+    #[error(
+        "`--postgres-synchronous-commit` is not run remotely: the remote rig starts no Postgres"
+    )]
     PostgresSynchronousCommit,
     #[error(
         "`--key-prefix` is `{0}`, which does not end in `:`: the keys of each benchmark follow it at once, and a rule over `{0}*` would also cover every other keyspace that begins with it"
