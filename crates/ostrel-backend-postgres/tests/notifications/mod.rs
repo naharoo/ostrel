@@ -107,11 +107,21 @@ fn settings_commanding_through(
     commands: &Proxy,
     schema: &str,
 ) -> Result<PostgresSettings, BoxError> {
+    settings_commanding_through_pool_of(running, commands, schema, 4)
+}
+
+/// As [`settings_commanding_through`], with `size` command connections.
+fn settings_commanding_through_pool_of(
+    running: &Running,
+    commands: &Proxy,
+    schema: &str,
+    size: u32,
+) -> Result<PostgresSettings, BoxError> {
     Ok(PostgresSettings::new(
         &reaching(running.admin_url(), &commands.address())?,
         None,
         SchemaName::new(schema)?,
-        NonZeroU32::new(4).ok_or("a pool needs a connection")?,
+        NonZeroU32::new(size).ok_or("a pool needs a connection")?,
         COMMAND_TIMEOUT,
     )?)
 }
@@ -1011,6 +1021,30 @@ async fn a_function_that_reads_and_a_server_that_went_silent_never_answers_is_no
     );
     commands.freeze(false);
     assert!(backend.now().await.is_ok(), "the node serves again");
+}
+
+#[tokio::test]
+async fn a_connection_that_went_silent_is_never_lent_again_and_the_next_command_opens_another() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let commands = Proxy::start(address_of(running.admin_url()).unwrap())
+        .await
+        .unwrap();
+    let backend = node(
+        settings_commanding_through_pool_of(&running, &commands, &schema_name(), 1).unwrap(),
+    )
+    .await
+    .unwrap();
+    commands.freeze(true);
+    tokio::time::timeout(CONDITION_WITHIN, backend.now())
+        .await
+        .expect("a read hung on a server that answers nothing")
+        .expect_err("a server that answers nothing answered a read");
+    let opened_before = commands.accepted();
+
+    commands.freeze(false);
+    backend.now().await.unwrap();
+
+    assert_eq!(commands.accepted(), opened_before + 1);
 }
 
 #[tokio::test]
