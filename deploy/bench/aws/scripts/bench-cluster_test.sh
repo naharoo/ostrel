@@ -56,8 +56,9 @@ echo "  pg:${PGHOST:-}:${PGPORT:-}:${PGDATABASE:-}:${PGUSER:-}:${PGPASSWORD:+pas
 sql=$(cat)
 printf '%s\n--sql-end--\n' "$sql" >> "$FAKE_LOG.sql"
 # On an error the real psql echoes the failing statement to stderr, password and all, which is what the
-# bootstrap's masking is for.
-case "$sql" in *"$FAKE_FAIL"*) [ -n "${FAKE_FAIL:-}" ] && { echo "fake psql failed on: $FAKE_FAIL" >&2; printf 'ERROR:  at statement:\n%s\n' "$sql" >&2; exit 2; } ;; esac
+# bootstrap's masking is for. Its LINE excerpt is clipped to about sixty columns, which can cut the closing
+# quote of a PASSWORD literal, so the mask must catch an unterminated clause too.
+case "$sql" in *"$FAKE_FAIL"*) [ -n "${FAKE_FAIL:-}" ] && { echo "fake psql failed on: $FAKE_FAIL" >&2; printf 'ERROR:  at statement:\n%s\n' "$sql" >&2; printf 'LINE 2: ...ALTER ROLE "ostrel_node" LOGIN PASSWORD '\''fake-node-pass...\n' >&2; exit 2; } ;; esac
 exit 0
 FAKE
 chmod +x "$work/bin/aws" "$work/bin/ostrel-bench" "$work/bin/psql"
@@ -328,6 +329,7 @@ run_postgres "FAKE_FAIL=CREATE EXTENSION" sh "$script" bootstrap
 check "a failed bootstrap exits 1" "1" "$status"
 check "a failed bootstrap prints no password, though psql echoed the statements" "0" "$(grep -cE 'fake-node-pass|fake-runner-pass|fake-admin-pass' "$work/out")"
 check "a failed bootstrap shows each PASSWORD clause masked" "4" "$(grep -c "PASSWORD '<masked>'" "$work/out")"
+check "a clipped LINE excerpt whose closing quote the clip cut is masked too" "1" "$(grep -c "PASSWORD '<masked>\$" "$work/out")"
 check "a failed bootstrap still says what failed" "yes" "$(says 'the roles could not be bootstrapped')"
 
 run_postgres sh "$script" up
