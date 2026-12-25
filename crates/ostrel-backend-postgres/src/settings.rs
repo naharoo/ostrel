@@ -381,16 +381,17 @@ impl Target {
     fn parse(
         url: &str,
         tls: Option<&PostgresTls>,
-        connect_timeout: Duration,
+        command_timeout: Duration,
         key: UrlKey,
     ) -> Result<Self, SettingsError> {
-        Self::decide(url, tls, connect_timeout).map_err(|error| error.at(key))
+        Self::decide(url, tls, command_timeout).map_err(|error| error.at(key))
     }
 
+    /// `command_timeout` also bounds the connect and is the base of the user timeout.
     fn decide(
         url: &str,
         tls: Option<&PostgresTls>,
-        connect_timeout: Duration,
+        command_timeout: Duration,
     ) -> Result<Self, TargetError> {
         if !(url.starts_with("postgres://") || url.starts_with("postgresql://")) {
             return Err(TargetError::Scheme);
@@ -405,8 +406,8 @@ impl Target {
         };
         let mut config = tokio_postgres::Config::from_str(&without_sslmode)
             .map_err(|error| TargetError::Invalid(error.to_string()))?;
-        config.connect_timeout(connect_timeout);
-        keep_alive(&mut config, connect_timeout);
+        config.connect_timeout(command_timeout);
+        keep_alive(&mut config, command_timeout);
         if !secured {
             config.ssl_mode(SslMode::Disable);
             return Ok(Self { config, tls: None });
