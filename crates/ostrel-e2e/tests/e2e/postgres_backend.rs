@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use ostrel_contract_fixtures::billing_contract;
 use ostrel_contract_fixtures::example_contract;
+use ostrel_contract_fixtures::example_contract::{FeedClient, pb};
 use ostrel_e2e::cluster::{ClusterError, ClusterOptions, Deployment, Migration};
 use ostrel_e2e::config_options::{ClientSpec, ConfigOptions, OptionsError};
 use ostrel_e2e::node::StartError;
@@ -13,6 +14,7 @@ use ostrel_e2e::node_config::{Extra, PostgresSection, Timing};
 use ostrel_e2e::postgres::{PostgresCluster, PostgresStack, Route};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
+use ostrel_sdk::Stream;
 
 use crate::support::{BILLING_PACKAGE, LONG_CALL, Test, accepted, invoice_of, issue_call, options};
 
@@ -226,6 +228,56 @@ async fn a_call_is_answered_by_the_poll_alone_behind_a_transaction_pooler_with_n
         "a node opened the queue watch of a registration on a Backend that publishes nothing"
     );
     Ok(())
+}
+
+/// The items of a `Feed/Watch` of more than its window of four, which the caller reads to the end: the Responder
+/// waits for credit at the window's boundary and the caller's node must find the grant to tell it.
+async fn a_watch_longer_than_its_window_is_read_to_the_end(cluster: &Deployment) -> Test {
+    const ITEMS: usize = 10;
+    let responder = cluster.feed_responder(RESPONDER_NODE, "feeders", 4)?;
+    let caller = cluster.client(CALLER_NODE).await?;
+    responder.until_ready(GRACE).await?;
+    let mut events = FeedClient::new(&caller)
+        .watch(pb::CancelOrderRequest {
+            order_id: ITEMS.to_string(),
+        })
+        .await?;
+
+    let mut statuses = Vec::new();
+    while let Some(item) = bounded(
+        "the next item of the watch",
+        GRACE,
+        std::future::poll_fn(|cx| std::pin::Pin::new(&mut events).poll_next(cx)),
+    )
+    .await?
+    {
+        statuses.push(item?.status);
+    }
+
+    assert_eq!(
+        statuses,
+        (0..ITEMS)
+            .map(|number| number.to_string())
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_longer_than_its_window_is_read_to_the_end_behind_a_pooler_with_notifications_off()
+-> Test {
+    let cluster = PostgresCluster::start(polling(2), Route::PgBouncer).await?;
+    serving_contracts(&cluster).await?;
+
+    a_watch_longer_than_its_window_is_read_to_the_end(&cluster).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_longer_than_its_window_is_read_to_the_end_with_notifications_on() -> Test {
+    let cluster = PostgresCluster::start(polling(2), Route::Direct).await?;
+    serving_contracts(&cluster).await?;
+
+    a_watch_longer_than_its_window_is_read_to_the_end(&cluster).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
