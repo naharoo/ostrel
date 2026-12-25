@@ -2,7 +2,6 @@
 //! credits it granted on what this client sends. The caller's `Invoke` and the Responder's Session both forward
 //! this way, each writing the frames it turns the result into.
 
-pub use crate::call_conversation::Cause;
 use crate::call_use_cases::{ReadStream, TellCredits};
 use crate::stream_reader::{ChannelReader, CreditForwarder, Credits, StreamItem};
 
@@ -54,12 +53,7 @@ impl StreamForward {
     /// wake and at every poll, which a stream polls for while the client's channel is open or its reader still
     /// lives; only a grant read that found the channel closed ends the polling for credit. A read the Backend
     /// failed is left to the next wake and the entries read before it are returned.
-    pub async fn pass(
-        mut self,
-        read: ReadStream,
-        tell: TellCredits,
-        _cause: Cause,
-    ) -> (Self, Passed) {
+    pub async fn pass(mut self, read: ReadStream, tell: TellCredits) -> (Self, Passed) {
         let mut passed = Passed::default();
         passed.incomplete = !self.read_entries(&read, &mut passed).await;
         passed.gap = self.broken;

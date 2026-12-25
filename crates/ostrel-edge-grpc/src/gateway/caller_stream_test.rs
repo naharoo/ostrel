@@ -760,7 +760,6 @@ async fn the_credits_the_responder_granted_are_told_to_the_caller_on_a_wake() {
                 items: 2,
                 bytes: 30,
             }),
-            blocked: false,
             closed: false,
         });
 
@@ -820,7 +819,6 @@ async fn a_caller_that_used_all_its_credit_has_its_grant_read_on_every_poll() {
     call.node.until_tells(1).await;
     call.node.will_tell(Forward {
         credits: None,
-        blocked: true,
         closed: false,
     });
     call.changes.stream_active(call.call_id);
@@ -828,7 +826,6 @@ async fn a_caller_that_used_all_its_credit_has_its_grant_read_on_every_poll() {
     call.polls.asked_at_least(2).await;
     call.node.will_tell(Forward {
         credits: Some(ToldCredits { items: 1, bytes: 0 }),
-        blocked: false,
         closed: false,
     });
 

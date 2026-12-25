@@ -44,26 +44,6 @@ pub enum Open {
     No,
 }
 
-/// Why a stream is forwarded: something told the conversation of activity, or the poll came due.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Cause {
-    Woken,
-    Due,
-}
-
-impl Cause {
-    /// The cause that carries both: a wake and a poll that came due together are one pass, and a pass for a wake
-    /// reads the grant too.
-    #[must_use]
-    pub fn merged(self, other: Self) -> Self {
-        if self == Self::Woken || other == Self::Woken {
-            Self::Woken
-        } else {
-            Self::Due
-        }
-    }
-}
-
 /// What a drain of the channel the Responder wrote found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drained {
@@ -153,7 +133,7 @@ pub trait PartyLink: BranchSink {
 
     /// Sends the party what the Responder wrote to its stream since the last time. Whether the party can
     /// still be reached; a call with no stream is open.
-    fn forward_stream(&mut self, cause: Cause) -> impl Future<Output = Open> + Send;
+    fn forward_stream(&mut self) -> impl Future<Output = Open> + Send;
 
     /// Whether the channels of the stream are read again at the poll.
     fn stream_polls(&self) -> bool;
@@ -241,7 +221,7 @@ async fn converse<L: PartyLink>(
         };
     let mut watch = marked(seams, attachment.call_id(), watch);
     let mut poll_due = opening.is_some().then(|| poll_wait.sleep(first_poll));
-    let initial = stream_poll.forward(link, Cause::Woken);
+    let initial = stream_poll.forward(link);
     if let Open::No = initial.await {
         return Over::PartyLeft;
     }
@@ -265,7 +245,7 @@ async fn converse<L: PartyLink>(
         tokio::select! {
             () = pending_unless_set(&mut poll_due) => poll_due = None,
             () = stream_poll.due() => {
-                let due = stream_poll.forward(link, Cause::Due);
+                let due = stream_poll.forward(link);
                 if let Open::No = due.await {
                     return Over::PartyLeft;
                 }
@@ -275,7 +255,7 @@ async fn converse<L: PartyLink>(
                 watch = marked(seams, attachment.call_id(), opened);
                 poll_due = None;
                 idle_reads = 0;
-                let woken = stream_poll.forward(link, Cause::Woken);
+                let woken = stream_poll.forward(link);
                 if let Open::No = woken.await {
                     return Over::PartyLeft;
                 }
@@ -286,7 +266,7 @@ async fn converse<L: PartyLink>(
                     idle_reads = 0;
                 }
                 Woken::Stream => {
-                    let woken = stream_poll.forward(link, Cause::Woken);
+                    let woken = stream_poll.forward(link);
                     if let Open::No = woken.await {
                         return Over::PartyLeft;
                     }
@@ -567,11 +547,11 @@ impl StreamPoll {
 
     /// Forwards the stream of the call, if it has one, and arms the poll that follows. Whether the stream is still
     /// open to the party.
-    async fn forward<L: PartyLink>(&mut self, link: &mut L, cause: Cause) -> Open {
+    async fn forward<L: PartyLink>(&mut self, link: &mut L) -> Open {
         if !link.streaming() {
             return Open::Yes;
         }
-        let open = link.forward_stream(cause).await;
+        let open = link.forward_stream().await;
         self.due = link
             .stream_polls()
             .then(|| self.wait.sleep(STREAM_POLL_INTERVAL));

@@ -44,7 +44,7 @@ The bench record: a PgBouncer deployment on AWS: [#123](https://github.com/nahar
 
 The adapter's windows, each the length of one transaction: the branches of one Broadcast claimed over several polls: [#128](https://github.com/naharoo/ostrel/issues/128). A heartbeat batch's lock window passes a queued attempt over: [#129](https://github.com/naharoo/ostrel/issues/129). An invocation queued late can be missed by a chain of claims: [#130](https://github.com/naharoo/ostrel/issues/130). A claim row pruned at the edge of the replay window: [#131](https://github.com/naharoo/ostrel/issues/131). An audit listing's oldest edge while appends overlap: [#133](https://github.com/naharoo/ostrel/issues/133).
 
-The rest: `StreamForward::pass` takes a `Cause` it no longer reads: [#126](https://github.com/naharoo/ostrel/issues/126). A Postgres primary-failover end-to-end scenario: [#127](https://github.com/naharoo/ostrel/issues/127). A Postgres restart in the middle of a call as a scenario: [#135](https://github.com/naharoo/ostrel/issues/135). No index serves the quota sweep: [#132](https://github.com/naharoo/ostrel/issues/132). The notification inbox is written three times: [#134](https://github.com/naharoo/ostrel/issues/134).
+The rest: A Postgres primary-failover end-to-end scenario: [#127](https://github.com/naharoo/ostrel/issues/127). A Postgres restart in the middle of a call as a scenario: [#135](https://github.com/naharoo/ostrel/issues/135). No index serves the quota sweep: [#132](https://github.com/naharoo/ostrel/issues/132). The notification inbox is written three times: [#134](https://github.com/naharoo/ostrel/issues/134).
 
 ## More than one Backend engine thread
 

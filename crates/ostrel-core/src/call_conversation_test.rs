@@ -38,7 +38,7 @@ struct Link {
     streaming: bool,
     drained: Drained,
     open_for: usize,
-    forwarded: Vec<Cause>,
+    forwarded: usize,
     ended_by_node: bool,
 }
 
@@ -53,7 +53,7 @@ impl Link {
                 streaming: false,
                 drained: Drained::Complete,
                 open_for: usize::MAX,
-                forwarded: Vec::new(),
+                forwarded: 0,
                 ended_by_node: false,
             },
             events,
@@ -124,8 +124,8 @@ impl PartyLink for Link {
         self.streaming
     }
 
-    fn forward_stream(&mut self, cause: Cause) -> impl Future<Output = Open> + Send {
-        self.forwarded.push(cause);
+    fn forward_stream(&mut self) -> impl Future<Output = Open> + Send {
+        self.forwarded += 1;
         std::future::ready(Open::Yes)
     }
 
@@ -738,8 +738,7 @@ async fn activity_on_the_stream_of_the_call_forwards_the_stream_and_reads_nothin
 
     assert_eq!(*events.lock().unwrap(), vec![Event::Finished(ok())]);
     assert_eq!(
-        link.forwarded,
-        vec![Cause::Woken, Cause::Woken],
+        link.forwarded, 2,
         "the stream is forwarded once at the start and once for the activity"
     );
     assert_eq!(
@@ -1185,8 +1184,7 @@ async fn a_watch_that_opens_late_forwards_the_stream_of_the_call_the_moment_it_o
 
     assert_eq!(*events.lock().unwrap(), vec![Event::Finished(ok())]);
     assert_eq!(
-        link.forwarded,
-        vec![Cause::Woken, Cause::Woken],
+        link.forwarded, 2,
         "an item written before the subscription was open is forwarded when it opens, as no wake will tell of it"
     );
     assert_eq!(started.elapsed(), Duration::from_secs(2));

@@ -7,7 +7,7 @@ use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
 use crate::admission::AdmittedCall;
-use crate::call_conversation::{Cause, Drained, Open};
+use crate::call_conversation::{Drained, Open};
 use crate::call_use_cases::{CallUseCases, ItemDirection};
 use crate::stream_forward::StreamForward;
 use crate::stream_items::ItemJudge;
@@ -111,38 +111,26 @@ impl CallerStream {
                     .filter(|_window| takes.items())
                     .map(|window| {
                         CreditForwarder::up(admitted.call_id, window.items, window.bytes)
-                            .with_item_bound(
-                                admitted
-                                    .up_judge
-                                    .as_ref()
-                                    .map_or(0, ItemJudge::max_item_bytes),
-                            )
                     }),
             )),
         })
     }
 
-    /// Whether the channels are read again at the poll: the Responder may still send, or the caller waits for
-    /// credit.
+    /// Whether the channels are read again at the poll: the Responder may still send, or the caller's channel is
+    /// open and its grant is read at each poll until a read finds it closed.
     pub fn polls(&self) -> bool {
         self.forward.as_ref().is_some_and(StreamForward::polls)
     }
 
     /// Sends the caller what the Responder wrote since the last time and the credits it granted. Whether the
     /// stream is still open to the caller.
-    pub async fn forward(
-        &mut self,
-        calls: &CallUseCases,
-        cause: Cause,
-        sink: &mut impl StreamSink,
-    ) -> Open {
-        self.pass_over(calls, cause, sink).await.0
+    pub async fn forward(&mut self, calls: &CallUseCases, sink: &mut impl StreamSink) -> Open {
+        self.pass_over(calls, sink).await.0
     }
 
     async fn pass_over(
         &mut self,
         calls: &CallUseCases,
-        cause: Cause,
         sink: &mut impl StreamSink,
     ) -> (Open, bool) {
         if self.grant_failed {
@@ -155,7 +143,6 @@ impl CallerStream {
             .pass(
                 std::sync::Arc::clone(&calls.read_stream),
                 std::sync::Arc::clone(&calls.tell_credits),
-                cause,
             )
             .await;
         self.forward = Some(forward);
@@ -189,7 +176,7 @@ impl CallerStream {
     /// Sends the caller every item the Responder wrote, which is all of them once the Responder has its result.
     /// Whether the channel was read to its end: only then may the final result follow.
     pub async fn drain(&mut self, calls: &CallUseCases, sink: &mut impl StreamSink) -> Drained {
-        match self.pass_over(calls, Cause::Due, sink).await {
+        match self.pass_over(calls, sink).await {
             (Open::No, _incomplete) => Drained::Gone,
             (Open::Yes, true) => Drained::Incomplete,
             (Open::Yes, false) => Drained::Complete,

@@ -5417,7 +5417,6 @@ async fn the_credits_the_caller_granted_are_told_to_the_responder() {
                 items: 3,
                 bytes: 40,
             }),
-            blocked: false,
             closed: false,
         });
 
@@ -5430,8 +5429,8 @@ async fn the_credits_the_caller_granted_are_told_to_the_responder() {
         );
         assert_eq!(
             call.node.asked().told[0],
-            CreditForwarder::down(call.call_id, 2, 30).with_item_bound(20),
-            "{pattern:?}: the Responder was told the grant of down that its invocation carried, and its largest item is the op's"
+            CreditForwarder::down(call.call_id, 2, 30),
+            "{pattern:?}: the Responder was told the grant of down that its invocation carried"
         );
     }
 }

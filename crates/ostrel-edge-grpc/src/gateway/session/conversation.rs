@@ -637,8 +637,8 @@ async fn flight_event(
 ) -> Step {
     match event {
         Event::Ended(ended) => book(service, session, flight, ended, sink).await,
-        Event::StreamWoke(attempt, cause) => {
-            flight.note_wake(&attempt, cause);
+        Event::StreamWoke(attempt) => {
+            flight.note_wake(&attempt);
             Step::go(session)
         }
     }
