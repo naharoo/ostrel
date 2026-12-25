@@ -95,3 +95,23 @@ fn a_command_that_went_unanswered_names_how_long_it_waited() {
         "a command to Postgres answered nothing within 2s"
     );
 }
+
+#[test]
+fn an_unanswered_command_is_ambiguous_when_it_was_sent_and_not_executed_when_it_changes_nothing() {
+    let within = Duration::from_secs(2);
+    let sent = unanswered_after_send(within);
+    let reading = unanswered_before_any_write(within);
+
+    let named = |source: &(dyn Error + Send + Sync + 'static)| {
+        source.downcast_ref::<PostgresBackendError>().cloned()
+    };
+    let expected = Some(PostgresBackendError::CommandUnanswered { within });
+    assert!(
+        matches!(&sent, BackendError::Ambiguous { source } if named(source.as_ref()) == expected),
+        "{sent:?}"
+    );
+    assert!(
+        matches!(&reading, BackendError::NotExecuted { source } if named(source.as_ref()) == expected),
+        "{reading:?}"
+    );
+}

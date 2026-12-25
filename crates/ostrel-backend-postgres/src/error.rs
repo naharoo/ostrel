@@ -149,6 +149,20 @@ fn backend_error(error: tokio_postgres::Error, class: Class) -> BackendError {
     }
 }
 
+/// A command that answered nothing within `within`, after it was sent: it may have run.
+pub(crate) fn unanswered_after_send(within: Duration) -> BackendError {
+    BackendError::Ambiguous {
+        source: Box::new(PostgresBackendError::CommandUnanswered { within }),
+    }
+}
+
+/// A command that answered nothing within `within`, and that changes nothing whatever it reached.
+pub(crate) fn unanswered_before_any_write(within: Duration) -> BackendError {
+    BackendError::NotExecuted {
+        source: Box::new(PostgresBackendError::CommandUnanswered { within }),
+    }
+}
+
 /// No command is sent before a connection exists, so failing to get one proves nothing ran.
 pub(crate) fn connection_unavailable(error: deadpool_postgres::PoolError) -> BackendError {
     BackendError::NotExecuted {

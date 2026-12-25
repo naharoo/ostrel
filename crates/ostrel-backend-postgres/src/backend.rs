@@ -23,7 +23,9 @@ use ostrel_values::{DekId, NodeId, Ts};
 use postgres_types::Type;
 
 use crate::connection::CommandPool;
-use crate::error::{ConnectError, PostgresBackendError, command_failed};
+use crate::error::{
+    ConnectError, PostgresBackendError, command_failed, unanswered_before_any_write,
+};
 use crate::expiring::positive_batch;
 use crate::layout::{LayoutAction, check_migration_target, layout_action, parse_layout};
 use crate::listening::{ListenSettings, Listeners};
@@ -172,13 +174,17 @@ impl Backend for PostgresBackend {
         if let Some(injected) = self.time.injected() {
             return Ok(self.monotonic.observe(injected));
         }
-        let mut connection = self.pool.connection().await?;
-        let transaction = self.pool.bounded_transaction(&mut connection).await?;
-        let rows = transaction
-            .query_typed(DATABASE_TIME_MICROS, &[])
-            .await
-            .map_err(command_failed)?;
-        transaction.commit().await.map_err(command_failed)?;
+        let rows = self
+            .pool
+            .transact(unanswered_before_any_write, async |transaction| {
+                let rows = transaction
+                    .query_typed(DATABASE_TIME_MICROS, &[])
+                    .await
+                    .map_err(command_failed)?;
+                transaction.commit().await.map_err(command_failed)?;
+                Ok(rows)
+            })
+            .await?;
         let [row] = rows.as_slice() else {
             return Err(PostgresBackendError::UnexpectedReply {
                 statement: "the database time",
@@ -192,28 +198,32 @@ impl Backend for PostgresBackend {
     }
 
     async fn layout_version(&self) -> Result<Option<u32>> {
-        let mut connection = self.pool.connection().await?;
-        let transaction = self.pool.bounded_transaction(&mut connection).await?;
         let table = format!("{}.meta", self.schema.quoted());
-        let present = transaction
-            .query_typed(
-                "SELECT to_regclass($1)::text IS NOT NULL",
-                &[(&table, Type::TEXT)],
-            )
-            .await
-            .map_err(command_failed)?;
-        let present = present.first().is_some_and(|row| row.get::<_, bool>(0));
-        let stored = if present {
-            transaction
-                .query_typed(&read_layout(&self.schema), &[])
-                .await
-                .map_err(command_failed)?
-                .first()
-                .map(|row| row.get::<_, String>(0))
-        } else {
-            None
-        };
-        transaction.commit().await.map_err(command_failed)?;
+        let stored = self
+            .pool
+            .transact(unanswered_before_any_write, async |transaction| {
+                let present = transaction
+                    .query_typed(
+                        "SELECT to_regclass($1)::text IS NOT NULL",
+                        &[(&table, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(command_failed)?;
+                let present = present.first().is_some_and(|row| row.get::<_, bool>(0));
+                let stored = if present {
+                    transaction
+                        .query_typed(&read_layout(&self.schema), &[])
+                        .await
+                        .map_err(command_failed)?
+                        .first()
+                        .map(|row| row.get::<_, String>(0))
+                } else {
+                    None
+                };
+                transaction.commit().await.map_err(command_failed)?;
+                Ok(stored)
+            })
+            .await?;
         Ok(stored.as_deref().map(parse_layout).transpose()?)
     }
 

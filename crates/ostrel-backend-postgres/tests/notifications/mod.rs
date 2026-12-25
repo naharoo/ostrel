@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use ostrel_backend::types::{Channel, Delivery, Event, EventStream, QueueGroup, Seq};
 use ostrel_backend::{Backend, BackendError, BoxError, LAYOUT_VERSION};
-use ostrel_backend_postgres::{PostgresBackend, PostgresBackendError, PostgresSettings, SchemaName};
+use ostrel_backend_postgres::{
+    PostgresBackend, PostgresBackendError, PostgresSettings, SchemaName,
+};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, OpId};
 use ostrel_values::NodeId;
 use proxy::Proxy;
@@ -936,9 +938,11 @@ async fn a_write_a_server_that_went_silent_never_answers_is_ambiguous_within_twi
  {
     let (_running, commands, backend) = node_whose_server_has_gone_silent().await;
 
-    let answered =
-        tokio::time::timeout(CONDITION_WITHIN, backend.notify(Channel::Contracts, changed(1)))
-            .await;
+    let answered = tokio::time::timeout(
+        CONDITION_WITHIN,
+        backend.notify(Channel::Contracts, changed(1)),
+    )
+    .await;
 
     let error = answered
         .expect("a write hung on a server that answers nothing")

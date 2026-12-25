@@ -1,11 +1,15 @@
 use std::str::FromStr;
+use std::time::Duration;
 
 use ostrel_backend::{BackendError, Result};
 use postgres_types::{FromSql, ToSql, Type};
 use tokio_postgres::Row;
 
 use crate::backend::PostgresBackend;
-use crate::error::{PostgresBackendError, command_failed, failed_before_any_write};
+use crate::error::{
+    PostgresBackendError, command_failed, failed_before_any_write, unanswered_after_send,
+    unanswered_before_any_write,
+};
 
 /// A parameter of a function call with the type it is sent as.
 pub(crate) type Param<'a> = (&'a (dyn ToSql + Sync), Type);
@@ -14,13 +18,20 @@ impl PostgresBackend {
     /// Calls the function `name` of the deployment's schema, which changes state, in one transaction: a failure
     /// after the call was sent leaves it unknown whether the function ran.
     pub(crate) async fn mutate(&self, name: &str, params: &[Param<'_>]) -> Result<Vec<Row>> {
-        self.run(name, params, command_failed).await
+        self.run(name, params, command_failed, unanswered_after_send)
+            .await
     }
 
     /// Calls the function `name` of the deployment's schema, which only reads: a failure of any kind proves
     /// nothing was written.
     pub(crate) async fn read(&self, name: &str, params: &[Param<'_>]) -> Result<Vec<Row>> {
-        self.run(name, params, failed_before_any_write).await
+        self.run(
+            name,
+            params,
+            failed_before_any_write,
+            unanswered_before_any_write,
+        )
+        .await
     }
 
     async fn run(
@@ -28,6 +39,7 @@ impl PostgresBackend {
         name: &str,
         params: &[Param<'_>],
         classify: fn(tokio_postgres::Error) -> BackendError,
+        unanswered: fn(Duration) -> BackendError,
     ) -> Result<Vec<Row>> {
         let placeholders = (1..=params.len())
             .map(|position| format!("${position}"))
@@ -37,24 +49,26 @@ impl PostgresBackend {
             "SELECT * FROM {}.{name}({placeholders})",
             self.schema.quoted()
         );
-        let mut connection = self.pool.connection().await?;
-        let transaction = self.pool.bounded_transaction(&mut connection).await?;
-        #[cfg(feature = "test-clock")]
-        if let Some(now) = self.time.injected() {
-            transaction
-                .batch_execute(&format!(
-                    "SELECT set_config('ostrel.test_now', '{}', true)",
-                    now.unix_micros()
-                ))
-                .await
-                .map_err(failed_before_any_write)?;
-        }
-        let rows = transaction
-            .query_typed(&statement, params)
+        self.pool
+            .transact(unanswered, async |transaction| {
+                #[cfg(feature = "test-clock")]
+                if let Some(now) = self.time.injected() {
+                    transaction
+                        .batch_execute(&format!(
+                            "SELECT set_config('ostrel.test_now', '{}', true)",
+                            now.unix_micros()
+                        ))
+                        .await
+                        .map_err(failed_before_any_write)?;
+                }
+                let rows = transaction
+                    .query_typed(&statement, params)
+                    .await
+                    .map_err(classify)?;
+                transaction.commit().await.map_err(classify)?;
+                Ok(rows)
+            })
             .await
-            .map_err(classify)?;
-        transaction.commit().await.map_err(classify)?;
-        Ok(rows)
     }
 }
 

@@ -11,6 +11,7 @@ use tokio_postgres::{IsolationLevel, NoTls};
 
 use crate::error::{
     ConnectError, command_failed, connect_error, connection_unavailable, failed_before_any_write,
+    unanswered_after_send,
 };
 use crate::settings::Target;
 
@@ -78,10 +79,41 @@ impl CommandPool {
             .expect("a pool with a runtime builds")
     }
 
-    /// A transaction on `connection` whose statements the server cancels after the command timeout:
-    /// `SET LOCAL`, so that no session state outlives it and a pooler may hand the connection on. The isolation is
-    /// READ COMMITTED whatever the database or role defaults to: the lock order of the functions reads again
-    /// after a wait, which a stricter level turns into a serialization failure.
+    /// How long a command may take on the client before it is called unanswered: twice the command timeout, so
+    /// that a server that is alive cancels the statement itself first and its own error is the one reported.
+    fn silence_bound(&self) -> Duration {
+        self.timeout.saturating_mul(2)
+    }
+
+    /// Runs `command` in a transaction on a connection of the pool. A server that went silent never applies its own
+    /// statement timeout, and TCP keepalive takes hours to notice it, so a command that has not finished within the
+    /// silence bound fails as `unanswered` says and its connection is dropped from the pool instead of lent again.
+    pub(crate) async fn transact<T>(
+        &self,
+        unanswered: fn(Duration) -> BackendError,
+        command: impl AsyncFnOnce(Transaction<'_>) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        let mut connection = self.connection().await?;
+        let bound = self.silence_bound();
+        let finished = tokio::time::timeout(bound, async {
+            let transaction = self.bounded_transaction(&mut connection).await?;
+            command(transaction).await
+        })
+        .await;
+        match finished {
+            Ok(result) => result,
+            Err(_elapsed) => {
+                drop(Client::take(connection));
+                Err(unanswered(bound))
+            }
+        }
+    }
+
+    /// A transaction on `connection` whose statements the server cancels after the command timeout: `SET LOCAL`,
+    /// so that no session state outlives it and a pooler may hand the connection on. The isolation is READ
+    /// COMMITTED whatever the database or role defaults to: the lock order of the functions reads again after a
+    /// wait, which a stricter level turns into a serialization failure. Only the server bounds it, as a migration
+    /// needs; [`CommandPool::transact`] adds the bound of the client.
     pub(crate) async fn bounded_transaction<'a>(
         &self,
         connection: &'a mut Client,
@@ -104,16 +136,17 @@ impl CommandPool {
 
     /// Sends `payload` as a notice on the Postgres channel `channel`, which is committed when this returns.
     pub(crate) async fn notify(&self, channel: &str, payload: &str) -> Result<(), BackendError> {
-        let mut connection = self.connection().await?;
-        let transaction = self.bounded_transaction(&mut connection).await?;
-        transaction
-            .query_typed(
-                "SELECT pg_notify($1, $2)",
-                &[(&channel, Type::TEXT), (&payload, Type::TEXT)],
-            )
-            .await
-            .map_err(command_failed)?;
-        transaction.commit().await.map_err(command_failed)
+        self.transact(unanswered_after_send, async |transaction| {
+            transaction
+                .query_typed(
+                    "SELECT pg_notify($1, $2)",
+                    &[(&channel, Type::TEXT), (&payload, Type::TEXT)],
+                )
+                .await
+                .map_err(command_failed)?;
+            transaction.commit().await.map_err(command_failed)
+        })
+        .await
     }
 
     /// A connection, waited for no longer than the command timeout, so a caller never waits longer for a
