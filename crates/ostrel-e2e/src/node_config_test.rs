@@ -609,7 +609,10 @@ fn a_latency_on_the_link_to_the_backend_is_a_setting_of_either_backend() {
         ..Extra::default()
     };
 
-    assert_eq!(on_postgres(slow.clone()).validate_backend(Server::Redis), Ok(()));
+    assert_eq!(
+        on_postgres(slow.clone()).validate_backend(Server::Redis),
+        Ok(())
+    );
     assert_eq!(slow.validate_backend(Server::Redis), Ok(()));
 }
 

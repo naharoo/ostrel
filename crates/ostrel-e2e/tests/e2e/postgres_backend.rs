@@ -236,7 +236,7 @@ async fn a_node_on_postgres_asked_for_a_latency_reaches_the_server_through_a_rel
             backend_latency: Some(Duration::from_millis(5)),
             ..debug_logging()
         },
-        ..options(1)
+        ..options(2)
     };
     let mut cluster = PostgresCluster::start(slow, Route::Direct).await?;
     serving_contracts(&cluster).await?;

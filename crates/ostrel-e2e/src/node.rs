@@ -1,5 +1,6 @@
 //! One `ostrel serve` process of a test cluster.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -74,7 +75,7 @@ pub(crate) fn kms_environment_of(launch: &Launch, launch_token: &str) -> Vec<(St
 pub enum StartError {
     #[error("the config file cannot be written: {0}")]
     Config(std::io::Error),
-    #[error("the relay between the node and Redis cannot be started: {0}")]
+    #[error("the relay between the node and its Backend cannot be started: {0}")]
     Relay(std::io::Error),
     #[error("the node cannot be started: {0}")]
     Spawn(std::io::Error),
@@ -241,8 +242,8 @@ impl Node {
         backend_url: &str,
         binds: Ports,
     ) -> Result<Self, StartError> {
-        let redis_relay = if launch.extra.redis_relay || launch.extra.redis_latency.is_some() {
-            let latency = launch.extra.redis_latency.unwrap_or(Duration::ZERO);
+        let redis_relay = if launch.extra.redis_relay || launch.extra.backend_latency.is_some() {
+            let latency = launch.extra.backend_latency.unwrap_or(Duration::ZERO);
             Some(
                 relay_to(backend_url, latency)
                     .await
@@ -251,10 +252,10 @@ impl Node {
         } else {
             None
         };
-        let backend_url = redis_relay.as_ref().map_or_else(
-            || backend_url.to_owned(),
-            |relay| format!("redis://{}", relay.address()),
-        );
+        let backend_url = match &redis_relay {
+            Some(relay) => relayed_url(backend_url, relay.address()).map_err(StartError::Relay)?,
+            None => backend_url.to_owned(),
+        };
         let config = NodeConfig {
             cluster_name: launch.cluster_name.clone(),
             ports: binds,
@@ -497,7 +498,7 @@ impl Node {
         matches!(self.child().try_wait(), Ok(None))
     }
 
-    /// The relay this node reaches Redis through, when the launch asked for one.
+    /// The relay this node reaches its Backend through, when the launch asked for one.
     pub fn redis_relay(&self) -> Option<&Proxy> {
         self.redis_relay.as_ref()
     }
@@ -507,11 +508,41 @@ impl Node {
     }
 }
 
-/// A relay in front of the Redis at `url`.
+const BACKEND_SCHEMES: [&str; 2] = ["redis://", "postgres://"];
+
+/// The part of `url` between the scheme and the path: the credentials, the host and the port.
+fn split_url(url: &str) -> std::io::Result<(&'static str, &str, &str)> {
+    let (scheme, rest) = BACKEND_SCHEMES
+        .into_iter()
+        .find_map(|scheme| url.strip_prefix(scheme).map(|rest| (scheme, rest)))
+        .ok_or_else(|| {
+            std::io::Error::other(format!("`{url}` is not a redis:// or postgres:// URL"))
+        })?;
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    Ok((scheme, authority, tail))
+}
+
+/// The host and port `url` names.
+fn backend_authority(url: &str) -> std::io::Result<&str> {
+    let (_scheme, authority, _tail) = split_url(url)?;
+    Ok(authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host))
+}
+
+/// `url` with its host and port replaced by `address`, its credentials, database and options kept.
+fn relayed_url(url: &str, address: SocketAddr) -> std::io::Result<String> {
+    let (scheme, authority, tail) = split_url(url)?;
+    let credentials = authority
+        .rsplit_once('@')
+        .map_or(String::new(), |(credentials, _)| format!("{credentials}@"));
+    Ok(format!("{scheme}{credentials}{address}{tail}"))
+}
+
+/// A relay in front of the Backend at `url`.
 async fn relay_to(url: &str, latency: Duration) -> std::io::Result<Proxy> {
-    let authority = url
-        .strip_prefix("redis://")
-        .ok_or_else(|| std::io::Error::other(format!("`{url}` is not a redis:// URL")))?;
+    let authority = backend_authority(url)?;
     let address = tokio::net::lookup_host(authority)
         .await?
         .next()

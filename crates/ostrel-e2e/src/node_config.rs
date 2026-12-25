@@ -191,9 +191,10 @@ pub struct Extra {
     pub redis_command_timeout: Option<Duration>,
     /// Whether each node reaches Redis through a relay of its own that the scenario can hold.
     pub redis_relay: bool,
-    /// How long each chunk between a node and Redis is kept, in each direction, by the relay of the node, which
-    /// a node with a latency has whether `redis_relay` is set or not: a Backend that answers slowly.
-    pub redis_latency: Option<Duration>,
+    /// How long each chunk between a node and its Backend, Redis or Postgres, is kept, in each direction, by the
+    /// relay of the node, which a node with a latency has whether `redis_relay` is set or not: a Backend that
+    /// answers slowly.
+    pub backend_latency: Option<Duration>,
     /// How many command connections each node opens to Redis; unset leaves the node's default.
     pub redis_pool_size: Option<u32>,
     /// The Sentinels the nodes find their Redis primary through; unset leaves them on the one server they are given.
@@ -225,7 +226,6 @@ impl Extra {
                 self.redis_command_timeout.is_some(),
             ),
             ("redis_relay", self.redis_relay),
-            ("redis_latency", self.redis_latency.is_some()),
             ("redis_pool_size", self.redis_pool_size.is_some()),
             ("redis_sentinels", self.redis_sentinels.is_some()),
         ];

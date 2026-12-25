@@ -306,7 +306,7 @@ impl LocalRig {
         match backend {
             Backend::Redis => {
                 let mut cluster_options = cluster_options_of(options, &settings);
-                cluster_options.extra.redis_latency = options
+                cluster_options.extra.backend_latency = options
                     .backend_latency_ms
                     .map(std::time::Duration::from_millis);
                 let cluster = Cluster::start_limited(cluster_options, Some(REDIS_LIMITS)).await?;
