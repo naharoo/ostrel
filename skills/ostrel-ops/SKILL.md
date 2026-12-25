@@ -1,6 +1,6 @@
 ---
 name: ostrel-ops
-description: "Deploy, configure, upgrade and operate an Ostrel RPC gateway cluster: Kubernetes or any platform (ECS, EC2, VMs), node YAML configuration, Redis/Valkey Backend requirements, auth and federation setup, TLS, observability, migrations, day-2 operations with ostrel ctl. Use when installing Ostrel, writing its config, choosing its Backend, or troubleshooting a running cluster."
+description: "Deploy, configure, upgrade and operate an Ostrel RPC gateway cluster: Kubernetes or any platform (ECS, EC2, VMs), node YAML configuration, Redis/Valkey or Postgres Backend requirements, auth and federation setup, TLS, observability, migrations, day-2 operations with ostrel ctl. Use when installing Ostrel, writing its config, choosing its Backend, or troubleshooting a running cluster."
 license: Apache-2.0
 metadata:
   version: "0.2.2"
@@ -31,7 +31,7 @@ Never put a secret value in a file you write or in your answer. Secrets are refe
 ## Ask before you start
 
 1. Where does it run: laptop/test, one box, or a production cluster? On what platform (Kubernetes is the one the project tests)?
-2. Production: which Redis or Valkey (managed or self-run, standalone or Sentinel, TLS, persistence)? Redis Cluster is not supported.
+2. Production: which Backend — Redis or Valkey (managed or self-run, standalone or Sentinel, TLS, persistence; Redis Cluster is not supported), or PostgreSQL (15 or later, one primary; direct or through a transaction pooler)?
 3. Who calls and who serves: workloads on Kubernetes (federation with service-account tokens), CI jobs (OIDC), partners (private-key JWT), browsers/users (user tokens)? Which listeners must be public?
 4. Who operates the cluster, and which identity issuer (OIDC) do they sign in with (UI, `ostrel ctl`)?
 5. Observability stack (OTLP collector, Prometheus) and TLS termination (Ostrel itself, mesh, or ingress).
@@ -43,9 +43,9 @@ Never put a secret value in a file you write or in your answer. Secrets are refe
 |---|---|---|---|
 | Dev | `ostrel dev` | in-memory (forced) | a laptop; permissive auth, UI without login, loopback only, loud banner. Reachable only through this subcommand, never through config |
 | Single node | `ostrel serve --config /etc/ostrel/ostrel.yaml` | `memory` | staging box, appliance install; losing in-flight state on restart is acceptable. **Exactly one replica**: a second replica would be a second, unrelated cluster (the node logs a warning at start and every ten minutes) |
-| Cluster | N replicas of `ostrel serve` + one `ostrel migrate` per version | `redis` (standalone or Sentinel) | production |
+| Cluster | N replicas of `ostrel serve` + one `ostrel migrate` per version | `redis` (standalone or Sentinel) or `postgres` (PostgreSQL 15+) | production |
 
-The two adapters pass the same conformance suite, so semantics never differ, only durability and multi-node reach. Ostrel does not deploy Redis for you.
+The three adapters pass the same conformance suite, so semantics never differ, only durability and multi-node reach. Ostrel does not deploy Redis or Postgres for you.
 
 Default ports (configurable under `serve`; `ostrel dev` uses the built-in ports only when no config file is given, and accepts any loopback bind but refuses a non-loopback one): 7700 gRPC data (SDKs; also `/oauth2/token`, `/.well-known/*`), 7710 HTTP+SSE data, 7790 control (Admin API, UI, MCP; served only when `auth.control` is configured, otherwise the node logs a warning and serves no control port), 9090 ops (`/livez`, `/readyz`, `/metrics`, `/prestop`).
 
@@ -61,7 +61,7 @@ Each is stated here and explained in `references/deployment.md`.
 6. **Probes.** Liveness `/livez` (never depends on the Backend), readiness `/readyz` (200 only when the Backend answers, contracts are loaded, keys are present and the node is not draining), both on the ops port.
 7. **Graceful drain.** SIGTERM turns `/readyz` to 503 and moves connections, Sessions and Callers elsewhere; unary calls are unaffected, streaming calls on the node end `STREAM_INTERRUPTED`. The platform's termination grace must cover `node.drain_timeout` (30 s) + the larger of 5 s and `node.shutdown_grace` (5 s default) + `node.ready_grace` (0 s default) + any pre-stop wait. The example: 30 + 5 + a 5 s pre-stop wait, with room, is 45 s. Where there is no pre-stop hook (ECS, systemd), set `node.ready_grace` instead: the node marks itself not ready and keeps accepting for that long. Kubernetes' pre-stop wait is the ops port's `/prestop?seconds=N` (0 to 60), which exists because the image has no shell and the native `sleep` action needs Kubernetes 1.30.
 8. **TLS from disk.** A data listener with `tls: {cert_file, key_file}` terminates TLS and rereads both files every 5 s; replace the two files together (a symlink swap does). Omit `tls` where a mesh or load balancer terminates it.
-9. **Backend requirements.** Redis OSS 7.0+ or Valkey 7.2+, standalone or Sentinel; Redis Cluster unsupported; `maxmemory-policy noeviction` (a node refuses to start on another policy where it can read it); AOF with `appendfsync everysec` recommended. The node's Redis user needs the recommended ACL: `on >password ~PREFIX* &PREFIX* +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get`, with `PREFIX` = `backend.redis.key_prefix` (default `ostrel:`); `&PREFIX*` is what permits pub/sub on Redis 7, and a restricted managed-Redis user without it fails on scripts or pub/sub.
+9. **Backend requirements.** Redis: Redis OSS 7.0+ or Valkey 7.2+, standalone or Sentinel; Redis Cluster unsupported; `maxmemory-policy noeviction` (a node refuses to start on another policy where it can read it); AOF with `appendfsync everysec` recommended. The node's Redis user needs the recommended ACL: `on >password ~PREFIX* &PREFIX* +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get`, with `PREFIX` = `backend.redis.key_prefix` (default `ostrel:`); `&PREFIX*` is what permits pub/sub on Redis 7, and a restricted managed-Redis user without it fails on scripts or pub/sub. Postgres: PostgreSQL 15 or later, one primary (a multi-host URL with `target_session_attrs=read-write` rides a failover); a serving role that owns the deployment's schema (`backend.postgres.schema`, default `ostrel`) and holds nothing on the database; no superuser and no extension needed. Behind a transaction pooler (PgBouncer 1.21+ in transaction mode, `max_prepared_statements` above zero) switch notifications off (`backend.postgres.notifications.enabled: false`, then set `housekeeping.poll_interval` to about 100 ms) or give the 1–16 `LISTEN` connections a direct URL past the pooler (`backend.postgres.notifications.url_env|url_file`).
 10. **Proxies** in the path must not time requests out below `caps.max_timeout` (default 4 h; calls legitimately run for hours), and idle timeouts must exceed keepalive intervals. A node needs at least two CPUs (a container CPU limit counts).
 
 ## The worked Kubernetes shape
@@ -186,13 +186,13 @@ Details and every key: `references/configuration.md` (auth section).
 - **Rotation**: signing keys and payload master keys are three rolling restarts each, never one. Steps in `references/operations.md`.
 - **Observability**: tracing is off until `observability.otlp` names a collector (parent-based sampling, `sample_ratio` default 1.0); `/metrics` on the ops port serves Prometheus text (OpenMetrics with exemplars when `observability.metrics.exemplars` is on). Alert starting points (calls ending badly, slow calls, Backend errors, unserved queues, missing nodes, refused credentials) are in `references/operations.md`. Four gauges (`ostrel_calls_in_flight`, `ostrel_queue_depth`, `ostrel_registrations`, `ostrel_responder_free_credits`) are facts of the cluster that one node exposes at a time: never `sum by (node)` them.
 - **`ostrel ctl`** operates a cluster through its control port: `--server` (or `OSTREL_CONTROL_URL`) plus `OSTREL_TOKEN` or `ostrel ctl login`. `--output json|yaml` for scripts. Exit 1 on failure, **exit 3 when it cannot tell whether a write was applied: read the state before repeating**. Roles: viewer reads, operator cancels calls and removes registrations, admin also reads the audit log and the effective config and deletes unused contracts. The same Admin API is the web UI at `/ui/` and the MCP endpoint at `/mcp` on the control port.
-- **Redis failover**: replication is asynchronous; a call whose writes were not replicated is gone. Behaviour and what narrows the window: `references/operations.md`.
+- **Backend failover**: replication is asynchronous unless you make it synchronous; a call whose writes were not replicated is gone. For Redis, AOF and `min-replicas-to-write` narrow the window; for Postgres, `synchronous_commit` with `synchronous_standby_names`. Behaviour by case: `references/operations.md`.
 - **Rolling restarts and Responders**: a Responder's move to another node is not instant; an op with no `wait_for_responder` waits only `housekeeping.claim_grace` (5 s) and then ends `OVERLOADED` (`executed: NO`, safe to repeat). Declare `wait_for_responder` (or retries including `OVERLOADED`) on ops that must ride through a rollout, or run at least two Responders per group.
 
 ## Which reference to read
 
 - `references/configuration.md`: writing or reviewing any `ostrel.yaml`; what a key means, its default, and the full annotated example. Read before inventing a key.
-- `references/deployment.md`: designing the deployment on any platform; the invariants with reasons, the eight example manifests one by one, probes and drain, port/exposure matrix, TLS rotation, Redis/Valkey requirements and managed-service guidance, sizing, ECS/VM mappings.
-- `references/operations.md`: upgrades, key rotation, the `ostrel` CLI surface, `ostrel ctl`, troubleshooting by outcome code, alerting, audit log, Redis failover, the UI and MCP.
+- `references/deployment.md`: designing the deployment on any platform; the invariants with reasons, the eight example manifests one by one, probes and drain, port/exposure matrix, TLS rotation, Redis/Valkey and Postgres requirements and managed-service guidance, sizing, ECS/VM mappings.
+- `references/operations.md`: upgrades, key rotation, the `ostrel` CLI surface, `ostrel ctl`, troubleshooting by outcome code, alerting, audit log, Redis and Postgres failover, the UI and MCP.
 
 For contracts, SDKs and code generation, use the companion skill `ostrel-clients`. For the full normative text of any key, fetch `docs/spec/07-configuration.md` from github.com/naharoo/ostrel at the tag matching the deployed version.

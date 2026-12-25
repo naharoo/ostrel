@@ -8,7 +8,7 @@ Read this when designing or reviewing a deployment on any platform. Facts are th
 - [Port and exposure matrix](#port-and-exposure-matrix)
 - [Probes, termination grace and drain](#probes-termination-grace-and-drain)
 - [TLS and certificate rotation](#tls-and-certificate-rotation)
-- [Backend requirements and managed Redis or Valkey](#backend-requirements-and-managed-redis-or-valkey)
+- [Backend requirements: Redis, Valkey or Postgres](#backend-requirements-redis-valkey-or-postgres)
 - [Sizing honesty](#sizing-honesty)
 - [Service meshes, ingresses and load balancers](#service-meshes-ingresses-and-load-balancers)
 - [The eight example manifests, one by one](#the-eight-example-manifests-one-by-one)
@@ -61,9 +61,9 @@ Ports are configurable under `serve` (`listeners[].bind`, `control.bind`, `ops.b
 - Clients: SDKs trust system roots by default; for a private CA set `OSTREL_TLS_CA_FILE` (reread on the SDK's own clock).
 - The control and ops ports have no TLS. Redis TLS is separate: `backend.redis.tls` (see the configuration reference).
 
-## Backend requirements and managed Redis or Valkey
+## Backend requirements: Redis, Valkey or Postgres
 
-Choose: `memory` (exactly one replica, state lost on restart; dev, tests, single-box installs) or `redis` (N replicas, survives node restarts, survives a Backend restart per your Redis durability). Both pass the same conformance suite. Ostrel does not deploy Redis.
+Choose: `memory` (exactly one replica, state lost on restart; dev, tests, single-box installs), `redis` (N replicas, survives node restarts, survives a Backend restart per your Redis durability) or `postgres` (N replicas, a durable database). All three pass the same conformance suite. Ostrel does not deploy Redis or Postgres.
 
 **Supported deployments.** Redis OSS 7.0 or later, or Valkey 7.2 or later, as one primary with replicas or as a Sentinel-managed set. **Redis Cluster is not supported.** TLS and ACL users are.
 
@@ -92,7 +92,7 @@ on >password ~PREFIX* &PREFIX* +@read +@write +@scripting +@pubsub +@connection 
 
 **What a failover loses** (replication is asynchronous): a call whose writes were replicated survives; a call whose writes were not replicated is gone (callers are never given a result for it; a repeat with the same idempotency key can run it a second time); a partially replicated call resumes from its last replicated state (the handler that ran may run again; `RESPONDER_LOST` or redelivery). `min-replicas-to-write` and AOF narrow the window. See `operations.md`.
 
-## Sizing honesty
+**Postgres.** PostgreSQL 15 or later, one primary; a node refuses an older server, naming the version it found. The adapter needs plain SQL, PL/pgSQL and `LISTEN`/`NOTIFY` only — no superuser, no extension — so managed Postgres (RDS, Cloud SQL and the like) works. Everything lives in one schema per deployment (`backend.postgres.schema`, default `ostrel`); the serving role needs `LOGIN` and ownership of (or usage on) that schema and **nothing on the database** (an administrator runs `CREATE SCHEMA ostrel AUTHORIZATION <serving-role>` first, or `ostrel migrate` runs as a role that may hold `CREATE` on the database). Each node opens `backend.postgres.pool_size` command connections (16) plus `backend.postgres.notifications.connections` `LISTEN` connections (1, up to 16): size `max_connections` for nodes × (`pool_size` + listen connections), plus the migrate Job and your own tooling. For failover give the URL several hosts with `target_session_attrs=read-write`; what a failover loses is the same story as for Redis above, and **synchronous replication** (`synchronous_commit` with `synchronous_standby_names`, configured on the server) narrows the window. TLS is on when `backend.postgres.tls.enabled` or the URL's `sslmode` is `require`/`verify-ca`/`verify-full` (`prefer` and `allow` are refused so nothing falls back to plaintext); `tls.ca_file` replaces the system roots when the service's CA is private. **Through a transaction pooler** (PgBouncer 1.21+ in transaction mode with `max_prepared_statements` above zero — the supported pooler): every command path works unchanged, but `LISTEN` needs a session, so switch notifications off (`backend.postgres.notifications.enabled: false` and set `housekeeping.poll_interval` to about 100 ms) or give the listen connections a direct URL past the pooler (`notifications.url_env|url_file`). Autovacuum matters on the hot tables (calls, invocations, expiry entries churn on every call): watch `n_dead_tup` in `pg_stat_user_tables` and lower per-table `autovacuum_vacuum_scale_factor` if vacuum lags. The project's AWS bench environment (`deploy/bench/aws/`) carries an optional RDS for PostgreSQL with durable defaults and TLS forced by its parameter group.
 
 - Redis, not the nodes, is the limit of a cluster: every state change is a Lua script on one Redis thread. At 64 calls in flight on the project's benchmark rig a call cost 10 to 11 script calls and 0.64 to 0.85 ms of Redis script time, with Redis near one core. **That is a measurement on that rig, not a capacity plan.** Measure your own workload.
 - No figure for the memory a call holds in Redis was measured: size memory from your payloads and from how long `defaults.op_policy.result_retention` and op timeouts keep them, and watch `used_memory` against `maxmemory`.

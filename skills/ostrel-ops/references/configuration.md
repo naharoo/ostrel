@@ -17,7 +17,7 @@ The complete key reference of the cluster config file (`ostrel.yaml`), distilled
 
 - **Sources**: built-in defaults, then the YAML file, read **once at startup**; every change is a rolling restart. Logging is not in the YAML: the global CLI flags `--log-format json|text` (default `json`) and `--log-level` set it, and `--config` defaults to `/etc/ostrel/ostrel.yaml`. Contracts (registry) are live; call-time options only tighten; Responder settings only narrow.
 - **Unknown keys are an error.**
-- **Secrets**: for every secret field `foo` the config accepts exactly one of `foo_env` (name of an environment variable) or `foo_file` (a path), never the value. `config check` rejects keys that look like inline secrets where a reference is expected. Secret fields: `backend.redis.url`, `backend.redis.sentinel.password`, `backend.redis.tls.client_cert.key`, `control.session.cookie_key`, `auth.client.signing_keys`, `auth.client.clients[].methods.client_secret.hash` (a hash is not a secret and may be inline), `auth.control.ui.client_secret`, `crypto.payload_encryption.static.keys`, `observability.otlp.headers`.
+- **Secrets**: for every secret field `foo` the config accepts exactly one of `foo_env` (name of an environment variable) or `foo_file` (a path), never the value. `config check` rejects keys that look like inline secrets where a reference is expected. Secret fields: `backend.redis.url`, `backend.redis.sentinel.password`, `backend.redis.tls.client_cert.key`, `backend.postgres.url`, `backend.postgres.notifications.url`, `backend.postgres.tls.client_cert.key`, `control.session.cookie_key`, `auth.client.signing_keys`, `auth.client.clients[].methods.client_secret.hash` (a hash is not a secret and may be inline), `auth.control.ui.client_secret`, `crypto.payload_encryption.static.keys`, `observability.otlp.headers`.
 - **Durations**: strings of `<digits><unit>` components, units `d`, `h`, `m`, `s`, `ms` from largest to smallest, each at most once, nothing between: `30s`, `15m`, `4h`, `1h30m`, `250ms`. Signs, fractions, spaces and a bare number are rejected.
 - **Sizes**: `1MiB` style IEC strings, or integers (bytes).
 - **Effective config**: `ostrel ctl config get` (admin) prints the effective config with every default applied and its hash (`sha256:` of the canonical rendering, which also covers the loaded clients). A version that adds a key with a default changes the hash of an unchanged file, so across a rolling upgrade the hash tells the same config at the same version and no more.
@@ -46,7 +46,7 @@ Graceful drain of one node.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `backend.kind` | `memory` \| `redis` | required | `memory`: private to the process, exactly one replica, state lost on restart (the node warns at start and every 10 minutes). `redis`: shared state for N replicas (Redis OSS 7.0+ or Valkey 7.2+). |
+| `backend.kind` | `memory` \| `redis` \| `postgres` | required | `memory`: private to the process, exactly one replica, state lost on restart (the node warns at start and every 10 minutes). `redis`: shared state for N replicas (Redis OSS 7.0+ or Valkey 7.2+). `postgres`: shared state for N replicas (PostgreSQL 15 or later, one primary). |
 | `backend.redis.url_env` / `url_file` | secret | required for `redis` | `redis[s]://user:pass@host:port/db` (also `valkey[s]://`). TLS is on when `tls.enabled` or the scheme is `rediss://` / `valkeys://`. |
 | `backend.redis.mode` | `standalone` \| `sentinel` | `standalone` | `sentinel` finds the primary through the Sentinels. Redis Cluster is not supported. |
 | `backend.redis.sentinel.master_name` | string | required in `sentinel` mode | The Sentinel-monitored primary's name. |
@@ -61,9 +61,21 @@ Graceful drain of one node.
 | `backend.redis.key_prefix` | string | `ostrel:` | Prefix of every Redis key (and the ACL pattern: `~PREFIX* &PREFIX*`). |
 | `backend.redis.pool_size` | int | `16` | Command connections per node. |
 | `backend.redis.pubsub_connections` | int | `1` | Notification (pub/sub) connections per node. |
-| `backend.redis.command_timeout` | duration | `2s` | A command is given up after this; a node's retry budget for Backend calls is 3 tries within 3 × `command_timeout`, capped by the call deadline. `responders.heartbeat_interval` should be greater than it (`config check` warns `HEARTBEAT_NOT_ABOVE_COMMAND_TIMEOUT`). |
+| `backend.redis.command_timeout` | duration | `2s` | A command is given up after this; a node's retry budget for Backend calls is 3 tries, capped by the call deadline. `responders.heartbeat_interval` should be greater than it (`config check` warns `HEARTBEAT_NOT_ABOVE_COMMAND_TIMEOUT`). |
+| `backend.postgres.url_env` / `url_file` | secret | required for `postgres` | `postgres[ql]://user:pass@host:port/db`; several hosts and `target_session_attrs=read-write` are allowed, so a connection lands on the primary across a failover. |
+| `backend.postgres.schema` | string | `ostrel` | One schema for each deployment, a plain identifier; every object the adapter creates lives in it. One database can host several deployments. |
+| `backend.postgres.pool_size` | int | `16` | Command connections per node. |
+| `backend.postgres.command_timeout` | duration | `2s` | The `SET LOCAL statement_timeout` of each transaction, and twice it is the node's own bound on a command the server never answers (the connection is dropped and the command fails). The retry budget is 3 tries, capped by the call deadline. The `HEARTBEAT_NOT_ABOVE_COMMAND_TIMEOUT` warning covers it too. |
+| `backend.postgres.tls.enabled` | bool | `false` | Use TLS to Postgres. TLS is asked for only by `enabled` or a URL `sslmode` of `require`, `verify-ca` or `verify-full`; an `sslmode` of `prefer` or `allow` with `enabled` unset is refused, so a refused handshake never falls back to plaintext. |
+| `backend.postgres.tls.ca_file` | path | unset | CA bundle that verifies Postgres's certificate, instead of the system roots. |
+| `backend.postgres.tls.client_cert.cert_file` | path | unset | Certificate chain the node presents to Postgres (client certificate). |
+| `backend.postgres.tls.client_cert.key_env` / `key_file` | secret | required when `client_cert` is set | The private key of that certificate. |
+| `backend.postgres.tls.insecure_skip_verify` | bool | `false` | Skip verification of Postgres's certificate. Never in production. |
+| `backend.postgres.notifications.enabled` | bool | `true` | `false` is polling-only: no `LISTEN`, the adapter reports `notifications: false`, and every waiting party polls at `housekeeping.poll_interval` (set it to about 100 ms then). |
+| `backend.postgres.notifications.url_env` / `url_file` | secret | unset | A direct URL for the `LISTEN` connections alone: a pooled main URL with a direct listen URL keeps notifications on behind a transaction pooler. Setting it while `enabled: false` is refused. |
+| `backend.postgres.notifications.connections` | int | `1` | `LISTEN` connections per node, 1 to 16. Setting it while `enabled: false` is refused. |
 
-Operational requirements (not config): `maxmemory-policy noeviction`, AOF `appendfsync everysec` recommended, ACL as in `deployment.md`. A node connected to a Redis whose policy it can read refuses to start on another policy.
+Operational requirements (not config). Redis: `maxmemory-policy noeviction`, AOF `appendfsync everysec` recommended, ACL as in `deployment.md`. A node connected to a Redis whose policy it can read refuses to start on another policy. Postgres: PostgreSQL 15 or later (a node refuses an older server, naming the version), a serving role that owns the deployment's schema and holds nothing on the database, and — behind a transaction pooler (PgBouncer 1.21+ in transaction mode with `max_prepared_statements` above zero) — notifications off or a direct listen URL; `deployment.md` has the details.
 
 ## listeners
 
@@ -120,7 +132,7 @@ The control port: Admin API, UI at `/ui/`, MCP at `/mcp`. Also serves the token 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `responders.lease_ttl` | duration | `30s` | Registration lease. |
-| `responders.heartbeat_interval` | duration | `10s` | Must be at most `lease_ttl / 3`; should exceed `backend.redis.command_timeout`. A Responder's result refused as retryable is redelivered at its next heartbeat. |
+| `responders.heartbeat_interval` | duration | `10s` | Must be at most `lease_ttl / 3`; should exceed the Backend's `command_timeout` (`backend.redis.command_timeout` or `backend.postgres.command_timeout`). A Responder's result refused as retryable is redelivered at its next heartbeat. |
 | `responders.max_registrations_per_session` | int | `64` | |
 
 ## defaults
@@ -420,7 +432,7 @@ Reapers, sweepers and watchdog timings; leave the defaults unless you have measu
 
 ## What `config check` validates
 
-`ostrel config check --config <file>` (add `--with-backend` to reach the Backend; `--no-secrets` to skip resolving references) checks: schema; uniqueness of listener names and binds; that all CEL expressions compile and type-check against their environments; that all `*_env` / `*_file` references resolve; `heartbeat_interval ≤ lease_ttl / 3`; defaults within caps; every `expose` label of `defaults.op_policy` served by some listener; glob syntax; quota definitions; crypto settings consistent; the UI keys. It warns without failing (to stderr, one per line, exit code stays 0) of a cluster quota whose key can be empty beside a `require_client_auth: false` listener, of a `heartbeat_interval` not above `backend.redis.command_timeout`, and of a missing `control.public_url` while MCP is on.
+`ostrel config check --config <file>` (add `--with-backend` to reach the Backend; `--no-secrets` to skip resolving references) checks: schema; uniqueness of listener names and binds; that all CEL expressions compile and type-check against their environments; that all `*_env` / `*_file` references resolve; `heartbeat_interval ≤ lease_ttl / 3`; defaults within caps; every `expose` label of `defaults.op_policy` served by some listener; glob syntax; quota definitions; crypto settings consistent; the UI keys. It warns without failing (to stderr, one per line, exit code stays 0) of a cluster quota whose key can be empty beside a `require_client_auth: false` listener, of a `heartbeat_interval` not above the Backend's `command_timeout` (Redis and Postgres alike), and of a missing `control.public_url` while MCP is on. A `backend.postgres.notifications.url_*` or `connections` beside `enabled: false`, and a schema name that is not a plain identifier, are each refused as structural errors; a URL `sslmode` of `prefer` or `allow` with `tls.enabled` unset is refused when the URL is read (at node start, or by `--with-backend`), so a refused handshake never falls back to plaintext.
 
 ## Policy resolution and caps
 

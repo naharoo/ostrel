@@ -131,4 +131,4 @@ The HTTP + SSE edge is plain enough for curl and browsers: `POST /v1/ops/{packag
 - `references/http-edge.md`: calling from curl, scripts or a browser; async calls, SSE, cancel, problem+json, CORS.
 - `assets/options.proto`: offline snapshot of `ostrel/options.proto`.
 
-Deploying, configuring or operating the gateway itself (listeners, auth issuers, caps, Redis, upgrades) is the companion skill `ostrel-ops`. For the full normative text of anything here, fetch the named `docs/spec/` file from github.com/naharoo/ostrel at the tag matching the deployed version.
+Deploying, configuring or operating the gateway itself (listeners, auth issuers, caps, the Backend — Redis or Postgres —, upgrades) is the companion skill `ostrel-ops`. For the full normative text of anything here, fetch the named `docs/spec/` file from github.com/naharoo/ostrel at the tag matching the deployed version.
