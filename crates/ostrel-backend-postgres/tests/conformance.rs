@@ -5,6 +5,7 @@
 //! Every variant runs the whole catalogue.
 
 mod admission;
+mod audit;
 mod backend_time;
 mod call_ends;
 mod claim_paths;
