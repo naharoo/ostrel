@@ -64,12 +64,12 @@ backend:
     key_prefix: string               # [SD] "ostrel:"
     pool_size: int                   # [SD] 16 command connections per node
     pubsub_connections: int          # [SD] 1
-    command_timeout: duration        # [SD] 2s ; node retry budget for backend calls = 3 tries within 3 × command_timeout, capped by the call deadline (§19.5)
+    command_timeout: duration        # [SD] 2s ; node retry budget for backend calls = 3 tries, capped by the call deadline (§19.5)
   postgres:                          # read when kind is postgres (§21a, ADR 1300)
     url_env | url_file: string       # postgres[ql]://user:pass@host:port/db, several hosts and target_session_attrs=read-write allowed  (secret)
     schema: string                   # "ostrel" ; one schema for each deployment; a plain identifier
     pool_size: int                   # 16 command connections per node
-    command_timeout: duration        # 2s ; SET LOCAL statement_timeout of each transaction, twice it as the client's bound on a command whose server answers nothing (the connection is dropped and the command fails ambiguous or not executed), and the node retry budget for backend calls = 3 tries within 3 × command_timeout, capped by the call deadline (§19.5)
+    command_timeout: duration        # 2s ; SET LOCAL statement_timeout of each transaction, twice it as the client's bound on a command whose server answers nothing (the connection is dropped and the command fails ambiguous or not executed, so a silent server costs twice the command timeout per try), and the node retry budget for backend calls = 3 tries, capped by the call deadline (§19.5)
     tls: { enabled: bool, ca_file: path, client_cert: { cert_file: path, key_env|key_file }, insecure_skip_verify: false }   # as for redis; [SD] TLS is asked for only by `enabled` or a URL `sslmode` of `require`, `verify-ca` or `verify-full`; a URL `sslmode` of `prefer` or `allow` with `enabled` unset is refused as an invalid setting naming this key, so that a refused handshake refuses the start and never falls back to plaintext
     notifications:
       enabled: bool                  # true ; false = polling only, no LISTEN, capabilities say notifications: false
