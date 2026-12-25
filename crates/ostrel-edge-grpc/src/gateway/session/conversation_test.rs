@@ -5418,6 +5418,7 @@ async fn the_credits_the_caller_granted_are_told_to_the_responder() {
                 bytes: 40,
             }),
             blocked: false,
+            closed: false,
         });
 
         call.changes.stream_active(call.call_id);

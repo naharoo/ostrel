@@ -30,8 +30,8 @@ pub struct StreamForward {
     /// Whether the channel was found with a gap, so that what follows it is never forwarded.
     broken: bool,
     told: Option<CreditForwarder>,
-    /// Whether the client has used all the credit it was told, which is when the grant is read at each poll.
-    blocked: bool,
+    /// Whether the client closed its channel or the call is over, after which no grant is read.
+    credits_closed: bool,
 }
 
 impl StreamForward {
@@ -40,29 +40,29 @@ impl StreamForward {
             reader,
             broken: false,
             told,
-            blocked: false,
+            credits_closed: false,
         }
     }
 
-    /// Whether the channels are read again at the poll: the other client may still write, or this client waits
-    /// for credit.
+    /// Whether the channels are read again at the poll: the other client may still write, or may be granted credit
+    /// that no notification is certain to announce.
     pub fn polls(&self) -> bool {
-        self.reader.is_some() || self.blocked
+        self.reader.is_some() || (self.told.is_some() && !self.credits_closed)
     }
 
     /// Reads what the other client wrote, batch after batch while a read filled its batch, and the grant: at a
-    /// wake always, at a poll only while the client has used all it was told. A read the Backend failed is left
+    /// wake and at every poll while the client's channel is open. A read the Backend failed is left
     /// to the next wake and the entries read before it are returned.
     pub async fn pass(
         mut self,
         read: ReadStream,
         tell: TellCredits,
-        cause: Cause,
+        _cause: Cause,
     ) -> (Self, Passed) {
         let mut passed = Passed::default();
         passed.incomplete = !self.read_entries(&read, &mut passed).await;
         passed.gap = self.broken;
-        self.read_credits(&tell, cause, &mut passed).await;
+        self.read_credits(&tell, &mut passed).await;
         (self, passed)
     }
 
@@ -103,8 +103,8 @@ impl StreamForward {
         true
     }
 
-    async fn read_credits(&mut self, tell: &TellCredits, cause: Cause, passed: &mut Passed) {
-        if cause == Cause::Due && !self.blocked {
+    async fn read_credits(&mut self, tell: &TellCredits, passed: &mut Passed) {
+        if self.credits_closed {
             return;
         }
         let Some(forwarder) = self.told.take() else {
@@ -114,7 +114,7 @@ impl StreamForward {
         self.told = Some(forwarder);
         match told {
             Ok(forward) => {
-                self.blocked = forward.blocked;
+                self.credits_closed = forward.closed;
                 passed.credits = forward.credits;
             }
             Err(failed) => {

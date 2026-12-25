@@ -265,6 +265,7 @@ fn finding_nothing_in_any_channel() -> (ReadStream, TellCredits) {
                     Ok(Forward {
                         credits: None,
                         blocked: false,
+                        closed: false,
                     }),
                 )
             })

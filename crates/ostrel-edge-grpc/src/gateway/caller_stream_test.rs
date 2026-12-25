@@ -761,6 +761,7 @@ async fn the_credits_the_responder_granted_are_told_to_the_caller_on_a_wake() {
                 bytes: 30,
             }),
             blocked: false,
+            closed: false,
         });
 
         call.changes.stream_active(call.call_id);
@@ -797,7 +798,7 @@ async fn a_call_that_has_no_up_channel_tells_no_credits() {
 }
 
 #[tokio::test]
-async fn a_caller_with_credit_left_is_told_nothing_on_a_poll() {
+async fn a_caller_with_credit_left_has_its_grant_read_on_a_poll() {
     let call = forwarding(ExchangePattern::Channel).await;
     call.node.until_tells(1).await;
     call.polls.asked_at_least(1).await;
@@ -808,8 +809,8 @@ async fn a_caller_with_credit_left_is_told_nothing_on_a_poll() {
     assert_eq!(call.node.asked().read.len(), 2, "the poll read the channel");
     assert_eq!(
         call.node.asked().told.len(),
-        1,
-        "and asked nothing of the grant"
+        2,
+        "and read the grant, which a notification may not have announced"
     );
 }
 
@@ -820,6 +821,7 @@ async fn a_caller_that_used_all_its_credit_has_its_grant_read_on_every_poll() {
     call.node.will_tell(Forward {
         credits: None,
         blocked: true,
+        closed: false,
     });
     call.changes.stream_active(call.call_id);
     call.node.until_tells(2).await;
@@ -827,6 +829,7 @@ async fn a_caller_that_used_all_its_credit_has_its_grant_read_on_every_poll() {
     call.node.will_tell(Forward {
         credits: Some(ToldCredits { items: 1, bytes: 0 }),
         blocked: false,
+        closed: false,
     });
 
     call.polls.end(1);

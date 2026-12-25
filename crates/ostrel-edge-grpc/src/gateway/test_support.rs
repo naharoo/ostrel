@@ -2260,6 +2260,7 @@ impl FakeNode {
                 let found = node.programmed().tells.pop_front().unwrap_or(Ok(Forward {
                     credits: None,
                     blocked: false,
+                    closed: false,
                 }));
                 (forwarder, found)
             })

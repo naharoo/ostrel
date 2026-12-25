@@ -61,6 +61,7 @@ impl Script {
                     .unwrap_or(Ok(Forward {
                         credits: None,
                         blocked: false,
+                        closed: false,
                     }));
                 (forwarder, found)
             })
@@ -124,6 +125,7 @@ fn grant(items: u32, blocked: bool) -> Forward {
     Forward {
         credits: Some(Credits { items, bytes: 0 }),
         blocked,
+        closed: false,
     }
 }
 
@@ -307,6 +309,30 @@ async fn credit_granted_after_a_read_that_found_the_client_unblocked_is_passed_a
         .await;
 
     assert_eq!(due.credits, Some(Credits { items: 4, bytes: 0 }));
+}
+
+#[tokio::test]
+async fn a_grant_read_that_found_the_channel_closed_ends_the_polls_and_the_reads() {
+    let script = Script::default();
+    script.tell(Ok(Forward {
+        credits: None,
+        blocked: false,
+        closed: true,
+    }));
+    let (forward, _woken) = StreamForward::new(
+        None,
+        Some(CreditForwarder::down(CallId::generate(), 4, 100)),
+    )
+    .pass(script.reading(), script.telling(), Cause::Woken)
+    .await;
+    assert!(!forward.polls());
+
+    let (_forward, due) = forward
+        .pass(script.reading(), script.telling(), Cause::Woken)
+        .await;
+
+    assert_eq!(due.credits, None);
+    assert_eq!(script.tells(), 1, "a closed channel is read once");
 }
 
 #[tokio::test]

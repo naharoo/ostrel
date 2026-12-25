@@ -180,6 +180,8 @@ pub struct Forward {
     pub credits: Option<Credits>,
     /// Whether the client has used all it was told, so that its next entry would be refused and the node polls.
     pub blocked: bool,
+    /// Whether the client closed its channel or the call is over: no credit is wanted from then on.
+    pub closed: bool,
 }
 
 /// The grant of the channel a client writes, as far as the client was told.
@@ -240,6 +242,7 @@ impl CreditForwarder {
         Ok(Forward {
             credits: (items > 0 || bytes > 0).then_some(Credits { items, bytes }),
             blocked: used_all && !state.closed && !state.call_terminal,
+            closed: state.closed || state.call_terminal,
         })
     }
 }
