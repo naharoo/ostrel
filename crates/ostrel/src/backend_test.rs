@@ -5,7 +5,9 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock};
-use ostrel_config::{BackendConfig, BackendKind, ClusterConfig, PostgresConfig, SecretSource};
+use ostrel_config::{
+    BackendConfig, BackendKind, ClusterConfig, PostgresConfig, SecretRef, SecretSource,
+};
 use ostrel_values::Ts;
 
 use super::*;
@@ -526,6 +528,61 @@ fn a_postgres_without_tls_is_set_up_with_the_warning_that_says_so() {
         warning,
         Some("Postgres connections are not encrypted; enable backend.postgres.tls")
     );
+}
+
+const POSTGRES_LISTEN_URL_VAR: &str = "OSTREL_POSTGRES_LISTEN_URL";
+
+/// The warning for a node whose commands go to `url` and whose listen connections go to `listen_url`, when it has
+/// one.
+fn warning_of(url: &str, listen_url: Option<&str>) -> Option<&'static str> {
+    let mut config = postgres_config();
+    config.notifications.url =
+        listen_url.map(|_| SecretRef::Env(POSTGRES_LISTEN_URL_VAR.to_owned()));
+    let at = |name: &str| match name {
+        POSTGRES_URL_VAR => Some(OsString::from(url)),
+        POSTGRES_LISTEN_URL_VAR => listen_url.map(OsString::from),
+        _ => None,
+    };
+    let secrets = SecretSource {
+        env_var: &at,
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+
+    postgres_settings(&config, &secrets)
+        .expect("the urls read")
+        .1
+}
+
+const SECURED: &str = "postgres://ostrel:secret@db.invalid:5432/ostrel?sslmode=require";
+const PLAINTEXT_LISTEN: &str = "postgres://ostrel:secret@direct.invalid:5432/ostrel";
+const SECURED_LISTEN: &str =
+    "postgres://ostrel:secret@direct.invalid:5432/ostrel?sslmode=verify-full";
+
+#[test]
+fn a_secured_postgres_with_listen_connections_that_are_not_is_set_up_with_the_warning_that_names_them()
+ {
+    assert_eq!(
+        warning_of(SECURED, Some(PLAINTEXT_LISTEN)),
+        Some(
+            "Postgres listen connections are not encrypted; add sslmode=require to \
+             backend.postgres.notifications.url, or enable backend.postgres.tls"
+        )
+    );
+}
+
+#[test]
+fn a_postgres_whose_commands_and_listen_connections_are_secured_is_set_up_without_a_warning() {
+    assert_eq!(warning_of(SECURED, Some(SECURED_LISTEN)), None);
+    assert_eq!(warning_of(SECURED, None), None);
+}
+
+#[test]
+fn a_postgres_whose_commands_are_not_secured_is_warned_of_whatever_its_listen_connections_do() {
+    let plaintext = "postgres://ostrel:secret@db.invalid:5432/ostrel";
+    let warning = Some("Postgres connections are not encrypted; enable backend.postgres.tls");
+
+    assert_eq!(warning_of(plaintext, Some(PLAINTEXT_LISTEN)), warning);
+    assert_eq!(warning_of(plaintext, Some(SECURED_LISTEN)), warning);
 }
 
 #[test]
