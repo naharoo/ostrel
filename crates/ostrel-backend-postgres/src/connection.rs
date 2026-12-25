@@ -86,8 +86,9 @@ impl CommandPool {
     }
 
     /// Runs `command` in a transaction on a connection of the pool. A server that went silent never applies its own
-    /// statement timeout, and TCP keepalive takes hours to notice it, so a command that has not finished within the
-    /// silence bound fails as `unanswered` says and its connection is dropped from the pool instead of lent again.
+    /// statement timeout, and a host that still acknowledges packets is invisible to TCP keepalive, so a command that
+    /// has not finished within the silence bound fails as `unanswered` says and its connection is dropped from the
+    /// pool instead of lent again.
     pub(crate) async fn transact<T>(
         &self,
         unanswered: fn(Duration) -> BackendError,
@@ -201,7 +202,8 @@ impl From<BackendError> for Stopped {
 }
 
 /// Runs `step`, which fails with `failed` of what went wrong, for no longer than `limit`: a server that accepts a
-/// connection and then answers nothing never fails a command by itself, as TCP keepalive takes hours.
+/// connection and then answers nothing never fails a command by itself, and while its host still acknowledges
+/// packets TCP keepalive sees nothing wrong.
 pub(crate) async fn answered<T, E>(
     limit: Duration,
     failed: impl FnOnce(E) -> ConnectError,
