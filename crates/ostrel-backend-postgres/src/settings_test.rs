@@ -331,21 +331,27 @@ fn a_connection_is_kept_alive_so_that_a_peer_that_vanished_is_noticed_within_a_m
 }
 
 #[test]
-fn unacknowledged_data_ends_a_connection_after_four_command_timeouts() {
-    let default = settings(PLAIN_URL).target.config;
-    let longer = read("command_timeout: 5s", &at(PLAIN_URL))
+fn unacknowledged_data_ends_a_connection_after_four_command_timeouts_but_never_under_ten_seconds() {
+    for (command_timeout, user_timeout) in [
+        ("100ms", Duration::from_secs(10)),
+        ("2s", Duration::from_secs(10)),
+        ("3s", Duration::from_secs(12)),
+        ("5s", Duration::from_secs(20)),
+    ] {
+        let config = read(
+            &format!("command_timeout: {command_timeout}"),
+            &at(PLAIN_URL),
+        )
         .expect("the settings read")
         .target
         .config;
 
-    assert_eq!(
-        default.get_tcp_user_timeout(),
-        Some(&Duration::from_secs(8))
-    );
-    assert_eq!(
-        longer.get_tcp_user_timeout(),
-        Some(&Duration::from_secs(20))
-    );
+        assert_eq!(
+            config.get_tcp_user_timeout(),
+            Some(&user_timeout),
+            "{command_timeout}"
+        );
+    }
 }
 
 #[test]
