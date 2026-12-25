@@ -350,6 +350,9 @@ const DRIVER_KEEPALIVE_IDLE: Duration = Duration::from_secs(7200);
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
 const KEEPALIVE_RETRIES: u32 = 3;
+/// The least user timeout ever set: at a tiny command timeout, four of them sit under what two lost
+/// retransmits need on Linux's minimum retransmission timeout of 200 ms, and would kill a healthy connection.
+const USER_TIMEOUT_FLOOR: Duration = Duration::from_secs(10);
 
 /// Sets what the URL left unset, so that a connection to a peer that vanished, or whose data is never
 /// acknowledged, is closed by the operating system within about a minute instead of two hours.
@@ -365,7 +368,7 @@ fn keep_alive(config: &mut tokio_postgres::Config, command_timeout: Duration) {
         config.keepalives_retries(KEEPALIVE_RETRIES);
     }
     if config.get_tcp_user_timeout().is_none() {
-        config.tcp_user_timeout(command_timeout.saturating_mul(4));
+        config.tcp_user_timeout(command_timeout.saturating_mul(4).max(USER_TIMEOUT_FLOOR));
     }
 }
 
