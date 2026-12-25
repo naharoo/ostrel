@@ -10,7 +10,7 @@ use ostrel_bench::cpu_plan::{self, QuotaReading, Sharing, quota_reading_of};
 use ostrel_bench::postgres;
 use ostrel_bench::profile;
 use ostrel_bench::samples::{Aggregate, Row, aggregate, by_name};
-use ostrel_bench::selection::{runs_once, to_run};
+use ostrel_bench::selection::{runs_in_process, runs_once, to_run};
 use ostrel_bench::table::{progress_line, render_runs, run_notes};
 use ostrel_bench::unlink_command;
 
@@ -94,7 +94,7 @@ fn skipped(backend: Backend, name: &str) -> Option<&'static str> {
     }
     match (backend, name) {
         (Backend::Memory, "retry") => Some("a memory node takes no retry policy"),
-        (Backend::Memory, "claim" | "revision-sweep" | "branches" | "waiters" | "herd") => {
+        (Backend::Memory, in_process) if runs_in_process(in_process) => {
             Some("it is measured on Redis, where a claim and a read cost round trips")
         }
         (Backend::Memory, "slow-backend") => Some("a latency is put on the link to Redis"),
@@ -207,8 +207,18 @@ async fn run() -> Result<(), BenchError> {
     writeln!(out, "{header}")?;
     let mut rows: Vec<Aggregate> = Vec::new();
     let mut closing_lines: Vec<String> = Vec::new();
-    for &backend in backends {
+    for &asked in backends {
+        let mut bypass_told = false;
         for name in to_run(&options.only) {
+            let backend = asked.measured_by(name);
+            if let (false, true, Some(note)) = (
+                bypass_told,
+                runs_in_process(name),
+                rig::in_process_note(asked),
+            ) {
+                writeln!(out, "{note}")?;
+                bypass_told = true;
+            }
             if let Some(reason) = skipped(backend, name) {
                 writeln!(out, "[{}] {name}: skipped, {reason}", backend.name())?;
                 continue;
@@ -289,10 +299,7 @@ async fn measure(
     run: usize,
 ) -> Result<Measured, BenchError> {
     let first_run = run == 1;
-    if matches!(
-        name,
-        "claim" | "revision-sweep" | "branches" | "waiters" | "herd"
-    ) {
+    if runs_in_process(name) {
         return Ok(Measured::Rows(in_process_costs(backend, name).await?));
     }
     if name == "decomposition" {

@@ -19,6 +19,15 @@ pub const BENCHMARKS: [&str; 15] = [
     "slow-backend",
 ];
 
+/// The benchmarks that call the Backend port in process against a Backend of their own, and no node.
+pub const IN_PROCESS: [&str; 5] = ["claim", "revision-sweep", "branches", "waiters", "herd"];
+
+/// Whether `name` is a benchmark that calls the Backend port in process.
+#[must_use]
+pub fn runs_in_process(name: &str) -> bool {
+    IN_PROCESS.contains(&name)
+}
+
 /// A name `--only` gave that is no benchmark.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("`{name}` is not a benchmark: {}", BENCHMARKS.join(", "))]

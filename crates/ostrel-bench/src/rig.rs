@@ -8,6 +8,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::ThreadStat;
 use ostrel_bench::postgres::{Durability, PostgresRig, Route, SERVER_CONFIG};
+use ostrel_bench::selection::{IN_PROCESS, runs_in_process};
 use ostrel_bench::valkey_reading::Reading;
 use ostrel_contract_fixtures::{billing_contract, example_contract};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions, Deployment, Migration};
@@ -72,6 +73,20 @@ impl Backend {
                 route: Route::PgBouncer,
                 durability: Durability::Asynchronous,
             }) => "postgres-pgbouncer-async",
+        }
+    }
+}
+
+impl Backend {
+    /// The Backend a benchmark measures when asked for on `self`: the benchmarks that call the Backend port in
+    /// process go straight to the server, so that a row behind a pooler is measured without it and labelled so.
+    pub(crate) fn measured_by(self, benchmark: &str) -> Self {
+        match self {
+            Self::Postgres(rig) if runs_in_process(benchmark) => Self::Postgres(PostgresRig {
+                route: Route::Direct,
+                ..rig
+            }),
+            Self::Postgres(_) | Self::Redis | Self::Memory => self,
         }
     }
 }
@@ -393,6 +408,20 @@ impl LocalRig {
             }
         }
     }
+}
+
+/// The line that tells a row behind a pooler that its in-process benchmarks bypass the pooler, and by which label
+/// their rows are known: none for a row that is not behind a pooler.
+pub(crate) fn in_process_note(backend: Backend) -> Option<String> {
+    let measured = backend.measured_by("claim");
+    (measured != backend).then(|| {
+        format!(
+            "[{}] the in-process benchmarks ({}) call the Backend port straight at the server and bypass the pooler: their rows are labelled [{}]",
+            backend.name(),
+            IN_PROCESS.join(", "),
+            measured.name()
+        )
+    })
 }
 
 /// How often the nodes of a row behind a pooler poll when `--poll-ms` does not say: the node's own default, which

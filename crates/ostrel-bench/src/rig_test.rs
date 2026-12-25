@@ -135,7 +135,10 @@ fn the_four_rows_of_postgres_and_the_other_two_are_labelled_each_by_its_own_name
         postgres(Route::Direct, ASYNCHRONOUS).name(),
         "postgres-async"
     );
-    assert_eq!(postgres(Route::PgBouncer, durable).name(), "postgres-pgbouncer");
+    assert_eq!(
+        postgres(Route::PgBouncer, durable).name(),
+        "postgres-pgbouncer"
+    );
     assert_eq!(
         postgres(Route::PgBouncer, ASYNCHRONOUS).name(),
         "postgres-pgbouncer-async"
@@ -147,7 +150,9 @@ fn a_benchmark_that_runs_in_process_is_labelled_by_the_direct_connection_it_meas
     for name in ["claim", "revision-sweep", "branches", "waiters", "herd"] {
         assert_eq!(BOUNCED.measured_by(name).name(), "postgres", "{name}");
         assert_eq!(
-            postgres(Route::PgBouncer, ASYNCHRONOUS).measured_by(name).name(),
+            postgres(Route::PgBouncer, ASYNCHRONOUS)
+                .measured_by(name)
+                .name(),
             "postgres-async",
             "{name}"
         );
@@ -187,5 +192,8 @@ fn a_row_behind_a_pooler_says_its_in_process_benchmarks_bypass_it_and_no_other_r
         )
     );
     assert_eq!(in_process_note(Backend::Redis), None);
-    assert_eq!(in_process_note(Backend::Postgres(PostgresRig::default())), None);
+    assert_eq!(
+        in_process_note(Backend::Postgres(PostgresRig::default())),
+        None
+    );
 }
