@@ -397,7 +397,7 @@ impl Start {
 }
 
 /// Whether the claims of a group stop on their own behind a backlog it cannot take, with nothing takeable
-/// enqueued: after one start, the claim scripts of each interval are counted, and the chains still running at the
+/// enqueued: after one start, the claims of each interval are counted, and the chains still running at the
 /// end.
 async fn watched(
     keys: Keyspace<'_>,
@@ -444,7 +444,7 @@ async fn watched(
     };
     writeln!(
         std::io::stdout(),
-        "queue wake, nothing takeable enqueued, {backlog} passed-over invocations, {registrations} registrations, started by {}: claim scripts in each {} s {per_interval:?}, {} chains begun, {} running at the end; {counted}",
+        "queue wake, nothing takeable enqueued, {backlog} passed-over invocations, {registrations} registrations, started by {}: claims in each {} s {per_interval:?}, {} chains begun, {} running at the end; {counted}",
         start.describe(),
         interval.as_secs(),
         round.chains(),

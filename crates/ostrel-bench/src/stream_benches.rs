@@ -15,7 +15,7 @@ use ostrel_sdk::{Client, Stream};
 use tokio::task::JoinHandle;
 
 use crate::benches::{issue_call, timed};
-use crate::rig::{BenchError, NodeProcess, Rig};
+use crate::rig::{Backend, BenchError, NodeProcess, Rig};
 
 /// The items of each pattern of the throughput rows.
 const ITEMS: usize = 2_000;
@@ -156,7 +156,7 @@ pub(crate) async fn streams(rig: &impl Rig) -> Result<Vec<Row>, BenchError> {
 /// A stream whose consumer takes [`SLOW_PACE`] for each of [`SLOW_ITEMS`] items against a Responder that writes as
 /// fast as it is granted: what the Backend held of the stream at most, how far ahead of the reader the Responder
 /// wrote at most, and what the node's resident memory did.
-pub(crate) async fn slow_consumer(rig: &impl Rig, backend: &str) -> Result<String, BenchError> {
+pub(crate) async fn slow_consumer(rig: &impl Rig, backend: Backend) -> Result<String, BenchError> {
     let feed = FeedClient::new(rig.client());
     let process = rig.process()?;
     let before = process.map(NodeProcess::resident_bytes).transpose()?;
@@ -181,7 +181,7 @@ pub(crate) async fn slow_consumer(rig: &impl Rig, backend: &str) -> Result<Strin
         return Err(format!("the consumer read {received} of {SLOW_ITEMS} items").into());
     }
     let held = most_held.map_or_else(
-        || "not counted (it is inside the node)".to_owned(),
+        || entries_not_counted(backend).to_owned(),
         |held| format!("at most {held} entries"),
     );
     let ahead = most_ahead.map_or_else(
@@ -193,8 +193,20 @@ pub(crate) async fn slow_consumer(rig: &impl Rig, backend: &str) -> Result<Strin
         _not_read => "not read (the rig has no process of the node to read)".to_owned(),
     };
     Ok(format!(
-        "[{backend}] slow consumer, {SLOW_ITEMS} items one every {SLOW_PACE:?}: the Backend held {held}; the Responder's lead over the reader {ahead} (window {WINDOW_ITEMS}); node resident memory {resident}"
+        "[{}] slow consumer, {SLOW_ITEMS} items one every {SLOW_PACE:?}: the Backend held {held}; the Responder's lead over the reader {ahead} (window {WINDOW_ITEMS}); node resident memory {resident}",
+        backend.name()
     ))
+}
+
+/// Why the rig did not count the entries a stream holds in `backend`.
+fn entries_not_counted(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Memory => "not counted (the memory Backend is inside the node)",
+        Backend::Postgres(_) => {
+            "not counted (the entries are rows in the Backend, and the rig has no reader for them)"
+        }
+        Backend::Redis => "not counted",
+    }
 }
 
 /// Streams of `Watch` whose reader never waits, so that their Responder writes as fast as the credit it is given allows

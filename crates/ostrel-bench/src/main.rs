@@ -351,9 +351,9 @@ async fn measure(
         "http" => Measured::Rows(benches::http(&rig, options.calls).await?),
         "streams" => Measured::Rows(stream_benches::streams(&rig).await?),
         "slow-backend" => Measured::Rows(stream_benches::behind_saturated_streams(&rig).await?),
-        "stream-window" => Measured::Told(vec![
-            stream_benches::slow_consumer(&rig, backend.name()).await?,
-        ]),
+        "stream-window" => {
+            Measured::Told(vec![stream_benches::slow_consumer(&rig, backend).await?])
+        }
         "connections" => Measured::Held(
             local_connections::connections(&rig, &mut responder, options.connections).await?,
         ),
