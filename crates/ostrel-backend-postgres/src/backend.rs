@@ -24,7 +24,8 @@ use postgres_types::Type;
 
 use crate::connection::CommandPool;
 use crate::error::{
-    ConnectError, PostgresBackendError, command_failed, unanswered_before_any_write,
+    ConnectError, PostgresBackendError, command_failed, unanswered_after_send,
+    unanswered_before_any_write,
 };
 use crate::expiring::positive_batch;
 use crate::layout::{LayoutAction, check_migration_target, layout_action, parse_layout};
@@ -229,45 +230,72 @@ impl Backend for PostgresBackend {
 
     async fn migrate(&self, to: u32) -> Result<()> {
         check_migration_target(to)?;
-        let mut connection = self.pool.connection().await?;
-        let transaction = self.pool.bounded_transaction(&mut connection).await?;
-        transaction
-            .batch_execute(&lock_statement(&self.schema))
+        self.pool
+            .stepwise(unanswered_after_send, async |connection| {
+                let pool = &self.pool;
+                let transaction = pool.step(pool.bounded_transaction(connection)).await?;
+                pool.step(async {
+                    transaction
+                        .batch_execute(&lock_statement(&self.schema))
+                        .await
+                        .map_err(command_failed)
+                })
+                .await?;
+                pool.step(async {
+                    transaction
+                        .batch_execute(&ensure_schema(&self.schema))
+                        .await
+                        .map_err(command_failed)
+                })
+                .await?;
+                let mut statements = parts(&self.schema, &self.time);
+                for part in statements.by_ref().take(1) {
+                    pool.step(async {
+                        transaction
+                            .batch_execute(&part)
+                            .await
+                            .map_err(command_failed)
+                    })
+                    .await?;
+                }
+                let stored = pool
+                    .step(async {
+                        transaction
+                            .query_typed(&read_layout(&self.schema), &[])
+                            .await
+                            .map_err(command_failed)
+                    })
+                    .await?
+                    .first()
+                    .map(|row| row.get::<_, String>(0));
+                let found = stored
+                    .as_deref()
+                    .map(parse_layout)
+                    .transpose()
+                    .map_err(BackendError::from)?;
+                let action = layout_action(found, to)?;
+                for part in statements {
+                    pool.step(async {
+                        transaction
+                            .batch_execute(&part)
+                            .await
+                            .map_err(command_failed)
+                    })
+                    .await?;
+                }
+                if action == LayoutAction::Install {
+                    pool.step(async {
+                        transaction
+                            .batch_execute(&record_layout(&self.schema, to))
+                            .await
+                            .map_err(command_failed)
+                    })
+                    .await?;
+                }
+                pool.step(async { transaction.commit().await.map_err(command_failed) })
+                    .await
+            })
             .await
-            .map_err(command_failed)?;
-        transaction
-            .batch_execute(&ensure_schema(&self.schema))
-            .await
-            .map_err(command_failed)?;
-        let mut statements = parts(&self.schema, &self.time);
-        for part in statements.by_ref().take(1) {
-            transaction
-                .batch_execute(&part)
-                .await
-                .map_err(command_failed)?;
-        }
-        let stored = transaction
-            .query_typed(&read_layout(&self.schema), &[])
-            .await
-            .map_err(command_failed)?
-            .first()
-            .map(|row| row.get::<_, String>(0));
-        let found = stored.as_deref().map(parse_layout).transpose()?;
-        let action = layout_action(found, to)?;
-        for part in statements {
-            transaction
-                .batch_execute(&part)
-                .await
-                .map_err(command_failed)?;
-        }
-        if action == LayoutAction::Install {
-            transaction
-                .batch_execute(&record_layout(&self.schema, to))
-                .await
-                .map_err(command_failed)?;
-        }
-        transaction.commit().await.map_err(command_failed)?;
-        Ok(())
     }
 
     async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {

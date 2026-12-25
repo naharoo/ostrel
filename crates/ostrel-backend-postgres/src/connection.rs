@@ -109,11 +109,42 @@ impl CommandPool {
         }
     }
 
+    /// Runs `command` on a connection of the pool that it holds from step to step, as a migration does, with each
+    /// step bounded by [`CommandPool::step`]: a step that stops because the server answered nothing fails as
+    /// `unanswered` says and the connection is dropped from the pool.
+    pub(crate) async fn stepwise<T>(
+        &self,
+        unanswered: fn(Duration) -> BackendError,
+        command: impl AsyncFnOnce(&mut Client) -> Result<T, Stopped>,
+    ) -> Result<T, BackendError> {
+        let mut connection = self.connection().await?;
+        match command(&mut connection).await {
+            Ok(done) => Ok(done),
+            Err(Stopped::Failed(error)) => Err(error),
+            Err(Stopped::Silent) => {
+                drop(Client::take(connection));
+                Err(unanswered(self.silence_bound()))
+            }
+        }
+    }
+
+    /// Runs one step of a command for no longer than the silence bound. The server cancels a statement over the
+    /// command timeout itself while it is alive, so only a step it never answers ends as [`Stopped::Silent`].
+    pub(crate) async fn step<T>(
+        &self,
+        step: impl Future<Output = Result<T, BackendError>>,
+    ) -> Result<T, Stopped> {
+        match tokio::time::timeout(self.silence_bound(), step).await {
+            Ok(done) => done.map_err(Stopped::Failed),
+            Err(_elapsed) => Err(Stopped::Silent),
+        }
+    }
+
     /// A transaction on `connection` whose statements the server cancels after the command timeout: `SET LOCAL`,
     /// so that no session state outlives it and a pooler may hand the connection on. The isolation is READ
     /// COMMITTED whatever the database or role defaults to: the lock order of the functions reads again after a
-    /// wait, which a stricter level turns into a serialization failure. Only the server bounds it, as a migration
-    /// needs; [`CommandPool::transact`] adds the bound of the client.
+    /// wait, which a stricter level turns into a serialization failure. The server alone bounds each statement
+    /// here; [`CommandPool::transact`] and [`CommandPool::step`] add the bound of the client.
     pub(crate) async fn bounded_transaction<'a>(
         &self,
         connection: &'a mut Client,
@@ -153,6 +184,19 @@ impl CommandPool {
     /// connection than for the answer of a command.
     pub(crate) async fn connection(&self) -> Result<Client, BackendError> {
         self.pool.get().await.map_err(connection_unavailable)
+    }
+}
+
+/// Why a step of a command that holds its connection stopped.
+pub(crate) enum Stopped {
+    Failed(BackendError),
+    /// The server answered nothing within the silence bound.
+    Silent,
+}
+
+impl From<BackendError> for Stopped {
+    fn from(error: BackendError) -> Self {
+        Self::Failed(error)
     }
 }
 
