@@ -356,7 +356,7 @@ const USER_TIMEOUT_FLOOR: Duration = Duration::from_secs(10);
 
 /// Sets what the URL left unset, so that a connection to a peer that vanished, or whose data is never
 /// acknowledged, is closed by the operating system within about a minute instead of two hours.
-/// `command_timeout` is the base of the user timeout, four times as long.
+/// `command_timeout` is the base of the user timeout, four times as long and never under the ten-second floor.
 fn keep_alive(config: &mut tokio_postgres::Config, command_timeout: Duration) {
     if config.get_keepalives_idle() == DRIVER_KEEPALIVE_IDLE {
         config.keepalives_idle(KEEPALIVE_IDLE);
