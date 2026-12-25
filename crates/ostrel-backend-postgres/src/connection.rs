@@ -111,8 +111,9 @@ impl CommandPool {
     }
 
     /// Runs `command` on a connection of the pool that it holds from step to step, as a migration does, with each
-    /// step bounded by [`CommandPool::step`]: a step that stops because the server answered nothing fails as
-    /// `unanswered` says and the connection is dropped from the pool.
+    /// step bounded by [`CommandPool::step`] or [`CommandPool::step_through_batch`]: a step that stops because
+    /// the server answered nothing fails as `unanswered` says, naming the step's own bound, and the connection is
+    /// dropped from the pool.
     pub(crate) async fn stepwise<T>(
         &self,
         unanswered: fn(Duration) -> BackendError,
@@ -122,22 +123,40 @@ impl CommandPool {
         match command(&mut connection).await {
             Ok(done) => Ok(done),
             Err(Stopped::Failed(error)) => Err(error),
-            Err(Stopped::Silent) => {
+            Err(Stopped::Silent { within }) => {
                 drop(Client::take(connection));
-                Err(unanswered(self.silence_bound()))
+                Err(unanswered(within))
             }
         }
     }
 
-    /// Runs one step of a command for no longer than the silence bound. The server cancels a statement over the
-    /// command timeout itself while it is alive, so only a step it never answers ends as [`Stopped::Silent`].
+    /// Runs one step that sends a single statement, for no longer than the silence bound: a live server cancels
+    /// one statement over the command timeout itself, so only a step it never answers ends as
+    /// [`Stopped::Silent`]. A step that sends a whole batch part takes [`CommandPool::step_through_batch`],
+    /// since the server bounds each statement of a batch separately.
     pub(crate) async fn step<T>(
         &self,
         step: impl Future<Output = Result<T, BackendError>>,
     ) -> Result<T, Stopped> {
-        match tokio::time::timeout(self.silence_bound(), step).await {
+        let within = self.silence_bound();
+        match tokio::time::timeout(within, step).await {
             Ok(done) => done.map_err(Stopped::Failed),
-            Err(_elapsed) => Err(Stopped::Silent),
+            Err(_elapsed) => Err(Stopped::Silent { within }),
+        }
+    }
+
+    /// Runs one step that sends `sql` as a whole batch, bounded by [`batch_silence_bound`]: a live server bounds
+    /// each statement of the batch separately and may legitimately use almost a statement count of command
+    /// timeouts, so only a batch the server never finishes answering ends as [`Stopped::Silent`].
+    pub(crate) async fn step_through_batch<T>(
+        &self,
+        sql: &str,
+        step: impl Future<Output = Result<T, BackendError>>,
+    ) -> Result<T, Stopped> {
+        let within = batch_silence_bound(self.timeout, sql);
+        match tokio::time::timeout(within, step).await {
+            Ok(done) => done.map_err(Stopped::Failed),
+            Err(_elapsed) => Err(Stopped::Silent { within }),
         }
     }
 
@@ -191,8 +210,22 @@ impl CommandPool {
 /// Why a step of a command that holds its connection stopped.
 pub(crate) enum Stopped {
     Failed(BackendError),
-    /// The server answered nothing within the silence bound.
-    Silent,
+    /// The server answered nothing within the step's own bound.
+    Silent {
+        within: Duration,
+    },
+}
+
+/// How long a client waits for `sql` sent as one batch before calling the server silent: the command timeout
+/// for each statement the batch may hold, and one more. The server applies its statement timeout to every
+/// statement of the batch separately, so a live server may legitimately take almost that long. The statement
+/// count is one more than the batch's `;` characters: an upper bound, since the semicolons inside a function
+/// body only over-count, and over-counting only loosens a bound whose job is telling a silent server from a
+/// working one.
+pub(crate) fn batch_silence_bound(timeout: Duration, sql: &str) -> Duration {
+    let statements = sql.matches(';').count().saturating_add(1);
+    let bounds = u32::try_from(statements.saturating_add(1)).unwrap_or(u32::MAX);
+    timeout.saturating_mul(bounds)
 }
 
 impl From<BackendError> for Stopped {

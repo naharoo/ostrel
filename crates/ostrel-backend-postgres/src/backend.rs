@@ -250,7 +250,7 @@ impl Backend for PostgresBackend {
                 .await?;
                 let mut statements = parts(&self.schema, &self.time);
                 for part in statements.by_ref().take(1) {
-                    pool.step(async {
+                    pool.step_through_batch(&part, async {
                         transaction
                             .batch_execute(&part)
                             .await
@@ -275,7 +275,7 @@ impl Backend for PostgresBackend {
                     .map_err(BackendError::from)?;
                 let action = layout_action(found, to)?;
                 for part in statements {
-                    pool.step(async {
+                    pool.step_through_batch(&part, async {
                         transaction
                             .batch_execute(&part)
                             .await
