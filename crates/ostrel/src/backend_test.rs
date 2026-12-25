@@ -549,7 +549,9 @@ async fn opening_for_a_migration_attempts_an_unreachable_postgres_as_often_as_th
     let outcome = open_for_migration(&postgres(), &secrets, retry_in_milliseconds(3)).await;
 
     counting.abort();
-    let error = outcome.err().expect("a server that hangs up is never reached");
+    let error = outcome
+        .err()
+        .expect("a server that hangs up is never reached");
     assert!(
         error.to_string().starts_with(POSTGRES_UNREACHABLE),
         "{error}"

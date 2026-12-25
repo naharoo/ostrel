@@ -100,6 +100,7 @@ mod polyglot;
 mod polyglot_signals;
 mod polyglot_window;
 mod postgres_backend;
+mod postgres_retention;
 mod process_group;
 mod progress;
 mod protocol;
