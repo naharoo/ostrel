@@ -59,10 +59,12 @@ async fn a_node_on_postgres_keeps_the_revisions_its_retention_says_and_sweeps_th
     assert_eq!(second.status, 200, "{:?}", second.body);
     let held_before = held_revisions(&revisions_held(&cluster, &admin).await?);
 
-    cluster.advance_clock(REVISION_AGE - AN_HOUR).await?;
+    cluster
+        .advance_clock(REVISION_AGE.saturating_sub(AN_HOUR))
+        .await?;
     cluster.until_sweeps_passed(SweepKind::Revisions).await?;
     let held_short_of_the_age = held_revisions(&revisions_held(&cluster, &admin).await?);
-    cluster.advance_clock(AN_HOUR * 2).await?;
+    cluster.advance_clock(AN_HOUR.saturating_mul(2)).await?;
     cluster.until_sweeps_passed(SweepKind::Revisions).await?;
     let held_after = held_revisions(&revisions_held(&cluster, &admin).await?);
 

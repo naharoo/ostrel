@@ -902,22 +902,24 @@ async fn a_reopen_whose_probe_notice_is_never_answered_fails_and_the_next_one_re
 }
 
 /// A node whose one command connection is open and which a server that answers nothing from now on is behind.
-async fn node_whose_server_has_gone_silent() -> (Running, Proxy, PostgresBackend) {
-    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
-    let commands = Proxy::start(address_of(running.admin_url()).unwrap())
-        .await
-        .unwrap();
-    let backend = node(settings_commanding_through(&running, &commands, &schema_name()).unwrap())
-        .await
-        .unwrap();
+async fn node_whose_server_has_gone_silent() -> Result<(Running, Proxy, PostgresBackend), BoxError>
+{
+    let running = support::start(Variant::Plain, NEWEST).await?;
+    let commands = Proxy::start(address_of(running.admin_url())?).await?;
+    let backend = node(settings_commanding_through(
+        &running,
+        &commands,
+        &schema_name(),
+    )?)
+    .await?;
     commands.freeze(true);
-    (running, commands, backend)
+    Ok((running, commands, backend))
 }
 
 #[tokio::test]
 async fn a_read_a_server_that_went_silent_never_answers_is_not_executed_within_twice_the_command_timeout()
  {
-    let (_running, commands, backend) = node_whose_server_has_gone_silent().await;
+    let (_running, commands, backend) = node_whose_server_has_gone_silent().await.unwrap();
 
     let answered = tokio::time::timeout(CONDITION_WITHIN, backend.now()).await;
 
@@ -937,7 +939,7 @@ async fn a_read_a_server_that_went_silent_never_answers_is_not_executed_within_t
 #[tokio::test]
 async fn a_write_a_server_that_went_silent_never_answers_is_ambiguous_within_twice_the_command_timeout()
  {
-    let (_running, commands, backend) = node_whose_server_has_gone_silent().await;
+    let (_running, commands, backend) = node_whose_server_has_gone_silent().await.unwrap();
 
     let answered = tokio::time::timeout(
         CONDITION_WITHIN,
