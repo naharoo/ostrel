@@ -22,8 +22,11 @@ $$;
 CREATE OR REPLACE FUNCTION {schema}.publish_event(p_channel text, p_payload text) RETURNS void
 LANGUAGE plpgsql AS $$
 BEGIN
-    IF p_channel IS NULL OR p_payload IS NULL THEN
+    IF p_channel IS NULL THEN
         RAISE EXCEPTION 'a notice has a NULL channel' USING ERRCODE = 'null_value_not_allowed';
+    END IF;
+    IF p_payload IS NULL THEN
+        RAISE EXCEPTION 'a notice has a NULL payload' USING ERRCODE = 'null_value_not_allowed';
     END IF;
     PERFORM pg_notify('{notice_prefix}' || ((hashtextextended(p_channel, 0) & 2147483647) % {notice_channels}),
         p_channel || E'\t' || p_payload);
