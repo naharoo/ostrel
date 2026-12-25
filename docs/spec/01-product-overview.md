@@ -14,7 +14,7 @@ Between callers and responders, Ostrel enforces:
 - authentication of workloads (Ostrel is an OAuth 2.0 authorization server for its clients) and of end users (Ostrel is a resource server for external OIDC issuers), and CEL-based authorization per operation;
 - observability (OpenTelemetry traces, structured logs, Prometheus metrics, audit log).
 
-Ostrel is stateless; all shared state lives in a pluggable **Backend** (v1: in-memory and Redis).
+Ostrel is stateless; all shared state lives in a pluggable **Backend** (in-memory, Redis and Postgres).
 
 ## 1.2 Goals
 
