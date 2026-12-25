@@ -1078,6 +1078,45 @@ async fn a_connection_a_migration_found_silent_is_never_lent_again() {
     assert_eq!(commands.accepted(), opened_before + 1);
 }
 
+/// The part of the migration whose statements the test keeps from the server, read from the same file `migrate`
+/// sends, so the bound the test expects is computed from the same text.
+const A_LATER_PART: &str = include_str!("../../src/sql/expiry.sql");
+
+#[tokio::test]
+async fn a_part_of_a_migration_the_server_never_answers_fails_bounded_by_the_parts_statements() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let commands = Proxy::start(address_of(running.admin_url()).unwrap())
+        .await
+        .unwrap();
+    let backend = PostgresBackend::connect(
+        settings_commanding_through_pool_of(&running, &commands, &schema_name(), 1)
+            .unwrap()
+            .without_notifications(),
+    )
+    .await
+    .unwrap();
+    // The migration passes BEGIN, the advisory lock, the schema and the earlier parts, and goes silent exactly
+    // at the part that holds this marker: the proxy swallows the batch that carries it, so only the client's own
+    // bound on that part can end the wait.
+    commands.swallow_from("expiry_claims_lapsing");
+
+    let answered = tokio::time::timeout(CONDITION_WITHIN, backend.migrate(LAYOUT_VERSION)).await;
+
+    let statements =
+        u32::try_from(A_LATER_PART.matches(';').count() + 1).expect("a part's statements count");
+    let error = answered
+        .expect("a migration hung on a part the server never answers")
+        .expect_err("a part the server never saw was answered");
+    assert!(
+        matches!(&error, BackendError::Ambiguous { source }
+        if source.downcast_ref::<PostgresBackendError>()
+            == Some(&PostgresBackendError::CommandUnanswered {
+                within: COMMAND_TIMEOUT * (statements + 1),
+            })),
+        "{error:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_migration_a_server_that_went_silent_never_answers_is_ambiguous_within_twice_the_command_timeout()
  {

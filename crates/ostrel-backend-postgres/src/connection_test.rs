@@ -241,6 +241,53 @@ async fn a_connection_the_server_ended_before_a_transaction_began_is_not_execute
     );
 }
 
+#[test]
+fn the_silence_bound_of_a_batch_grows_by_a_command_timeout_per_statement() {
+    let timeout = Duration::from_secs(1);
+
+    assert_eq!(
+        batch_silence_bound(timeout, "SELECT 1"),
+        Duration::from_secs(2),
+        "a batch of one statement keeps the bound of a single command"
+    );
+    assert_eq!(
+        batch_silence_bound(
+            timeout,
+            "CREATE TABLE a (); CREATE TABLE b (); CREATE TABLE c ();"
+        ),
+        Duration::from_secs(5)
+    );
+}
+
+#[tokio::test]
+async fn a_batch_whose_statements_each_run_close_to_the_command_timeout_is_not_cut_short() {
+    let server = TestServer::start(OLDEST).await.unwrap();
+    let timeout = Duration::from_secs(1);
+    let pool = pool_on(&server, 1, timeout).await;
+    let mut connection = pool.connection().await.unwrap();
+    // Three statements of 0.8 s each: every one finishes under the server's statement_timeout of one second,
+    // and together they pass the two-second bound of a single command.
+    let part = "SELECT pg_sleep(0.8); SELECT pg_sleep(0.8); SELECT pg_sleep(0.8)";
+
+    let transaction = pool.bounded_transaction(&mut connection).await.unwrap();
+    let finished = pool
+        .step_through_batch(part, async {
+            transaction
+                .batch_execute(part)
+                .await
+                .map_err(command_failed)
+        })
+        .await;
+
+    match finished {
+        Ok(()) => {}
+        Err(Stopped::Silent { within }) => {
+            panic!("a live server was cut short at {within:?}")
+        }
+        Err(Stopped::Failed(error)) => panic!("{error:?}"),
+    }
+}
+
 async fn failure_of(server: &TestServer, sql: &str) -> BackendError {
     let pool = pool_on(server, 1, Duration::from_secs(5)).await;
     let connection = pool.connection().await.unwrap();

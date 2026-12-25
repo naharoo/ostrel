@@ -22,6 +22,7 @@ struct State {
     parking: AtomicBool,
     parked: AtomicUsize,
     gate: Semaphore,
+    swallowing: Mutex<Option<Vec<u8>>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -49,6 +50,7 @@ impl Proxy {
             parking: AtomicBool::new(false),
             parked: AtomicUsize::new(0),
             gate: Semaphore::new(0),
+            swallowing: Mutex::new(None),
         });
         let accepting = tokio::spawn(accept(listener, Arc::clone(&state)));
         Ok(Self {
@@ -96,6 +98,14 @@ impl Proxy {
         self.state.frozen.send_replace(frozen);
     }
 
+    /// From the first chunk a client sends whose bytes (joined with what it sent before) hold `marker`, that
+    /// connection passes nothing more to the server, while the connection and the way back stay open: the server
+    /// never sees the command that carries the marker, so it answers everything before it and nothing from it on.
+    /// The trigger is the content, not a moment, so a test that swallows a named statement needs no timing.
+    pub(crate) fn swallow_from(&self, marker: &str) {
+        *locked(&self.state.swallowing) = Some(marker.as_bytes().to_vec());
+    }
+
     /// Where the connections made from now on go.
     pub(crate) fn retarget(&self, upstream: &str) {
         upstream.clone_into(&mut locked(&self.state.upstream));
@@ -139,7 +149,7 @@ async fn accept(listener: TcpListener, state: Arc<State>) {
         } else if silencing {
             tokio::spawn(forward_until_ready(client, upstream))
         } else {
-            tokio::spawn(forward(client, upstream, state.frozen.subscribe()))
+            tokio::spawn(forward(client, upstream, Arc::clone(&state)))
         };
         locked(&state.forwarding).push(forwarding.abort_handle());
     }
@@ -170,18 +180,60 @@ async fn parked_then_forwarded(client: TcpStream, upstream: String, state: Arc<S
             Err(_closed) => return,
         }
     }
-    forward(client, upstream, state.frozen.subscribe()).await;
+    forward(client, upstream, state).await;
 }
 
-async fn forward(mut client: TcpStream, upstream: String, frozen: watch::Receiver<bool>) {
+async fn forward(mut client: TcpStream, upstream: String, state: Arc<State>) {
     let Ok(mut server) = TcpStream::connect(upstream).await else {
         return;
     };
+    let frozen = state.frozen.subscribe();
     let (from_client, to_client) = client.split();
     let (from_server, to_server) = server.split();
     tokio::select! {
-        () = pass(from_client, to_server, frozen.clone()) => {}
+        () = pass_to_server(from_client, to_server, frozen.clone(), &state) => {}
         () = pass(from_server, to_client, frozen) => {}
+    }
+}
+
+/// [`pass`] towards the server, except that from the first chunk that completes the marker the proxy swallows,
+/// nothing more is written: the reading goes on, so the connection stays open and the client waits in silence.
+async fn pass_to_server(
+    mut from: impl AsyncRead + Unpin,
+    mut to: impl AsyncWrite + Unpin,
+    mut frozen: watch::Receiver<bool>,
+    state: &State,
+) {
+    let mut chunk = vec![0_u8; 8192];
+    let mut sent = Vec::new();
+    let mut swallowing = false;
+    loop {
+        let Ok(count @ 1..) = from.read(&mut chunk).await else {
+            return;
+        };
+        let Some(bytes) = chunk.get(..count) else {
+            return;
+        };
+        if swallowing {
+            continue;
+        }
+        if let Some(marker) = locked(&state.swallowing).clone() {
+            sent.extend_from_slice(bytes);
+            if sent.len() >= marker.len() && sent.windows(marker.len()).any(|seen| seen == marker) {
+                swallowing = true;
+                continue;
+            }
+            let keep = marker.len().saturating_sub(1);
+            if sent.len() > keep {
+                sent.drain(..sent.len() - keep);
+            }
+        }
+        if frozen.wait_for(|frozen| !*frozen).await.is_err() {
+            return;
+        }
+        if to.write_all(bytes).await.is_err() {
+            return;
+        }
     }
 }
 
