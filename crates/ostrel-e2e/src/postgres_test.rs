@@ -1,6 +1,8 @@
 use testcontainers::bollard::models::HostConfig;
 
-use crate::postgres::{CONFIG_PATH, Durability, ServerSettings, server_command, server_request};
+use crate::postgres::{
+    CONFIG_PATH, Durability, ServerSettings, server_command, server_request, usage_micros_of,
+};
 use crate::redis::Limits;
 
 #[test]
@@ -95,4 +97,18 @@ fn a_config_is_copied_into_the_container_where_the_server_reads_it_and_none_is_c
         "{copied:?}"
     );
     assert_eq!(without.copy_to_sources().count(), 0);
+}
+
+#[test]
+fn the_cpu_a_cgroup_used_is_the_usage_line_of_its_cpu_stat() {
+    let stat = "usage_usec 123456\nuser_usec 100000\nsystem_usec 23456\nnr_periods 0\n";
+
+    assert_eq!(usage_micros_of(stat), Some(123_456));
+}
+
+#[test]
+fn a_cpu_stat_without_a_usage_line_or_with_a_usage_that_is_no_number_gives_none() {
+    assert_eq!(usage_micros_of("user_usec 1\nsystem_usec 2\n"), None);
+    assert_eq!(usage_micros_of("usage_usec lots\n"), None);
+    assert_eq!(usage_micros_of(""), None);
 }
