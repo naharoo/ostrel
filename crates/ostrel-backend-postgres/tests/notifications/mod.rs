@@ -734,7 +734,8 @@ async fn queue_channel_of_each_connection(
 const CHANNELS_TO_SEARCH: u32 = 256;
 
 /// Until exactly one connection of the deployment that listens is idle after its probe, which is the last
-/// statement it runs before it listens for good.
+/// statement it runs before it listens for good. The connection the test never cuts is not counted: `subscribe`
+/// settled all three before the cut, so the last statement it ran is the settle's `SELECT 1`, never an `UNLISTEN`.
 async fn until_one_listen_connection_finished_its_probe(running: &Running) -> Result<(), BoxError> {
     tokio::time::timeout(CONDITION_WITHIN, async {
         loop {
