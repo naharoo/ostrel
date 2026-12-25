@@ -11,8 +11,8 @@
 #   bench-cluster.sh start         the service to BENCH_NODE_DESIRED_COUNT tasks, stable
 #   bench-cluster.sh reset         stop, unlink or drop-schemas, migrate, start: what the remote rig runs before each
 #                                  benchmark
-#   bench-cluster.sh up            stop, bootstrap on postgres, migrate, start: what `just bench-aws-up` runs after an
-#                                  apply
+#   bench-cluster.sh up            stop, migrate, start: what `just bench-aws-up` runs after an apply (on postgres it
+#                                  runs bootstrap on the bench host first: only the host's subnet reaches the database)
 #
 # Every task of a restarted service is a new task with a new address: the Cloud Map name answers with other
 # addresses afterwards, so whatever resolved it before a reset must resolve it again. A step that fails ends the script
@@ -377,11 +377,10 @@ case "$command_name" in
         ;;
     up)
         # A node task reserves its host whole, so a running service leaves the migrate task nowhere to be placed —
-        # and after an apply the service's tasks are on the old task definition anyway. On postgres the roles are
-        # bootstrapped first: an applied database holds only the master role, and migrate runs as the serving one.
-        [ "$BENCH_BACKEND" != postgres ] || check_schema_prefixes
+        # and after an apply the service's tasks are on the old task definition anyway. On postgres the bootstrap
+        # precedes this, on the bench host: only the host's subnet reaches the database, and migrate runs as the
+        # serving role the bootstrap makes.
         stop_service
-        [ "$BENCH_BACKEND" != postgres ] || bootstrap_roles
         migrate
         start_service
         ;;

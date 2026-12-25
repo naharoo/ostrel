@@ -110,6 +110,13 @@ case "${1:-}" in
     up)
         tofu -chdir="$project" apply
         eval "$(export_environment)"
+        # Only the bench host's subnet reaches the database, so the role bootstrap runs there, once cloud-init has
+        # written the script it runs.
+        if [ "${BENCH_BACKEND:-}" = postgres ]; then
+            [ -f "$ssh_config" ] || ssh_setup
+            ssh -F "$ssh_config" ostrel-bench 'cloud-init status --wait > /dev/null; /usr/local/bin/bench-cluster bootstrap' \
+                || fail "the bootstrap on the bench host failed; once the cause is fixed, run: ssh -F $ssh_config ostrel-bench /usr/local/bin/bench-cluster bootstrap"
+        fi
         "$here/bench-cluster.sh" up
         ;;
     migrate)

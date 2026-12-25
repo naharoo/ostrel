@@ -321,8 +321,8 @@ check "bootstrap creates the nodes' schema owned by the serving role" "1" "$(gre
 
 run_postgres sh "$script" up
 check "pg up exits 0" 0 "$status"
-check "pg up stops the nodes, bootstraps the roles, migrates and starts, and drops no schema" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$pg_secret_read" "$node_secret_read" "$runner_secret_read" "$psql_run" "$task_run" "$task_waited" "$task_read" "$service_up" "$up_waited")" "$(without_url_lines)"
-check "pg up drops nothing" "0" "$(grep -c "DROP SCHEMA" "$work/log.sql")"
+check "pg up stops, migrates and starts: the bootstrap runs on the bench host, which alone reaches the database" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$task_run" "$task_waited" "$task_read" "$service_up" "$up_waited")" "$(without_url_lines)"
+check "pg up touches no schema and no role" "" "$(cat "$work/log.sql")"
 
 # --- a command of the other Backend is refused before anything runs.
 run_postgres sh "$script" unlink

@@ -49,12 +49,24 @@ exit 0
 FAKE
 cat > "$work/bin/tofu" << 'FAKE'
 #!/usr/bin/env sh
+echo "tofu $*" >> "$FAKE_LOG"
 case "$*" in
+    *"output -json bench_host_environment"*) printf '{"BENCH_BACKEND":"%s"}' "${FAKE_ENV_BACKEND:-redis}" ;;
     *bench_host_instance_id*) printf 'i-0123' ;;
     *region*) printf 'r-1' ;;
 esac
 FAKE
-chmod +x "$work/bin/rsync" "$work/bin/tofu"
+cat > "$work/bin/ssh" << 'FAKE'
+#!/usr/bin/env sh
+echo "ssh $*" >> "$FAKE_LOG"
+[ -z "${FAKE_SSH_FAILS:-}" ] || exit 255
+exit 0
+FAKE
+cat > "$repo/deploy/bench/aws/scripts/bench-cluster.sh" << 'FAKE'
+#!/usr/bin/env sh
+echo "bench-cluster $*" >> "$FAKE_LOG"
+FAKE
+chmod +x "$work/bin/rsync" "$work/bin/tofu" "$work/bin/ssh" "$repo/deploy/bench/aws/scripts/bench-cluster.sh"
 
 run_script() { # NAME=value assignments, then the arguments of bench-aws.sh after a --
     : > "$work/log"
@@ -98,7 +110,31 @@ check "sync leaves no revision file behind when rsync fails" "no" "$([ -e "$repo
 # --- the revision file is the head and the count of dirty files, as the host will see it.
 run_script -- sync
 check "the revision file holds the head" "$(git -C "$repo" rev-parse HEAD)" "$(sed -n 1p "$work/log.revision")"
-check "the revision file counts the files that are not committed" "dirty files: 5" "$(sed -n 2p "$work/log.revision")"
+check "the revision file counts the files that are not committed" "dirty files: 6" "$(sed -n 2p "$work/log.revision")"
+
+# --- up applies and moves the nodes; on Postgres the role bootstrap runs on the bench host first, because only the
+# host's subnet reaches the database.
+bootstrap_line="ssh -F $repo/deploy/bench/aws/ssh_config ostrel-bench cloud-init status --wait > /dev/null; /usr/local/bin/bench-cluster bootstrap"
+run_script -- up
+check "up on the cache exits 0" 0 "$status"
+check "up applies first" 1 "$(grep -c "^tofu -chdir=$repo/deploy/bench/aws apply\$" "$work/log")"
+check "up moves the nodes through bench-cluster" 1 "$(grep -c '^bench-cluster up$' "$work/log")"
+check "up on the cache opens no ssh" 0 "$(grep -c '^ssh ' "$work/log")"
+
+run_script FAKE_ENV_BACKEND=postgres -- up
+check "up on the database exits 0" 0 "$status"
+check "up on the database bootstraps on the bench host once cloud-init is done" 1 "$(grep -cxF "$bootstrap_line" "$work/log")"
+check "up on the database moves the nodes after the bootstrap" "bench-cluster up" "$(tail -1 "$work/log")"
+
+rm -f "$repo/deploy/bench/aws/ssh_config"
+run_script FAKE_ENV_BACKEND=postgres -- up
+check "up on the database writes the ssh config it needs when there is none" 1 "$(grep -c "IdentityFile $work/home/.ssh/key\$" "$repo/deploy/bench/aws/ssh_config")"
+check "up on the database still bootstraps over the config it wrote" 1 "$(grep -cxF "$bootstrap_line" "$work/log")"
+
+run_script FAKE_ENV_BACKEND=postgres FAKE_SSH_FAILS=1 -- up
+check "up fails when the bootstrap on the host fails" 1 "$([ "$status" -ne 0 ] && echo 1 || echo 0)"
+check "up does not move the nodes when the bootstrap failed" 0 "$(grep -c '^bench-cluster up$' "$work/log")"
+check "up says how to run the bootstrap again" 1 "$(grep -c 'run: ssh -F .*bench-cluster bootstrap$' "$work/out")"
 
 # --- ssh: an existing key the script did not make is refused, and its own is replaced.
 run_script -- ssh
