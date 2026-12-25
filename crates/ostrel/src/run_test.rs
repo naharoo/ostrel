@@ -108,3 +108,72 @@ fn a_refused_contract_writes_its_refusal_to_the_error_stream_alone() {
         b"a contract push needs a bearer token in the `OSTREL_TOKEN` environment variable\n"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn migrate_attempts_a_first_connection_five_times_over_thirty_seconds_before_it_gives_up() {
+    let (_held, address) = crate::test_support::refusing();
+    let dir = tempfile::tempdir().expect("a directory of the test's own");
+    let path = dir.path().join("ostrel.yaml");
+    std::fs::write(
+        &path,
+        "\
+cluster:
+  name: test-cluster
+backend:
+  kind: postgres
+  postgres:
+    url_env: OSTREL_POSTGRES_URL
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:7700
+    require_client_auth: false
+auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
+",
+    )
+    .expect("the config is written");
+    let cli = <Cli as clap::Parser>::try_parse_from([
+        std::ffi::OsString::from("ostrel"),
+        "--config".into(),
+        path.into_os_string(),
+        "migrate".into(),
+    ])
+    .expect("migrate parses");
+    let url = format!("postgres://ostrel:secret@{address}/ostrel");
+    let (mut out, mut err, mut input) = (Vec::new(), Vec::new(), &b""[..]);
+    let at_url = |name: &str| (name == "OSTREL_POSTGRES_URL").then(|| url.clone().into());
+    let mut io = io_over(
+        &mut out,
+        &mut err,
+        &mut input,
+        ostrel_config::SecretSource {
+            env_var: &at_url,
+            read_file: &|_| Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        },
+    );
+    let started = tokio::time::Instant::now();
+
+    let refused = migrated(&cli, &mut io).await;
+
+    let error = refused.expect_err("nothing listens there");
+    assert!(
+        error
+            .to_string()
+            .starts_with("the backend cannot be reached: cannot connect to Postgres: "),
+        "{error}"
+    );
+    let waited = started.elapsed();
+    assert!(
+        waited >= std::time::Duration::from_secs(2 + 4 + 8 + 16),
+        "{waited:?}"
+    );
+    assert!(
+        waited < std::time::Duration::from_secs(2 + 4 + 8 + 16 + 32),
+        "{waited:?}"
+    );
+}
