@@ -260,22 +260,21 @@ fn the_silence_bound_of_a_batch_grows_by_a_command_timeout_per_statement() {
 }
 
 #[tokio::test]
-async fn a_batch_whose_statements_each_run_close_to_the_command_timeout_is_not_cut_short() {
+async fn a_batch_that_outlives_the_bound_of_a_single_command_is_not_cut_short() {
     let server = TestServer::start(OLDEST).await.unwrap();
     let timeout = Duration::from_secs(1);
     let pool = pool_on(&server, 1, timeout).await;
     let mut connection = pool.connection().await.unwrap();
-    // Five statements of 0.5 s each: every one finishes at half the server's statement_timeout of one
-    // second, and together they pass the two-second bound of a single command while staying far under the
-    // batch's own bound of six seconds.
-    let part = "SELECT pg_sleep(0.5); SELECT pg_sleep(0.5); SELECT pg_sleep(0.5); \
-                SELECT pg_sleep(0.5); SELECT pg_sleep(0.5)";
+    // Twenty-five statements of 0.1 s each: every one finishes at a tenth of the server's statement_timeout
+    // of one second, and together they pass the two-second bound of a single command while staying far under
+    // the batch's own bound of twenty-six seconds.
+    let part = vec!["SELECT pg_sleep(0.1)"; 25].join("; ");
 
     let transaction = pool.bounded_transaction(&mut connection).await.unwrap();
     let finished = pool
-        .step_through_batch(part, async {
+        .step_through_batch(&part, async {
             transaction
-                .batch_execute(part)
+                .batch_execute(&part)
                 .await
                 .map_err(command_failed)
         })
