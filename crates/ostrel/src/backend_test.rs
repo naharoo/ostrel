@@ -590,9 +590,9 @@ async fn a_postgres_that_refuses_the_node_in_any_other_way_is_not_attempted_agai
 #[test]
 fn a_postgres_is_set_up_keeping_what_the_node_retains() {
     let retention = Retention {
-        audit: Duration::from_secs(3 * 3600),
+        audit: Duration::from_hours(3),
         revisions: NonZeroU32::new(2).expect("two is not zero"),
-        revision_age: Duration::from_secs(5 * 3600),
+        revision_age: Duration::from_hours(5),
     };
     let at = postgres_at("postgres://ostrel:secret@db.invalid:5432/ostrel".to_owned());
     let secrets = SecretSource {
