@@ -233,15 +233,15 @@ fn every_flag_the_remote_rig_cannot_honour_is_refused_with_its_reason() {
     );
     assert_eq!(
         refused_text(&["--backend", "memory"]),
-        "`--backend memory` is not run remotely: the remote rig measures the Redis the nodes were given"
+        "`--backend memory` is not run remotely: the remote rig measures the one Backend the nodes were given, which `--backend redis` or `--backend postgres` names"
     );
     assert_eq!(
         refused_text(&["--backend", "both"]),
-        "`--backend both` is not run remotely: the remote rig measures the Redis the nodes were given"
+        "`--backend both` is not run remotely: the remote rig measures the one Backend the nodes were given, which `--backend redis` or `--backend postgres` names"
     );
     assert_eq!(
         refused_text(&["--backend", "all"]),
-        "`--backend all` is not run remotely: the remote rig measures the Redis the nodes were given"
+        "`--backend all` is not run remotely: the remote rig measures the one Backend the nodes were given, which `--backend redis` or `--backend postgres` names"
     );
 }
 
