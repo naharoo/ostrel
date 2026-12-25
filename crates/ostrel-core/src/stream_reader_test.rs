@@ -624,7 +624,9 @@ async fn the_grant_of_a_channel_of_a_call_that_ended_reads_as_closed() {
         .await
         .expect("the call is cancelled");
     let up = stream(call_id, StreamDirection::Up);
-    assert!(state_of(&backend, &up).await.call_terminal);
+    let state = state_of(&backend, &up).await;
+    assert!(state.call_terminal);
+    assert!(!state.closed, "the cancel ends the call, not the channel");
 
     let grant = CreditForwarder::up(call_id, 4, 100)
         .forward(&backend)
