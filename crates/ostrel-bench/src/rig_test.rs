@@ -5,7 +5,7 @@ use ostrel_bench::args::Options;
 
 use ostrel_bench::postgres::{PostgresRig, Route};
 
-use super::{Backend, Settings, cluster_options_of, poll_note};
+use super::{Backend, Settings, cluster_options_of, in_process_note, poll_note};
 
 fn options(args: &[&str]) -> Options {
     Options::parse(
@@ -115,4 +115,77 @@ fn the_rows_behind_a_pooler_say_how_often_their_nodes_poll_and_no_other_row_says
         poll_note(Backend::Postgres(PostgresRig::default()), &told),
         None
     );
+}
+
+const ASYNCHRONOUS: ostrel_bench::postgres::Durability =
+    ostrel_bench::postgres::Durability::Asynchronous;
+
+fn postgres(route: Route, durability: ostrel_bench::postgres::Durability) -> Backend {
+    Backend::Postgres(PostgresRig { route, durability })
+}
+
+#[test]
+fn the_four_rows_of_postgres_and_the_other_two_are_labelled_each_by_its_own_name() {
+    let durable = ostrel_bench::postgres::Durability::Durable;
+
+    assert_eq!(Backend::Redis.name(), "redis");
+    assert_eq!(Backend::Memory.name(), "memory");
+    assert_eq!(postgres(Route::Direct, durable).name(), "postgres");
+    assert_eq!(
+        postgres(Route::Direct, ASYNCHRONOUS).name(),
+        "postgres-async"
+    );
+    assert_eq!(postgres(Route::PgBouncer, durable).name(), "postgres-pgbouncer");
+    assert_eq!(
+        postgres(Route::PgBouncer, ASYNCHRONOUS).name(),
+        "postgres-pgbouncer-async"
+    );
+}
+
+#[test]
+fn a_benchmark_that_runs_in_process_is_labelled_by_the_direct_connection_it_measured() {
+    for name in ["claim", "revision-sweep", "branches", "waiters", "herd"] {
+        assert_eq!(BOUNCED.measured_by(name).name(), "postgres", "{name}");
+        assert_eq!(
+            postgres(Route::PgBouncer, ASYNCHRONOUS).measured_by(name).name(),
+            "postgres-async",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_benchmark_a_node_serves_keeps_the_label_of_the_route_it_went_through() {
+    for name in ["unary", "watch", "slow-backend", "connections"] {
+        assert_eq!(BOUNCED.measured_by(name), BOUNCED, "{name}");
+    }
+}
+
+#[test]
+fn no_other_row_changes_its_label_in_process() {
+    for backend in [
+        Backend::Redis,
+        Backend::Memory,
+        Backend::Postgres(PostgresRig::default()),
+    ] {
+        assert_eq!(backend.measured_by("claim"), backend);
+    }
+}
+
+#[test]
+fn a_row_behind_a_pooler_says_its_in_process_benchmarks_bypass_it_and_no_other_row_says_so() {
+    assert_eq!(
+        in_process_note(BOUNCED).as_deref(),
+        Some(
+            "[postgres-pgbouncer] the in-process benchmarks (claim, revision-sweep, branches, waiters, herd) call the Backend port straight at the server and bypass the pooler: their rows are labelled [postgres]"
+        )
+    );
+    assert_eq!(
+        in_process_note(postgres(Route::PgBouncer, ASYNCHRONOUS)).as_deref(),
+        Some(
+            "[postgres-pgbouncer-async] the in-process benchmarks (claim, revision-sweep, branches, waiters, herd) call the Backend port straight at the server and bypass the pooler: their rows are labelled [postgres-async]"
+        )
+    );
+    assert_eq!(in_process_note(Backend::Redis), None);
+    assert_eq!(in_process_note(Backend::Postgres(PostgresRig::default())), None);
 }
