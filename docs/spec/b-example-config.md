@@ -126,7 +126,7 @@ observability:
   otlp: { endpoint: http://otel-collector.observability:4317, protocol: grpc, sample_ratio: 0.1 }
 ```
 
-The same cluster on the Postgres Backend differs in its `backend` block alone. A second, smaller example shows it, for a cluster whose command connections go through a transaction pooler while the `LISTEN` connections take a direct URL ([§21a](21a-backend-postgres.md)):
+The same cluster on the Postgres Backend differs in its `backend` block alone; a second, smaller example shows that block in a minimal cluster whose command connections go through a transaction pooler while the `LISTEN` connections take a direct URL ([§21a](21a-backend-postgres.md)):
 
 ```yaml
 cluster:
