@@ -1,5 +1,5 @@
-//! A TCP forwarder between a node and a server that a test cuts, refuses, silences and points elsewhere, so that a
-//! listen connection is lost, kept down, left answering nothing and sent to a place where `LISTEN` does not work at
+//! A TCP forwarder between a node and a server that a test cuts, refuses, silences, freezes and points elsewhere, so
+//! that a connection is lost, kept down, left answering nothing and sent to a place where `LISTEN` does not work at
 //! the moments the test says.
 
 use std::io;
@@ -7,8 +7,9 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinHandle};
 
 struct State {
@@ -17,6 +18,7 @@ struct State {
     silencing: AtomicBool,
     accepted: AtomicUsize,
     forwarding: Mutex<Vec<AbortHandle>>,
+    frozen: watch::Sender<bool>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -40,6 +42,7 @@ impl Proxy {
             silencing: AtomicBool::new(false),
             accepted: AtomicUsize::new(0),
             forwarding: Mutex::new(Vec::new()),
+            frozen: watch::channel(false).0,
         });
         let accepting = tokio::spawn(accept(listener, Arc::clone(&state)));
         Ok(Self {
@@ -63,6 +66,12 @@ impl Proxy {
     /// from then on is held open and answered nothing.
     pub(crate) fn silence(&self, silencing: bool) {
         self.state.silencing.store(silencing, Ordering::SeqCst);
+    }
+
+    /// Whether every connection through the proxy, those open now included, holds the bytes it is passed instead
+    /// of forwarding them, and forwards them when it is unfrozen: a server that was answering and now says nothing.
+    pub(crate) fn freeze(&self, frozen: bool) {
+        self.state.frozen.send_replace(frozen);
     }
 
     /// Where the connections made from now on go.
@@ -105,15 +114,44 @@ async fn accept(listener: TcpListener, state: Arc<State>) {
         let forwarding = if silencing {
             tokio::spawn(forward_until_ready(client, upstream))
         } else {
-            tokio::spawn(forward(client, upstream))
+            tokio::spawn(forward(client, upstream, state.frozen.subscribe()))
         };
         locked(&state.forwarding).push(forwarding.abort_handle());
     }
 }
 
-async fn forward(mut client: TcpStream, upstream: String) {
-    if let Ok(mut server) = TcpStream::connect(upstream).await {
-        drop(copy_bidirectional(&mut client, &mut server).await);
+async fn forward(mut client: TcpStream, upstream: String, frozen: watch::Receiver<bool>) {
+    let Ok(mut server) = TcpStream::connect(upstream).await else {
+        return;
+    };
+    let (from_client, to_client) = client.split();
+    let (from_server, to_server) = server.split();
+    tokio::select! {
+        () = pass(from_client, to_server, frozen.clone()) => {}
+        () = pass(from_server, to_client, frozen) => {}
+    }
+}
+
+/// Passes what `from` sends on to `to` until either ends, holding each chunk for as long as the proxy is frozen.
+async fn pass(
+    mut from: impl AsyncRead + Unpin,
+    mut to: impl AsyncWrite + Unpin,
+    mut frozen: watch::Receiver<bool>,
+) {
+    let mut chunk = vec![0_u8; 8192];
+    loop {
+        let Ok(count @ 1..) = from.read(&mut chunk).await else {
+            return;
+        };
+        let Some(bytes) = chunk.get(..count) else {
+            return;
+        };
+        if frozen.wait_for(|frozen| !*frozen).await.is_err() {
+            return;
+        }
+        if to.write_all(bytes).await.is_err() {
+            return;
+        }
     }
 }
 

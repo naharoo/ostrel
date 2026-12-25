@@ -104,6 +104,21 @@ fn settings_listening_through(
     .with_listen_url(&reaching(running.admin_url(), &proxy.address())?, None)?)
 }
 
+/// Settings whose commands go through `commands`, and whose listen connections go to the same place.
+fn settings_commanding_through(
+    running: &Running,
+    commands: &Proxy,
+    schema: &str,
+) -> Result<PostgresSettings, BoxError> {
+    Ok(PostgresSettings::new(
+        &reaching(running.admin_url(), &commands.address())?,
+        None,
+        SchemaName::new(schema)?,
+        NonZeroU32::new(4).ok_or("a pool needs a connection")?,
+        COMMAND_TIMEOUT,
+    )?)
+}
+
 /// A node that commands go to `running` directly and whose listen connections go through `proxy`.
 async fn node_listening_through(
     running: &Running,
@@ -687,6 +702,66 @@ async fn losing_two_of_three_listen_connections_at_once_interrupts_once_and_resu
     assert_eq!(held_while_both_are_down, None);
     assert_eq!(told_up, resumed());
     assert_eq!(next(&mut events).await.unwrap(), changed(7));
+    assert_eq!(held(&mut events).await, None);
+}
+
+#[tokio::test]
+async fn a_start_whose_command_connection_authenticates_and_then_answers_nothing_is_refused_within_the_command_timeout()
+ {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let proxy = Proxy::start(address_of(running.admin_url()).unwrap())
+        .await
+        .unwrap();
+    proxy.silence(true);
+    let settings = settings_commanding_through(&running, &proxy, &schema_name()).unwrap();
+
+    let started = tokio::time::timeout(CONDITION_WITHIN, PostgresBackend::connect(settings)).await;
+
+    let refused = started
+        .expect("the start hung on a command connection that answers nothing")
+        .err()
+        .expect("a command connection that answers nothing was accepted");
+    assert_eq!(
+        refused.to_string(),
+        "a connection to Postgres answered nothing within 1s; check that backend.postgres.url \
+         reaches a server that answers"
+    );
+}
+
+#[tokio::test]
+async fn a_reopen_whose_probe_notice_is_never_answered_fails_and_the_next_one_resumes_delivery() {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let direct = address_of(running.admin_url()).unwrap().to_owned();
+    let commands = Proxy::start(&direct).await.unwrap();
+    let listening = Proxy::start(&direct).await.unwrap();
+    let backend = node(
+        settings_commanding_through(&running, &commands, &schema_name())
+            .unwrap()
+            .with_listen_url(
+                &reaching(running.admin_url(), &listening.address()).unwrap(),
+                None,
+            )
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let mut events = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    commands.freeze(true);
+    let before = listening.accepted();
+    listening.cut();
+    let told_down = next(&mut events).await.unwrap();
+    until_accepted(&listening, before + 2).await.unwrap();
+    commands.freeze(false);
+    let told_up = next(&mut events).await.unwrap();
+    backend
+        .notify(Channel::Contracts, changed(5))
+        .await
+        .unwrap();
+
+    assert_eq!(told_down, interrupted());
+    assert_eq!(told_up, resumed());
+    assert_eq!(next(&mut events).await.unwrap(), changed(5));
     assert_eq!(held(&mut events).await, None);
 }
 
