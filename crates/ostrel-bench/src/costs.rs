@@ -7,7 +7,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::keyspace::{Keyspace, Store};
+use crate::keyspace::{BackendKind, Keyspace};
 use bytes::Bytes;
 use ostrel_backend::Backend;
 use ostrel_backend::types::Retention;
@@ -66,8 +66,8 @@ async fn backend_with(
 ) -> Result<Arc<dyn Backend>, BenchError> {
     let id = CallId::generate().to_string();
     let pool = NonZeroU32::new(16).ok_or("a pool needs a connection")?;
-    match keys.store {
-        Store::Redis => {
+    match keys.kind {
+        BackendKind::Redis => {
             let settings = RedisSettings::new(
                 RedisTarget::standalone(keys.url)?,
                 KeyPrefix::new(keys.key_prefix(name, &id))?,
@@ -80,7 +80,7 @@ async fn backend_with(
             };
             Ok(Arc::new(RedisBackend::connect(settings).await?))
         }
-        Store::Postgres => {
+        BackendKind::Postgres => {
             let schema = schema_of(keys.prefix(), name, &schema_id(&id))?;
             let settings = || {
                 let settings = PostgresSettings::new(

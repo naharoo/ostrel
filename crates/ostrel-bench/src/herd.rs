@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::costs::{backend_on, claim_of, parsed, queue_for, registration_of, unassigned_for};
-use crate::keyspace::{Keyspace, Store};
+use crate::keyspace::{BackendKind, Keyspace};
 use crate::rig::BenchError;
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::{CpuMicros, parse_redis_cpu, section_of};
@@ -484,7 +484,7 @@ impl Scripts {
 
 /// What Redis counted so far; `None` on a Backend that keeps no such counters.
 async fn scripts_of(keys: Keyspace<'_>) -> Result<Option<Scripts>, BenchError> {
-    if keys.store == Store::Postgres {
+    if keys.kind == BackendKind::Postgres {
         return Ok(None);
     }
     let report = ostrel_bench::valkey_reading::info_of(keys.url, "everything").await?;

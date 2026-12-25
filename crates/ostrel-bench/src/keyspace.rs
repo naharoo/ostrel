@@ -3,7 +3,7 @@
 
 /// Which Backend a keyspace is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Store {
+pub(crate) enum BackendKind {
     Redis,
     Postgres,
 }
@@ -14,7 +14,7 @@ pub(crate) enum Store {
 pub(crate) struct Keyspace<'a> {
     pub(crate) url: &'a str,
     prefix: &'a str,
-    pub(crate) store: Store,
+    pub(crate) kind: BackendKind,
 }
 
 /// What the local rig's Backend, which is its own and shared with nobody, keys its benchmarks under.
@@ -34,7 +34,7 @@ impl<'a> Keyspace<'a> {
         Self {
             url,
             prefix,
-            store: Store::Redis,
+            kind: BackendKind::Redis,
         }
     }
 
@@ -48,7 +48,7 @@ impl<'a> Keyspace<'a> {
         Self {
             url,
             prefix,
-            store: Store::Postgres,
+            kind: BackendKind::Postgres,
         }
     }
 
