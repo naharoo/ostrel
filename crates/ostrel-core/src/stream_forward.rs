@@ -51,8 +51,9 @@ impl StreamForward {
     }
 
     /// Reads what the other client wrote, batch after batch while a read filled its batch, and the grant: at a
-    /// wake and at every poll, which a stream polls for while the client's channel is open. A read the Backend failed is left
-    /// to the next wake and the entries read before it are returned.
+    /// wake and at every poll, which a stream polls for while the client's channel is open or its reader still
+    /// lives; only a grant read that found the channel closed ends the polling for credit. A read the Backend
+    /// failed is left to the next wake and the entries read before it are returned.
     pub async fn pass(
         mut self,
         read: ReadStream,
