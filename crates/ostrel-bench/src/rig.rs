@@ -628,3 +628,7 @@ pub(crate) fn contracts() -> [(&'static str, &'static [u8]); 2] {
         (example_contract::PACKAGE, example_contract::DESCRIPTOR_SET),
     ]
 }
+
+#[cfg(test)]
+#[path = "rig_test.rs"]
+mod rig_test;

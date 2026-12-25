@@ -149,23 +149,19 @@ fn decomposition_is_refused_on_postgres_when_asked_for_by_name() {
 }
 
 #[test]
-fn a_latency_on_the_link_to_postgres_is_refused() {
-    let refused = parse(&["--backend", "postgres", "--backend-latency-ms", "5"]).unwrap_err();
+fn a_latency_on_the_link_to_postgres_is_taken() {
+    let options = parse(&["--backend", "postgres", "--backend-latency-ms", "5"]).unwrap();
 
-    assert_eq!(refused, ArgsError::LatencyOnPostgres);
+    assert_eq!(options.backend_latency_ms, Some(5));
     assert_eq!(
-        refused.to_string(),
-        "`--backend-latency-ms` is not run on Postgres: the latency is put on the link to Redis, and Postgres has no relay for it"
+        options.backends,
+        Backends::Postgres(PostgresRig::default())
     );
 }
 
 #[test]
-fn the_slow_backend_benchmark_is_refused_on_postgres_when_asked_for_by_name() {
-    let refused = parse(&["--backend", "postgres", "--only", "slow-backend"]).unwrap_err();
+fn the_slow_backend_benchmark_is_taken_on_postgres_when_asked_for_by_name() {
+    let options = parse(&["--backend", "postgres", "--only", "slow-backend"]).unwrap();
 
-    assert_eq!(refused, ArgsError::SlowBackendOnPostgres);
-    assert_eq!(
-        refused.to_string(),
-        "`slow-backend` is not run on Postgres: a latency is put on the link to Redis, which Postgres has no relay for"
-    );
+    assert_eq!(options.only, ["slow-backend"]);
 }

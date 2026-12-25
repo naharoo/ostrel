@@ -42,26 +42,23 @@ fn a_synchronous_commit_setting_is_on_or_off_and_any_other_is_refused_by_name() 
 }
 
 #[test]
-fn decomposition_and_the_latency_benchmark_are_not_run_on_postgres_and_say_why() {
+fn decomposition_is_not_run_on_postgres_and_says_why() {
     assert_eq!(
         skipped("decomposition"),
         Some(
             "it counts what Redis ran and used, and what it would read from Postgres is not designed"
         )
     );
-    assert_eq!(
-        skipped("slow-backend"),
-        Some("a latency is put on the link to Redis, which Postgres has no relay for")
-    );
 }
 
 #[test]
-fn every_other_benchmark_runs_on_postgres() {
+fn every_other_benchmark_runs_on_postgres_the_slow_backend_one_through_the_relay_among_them() {
     for name in crate::selection::BENCHMARKS {
-        if !matches!(name, "decomposition" | "slow-backend") {
+        if name != "decomposition" {
             assert_eq!(skipped(name), None, "{name}");
         }
     }
+    assert!(crate::selection::BENCHMARKS.contains(&"slow-backend"));
 }
 
 #[test]
