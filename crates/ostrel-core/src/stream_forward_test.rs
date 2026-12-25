@@ -312,13 +312,14 @@ async fn credit_granted_after_a_read_that_found_the_client_unblocked_is_passed_a
 }
 
 #[tokio::test]
-async fn a_grant_read_that_found_the_channel_closed_ends_the_polls_and_the_reads() {
+async fn a_grant_read_that_found_the_channel_closed_ends_the_polls_but_a_wake_still_reads() {
     let script = Script::default();
     script.tell(Ok(Forward {
         credits: None,
         blocked: false,
         closed: true,
     }));
+    script.tell(Ok(grant(3, false)));
     let (forward, _woken) = StreamForward::new(
         None,
         Some(CreditForwarder::down(CallId::generate(), 4, 100)),
@@ -327,12 +328,15 @@ async fn a_grant_read_that_found_the_channel_closed_ends_the_polls_and_the_reads
     .await;
     assert!(!forward.polls());
 
-    let (_forward, due) = forward
+    let (_forward, woken) = forward
         .pass(script.reading(), script.telling(), Cause::Woken)
         .await;
 
-    assert_eq!(due.credits, None);
-    assert_eq!(script.tells(), 1, "a closed channel is read once");
+    assert_eq!(
+        woken.credits,
+        Some(Credits { items: 3, bytes: 0 }),
+        "a Responder may still add to the window of a channel the caller half-closed, and the caller is told"
+    );
 }
 
 #[tokio::test]

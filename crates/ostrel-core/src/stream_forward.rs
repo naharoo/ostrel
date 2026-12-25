@@ -30,7 +30,7 @@ pub struct StreamForward {
     /// Whether the channel was found with a gap, so that what follows it is never forwarded.
     broken: bool,
     told: Option<CreditForwarder>,
-    /// Whether the client closed its channel or the call is over, after which no grant is read.
+    /// Whether the client closed its channel or the call is over, after which the stream no longer polls for credit.
     credits_closed: bool,
 }
 
@@ -51,7 +51,7 @@ impl StreamForward {
     }
 
     /// Reads what the other client wrote, batch after batch while a read filled its batch, and the grant: at a
-    /// wake and at every poll while the client's channel is open. A read the Backend failed is left
+    /// wake and at every poll, which a stream polls for while the client's channel is open. A read the Backend failed is left
     /// to the next wake and the entries read before it are returned.
     pub async fn pass(
         mut self,
@@ -104,9 +104,6 @@ impl StreamForward {
     }
 
     async fn read_credits(&mut self, tell: &TellCredits, passed: &mut Passed) {
-        if self.credits_closed {
-            return;
-        }
         let Some(forwarder) = self.told.take() else {
             return;
         };
