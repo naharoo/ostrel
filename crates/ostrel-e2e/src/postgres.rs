@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ostrel_backend_postgres::{PostgresBackend, PostgresSettings, SchemaName};
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, GenericImage, ImageExt as _};
+use testcontainers::{ContainerAsync, ContainerRequest, GenericImage, ImageExt as _};
 
 use crate::cluster::{ClusterError, ClusterOptions, Deployment, Migration};
 use crate::node_config::{BackendChoice, PostgresSection};
@@ -69,6 +69,29 @@ fn server_command(settings: &ServerSettings) -> Vec<String> {
     command
 }
 
+/// The container request of a server started as `settings` say: its command, the CPU and memory it may use, and the
+/// config file it is given.
+fn server_request(name: &str, settings: ServerSettings) -> ContainerRequest<GenericImage> {
+    let limits = settings.limits;
+    let mut request = GenericImage::new(SERVER.0, SERVER.1)
+        .with_exposed_port(PORT.tcp())
+        .with_wait_for(WaitFor::message_on_stderr(SERVER_READY))
+        .with_env_var("POSTGRES_PASSWORD", PASSWORD)
+        .with_container_name(name)
+        .with_cmd(server_command(&settings))
+        .with_host_config_modifier(move |host| {
+            if let Some(Limits { cpus, memory_bytes }) = limits {
+                host.nano_cpus = Some(i64::from(cpus) * 1_000_000_000);
+                host.memory = Some(memory_bytes);
+                host.memory_swap = Some(memory_bytes);
+            }
+        });
+    if let Some(config) = settings.config {
+        request = request.with_copy_to(CONFIG_PATH, config.into_bytes());
+    }
+    request
+}
+
 /// How the nodes reach the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
@@ -104,24 +127,7 @@ impl PostgresStack {
         settings: ServerSettings,
     ) -> Result<Arc<Self>, PostgresUnavailable> {
         let name = crate::container_name::unique("postgres");
-        let limits = settings.limits;
-        let mut image = GenericImage::new(SERVER.0, SERVER.1)
-            .with_exposed_port(PORT.tcp())
-            .with_wait_for(WaitFor::message_on_stderr(SERVER_READY))
-            .with_env_var("POSTGRES_PASSWORD", PASSWORD)
-            .with_container_name(&name)
-            .with_cmd(server_command(&settings))
-            .with_host_config_modifier(move |host| {
-                if let Some(Limits { cpus, memory_bytes }) = limits {
-                    host.nano_cpus = Some(i64::from(cpus) * 1_000_000_000);
-                    host.memory = Some(memory_bytes);
-                    host.memory_swap = Some(memory_bytes);
-                }
-            });
-        if let Some(config) = settings.config {
-            image = image.with_copy_to(CONFIG_PATH, config.into_bytes());
-        }
-        let container = image.start().await?;
+        let container = server_request(&name, settings).start().await?;
         let host = container.get_host().await?;
         let port = container.get_host_port_ipv4(PORT).await?;
         let url = format!("postgres://postgres:{PASSWORD}@{host}:{port}/postgres");
