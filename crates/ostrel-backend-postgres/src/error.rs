@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::io;
+use std::time::Duration;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::ExpiryKind;
@@ -27,6 +28,8 @@ pub enum PostgresBackendError {
     SeqExhausted,
     #[error("the revision numbers of contract {package} are exhausted")]
     RevisionsExhausted { package: ContractPackage },
+    #[error("a command to Postgres answered nothing within {within:?}")]
+    CommandUnanswered { within: Duration },
 }
 
 impl From<PostgresBackendError> for BackendError {
@@ -64,7 +67,7 @@ pub enum ConnectError {
     #[error(
         "a connection to Postgres answered nothing within {within:?}; check that backend.postgres.url reaches a server that answers"
     )]
-    CommandUnanswered { within: std::time::Duration },
+    CommandUnanswered { within: Duration },
     #[error("Postgres {found} is older than the Postgres {required} this node needs")]
     ServerTooOld { found: String, required: u32 },
     #[error("Postgres reported the version {reported:?}, which is not a version number")]
@@ -79,11 +82,11 @@ pub enum ConnectError {
     #[error(
         "a notice sent on a Postgres connection did not arrive on a connection that listens within {within:?}; LISTEN does not work through a transaction pooler or on another database: set backend.postgres.notifications.enabled to false, or give backend.postgres.notifications.url a URL that reaches the server directly"
     )]
-    NoticeNotReceived { within: std::time::Duration },
+    NoticeNotReceived { within: Duration },
     #[error(
         "a connection that listens for notices answered nothing within {within:?}; check that backend.postgres.notifications.url reaches the server directly, or set backend.postgres.notifications.enabled to false"
     )]
-    ListenUnanswered { within: std::time::Duration },
+    ListenUnanswered { within: Duration },
     #[error("a connection that listens for notices ended before the start finished")]
     ListenEnded,
 }

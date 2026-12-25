@@ -83,3 +83,15 @@ fn an_answer_of_the_wrong_shape_says_what_was_asked() {
         "Postgres answered the database time with something other than one row"
     );
 }
+
+#[test]
+fn a_command_that_went_unanswered_names_how_long_it_waited() {
+    let error = PostgresBackendError::CommandUnanswered {
+        within: Duration::from_secs(2),
+    };
+
+    assert_eq!(
+        error.to_string(),
+        "a command to Postgres answered nothing within 2s"
+    );
+}
