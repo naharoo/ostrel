@@ -167,7 +167,7 @@ async fn a_clock_moved_while_every_node_waits_on_the_backend_is_moved_at_once_an
     let relays: Vec<_> = cluster
         .nodes
         .iter()
-        .filter_map(|node| node.redis_relay())
+        .filter_map(|node| node.backend_relay())
         .collect();
     assert_eq!(relays.len(), cluster.nodes.len());
     for relay in &relays {

@@ -283,9 +283,13 @@ async fn a_stream_longer_than_its_window_is_read_to_the_end_with_notifications_o
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_on_postgres_asked_for_a_latency_reaches_the_server_through_a_relay_and_answers_calls()
 -> Test {
+    const LATENCY: Duration = Duration::from_millis(5);
+    /// A call is admitted, claimed and given its result, each a Backend method that waits for one answer, and the
+    /// link delays the request and the answer.
+    const METHODS_OF_A_CALL: u32 = 3;
     let slow = ClusterOptions {
         extra: Extra {
-            backend_latency: Some(Duration::from_millis(5)),
+            backend_latency: Some(LATENCY),
             ..debug_logging()
         },
         ..options(2)
@@ -293,16 +297,24 @@ async fn a_node_on_postgres_asked_for_a_latency_reaches_the_server_through_a_rel
     let mut cluster = PostgresCluster::start(slow, Route::Direct).await?;
     serving_contracts(&cluster).await?;
 
+    let began = std::time::Instant::now();
     held_call_answered(&cluster, "o-postgres-slow").await?;
+    let took = began.elapsed();
 
-    let relay = cluster
-        .node(0)
-        .redis_relay()
-        .ok_or("the node was asked for a latency and has no relay")?;
     assert!(
-        relay.accepted() >= 1,
-        "the node's connections to the server did not go through the relay"
+        took >= LATENCY * 2 * METHODS_OF_A_CALL,
+        "a call that crossed the delayed link took {took:?}"
     );
+    for node in 0..2 {
+        let relay = cluster
+            .node(node)
+            .backend_relay()
+            .ok_or("the node was asked for a latency and has no relay")?;
+        assert!(
+            relay.accepted() >= 1,
+            "the connections of node {node} to the server did not go through its relay"
+        );
+    }
     after_the_nodes_ended(&mut cluster).await
 }
 

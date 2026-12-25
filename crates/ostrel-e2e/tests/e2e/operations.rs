@@ -126,7 +126,7 @@ async fn a_call_survives_a_redis_that_stops_answering_for_less_than_a_lease_and_
     let relays: Vec<&Proxy> = cluster
         .nodes
         .iter()
-        .filter_map(|node| node.redis_relay())
+        .filter_map(|node| node.backend_relay())
         .collect();
     assert_eq!(relays.len(), cluster.nodes.len());
 
@@ -208,7 +208,7 @@ async fn outage_longer_than_a_lease(
     let relays: Vec<&Proxy> = cluster
         .nodes
         .iter()
-        .filter_map(|node| node.redis_relay())
+        .filter_map(|node| node.backend_relay())
         .collect();
     assert_eq!(relays.len(), cluster.nodes.len());
     for label in [

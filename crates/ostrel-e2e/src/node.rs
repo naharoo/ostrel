@@ -225,7 +225,7 @@ pub struct Node {
     pub logs: Logs,
     config_path: PathBuf,
     http: reqwest::Client,
-    redis_relay: Option<Proxy>,
+    backend_relay: Option<Proxy>,
     launch_token: String,
 }
 
@@ -242,7 +242,7 @@ impl Node {
         backend_url: &str,
         binds: Ports,
     ) -> Result<Self, StartError> {
-        let redis_relay = if launch.extra.redis_relay || launch.extra.backend_latency.is_some() {
+        let backend_relay = if launch.extra.redis_relay || launch.extra.backend_latency.is_some() {
             let latency = launch.extra.backend_latency.unwrap_or(Duration::ZERO);
             Some(
                 relay_to(backend_url, latency)
@@ -252,7 +252,7 @@ impl Node {
         } else {
             None
         };
-        let backend_url = match &redis_relay {
+        let backend_url = match &backend_relay {
             Some(relay) => relayed_url(backend_url, relay.address()).map_err(StartError::Relay)?,
             None => backend_url.to_owned(),
         };
@@ -311,7 +311,7 @@ impl Node {
             logs,
             config_path,
             http: reqwest::Client::new(),
-            redis_relay,
+            backend_relay,
             launch_token,
         };
         node.until_ready().await?;
@@ -498,9 +498,10 @@ impl Node {
         matches!(self.child().try_wait(), Ok(None))
     }
 
-    /// The relay this node reaches its Backend through, when the launch asked for one.
-    pub fn redis_relay(&self) -> Option<&Proxy> {
-        self.redis_relay.as_ref()
+    /// The relay this node's connections to its Backend pass, Redis or Postgres, when the launch asked for one or
+    /// for a latency. The connections `listen_url` names bypass it.
+    pub fn backend_relay(&self) -> Option<&Proxy> {
+        self.backend_relay.as_ref()
     }
 
     fn child(&mut self) -> &mut Child {
