@@ -11,14 +11,18 @@ fn appendix_b_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/b-example-config.md")
 }
 
-fn appendix_b() -> Result<ClusterConfig, Box<dyn std::error::Error>> {
+fn appendix_b_example(nth: usize) -> Result<ClusterConfig, Box<dyn std::error::Error>> {
     let markdown = std::fs::read_to_string(appendix_b_path())?;
     let yaml = markdown
         .split("```yaml\n")
-        .nth(1)
+        .nth(nth)
         .and_then(|rest| rest.split("```").next())
-        .ok_or("Appendix B has no yaml block")?;
+        .ok_or("Appendix B is missing a yaml block")?;
     Ok(ClusterConfig::from_yaml(yaml)?)
+}
+
+fn appendix_b() -> Result<ClusterConfig, Box<dyn std::error::Error>> {
+    appendix_b_example(1)
 }
 
 #[test]
@@ -30,6 +34,30 @@ fn appendix_b_parses() {
 #[test]
 fn appendix_b_passes_structural_validation() {
     assert_eq!(appendix_b().unwrap().validate(), Ok(()));
+}
+
+#[test]
+fn appendix_b_second_example_is_postgres_with_a_direct_listen_url() {
+    let config = appendix_b_example(2).unwrap();
+    assert_eq!(config.validate(), Ok(()));
+    assert_eq!(config.backend.kind, BackendKind::Postgres);
+    let postgres = config.backend.postgres.expect("postgres section");
+    assert_eq!(
+        postgres.url,
+        SecretRef::Env("OSTREL_POSTGRES_URL".to_owned())
+    );
+    assert_eq!(postgres.schema, "ostrel");
+    assert!(postgres.tls.enabled);
+    assert_eq!(
+        postgres.tls.ca_file,
+        Some(PathBuf::from("/etc/ostrel/postgres-ca.pem"))
+    );
+    assert!(postgres.notifications.enabled);
+    assert_eq!(
+        postgres.notifications.url,
+        Some(SecretRef::Env("OSTREL_POSTGRES_LISTEN_URL".to_owned()))
+    );
+    assert_eq!(postgres.notifications.connections(), 2);
 }
 
 #[test]
