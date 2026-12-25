@@ -14,7 +14,9 @@ fn a_postgres_window_is_told_beside_its_row() {
 
     assert_eq!(
         told,
-        ["postgres over unary call, 1 in flight: CPU 5 ms; 10 commits, 1 rollbacks; rows 3 inserted, 4 updated, 1 deleted; blocks 900 hit, 50 read (pg_stat_database); 15 statements in 0 ms (pg_stat_statements)"]
+        [
+            "postgres over unary call, 1 in flight: CPU 5 ms; 10 commits, 1 rollbacks; rows 3 inserted, 4 updated, 1 deleted; blocks 900 hit, 50 read (pg_stat_database); 15 statements in 0 ms (pg_stat_statements)"
+        ]
     );
 }
 
