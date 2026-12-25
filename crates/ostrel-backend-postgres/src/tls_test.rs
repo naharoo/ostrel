@@ -495,3 +495,20 @@ fn only_verified_tls_connects_without_a_warning() {
     );
     assert_eq!(Transport::Tls(ServerCheck::Verify).warning(), None);
 }
+
+#[test]
+fn only_verified_tls_listens_without_a_warning() {
+    assert_eq!(
+        Transport::Plaintext.listen_warning(),
+        Some(
+            "Postgres listen connections are not encrypted; add sslmode=require to backend.postgres.notifications.url, or enable backend.postgres.tls"
+        )
+    );
+    assert_eq!(
+        Transport::Tls(ServerCheck::Skip).listen_warning(),
+        Some(
+            "Postgres listen connections do not verify the server certificate; unset backend.postgres.tls.insecure_skip_verify"
+        )
+    );
+    assert_eq!(Transport::Tls(ServerCheck::Verify).listen_warning(), None);
+}

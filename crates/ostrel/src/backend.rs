@@ -54,7 +54,7 @@ fn postgres_settings(
     secrets: &SecretSource<'_>,
 ) -> Result<(PostgresSettings, Option<&'static str>), BackendOpenError> {
     let settings = PostgresSettings::from_section(config, secrets)?;
-    let warning = settings.transport().warning();
+    let warning = settings.warning();
     Ok((settings, warning))
 }
 

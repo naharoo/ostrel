@@ -167,6 +167,21 @@ impl Transport {
     }
 }
 
+impl Transport {
+    /// What a node logs at startup about connecting this way for `LISTEN`, if anything.
+    pub(crate) fn listen_warning(self) -> Option<&'static str> {
+        match self {
+            Self::Plaintext => Some(
+                "Postgres listen connections are not encrypted; add sslmode=require to backend.postgres.notifications.url, or enable backend.postgres.tls",
+            ),
+            Self::Tls(ServerCheck::Skip) => Some(
+                "Postgres listen connections do not verify the server certificate; unset backend.postgres.tls.insecure_skip_verify",
+            ),
+            Self::Tls(ServerCheck::Verify) => None,
+        }
+    }
+}
+
 fn read_ca_file(ca_file: &SecretRef, secrets: &SecretSource<'_>) -> Result<Vec<u8>, SettingsError> {
     let pem = ca_file.resolve(secrets).map_err(SettingsError::CaFile)?;
     let authorities = certificates(pem.expose()).map_err(SettingsError::CaFileInvalid)?;

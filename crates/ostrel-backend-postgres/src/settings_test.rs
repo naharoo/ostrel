@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::types::Retention;
-use ostrel_config::{ClusterConfig, SecretResolutionError};
+use ostrel_config::{BackendTlsConfig, ClusterConfig, SecretResolutionError};
 use tokio_postgres::config::SslMode;
 
 use super::*;
@@ -493,4 +493,69 @@ fn the_postgres_section_alone_is_read_as_the_section_of_a_config_is() {
 
     assert_eq!(settings.schema().as_str(), "tenant_a");
     assert_eq!(settings.pool_size.get(), 7);
+}
+
+const SECURED_URL: &str = "postgres://ostrel:s3cret-pw@db.example:5432/app?sslmode=require";
+const PLAIN_LISTEN_URL: &str = "postgres://ostrel:s3cret-pw@direct.example:5432/app";
+
+fn unverified() -> PostgresTls {
+    let config = BackendTlsConfig {
+        enabled: true,
+        insecure_skip_verify: true,
+        ..BackendTlsConfig::default()
+    };
+    FakeSecrets::default()
+        .as_source(|source| PostgresTls::from_config(&config, source))
+        .expect("the tls reads")
+        .expect("tls is enabled")
+}
+
+#[test]
+fn the_listen_target_is_warned_of_when_the_commands_are_secured_and_it_is_not() {
+    let settings = settings(SECURED_URL)
+        .with_listen_url(PLAIN_LISTEN_URL, None)
+        .unwrap();
+
+    assert_eq!(
+        settings.warning(),
+        Some(
+            "Postgres listen connections are not encrypted; add sslmode=require to backend.postgres.notifications.url, or enable backend.postgres.tls"
+        )
+    );
+}
+
+#[test]
+fn a_listen_target_that_skips_the_server_check_is_warned_of_when_the_commands_verify_it() {
+    let settings = settings(SECURED_URL)
+        .with_listen_url(PLAIN_LISTEN_URL, Some(&unverified()))
+        .unwrap();
+
+    assert_eq!(
+        settings.warning(),
+        Some(
+            "Postgres listen connections do not verify the server certificate; unset backend.postgres.tls.insecure_skip_verify"
+        )
+    );
+}
+
+#[test]
+fn a_listen_target_is_not_warned_of_when_notifications_are_off() {
+    let settings = settings(SECURED_URL)
+        .without_notifications()
+        .with_listen_url(PLAIN_LISTEN_URL, None)
+        .unwrap();
+
+    assert_eq!(settings.warning(), None);
+}
+
+#[test]
+fn the_commands_are_warned_of_before_the_listen_target() {
+    let settings = settings(PLAIN_URL)
+        .with_listen_url(PLAIN_LISTEN_URL, None)
+        .unwrap();
+
+    assert_eq!(
+        settings.warning(),
+        Some("Postgres connections are not encrypted; enable backend.postgres.tls")
+    );
 }

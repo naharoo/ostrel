@@ -268,13 +268,25 @@ impl PostgresSettings {
         &self.schema
     }
 
-    /// How the node's connections to Postgres travel, for the startup warning [`Transport::warning`] gives.
-    pub fn transport(&self) -> Transport {
-        self.target
-            .tls
-            .as_ref()
-            .map_or(Transport::Plaintext, PostgresTls::transport)
+    /// What a node logs at startup about how its connections to Postgres travel, if it is worth a warning: that
+    /// of the commands first, then that of the listen connections, which have a target of their own when
+    /// `notifications.url` is set and open only while notifications are on.
+    pub fn warning(&self) -> Option<&'static str> {
+        transport_of(&self.target).warning().or_else(|| {
+            let listen = self.notifications.listen.as_ref()?;
+            self.notifications
+                .enabled
+                .then(|| transport_of(listen).listen_warning())
+                .flatten()
+        })
     }
+}
+
+fn transport_of(target: &Target) -> Transport {
+    target
+        .tls
+        .as_ref()
+        .map_or(Transport::Plaintext, PostgresTls::transport)
 }
 
 fn resolved(url: &SecretRef, secrets: &SecretSource<'_>) -> Result<String, SecretResolutionError> {
