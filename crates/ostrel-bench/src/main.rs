@@ -97,7 +97,9 @@ fn skipped(backend: Backend, name: &str) -> Option<&'static str> {
         (Backend::Memory, in_process) if runs_in_process(in_process) => {
             Some("it is measured on Redis and Postgres, where a claim and a read cost round trips")
         }
-        (Backend::Memory, "slow-backend") => Some("a latency is put on the link to Redis"),
+        (Backend::Memory, "slow-backend") => {
+            Some("a latency is put on the link to Redis or Postgres")
+        }
         (Backend::Memory, "decomposition") => Some("it counts what Redis ran and used"),
         (Backend::Memory, "http") => Some("a dev node has no HTTP Listener to add"),
         _else => None,

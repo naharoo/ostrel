@@ -32,8 +32,8 @@ to the label it carries, so each choice below is the one that never lets a figur
    `--key-prefix` is Redis's; each is refused beside the other Backend. It must be the start of a schema name, short
    enough that the benchmark's name, an id and one joining underscore fit in 63 bytes (36 bytes at most), and it ends in
    `_`: a grant over `prefix*` would otherwise also cover every other schema that begins with it.
-6. **The remote rig refuses** `--postgres-route`, `--postgres-synchronous-commit` and `--backend all`, each with its own
-   sentence, beside the refusals [1202](1202-the-benchmark-bodies-run-on-a-crate-internal-rig-trait-and-the-remote-rig-refuses-at-the-command-line-what-it-cannot-honour.md)
+6. **The remote rig refuses** `--postgres-route`, `--postgres-synchronous-commit` and `--backend all`, the first two each with
+   their own sentence and `--backend all` with the one `--backend memory` and `--backend both` get, beside the refusals [1202](1202-the-benchmark-bodies-run-on-a-crate-internal-rig-trait-and-the-remote-rig-refuses-at-the-command-line-what-it-cannot-honour.md)
    lists, because it starts no server.
 7. **Readings.** A local Postgres row tells, as `valkey over` does on Redis, the difference over its window of the
    statistics of the database and of `pg_stat_statements` (the harness's own statements left out by their text) and of

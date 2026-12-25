@@ -386,7 +386,7 @@ impl LocalRig {
                 }
                 if options.backend_latency_ms.is_some() {
                     return Err(
-                        "a node on the memory Backend has no link to Redis to put a latency on"
+                        "a node on the memory Backend has no link to Redis or Postgres to put a latency on"
                             .into(),
                     );
                 }

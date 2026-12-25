@@ -127,7 +127,7 @@ pub enum RemoteRefusal {
     #[error("`--node-binary` is not run remotely: the remote rig starts no node")]
     NodeBinary,
     #[error(
-        "`--backend {0}` is not run remotely: the remote rig measures the Redis the nodes were given"
+        "`--backend {0}` is not run remotely: the remote rig measures the one Backend the nodes were given, which `--backend redis` or `--backend postgres` names"
     )]
     Backend(String),
     #[error(
