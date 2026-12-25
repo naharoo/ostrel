@@ -48,8 +48,11 @@ BEGIN
         RETURN 'beyond_bound';
     END IF;
     PERFORM {schema}.expire_audit(p_scan, p_retention, v_now);
+    -- Never before the last event's millisecond, so appended_ms follows seq even when the clock steps back and
+    -- the listing's floor, which assumes that order, skips nothing still inside its window.
     INSERT INTO {schema}.audit (appended_ms, at_us, action, payload)
-    VALUES (v_now / 1000, p_at, p_action, p_payload);
+    SELECT greatest(v_now / 1000, coalesce(max(a.appended_ms), 0)), p_at, p_action, p_payload
+    FROM {schema}.audit a;
     RETURN 'ok';
 END
 $$;

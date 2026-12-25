@@ -58,7 +58,9 @@ server expire the key and the memory Backend drops it on the next put.
 event carries and the event as an opaque blob. The order of the sequence is the order of the appends. An append deletes
 from the front the events whose retention ended, up to the first that is kept and no more than the scan budget — a
 bounded sliver, as the Redis witness bounds its trim, so a large expired backlog never holds an append past its
-command timeout and the batched sweep remains the backstop — then appends. A listing reads newest
+command timeout and the batched sweep remains the backstop — then appends, stamping the event never before the last
+event's millisecond, so `appended_ms` follows the sequence even when the database clock steps back and the listing's
+floor, which assumes that order, skips nothing still inside its window (the clamp the Redis witness puts on its ids). A listing reads newest
 first, from the sequence a cursor (`audit:<seq>`, a sequence the database holds and never a negative one) names, among
 the entries appended no earlier than the oldest millisecond an event it could return was appended in, and looks at no
 more than the scan budget of them; it hands out the sequence of the last event of the page when another matches, else
