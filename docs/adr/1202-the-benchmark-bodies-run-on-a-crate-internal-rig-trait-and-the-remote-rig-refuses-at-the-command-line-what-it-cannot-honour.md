@@ -1,6 +1,6 @@
 # 1202. The benchmark bodies run on a crate-internal Rig trait, and the remote rig refuses at the command line what it cannot honour
 
-- Status: Accepted
+- Status: Accepted. Amended by [1324](1324-the-bench-rig-labels-each-postgres-row-by-what-it-measured-and-tells-the-poll-of-a-pooled-one.md)
 - Date: 2026-12-22
 
 ## Context
