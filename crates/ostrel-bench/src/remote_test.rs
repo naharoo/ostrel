@@ -239,6 +239,10 @@ fn every_flag_the_remote_rig_cannot_honour_is_refused_with_its_reason() {
         refused_text(&["--backend", "both"]),
         "`--backend both` is not run remotely: the remote rig measures the Redis the nodes were given"
     );
+    assert_eq!(
+        refused_text(&["--backend", "all"]),
+        "`--backend all` is not run remotely: the remote rig measures the Redis the nodes were given"
+    );
 }
 
 #[test]

@@ -72,13 +72,45 @@ fn the_other_backends_are_unchanged() {
 }
 
 #[test]
-fn a_backend_that_is_none_of_the_four_is_refused_naming_the_four() {
+fn all_is_memory_redis_and_postgres_and_takes_the_flags_of_the_postgres_rows() {
+    assert_eq!(
+        parse(&["--backend", "all"]).unwrap().backends,
+        Backends::All(PostgresRig::default())
+    );
+    let options = parse(&[
+        "--backend",
+        "all",
+        "--postgres-route",
+        "pgbouncer",
+        "--postgres-synchronous-commit",
+        "off",
+    ])
+    .unwrap();
+
+    assert_eq!(
+        options.backends,
+        Backends::All(PostgresRig {
+            route: Route::PgBouncer,
+            durability: Durability::Asynchronous,
+        })
+    );
+}
+
+#[test]
+fn decomposition_named_beside_all_is_not_refused_since_it_runs_on_the_other_backends() {
+    let options = parse(&["--backend", "all", "--only", "decomposition"]).unwrap();
+
+    assert_eq!(options.only, ["decomposition"]);
+}
+
+#[test]
+fn a_backend_that_is_none_of_the_five_is_refused_naming_the_five() {
     let refused = parse(&["--backend", "etcd"]).unwrap_err();
 
     assert_eq!(refused, ArgsError::UnknownBackend("etcd".to_owned()));
     assert_eq!(
         refused.to_string(),
-        "`etcd` is not a Backend the harness runs on: redis, memory, postgres or both"
+        "`etcd` is not a Backend the harness runs on: redis, memory, postgres, both or all"
     );
 }
 
@@ -121,7 +153,7 @@ fn a_flag_of_the_postgres_rows_without_postgres_is_refused() {
 
         assert_eq!(
             refused.to_string(),
-            "`--postgres-route` is for `--backend postgres`: the Backend it names no Postgres to put it on"
+            "`--postgres-route` belongs to a run on Postgres: give `--backend postgres` or `--backend all`"
         );
     }
     let refused = parse(&[
@@ -133,7 +165,7 @@ fn a_flag_of_the_postgres_rows_without_postgres_is_refused() {
     .unwrap_err();
     assert_eq!(
         refused.to_string(),
-        "`--postgres-synchronous-commit` is for `--backend postgres`: the Backend it names no Postgres to put it on"
+        "`--postgres-synchronous-commit` belongs to a run on Postgres: give `--backend postgres` or `--backend all`"
     );
 }
 

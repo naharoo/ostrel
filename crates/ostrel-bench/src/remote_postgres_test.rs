@@ -282,7 +282,7 @@ fn what_the_remote_rig_refused_before_it_still_refuses_on_postgres() {
     let decomposition = remote(&["--backend", "postgres", "--only", "decomposition"]);
     assert_eq!(refusal(decomposition), RemoteRefusal::Decomposition);
 
-    for backend in ["memory", "both"] {
+    for backend in ["memory", "both", "all"] {
         assert_eq!(
             refusal(remote(&["--backend", backend])),
             RemoteRefusal::Backend(backend.to_owned())
