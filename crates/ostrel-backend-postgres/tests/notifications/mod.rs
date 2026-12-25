@@ -960,6 +960,29 @@ async fn a_write_a_server_that_went_silent_never_answers_is_ambiguous_within_twi
     assert!(backend.now().await.is_ok(), "the node serves again");
 }
 
+#[tokio::test]
+async fn a_migration_a_server_that_went_silent_never_answers_is_ambiguous_within_twice_the_command_timeout()
+ {
+    let (_running, commands, backend) = node_whose_server_has_gone_silent().await.unwrap();
+
+    let answered = tokio::time::timeout(CONDITION_WITHIN, backend.migrate(LAYOUT_VERSION)).await;
+
+    let error = answered
+        .expect("a migration hung on a server that answers nothing")
+        .expect_err("a server that answers nothing answered a migration");
+    assert!(
+        matches!(&error, BackendError::Ambiguous { source }
+            if source.downcast_ref::<PostgresBackendError>()
+                == Some(&PostgresBackendError::CommandUnanswered { within: COMMAND_TIMEOUT * 2 })),
+        "{error:?}"
+    );
+    commands.freeze(false);
+    assert!(
+        backend.migrate(LAYOUT_VERSION).await.is_ok(),
+        "the migration is repeated once the server answers"
+    );
+}
+
 /// The message of the server's refusal, if it refuses, when `sql` is run as the superuser.
 async fn refusal_of(running: &Running, sql: &str) -> Option<String> {
     let error = support::administer(running.admin_url(), sql).await.err()?;
