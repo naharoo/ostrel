@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use deadpool_postgres::Client;
+use deadpool_postgres::{Client, TimeoutType};
 use ostrel_backend::BackendError;
 use tokio_postgres::error::SqlState;
 
@@ -95,6 +95,29 @@ async fn the_oldest_supported_server_is_accepted_and_hands_out_a_working_connect
 
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get::<_, i32>(0), 42);
+}
+
+#[test]
+fn a_connection_the_pool_gave_up_creating_is_unreachable_so_that_waiting_can_cure_it() {
+    let error = start_error(PoolError::Timeout(TimeoutType::Create));
+
+    assert!(
+        matches!(error, ConnectError::Unreachable { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_pool_failure_that_is_not_a_connection_that_could_not_be_made_stays_a_pool_failure() {
+    for failure in [
+        PoolError::Timeout(TimeoutType::Wait),
+        PoolError::Timeout(TimeoutType::Recycle),
+        PoolError::Closed,
+    ] {
+        let error = start_error(failure);
+
+        assert!(matches!(error, ConnectError::Pool { .. }), "{error:?}");
+    }
 }
 
 #[tokio::test]
