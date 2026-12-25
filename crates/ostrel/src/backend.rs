@@ -69,6 +69,25 @@ fn postgres_settings_keeping(
     Ok((settings.with_retention(retention), warning))
 }
 
+/// As [`postgres_settings_keeping`], for the connections `purpose` opens: a migration opens no listen connection,
+/// so it is warned of none.
+fn postgres_settings_for(
+    purpose: Purpose,
+    config: &PostgresConfig,
+    secrets: &SecretSource<'_>,
+    retention: Retention,
+) -> Result<(PostgresSettings, Option<&'static str>), BackendOpenError> {
+    let (settings, warning) = postgres_settings_keeping(config, secrets, retention)?;
+    Ok(match purpose {
+        Purpose::Serve => (settings, warning),
+        Purpose::Migrate => {
+            let settings = settings.without_notifications();
+            let warning = settings.warning();
+            (settings, warning)
+        }
+    })
+}
+
 /// What a node opens the Backend for: serving calls, or only writing the data layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Purpose {
@@ -132,7 +151,7 @@ async fn open_for(
                 .ok_or(BackendOpenError::SectionMissing {
                     kind: BackendKind::Postgres,
                 })?;
-            let (settings, warning) = postgres_settings_keeping(postgres, secrets, retention)?;
+            let (settings, warning) = postgres_settings_for(purpose, postgres, secrets, retention)?;
             if let Some(warning) = warning {
                 tracing::warn!("{warning}");
             }
