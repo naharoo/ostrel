@@ -455,6 +455,76 @@ fn enabled_tls_contradicting_sslmode_disable_is_refused() {
 }
 
 #[test]
+fn a_verifying_sslmode_contradicting_insecure_skip_verify_is_refused() {
+    for mode in ["verify-ca", "verify-full"] {
+        let secrets = at(&format!("postgres://ostrel@db.example/app?sslmode={mode}"));
+
+        let error = read(
+            "tls:\n  enabled: true\n  insecure_skip_verify: true\n",
+            &secrets,
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error,
+            SettingsError::SslModeContradictsSkipVerify {
+                mode: mode.to_owned()
+            },
+            "{mode}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "backend.postgres.url asks for sslmode={mode}, which verifies the server certificate, while backend.postgres.tls.insecure_skip_verify is set"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_listen_url_with_a_verifying_sslmode_contradicting_insecure_skip_verify_is_refused() {
+    for mode in ["verify-ca", "verify-full"] {
+        let secrets = at(PLAIN_URL).with_env(
+            LISTEN_URL_VARIABLE,
+            &format!("postgres://ostrel@direct.example/app?sslmode={mode}"),
+        );
+        let keys = format!(
+            "tls:\n  enabled: true\n  insecure_skip_verify: true\nnotifications:\n  url_env: {LISTEN_URL_VARIABLE}\n"
+        );
+
+        let error = read(&keys, &secrets).unwrap_err();
+
+        assert_eq!(
+            error,
+            SettingsError::ListenSslModeContradictsSkipVerify {
+                mode: mode.to_owned()
+            },
+            "{mode}"
+        );
+        assert!(
+            error.to_string().starts_with(&format!(
+                "backend.postgres.notifications.url asks for sslmode={mode}"
+            )),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn sslmode_require_beside_insecure_skip_verify_is_accepted_as_require_asks_no_verification() {
+    let secrets = at("postgres://ostrel@db.example/app?sslmode=require");
+
+    let settings = read(
+        "tls:\n  enabled: true\n  insecure_skip_verify: true\n",
+        &secrets,
+    )
+    .unwrap();
+
+    assert!(settings.target.tls.is_some());
+    assert_eq!(settings.target.config.get_ssl_mode(), SslMode::Require);
+}
+
+#[test]
 fn tls_over_a_unix_socket_is_refused() {
     let error = refused("postgres://ostrel@%2Fvar%2Frun%2Fpostgresql/app?sslmode=require");
 

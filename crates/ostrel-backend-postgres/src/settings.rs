@@ -73,6 +73,14 @@ pub enum SettingsError {
         "backend.postgres.notifications.url asks for sslmode=disable while backend.postgres.tls.enabled is set"
     )]
     ListenSslModeDisablesTls,
+    #[error(
+        "backend.postgres.url asks for sslmode={mode}, which verifies the server certificate, while backend.postgres.tls.insecure_skip_verify is set"
+    )]
+    SslModeContradictsSkipVerify { mode: String },
+    #[error(
+        "backend.postgres.notifications.url asks for sslmode={mode}, which verifies the server certificate, while backend.postgres.tls.insecure_skip_verify is set"
+    )]
+    ListenSslModeContradictsSkipVerify { mode: String },
     #[error("TLS cannot secure the Unix socket that backend.postgres.url names")]
     TlsOverUnixSocket,
     #[error("TLS cannot secure the Unix socket that backend.postgres.notifications.url names")]
