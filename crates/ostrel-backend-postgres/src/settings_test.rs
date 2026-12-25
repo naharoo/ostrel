@@ -318,7 +318,7 @@ fn sslmode_among_other_parameters_asks_for_tls_and_leaves_the_rest() {
 }
 
 #[test]
-fn a_connection_is_kept_alive_so_that_a_peer_that_vanished_is_noticed_within_a_minute_and_a_half() {
+fn a_connection_is_kept_alive_so_that_a_peer_that_vanished_is_noticed_within_a_minute() {
     let config = settings(PLAIN_URL).target.config;
 
     assert!(config.get_keepalives());

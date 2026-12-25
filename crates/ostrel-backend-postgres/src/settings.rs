@@ -345,6 +345,30 @@ impl TargetError {
     }
 }
 
+/// What the driver defaults to for the idle time before a keepalive probe, which a URL that sets none leaves.
+const DRIVER_KEEPALIVE_IDLE: Duration = Duration::from_secs(7200);
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+const KEEPALIVE_RETRIES: u32 = 3;
+
+/// Sets what the URL left unset, so that a connection to a peer that vanished, or whose data is never
+/// acknowledged, is closed by the operating system within about a minute instead of two hours.
+/// `command_timeout` is the base of the user timeout, four times as long.
+fn keep_alive(config: &mut tokio_postgres::Config, command_timeout: Duration) {
+    if config.get_keepalives_idle() == DRIVER_KEEPALIVE_IDLE {
+        config.keepalives_idle(KEEPALIVE_IDLE);
+    }
+    if config.get_keepalives_interval().is_none() {
+        config.keepalives_interval(KEEPALIVE_INTERVAL);
+    }
+    if config.get_keepalives_retries().is_none() {
+        config.keepalives_retries(KEEPALIVE_RETRIES);
+    }
+    if config.get_tcp_user_timeout().is_none() {
+        config.tcp_user_timeout(command_timeout.saturating_mul(4));
+    }
+}
+
 impl Target {
     /// The server `url` names. Whether connections to it use TLS is decided here and nowhere else: by the
     /// URL's `sslmode` (the driver does not know `verify-ca` and `verify-full`, so it is taken out of the URL
@@ -379,6 +403,7 @@ impl Target {
         let mut config = tokio_postgres::Config::from_str(&without_sslmode)
             .map_err(|error| TargetError::Invalid(error.to_string()))?;
         config.connect_timeout(connect_timeout);
+        keep_alive(&mut config, connect_timeout);
         if !secured {
             config.ssl_mode(SslMode::Disable);
             return Ok(Self { config, tls: None });
