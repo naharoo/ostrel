@@ -9,7 +9,8 @@ Ostrel follows Clean Architecture: source dependencies point inward, from mechan
 ```
  driving adapters          domain / use cases            ports            driven adapters
  (edge-grpc, edge-http, ─▶ (core, registry, auth, ─▶ (Backend, Clock, ◀─ (backend-memory,
-  control)                  crypto)                   KeyProvider)         backend-redis)
+  control)                  crypto)                   KeyProvider)         backend-redis,
+                                                                           backend-postgres)
                                       │
                                       ▼
                          foundation (proto, config)
@@ -26,7 +27,7 @@ The allowed crate-to-crate edges and the frameworks each layer may not use are d
 | Foundation | `ostrel-gateway-proto`, `ostrel-proto`, `ostrel-values`, `ostrel-config` | The gateway and options protobuf types, the identifier newtypes of calls, registrations and ops, descriptor canonicalisation and content hash (one implementation for registry and codegen), and the reading of the `(ostrel.op)` options, all in `ostrel-gateway-proto`, which is published and depends on no Ostrel crate; the internal records the Backend stores (`ostrel.internal.v1`), in `ostrel-proto`, which is never published and builds on the gateway crate, so that the crates which touch the records are the ones that name it; the values only the server crates share (Backend time `Ts`, the node and DEK identifiers, the bounds of a call's frame fields), in `ostrel-values`, which is never published, so that none of them becomes part of a published API; cluster config schema, loading and structural validation. `ostrel-config` builds on `ostrel-gateway-proto` and reads config values straight into its identifier newtypes and Op Policy enums. No I/O frameworks. |
 | Ports | `ostrel-backend` | The `Backend` trait and its types, `Capabilities`, the `Clock` port, and the conformance suite that defines what a correct Backend is, with its fixture and fault injection (cargo feature `conformance`, for tests only). |
 | Domain / use cases | `ostrel-core`, `ostrel-registry`, `ostrel-auth`, `ostrel-crypto` | All of Ostrel's rules: call lifecycle, outcomes, retries, dedup, broadcast, streams, cancellation (core); contracts, options, Op Policy layer merge and caps, semantic and breaking-change rules, the push pipeline, the node's latest revisions and payload schema validation (registry); CEL, tokens, attributes, authorization (auth); payload envelope and the `KeyProvider` port (crypto). |
-| Driven adapters | `ostrel-backend-memory`, `ostrel-backend-redis`, `ostrel-backend-postgres` (M12, in progress) | Implement the `Backend` port. Never imported by domain crates. |
+| Driven adapters | `ostrel-backend-memory`, `ostrel-backend-redis`, `ostrel-backend-postgres` | Implement the `Backend` port. Never imported by domain crates. |
 | Driving adapters | `ostrel-edge-grpc`, `ostrel-edge-http`, `ostrel-control` | Translate a transport (gRPC frames, HTTP/SSE, Admin API/UI/MCP) into core use cases and back; `ostrel-control` also spawns the tasks of its writes, so that a write and its audit record outlive the request, and the node's drain waits for them. They hold no business rules and do not see the Backend: core exposes the use cases and re-exports the types they need. What both data listeners share lives in `ostrel-core`, because a driving adapter may not depend on another: the call use cases (`call_use_cases`), the drain (`drain`), the waits (`waits`), the node's wall clock for a token (`wall_clock`), the wire form of an instant (`wire_time`), where a call stands (`call_status`), the stream of a caller (`caller_stream`), the types of an audit listing (`audit`) and of a calls listing (`call_listing`), which the Admin API's reads exchange through closures the node binds, and the conversation of the party of an accepted call (`call_conversation`), which each listener frames for itself through the `PartyLink` trait. Three more modules sit in the core because the admission or the conversation needs them, and one edge names each: `json_transcoding` (JSON to protobuf and back, run inside the admission so that both edges hash one request alike; the HTTP edge only names its error), `call_revision` (the revision a call ran under, in which the HTTP edge tells a result) and `stream_forward` (what a conversation forwards of a stream's channels to its client, which the gRPC `Invoke` and the gRPC Session both drive). |
 | Composition root | `ostrel` | CLI subcommands, startup and shutdown, choosing and constructing adapters from config. |
 | Clients | `ostrel-sdk`, `ostrel-codegen` | The Rust SDK runtime and the stub generator. They depend only on `ostrel-gateway-proto`, never on server crates; both are published, and the gateway crate with them. |
@@ -48,7 +49,7 @@ The sampler lease is the one cluster-wide singleton a node takes: the `Backend` 
 
 | Port | Defined in | Implementations |
 |---|---|---|
-| `Backend` | `ostrel-backend` | `ostrel-backend-memory`, `ostrel-backend-redis`, `ostrel-backend-postgres` (M12, in progress) |
+| `Backend` | `ostrel-backend` | `ostrel-backend-memory`, `ostrel-backend-redis`, `ostrel-backend-postgres` |
 | `Clock` | `ostrel-backend` | `SystemClock`; `ManualClock`, compiled into every build and constructed only by tests and the conformance suite |
 | `KeyProvider` | `ostrel-crypto` | `static`, `aws-kms` (cargo feature) |
 
@@ -68,7 +69,7 @@ These three ports are the only abstraction seams. `DekStore` in `ostrel-crypto` 
 | [§19](spec/19-backend-abstraction.md) Backend abstraction | `ostrel-backend` (trait, types, conformance suite) |
 | [§20](spec/20-backend-memory.md) In-memory backend | `ostrel-backend-memory` |
 | [§21](spec/21-backend-redis.md) Redis backend, [Appendix D](spec/d-redis-key-schema.md) | `ostrel-backend-redis` |
-| [§21a](spec/21a-backend-postgres.md) Postgres backend, [Appendix G](spec/g-postgres-schema.md) | `ostrel-backend-postgres` (M12, in progress) |
+| [§21a](spec/21a-backend-postgres.md) Postgres backend, [Appendix G](spec/g-postgres-schema.md) | `ostrel-backend-postgres` |
 | [§22](spec/22-clustering-reapers.md) Clustering, reapers, notifications | `ostrel-core` (reapers, sweepers, polling), each reaper kind and sweeper family run by the `ostrel` binary on a task of its own that it restarts if it panics; backends (expiry index, notifications) |
 | [§23](spec/23-edge-grpc.md) gRPC edge, [Appendix A.2](spec/a-protobuf-files.md) | `ostrel-edge-grpc`; protos in `ostrel-gateway-proto` |
 | [§24](spec/24-edge-http.md) HTTP + SSE edge | `ostrel-edge-http` (routes, content negotiation, the status table and problem documents, call resources, SSE, CORS); JSON transcoding in `ostrel-core`; the `http` listener served through `ostrel`'s `serving()`, with its TLS reloaded on the node's clock |

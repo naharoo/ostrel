@@ -208,7 +208,7 @@ match orders.create(request).await {
 
 ## 🤖 Use Ostrel with your coding agent
 
-Two agent skills teach your coding agent Ostrel. [`ostrel-ops`](skills/ostrel-ops/SKILL.md) deploys, configures, upgrades and operates a cluster: Kubernetes or any other platform, the node configuration, Redis or Valkey, auth, TLS, migrations and `ostrel ctl`. [`ostrel-clients`](skills/ostrel-clients/SKILL.md) writes contracts and applications: the `ostrel.op` policy options, `contract check` and `push`, code generation, the four SDKs and the plain HTTP edge. Both read, check and generate freely and ask before they change anything live.
+Two agent skills teach your coding agent Ostrel. [`ostrel-ops`](skills/ostrel-ops/SKILL.md) deploys, configures, upgrades and operates a cluster: Kubernetes or any other platform, the node configuration, Redis, Valkey or Postgres, auth, TLS, migrations and `ostrel ctl`. [`ostrel-clients`](skills/ostrel-clients/SKILL.md) writes contracts and applications: the `ostrel.op` policy options, `contract check` and `push`, code generation, the four SDKs and the plain HTTP edge. Both read, check and generate freely and ask before they change anything live.
 
 ```sh
 npx skills add naharoo/ostrel
@@ -244,7 +244,7 @@ Start with the [user guide](docs/guide/README.md): the [feature set](docs/guide/
 
 ## Development
 
-Prerequisites: [rustup](https://rustup.rs) (the toolchain in `rust-toolchain.toml` is installed automatically), [just](https://github.com/casey/just), [cargo-nextest](https://nexte.st), [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), and Docker for Redis-backed and end-to-end tests.
+Prerequisites: [rustup](https://rustup.rs) (the toolchain in `rust-toolchain.toml` is installed automatically), [just](https://github.com/casey/just), [cargo-nextest](https://nexte.st), [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), and Docker for the Redis-, Postgres- and end-to-end tests.
 
 ```sh
 just            # list recipes
