@@ -474,3 +474,7 @@ pub fn system_lookup(host: &str) -> std::io::Result<Vec<IpAddr>> {
 #[cfg(test)]
 #[path = "remote_test.rs"]
 mod remote_test;
+
+#[cfg(test)]
+#[path = "remote_postgres_test.rs"]
+mod remote_postgres_test;

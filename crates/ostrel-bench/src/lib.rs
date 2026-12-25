@@ -9,6 +9,7 @@ pub mod connections;
 pub mod cpu_plan;
 pub mod decomposition;
 pub mod method_costs;
+pub mod postgres;
 pub mod prefix_unlink;
 pub mod profile;
 pub mod quiet;

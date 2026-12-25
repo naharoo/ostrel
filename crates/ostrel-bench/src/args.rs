@@ -274,3 +274,7 @@ fn connections_to_open(value: &str) -> Result<usize, ArgsError> {
 #[cfg(test)]
 #[path = "args_test.rs"]
 mod args_test;
+
+#[cfg(test)]
+#[path = "args_postgres_test.rs"]
+mod args_postgres_test;
