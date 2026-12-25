@@ -1,6 +1,6 @@
-//! A TCP forwarder between a node and a server that a test cuts, refuses, silences, freezes and points elsewhere, so
-//! that a connection is lost, kept down, left answering nothing and sent to a place where `LISTEN` does not work at
-//! the moments the test says.
+//! A TCP forwarder between a node and a server that a test cuts, refuses, parks, silences, freezes and points
+//! elsewhere, so that a connection is lost, kept down, let back one at a time, left answering nothing and sent to a
+//! place where `LISTEN` does not work at the moments the test says.
 
 use std::io;
 use std::net::SocketAddr;
@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 
 struct State {
@@ -19,6 +19,9 @@ struct State {
     accepted: AtomicUsize,
     forwarding: Mutex<Vec<AbortHandle>>,
     frozen: watch::Sender<bool>,
+    parking: AtomicBool,
+    parked: AtomicUsize,
+    gate: Semaphore,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -43,6 +46,9 @@ impl Proxy {
             accepted: AtomicUsize::new(0),
             forwarding: Mutex::new(Vec::new()),
             frozen: watch::channel(false).0,
+            parking: AtomicBool::new(false),
+            parked: AtomicUsize::new(0),
+            gate: Semaphore::new(0),
         });
         let accepting = tokio::spawn(accept(listener, Arc::clone(&state)));
         Ok(Self {
@@ -66,6 +72,22 @@ impl Proxy {
     /// from then on is held open and answered nothing.
     pub(crate) fn silence(&self, silencing: bool) {
         self.state.silencing.store(silencing, Ordering::SeqCst);
+    }
+
+    /// Whether a connection made from now on is accepted and then held, nothing read from it and nothing sent to
+    /// the server, until [`Proxy::release`] lets it through: the node that made it is waiting for an answer.
+    pub(crate) fn park(&self, parking: bool) {
+        self.state.parking.store(parking, Ordering::SeqCst);
+    }
+
+    /// Lets `count` of the parked connections through, and the next ones to be parked, when there are fewer.
+    pub(crate) fn release(&self, count: usize) {
+        self.state.gate.add_permits(count);
+    }
+
+    /// How many connections are parked now.
+    pub(crate) fn parked(&self) -> usize {
+        self.state.parked.load(Ordering::SeqCst)
     }
 
     /// Whether every connection through the proxy, those open now included, holds the bytes it is passed instead
@@ -106,18 +128,49 @@ async fn accept(listener: TcpListener, state: Arc<State>) {
         };
         let refusing = state.refusing.load(Ordering::SeqCst);
         let silencing = state.silencing.load(Ordering::SeqCst);
+        let parking = state.parking.load(Ordering::SeqCst);
         state.accepted.fetch_add(1, Ordering::SeqCst);
         if refusing {
             continue;
         }
         let upstream = locked(&state.upstream).clone();
-        let forwarding = if silencing {
+        let forwarding = if parking {
+            tokio::spawn(parked_then_forwarded(client, upstream, Arc::clone(&state)))
+        } else if silencing {
             tokio::spawn(forward_until_ready(client, upstream))
         } else {
             tokio::spawn(forward(client, upstream, state.frozen.subscribe()))
         };
         locked(&state.forwarding).push(forwarding.abort_handle());
     }
+}
+
+/// Counts the connection as parked for as long as the task lives, a task that is aborted included.
+struct Parked<'a>(&'a AtomicUsize);
+
+impl<'a> Parked<'a> {
+    fn count(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter)
+    }
+}
+
+impl Drop for Parked<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Holds `client` until [`Proxy::release`] lets it through, and forwards it from then on.
+async fn parked_then_forwarded(client: TcpStream, upstream: String, state: Arc<State>) {
+    {
+        let _parked = Parked::count(&state.parked);
+        match state.gate.acquire().await {
+            Ok(permit) => permit.forget(),
+            Err(_closed) => return,
+        }
+    }
+    forward(client, upstream, state.frozen.subscribe()).await;
 }
 
 async fn forward(mut client: TcpStream, upstream: String, frozen: watch::Receiver<bool>) {

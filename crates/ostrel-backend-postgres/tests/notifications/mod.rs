@@ -94,14 +94,7 @@ fn settings_listening_through(
     proxy: &Proxy,
     schema: &str,
 ) -> Result<PostgresSettings, BoxError> {
-    Ok(PostgresSettings::new(
-        running.admin_url(),
-        None,
-        SchemaName::new(schema)?,
-        NonZeroU32::new(4).ok_or("a pool needs a connection")?,
-        COMMAND_TIMEOUT,
-    )?
-    .with_listen_url(&reaching(running.admin_url(), &proxy.address())?, None)?)
+    settings_listening_through_within(running, proxy, schema, COMMAND_TIMEOUT)
 }
 
 /// Settings whose commands go through `commands`, and whose listen connections go to the same place.
@@ -586,7 +579,7 @@ async fn a_reopen_that_authenticates_and_then_answers_nothing_fails_and_the_next
 
     assert_eq!(told_down, interrupted());
     assert_eq!(told_up, resumed());
-    assert_eq!(next(&mut events).await.unwrap(), changed(6));
+    assert_eq!(next(&mut events).await.unwrap(), changed(6));    assert_eq!(held(&mut events).await, None);
 }
 
 #[tokio::test]
@@ -659,6 +652,105 @@ async fn a_notice_of_exactly_the_most_bytes_postgres_takes_arrives_and_one_byte_
     );
 }
 
+/// How long a node waits for an answer in the scenarios that hold a connection open until the test lets it through:
+/// ten times the bound that calls such a test hung, so that no wait of the node ends before the test acts.
+const OUT_OF_REACH: Duration = Duration::from_secs(600);
+
+/// Settings as [`settings_listening_through`] gives, with `timeout` as the command timeout.
+fn settings_listening_through_within(
+    running: &Running,
+    proxy: &Proxy,
+    schema: &str,
+    timeout: Duration,
+) -> Result<PostgresSettings, BoxError> {
+    Ok(PostgresSettings::new(
+        running.admin_url(),
+        None,
+        SchemaName::new(schema)?,
+        NonZeroU32::new(4).ok_or("a pool needs a connection")?,
+        timeout,
+    )?
+    .with_listen_url(&reaching(running.admin_url(), &proxy.address())?, None)?)
+}
+
+/// Until `proxy` holds `count` parked connections at once.
+async fn until_parked(proxy: &Proxy, count: usize) -> Result<(), BoxError> {
+    tokio::time::timeout(CONDITION_WITHIN, async {
+        while proxy.parked() < count {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+/// The queue channels, one for each of `connections` listen connections, that the Postgres channels the connection
+/// listens on carry: the server hashes a name into one of sixteen Postgres channels, and connection `i` listens
+/// on those whose number leaves `i` when divided by the number of connections.
+async fn queue_channel_of_each_connection(
+    running: &Running,
+    connections: u32,
+) -> Result<Vec<(Channel, Event)>, BoxError> {
+    let op: OpId = "acme.orders.v1.Orders/Create".parse()?;
+    let mut found: Vec<Option<(Channel, Event)>> = (0..connections).map(|_| None).collect();
+    for number in 0..CHANNELS_TO_SEARCH {
+        let group = QueueGroup::Group(format!("group{number}").parse()?);
+        let channel = Channel::Queue {
+            op: op.clone(),
+            group: group.clone(),
+        };
+        let owner = support::ask(
+            running.admin_url(),
+            &format!(
+                "SELECT ((hashtextextended('{}', 0) & 2147483647) % 16) % {connections}",
+                channel.name()
+            ),
+        )
+        .await?
+        .parse::<usize>()?;
+        let slot = found.get_mut(owner).ok_or("no such connection")?;
+        if slot.is_none() {
+            let event = Event::Enqueued {
+                op: op.clone(),
+                group,
+            };
+            *slot = Some((channel, event));
+        }
+        if found.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    found
+        .into_iter()
+        .map(|slot| slot.ok_or_else(|| "no channel for a connection".into()))
+        .collect()
+}
+
+/// How many names are tried to find a channel for each connection; the server's hash, which never changes, finds
+/// one for each of three within a few.
+const CHANNELS_TO_SEARCH: u32 = 256;
+
+/// Until exactly one connection of the deployment that listens is idle after its probe, which is the last
+/// statement it runs before it listens for good.
+async fn until_one_listen_connection_finished_its_probe(running: &Running) -> Result<(), BoxError> {
+    tokio::time::timeout(CONDITION_WITHIN, async {
+        loop {
+            let finished = support::ask(
+                running.admin_url(),
+                "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'ostrel-listen' \
+                 AND state = 'idle' AND query LIKE 'UNLISTEN%'",
+            )
+            .await;
+            if matches!(finished.as_deref(), Ok("1")) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn losing_two_of_three_listen_connections_at_once_interrupts_once_and_resumes_once_when_both_are_back()
  {
@@ -667,20 +759,21 @@ async fn losing_two_of_three_listen_connections_at_once_interrupts_once_and_resu
         .await
         .unwrap();
     let backend = node(
-        settings_listening_through(&running, &proxy, &schema_name())
+        settings_listening_through_within(&running, &proxy, &schema_name(), OUT_OF_REACH)
             .unwrap()
             .with_listen_connections(NonZeroU32::new(3).unwrap())
             .unwrap(),
     )
     .await
     .unwrap();
-    let mut events = backend
-        .subscribe(&[Channel::Contracts, Channel::Membership])
-        .await
-        .unwrap();
+    let owned = queue_channel_of_each_connection(&running, 3).await.unwrap();
+    let channels: Vec<Channel> = owned
+        .iter()
+        .map(|(channel, _event)| channel.clone())
+        .collect();
+    let mut events = backend.subscribe(&channels).await.unwrap();
 
-    proxy.refuse(true);
-    let before = proxy.accepted();
+    proxy.park(true);
     support::administer(
         running.admin_url(),
         "SELECT pg_terminate_backend(pid) FROM (SELECT pid FROM pg_stat_activity \
@@ -689,19 +782,58 @@ async fn losing_two_of_three_listen_connections_at_once_interrupts_once_and_resu
     .await
     .unwrap();
     let told_down = next(&mut events).await.unwrap();
-    until_accepted(&proxy, before + 2).await.unwrap();
+    // A connection tells the hub it is down before it makes the attempt the proxy parks, and waits no more than
+    // the command timeout, which is out of reach: two parked attempts at once are two connections that are down.
+    until_parked(&proxy, 2).await.unwrap();
     let held_while_both_are_down = held(&mut events).await;
-    proxy.refuse(false);
-    let told_up = next(&mut events).await.unwrap();
-    backend
-        .notify(Channel::Contracts, changed(7))
+    proxy.release(1);
+    until_one_listen_connection_finished_its_probe(&running)
         .await
         .unwrap();
+    for (channel, event) in &owned {
+        backend
+            .notify(channel.clone(), event.clone())
+            .await
+            .unwrap();
+    }
+    let heard_by_the_two_that_listen = [
+        next(&mut events).await.unwrap(),
+        next(&mut events).await.unwrap(),
+    ];
+    let held_while_one_is_down = held(&mut events).await;
+    proxy.release(1);
+    let told_up = next(&mut events).await.unwrap();
+    for (channel, event) in &owned {
+        backend
+            .notify(channel.clone(), event.clone())
+            .await
+            .unwrap();
+    }
+    let mut heard_by_all_three = vec![
+        next(&mut events).await.unwrap(),
+        next(&mut events).await.unwrap(),
+        next(&mut events).await.unwrap(),
+    ];
 
     assert_eq!(told_down, interrupted());
     assert_eq!(held_while_both_are_down, None);
+    let published: Vec<Event> = owned.into_iter().map(|(_channel, event)| event).collect();
+    for heard in &heard_by_the_two_that_listen {
+        assert!(
+            published.contains(heard),
+            "{heard:?} is no notice that was sent"
+        );
+    }
+    assert_ne!(
+        heard_by_the_two_that_listen[0],
+        heard_by_the_two_that_listen[1]
+    );
+    assert_eq!(held_while_one_is_down, None);
     assert_eq!(told_up, resumed());
-    assert_eq!(next(&mut events).await.unwrap(), changed(7));
+    heard_by_all_three.sort_by_key(|event| format!("{event:?}"));
+    let mut every_notice = published;
+    every_notice.sort_by_key(|event| format!("{event:?}"));
+    assert_eq!(heard_by_all_three, every_notice);
     assert_eq!(held(&mut events).await, None);
 }
 
