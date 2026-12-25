@@ -24,7 +24,7 @@ fn a_rig_of_no_node_sends_everything_to_the_first() {
 /// every one but the local rig, the decomposition that reads a node's `/proc` and the CPU affinity of a node's
 /// process, which the remote run refuses and cannot reach.
 fn reachable_modules() -> Vec<(String, String)> {
-    let source_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let source_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let declared = |file: &str, keyword: &str| -> Vec<String> {
         std::fs::read_to_string(source_dir.join(file))
             .expect("a module root is readable")
@@ -205,6 +205,8 @@ async fn a_remote_rig_on_postgres_reads_nothing_of_a_server_it_did_not_start() {
 
     assert_eq!(rig.backend_reading().await.unwrap(), None);
     assert_eq!(rig.redis_limits().await.unwrap(), None);
+    assert_eq!(rig.postgres_reading().await.unwrap(), None);
+    assert_eq!(rig.postgres_limits().await.unwrap(), None);
     assert_eq!(rig.redis_info("everything").await.unwrap(), None);
     assert_eq!(rig.redis_info("stats").await.unwrap(), None);
     assert_eq!(rig.redis_command_stats().await.unwrap(), None);

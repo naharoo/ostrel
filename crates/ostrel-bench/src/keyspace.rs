@@ -1,6 +1,8 @@
 //! Where the in-process benchmarks keep what they seed: under a prefix they are given, so that on a shared Backend
 //! what the user is allowed (`~PREFIX*`) and what a reset unlinks (the keys under the prefix) is all of it.
 
+use ostrel_e2e::postgres::PostgresStack;
+
 /// Which Backend a keyspace is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BackendKind {
@@ -10,11 +12,13 @@ pub(crate) enum BackendKind {
 
 /// The Backend the in-process benchmarks call and the prefix every key they write begins with, or on Postgres the
 /// prefix of every schema they create.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(crate) struct Keyspace<'a> {
     pub(crate) url: &'a str,
     prefix: &'a str,
     pub(crate) kind: BackendKind,
+    /// The Postgres the benchmark started, for the readings only that can give; none for a shared Backend.
+    pub(crate) server: Option<&'a PostgresStack>,
 }
 
 /// What the local rig's Backend, which is its own and shared with nobody, keys its benchmarks under.
@@ -35,12 +39,16 @@ impl<'a> Keyspace<'a> {
             url,
             prefix,
             kind: BackendKind::Redis,
+            server: None,
         }
     }
 
-    /// A Postgres of the benchmark's own: any prefix of schema names will do.
-    pub(crate) fn local_postgres(url: &'a str) -> Self {
-        Self::postgres_under(url, LOCAL_SCHEMA_PREFIX)
+    /// A Postgres of the benchmark's own, which it reads its counters from: any prefix of schema names will do.
+    pub(crate) fn local_postgres(stack: &'a PostgresStack) -> Self {
+        Self {
+            server: Some(stack),
+            ..Self::postgres_under(stack.direct_url(), LOCAL_SCHEMA_PREFIX)
+        }
     }
 
     /// A shared Postgres: every schema is created with a name that begins with `prefix`.
@@ -49,6 +57,7 @@ impl<'a> Keyspace<'a> {
             url,
             prefix,
             kind: BackendKind::Postgres,
+            server: None,
         }
     }
 

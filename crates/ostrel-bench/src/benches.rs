@@ -76,17 +76,24 @@ pub(crate) async fn timed(client: &Client, call: Call) -> Result<Duration, Bench
     }
 }
 
-/// What the Backend used and ran while `section` did, told beside the row it measured as `valkey over <row>`: a
-/// rig that does not read the Backend's `INFO` tells nothing, and one that cannot read it fails the section.
+/// What the Backend used and ran while `section` did, told beside the row it measured as `valkey over <row>` or
+/// `postgres over <row>`: a rig that does not read the Backend tells nothing, and one that cannot read it fails the
+/// section.
 pub(crate) async fn windowed<T>(
     rig: &impl Rig,
     row: &str,
     section: impl Future<Output = Result<T, BenchError>>,
 ) -> Result<T, BenchError> {
     let before = rig.backend_reading().await?;
+    let postgres_before = rig.postgres_reading().await?;
     let measured = section.await?;
     if let Some(before) = before
         && let Some(after) = rig.backend_reading().await?
+    {
+        writeln!(std::io::stdout(), "{}", after.since(&before)?.line(row))?;
+    }
+    if let Some(before) = postgres_before
+        && let Some(after) = rig.postgres_reading().await?
     {
         writeln!(std::io::stdout(), "{}", after.since(&before)?.line(row))?;
     }

@@ -177,6 +177,20 @@ pub(crate) trait Rig {
         Ok(None)
     }
 
+    /// What the Postgres has counted and its container used so far, for a rig that started the server and so can ask
+    /// it and its container: a window's difference of two readings is told beside its row. A rig that did not start
+    /// the server, such as the remote rig on a managed one, answers `None`.
+    async fn postgres_reading(
+        &self,
+    ) -> Result<Option<ostrel_bench::postgres_reading::Reading>, BenchError> {
+        Ok(None)
+    }
+
+    /// What the container of the Postgres may use by its cgroup, for a rig that started it.
+    async fn postgres_limits(&self) -> Result<Option<String>, BenchError> {
+        Ok(None)
+    }
+
     /// What the Backend may use by its cgroup, for a rig that can read it.
     async fn redis_limits(&self) -> Result<Option<String>, BenchError>;
 
@@ -597,6 +611,26 @@ impl Rig for LocalRig {
             });
         }
         Ok(callers)
+    }
+
+    /// What the Postgres has counted and its container used so far, for a rig on Postgres.
+    async fn postgres_reading(
+        &self,
+    ) -> Result<Option<ostrel_bench::postgres_reading::Reading>, BenchError> {
+        match &self.node {
+            Node::Postgres(cluster) => Ok(Some(
+                ostrel_bench::postgres_reading::read(&cluster.stack).await?,
+            )),
+            Node::Cluster(_) | Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// What the container of the Postgres may use by its cgroup, for a rig on Postgres.
+    async fn postgres_limits(&self) -> Result<Option<String>, BenchError> {
+        match &self.node {
+            Node::Postgres(cluster) => Ok(Some(cluster.stack.cgroup_limits().await?)),
+            Node::Cluster(_) | Node::Dev(_) => Ok(None),
+        }
     }
 
     /// What the Redis container may use by its cgroup, for a rig on Redis.

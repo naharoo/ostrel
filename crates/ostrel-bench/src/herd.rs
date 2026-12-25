@@ -408,7 +408,7 @@ async fn watched(
     interval: Duration,
 ) -> Result<(), BenchError> {
     let mut herd = Herd::start(keys, registrations, backlog).await?;
-    let before = scripts_of(keys).await?;
+    let before = counted_of(keys).await?;
     match start {
         Start::FirstClaim => herd.kick()?,
         Start::EnqueueForAnotherGroup => herd.enqueue_for_another_group().await?,
@@ -427,20 +427,23 @@ async fn watched(
         }
         per_interval.push(round.claims() - before);
     }
-    let ran = match (before, scripts_of(keys).await?) {
-        (Some(before), Some(after)) => Some(after.since(&before)?),
-        _not_read => None,
-    };
+    let after = counted_of(keys).await?;
     herd.stop();
-    let counted = match ran {
-        Some(ran) => format!(
-            "Redis ran {} scripts for {} ms of script time and used {} ms of CPU in {} s",
-            ran.calls,
-            ran.script_micros / 1_000,
-            ran.cpu_micros / 1_000,
-            (interval * u32::try_from(intervals)?).as_secs()
-        ),
-        None => "the server's own counters are not read on Postgres".to_owned(),
+    let watched_for = (interval * u32::try_from(intervals)?).as_secs();
+    let counted = match (before, after) {
+        (Some(Counted::Redis(before)), Some(Counted::Redis(after))) => {
+            let ran = after.since(&before)?;
+            format!(
+                "Redis ran {} scripts for {} ms of script time and used {} ms of CPU in {watched_for} s",
+                ran.calls,
+                ran.script_micros / 1_000,
+                ran.cpu_micros / 1_000,
+            )
+        }
+        (Some(Counted::Postgres(before)), Some(Counted::Postgres(after))) => {
+            after.since(&before)?.line(&format!("{watched_for} s"))
+        }
+        _not_read => "the server's own counters are not read for this Backend".to_owned(),
     };
     writeln!(
         std::io::stdout(),
@@ -482,20 +485,35 @@ impl Scripts {
     }
 }
 
-/// What Redis counted so far; `None` on a Backend that keeps no such counters.
-async fn scripts_of(keys: Keyspace<'_>) -> Result<Option<Scripts>, BenchError> {
-    if keys.kind == BackendKind::Postgres {
-        return Ok(None);
+/// What the server of a keyspace has counted so far.
+enum Counted {
+    Redis(Scripts),
+    Postgres(ostrel_bench::postgres_reading::Reading),
+}
+
+/// What the server of `keys` counted so far; `None` for a Backend the benchmark did not start, whose counters it
+/// does not read.
+async fn counted_of(keys: Keyspace<'_>) -> Result<Option<Counted>, BenchError> {
+    match (keys.kind, keys.server) {
+        (BackendKind::Postgres, Some(server)) => Ok(Some(Counted::Postgres(
+            ostrel_bench::postgres_reading::read(server).await?,
+        ))),
+        (BackendKind::Postgres, None) => Ok(None),
+        (BackendKind::Redis, _server) => Ok(Some(Counted::Redis(scripts_of(keys).await?))),
     }
+}
+
+/// What Redis counted so far.
+async fn scripts_of(keys: Keyspace<'_>) -> Result<Scripts, BenchError> {
     let report = ostrel_bench::valkey_reading::info_of(keys.url, "everything").await?;
     let section = |name: &str| {
         section_of(&report, name)
             .ok_or_else(|| format!("the INFO report of Redis has no {name} section"))
     };
-    Ok(Some(Scripts {
+    Ok(Scripts {
         commands: CommandStats::parse(&section("Commandstats")?)?,
         cpu: parse_redis_cpu(&section("CPU")?)?,
-    }))
+    })
 }
 
 async fn queue_wake_without_enqueues(keys: Keyspace<'_>) -> Result<(), BenchError> {

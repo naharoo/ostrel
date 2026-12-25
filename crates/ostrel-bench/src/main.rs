@@ -259,7 +259,7 @@ async fn in_process_costs(backend: Backend, name: &str) -> Result<Vec<Row>, Benc
                 },
             )
             .await?;
-            in_process_costs_on(Keyspace::local_postgres(stack.direct_url()), name).await
+            in_process_costs_on(Keyspace::local_postgres(&stack), name).await
         }
         Backend::Redis | Backend::Memory => {
             let redis = ostrel_e2e::redis::Redis::start_limited(
@@ -325,12 +325,10 @@ async fn measure(
             "redis cgroup (cpu.max, memory.max): {limits}"
         )?;
     }
-    if let (true, Backend::Postgres(_)) = (first_run, backend) {
+    if let (true, Some(limits)) = (first_run, rig.postgres_limits().await?) {
         writeln!(
             std::io::stdout(),
-            "postgres container limits: {} CPUs, {} bytes of memory",
-            rig::POSTGRES_LIMITS.cpus,
-            rig::POSTGRES_LIMITS.memory_bytes
+            "postgres cgroup (cpu.max, memory.max): {limits}"
         )?;
     }
     let mut responder = if matches!(name, "streams" | "stream-window" | "slow-backend") {
