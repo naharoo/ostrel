@@ -17,17 +17,23 @@ would have the same problem. ElastiCache has no such gap because its users are A
    idempotently: the serving role and the runner role with the passwords of their URLs from
    Secrets Manager; `GRANT <role> TO <admin>` for both, which is what later lets the admin drop what they own and
    create the schema they own; `GRANT CREATE ON DATABASE` to the runner alone, whose in-process benchmarks create
-   schemas under `--schema-prefix`; `CREATE EXTENSION pg_stat_statements`; and the nodes' schema, `AUTHORIZATION` the
-   serving role, the shape [1311](1311-the-serving-role-owns-its-schema-and-holds-nothing-on-the-database.md) names.
-   The serving role gets no `CREATE` on the database: `migrate` only fills the schema it owns.
+   schemas under `--schema-prefix`; `REVOKE TEMPORARY ON DATABASE … FROM PUBLIC`, so no role can make temporary
+   schemas by default; `CREATE EXTENSION pg_stat_statements`; the nodes' schema, `AUTHORIZATION` the serving role,
+   the shape [1311](1311-the-serving-role-owns-its-schema-and-holds-nothing-on-the-database.md) names; and, last,
+   `pg_stat_statements_reset()`, so the statement counters of a fresh environment start at the bootstrap. The
+   serving role gets no `CREATE` on the database: `migrate` only fills the schema it owns.
 2. **The reset drops by prefix.** `bench-cluster drop-schemas` (the reset's clearing step) drops every schema whose
    name begins with a prefix of `BENCH_DROP_SCHEMA_PREFIXES` — the nodes' schema and the harness's `bench_` family —
    and never the server's own (`public`, `information_schema`, `pg_*` are excluded in the SQL whatever the prefixes
    say), then recreates the nodes' schema empty, owned by the serving role, so the migrate task that follows only
-   fills it.
-3. **Secrets stay off command lines.** psql connects through `PGHOST`/`PGUSER`/`PGPASSWORD` (with `PGSSLMODE=require`
-   always), SQL arrives on stdin, and the passwords the bootstrap writes into SQL are the alphanumeric ones the apply
-   drew, validated before they are embedded. On Postgres the host's policy also grants it the nodes' URL secret, which
+   fills it. A prefix must be the start of a plain schema name and at least three characters long, so a one-letter
+   slip cannot sweep schemas that are not the bench's.
+3. **Secrets stay off command lines.** psql connects through `PGHOST`/`PGUSER`/`PGPASSWORD` (with
+   `PGSSLMODE=verify-full` always, against the region's RDS certificate bundle in `PGSSLROOTCERT`), SQL arrives on
+   stdin, and the passwords the bootstrap writes into SQL are the alphanumeric ones the apply
+   drew, validated before they are embedded. On an error psql echoes the failing statement, which can hold a
+   password: the bootstrap holds psql's stderr back and masks every `PASSWORD` clause before anything reaches the
+   terminal. On Postgres the host's policy also grants it the nodes' URL secret, which
    the bootstrap parses the serving password from; the memberships above make the admin URL it already reads strictly
    stronger, so this widens nothing.
 
