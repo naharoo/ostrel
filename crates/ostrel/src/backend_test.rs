@@ -501,7 +501,7 @@ async fn postgres_refusals(count: usize) -> std::cell::RefCell<Vec<BackendOpenEr
 }
 
 #[tokio::test]
-async fn the_first_connection_of_a_migration_is_attempted_five_times_over_thirty_seconds() {
+async fn the_retry_allowed_a_first_connection_is_five_attempts_over_thirty_seconds() {
     let failures = postgres_refusals(5).await;
     tokio::time::pause();
     let attempts = Cell::new(0_u32);
@@ -520,6 +520,48 @@ async fn the_first_connection_of_a_migration_is_attempted_five_times_over_thirty
     );
     assert_eq!(attempts.get(), 5);
     assert_waited(started, 2 + 4 + 8 + 16);
+}
+
+#[tokio::test]
+async fn opening_for_a_migration_attempts_an_unreachable_postgres_as_often_as_the_retry_allows() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the test's own port");
+    let at = postgres_at(format!(
+        "postgres://ostrel:secret@{}/ostrel",
+        listener.local_addr().expect("the test's own address")
+    ));
+    let secrets = SecretSource {
+        env_var: &at,
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+    let attempts = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counting = tokio::spawn({
+        let attempts = Arc::clone(&attempts);
+        async move {
+            while let Ok((connection, _from)) = listener.accept().await {
+                attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(connection);
+            }
+        }
+    });
+
+    let outcome = open_for_migration(&postgres(), &secrets, retry_in_milliseconds(3)).await;
+
+    counting.abort();
+    let error = outcome.err().expect("a server that hangs up is never reached");
+    assert!(
+        error.to_string().starts_with(POSTGRES_UNREACHABLE),
+        "{error}"
+    );
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
+fn retry_in_milliseconds(attempts: u32) -> ConnectRetry {
+    ConnectRetry {
+        attempts: NonZeroU32::new(attempts).expect("a test asks for an attempt"),
+        first_wait: Duration::from_millis(1),
+    }
 }
 
 /// A refusal for a failed TLS handshake and one for a rejected certificate, built on the errors the driver gives

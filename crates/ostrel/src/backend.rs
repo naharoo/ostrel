@@ -203,13 +203,13 @@ where
 }
 
 /// Opens the Backend the config names for `ostrel migrate`, attempting its first connection again within
-/// [`ConnectRetry::FIRST_CONNECTION`]. A Postgres opened this way holds no listen connection: nothing is served
-/// that a notice could reach.
+/// `retry`. A Postgres opened this way holds no listen connection: nothing is served that a notice could reach.
 pub async fn open_for_migration(
     config: &BackendConfig,
     secrets: &SecretSource<'_>,
+    retry: ConnectRetry,
 ) -> Result<OpenedBackend, BackendOpenError> {
-    retrying(ConnectRetry::FIRST_CONNECTION, || {
+    retrying(retry, || {
         open_for(
             Purpose::Migrate,
             config,
