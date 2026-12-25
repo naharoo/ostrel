@@ -2,8 +2,9 @@
 
 use std::time::Duration;
 
-use crate::config_options::ConfigOptions;
+use crate::config_options::{ConfigOptions, OptionsError};
 use crate::ports::Ports;
+use crate::redis::Server;
 
 /// The environment variable the node reads its Redis URL from.
 pub const REDIS_URL_VAR: &str = "OSTREL_E2E_REDIS_URL";
@@ -205,6 +206,13 @@ pub struct Extra {
     /// The endpoint of a fake key service the nodes reach through the AWS default chain; each node's credential
     /// is named by its launch, so the service counts each node as a caller of its own.
     pub kms_endpoint: Option<String>,
+}
+
+impl Extra {
+    /// Refuses a setting of a cluster on Redis beside a Postgres Backend, where it would be ignored.
+    pub fn validate_backend(&self, _server: Server) -> Result<(), OptionsError> {
+        Ok(())
+    }
 }
 
 /// `backend.redis.sentinel`: the name Sentinels know the primary by, and where they are, each as `host:port`.

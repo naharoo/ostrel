@@ -1,6 +1,8 @@
 use ostrel_config::{ClientEntry, ClientSecretHash, ClientSecretMethod, ClusterConfig, RedisMode};
 
 use super::*;
+use crate::config_options::OptionsError;
+use crate::redis::Server;
 
 fn config() -> NodeConfig {
     NodeConfig {
@@ -544,4 +546,90 @@ fn the_environment_of_a_redis_backend_is_its_url_and_of_a_postgres_backend_its_u
             (POSTGRES_LISTEN_URL_VAR, "postgres://l".to_owned()),
         ]
     );
+}
+
+fn on_postgres(extra: Extra) -> Extra {
+    Extra {
+        backend: BackendChoice::Postgres(PostgresSection::in_schema("e2e_test")),
+        ..extra
+    }
+}
+
+#[test]
+fn a_setting_of_a_cluster_on_redis_is_refused_on_a_cluster_on_postgres_naming_it() {
+    let settings = [
+        (
+            "redis_command_timeout",
+            Extra {
+                redis_command_timeout: Some(Duration::from_secs(3)),
+                ..Extra::default()
+            },
+        ),
+        (
+            "redis_relay",
+            Extra {
+                redis_relay: true,
+                ..Extra::default()
+            },
+        ),
+        (
+            "redis_latency",
+            Extra {
+                redis_latency: Some(Duration::from_millis(5)),
+                ..Extra::default()
+            },
+        ),
+        (
+            "redis_pool_size",
+            Extra {
+                redis_pool_size: Some(2),
+                ..Extra::default()
+            },
+        ),
+        (
+            "redis_sentinels",
+            Extra {
+                redis_sentinels: Some(RedisSentinels {
+                    master_name: "primary".to_owned(),
+                    nodes: vec!["sentinel:26379".to_owned()],
+                }),
+                ..Extra::default()
+            },
+        ),
+    ];
+
+    for (setting, extra) in settings {
+        let refused = on_postgres(extra).validate_backend(Server::Redis);
+
+        assert_eq!(
+            refused,
+            Err(OptionsError::RedisSettingOnPostgres { setting }),
+            "{setting}"
+        );
+    }
+}
+
+#[test]
+fn a_redis_server_other_than_the_default_is_refused_on_a_cluster_on_postgres() {
+    let refused = on_postgres(Extra::default()).validate_backend(Server::Valkey);
+
+    assert_eq!(
+        refused,
+        Err(OptionsError::RedisSettingOnPostgres { setting: "server" })
+    );
+}
+
+#[test]
+fn a_cluster_on_postgres_that_sets_nothing_of_redis_is_accepted_and_a_cluster_on_redis_keeps_its_settings()
+ {
+    assert_eq!(
+        on_postgres(Extra::default()).validate_backend(Server::Redis),
+        Ok(())
+    );
+    let on_redis = Extra {
+        redis_relay: true,
+        redis_pool_size: Some(2),
+        ..Extra::default()
+    };
+    assert_eq!(on_redis.validate_backend(Server::Valkey), Ok(()));
 }
