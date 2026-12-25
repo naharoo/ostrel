@@ -573,13 +573,6 @@ fn a_setting_of_a_cluster_on_redis_is_refused_on_a_cluster_on_postgres_naming_it
             },
         ),
         (
-            "redis_latency",
-            Extra {
-                redis_latency: Some(Duration::from_millis(5)),
-                ..Extra::default()
-            },
-        ),
-        (
             "redis_pool_size",
             Extra {
                 redis_pool_size: Some(2),
@@ -607,6 +600,17 @@ fn a_setting_of_a_cluster_on_redis_is_refused_on_a_cluster_on_postgres_naming_it
             "{setting}"
         );
     }
+}
+
+#[test]
+fn a_latency_on_the_link_to_the_backend_is_a_setting_of_either_backend() {
+    let slow = Extra {
+        backend_latency: Some(Duration::from_millis(5)),
+        ..Extra::default()
+    };
+
+    assert_eq!(on_postgres(slow.clone()).validate_backend(Server::Redis), Ok(()));
+    assert_eq!(slow.validate_backend(Server::Redis), Ok(()));
 }
 
 #[test]

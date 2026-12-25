@@ -229,6 +229,32 @@ async fn a_call_is_answered_by_the_poll_alone_behind_a_transaction_pooler_with_n
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_node_on_postgres_asked_for_a_latency_reaches_the_server_through_a_relay_and_answers_calls()
+-> Test {
+    let slow = ClusterOptions {
+        extra: Extra {
+            backend_latency: Some(Duration::from_millis(5)),
+            ..debug_logging()
+        },
+        ..options(1)
+    };
+    let mut cluster = PostgresCluster::start(slow, Route::Direct).await?;
+    serving_contracts(&cluster).await?;
+
+    held_call_answered(&cluster, "o-postgres-slow").await?;
+
+    let relay = cluster
+        .node(0)
+        .redis_relay()
+        .ok_or("the node was asked for a latency and has no relay")?;
+    assert!(
+        relay.accepted() >= 1,
+        "the node's connections to the server did not go through the relay"
+    );
+    after_the_nodes_ended(&mut cluster).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn two_deployments_in_one_database_keep_their_calls_apart() -> Test {
     let stack = PostgresStack::start(Route::Direct).await?;
     let first =
