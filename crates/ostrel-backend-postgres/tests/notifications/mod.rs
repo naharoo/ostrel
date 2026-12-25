@@ -9,13 +9,15 @@ mod proxy;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_backend::types::{Channel, Delivery, Event, EventStream, QueueGroup, Seq};
+use ostrel_backend::types::{
+    Channel, Delivery, Event, EventStream, NodeInfo, QueueGroup, Seq,
+};
 use ostrel_backend::{Backend, BackendError, BoxError, LAYOUT_VERSION};
 use ostrel_backend_postgres::{
     PostgresBackend, PostgresBackendError, PostgresSettings, SchemaName,
 };
 use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, OpId};
-use ostrel_values::NodeId;
+use ostrel_values::{NodeId, Ts};
 use proxy::Proxy;
 
 use crate::contention::CONDITION_WITHIN;
@@ -952,6 +954,57 @@ async fn a_write_a_server_that_went_silent_never_answers_is_ambiguous_within_twi
         .expect_err("a server that answers nothing answered a write");
     assert!(
         matches!(&error, BackendError::Ambiguous { source }
+            if source.downcast_ref::<PostgresBackendError>()
+                == Some(&PostgresBackendError::CommandUnanswered { within: COMMAND_TIMEOUT * 2 })),
+        "{error:?}"
+    );
+    commands.freeze(false);
+    assert!(backend.now().await.is_ok(), "the node serves again");
+}
+
+#[tokio::test]
+async fn a_function_that_writes_and_a_server_that_went_silent_never_answers_is_ambiguous_within_twice_the_command_timeout()
+ {
+    let (_running, commands, backend) = node_whose_server_has_gone_silent().await.unwrap();
+    let node = NodeInfo {
+        node_id: NodeId::generate(),
+        version: "1.0.0".to_owned(),
+        started_at: Ts::try_from(1_700_000_000_000_000).unwrap(),
+        counts: None,
+        lease_ends_at: None,
+    };
+
+    let answered = tokio::time::timeout(
+        CONDITION_WITHIN,
+        backend.node_heartbeat(&node, Duration::from_secs(15)),
+    )
+    .await;
+
+    let error = answered
+        .expect("a heartbeat hung on a server that answers nothing")
+        .expect_err("a server that answers nothing answered a heartbeat");
+    assert!(
+        matches!(&error, BackendError::Ambiguous { source }
+            if source.downcast_ref::<PostgresBackendError>()
+                == Some(&PostgresBackendError::CommandUnanswered { within: COMMAND_TIMEOUT * 2 })),
+        "{error:?}"
+    );
+    commands.freeze(false);
+    assert!(backend.now().await.is_ok(), "the node serves again");
+}
+
+#[tokio::test]
+async fn a_function_that_reads_and_a_server_that_went_silent_never_answers_is_not_executed_within_twice_the_command_timeout()
+ {
+    let (_running, commands, backend) = node_whose_server_has_gone_silent().await.unwrap();
+
+    let answered = tokio::time::timeout(CONDITION_WITHIN, backend.nodes()).await;
+
+    let error = answered
+        .expect("a listing hung on a server that answers nothing")
+        .expect_err("a server that answers nothing answered a listing");
+    assert!(
+        matches!(&error, BackendError::NotExecuted { source }
             if source.downcast_ref::<PostgresBackendError>()
                 == Some(&PostgresBackendError::CommandUnanswered { within: COMMAND_TIMEOUT * 2 })),
         "{error:?}"
