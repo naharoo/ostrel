@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock};
+use ostrel_backend_postgres::{CertificateProblem, ConnectError as PostgresConnectError};
 use ostrel_config::{
     BackendConfig, BackendKind, ClusterConfig, PostgresConfig, SecretRef, SecretSource,
 };
@@ -519,6 +520,93 @@ async fn the_first_connection_of_a_migration_is_attempted_five_times_over_thirty
     );
     assert_eq!(attempts.get(), 5);
     assert_waited(started, 2 + 4 + 8 + 16);
+}
+
+/// A refusal for a failed TLS handshake and one for a rejected certificate, built on the errors the driver gives
+/// when nothing listens, which are taken before time is paused.
+async fn tls_refusals() -> [PostgresConnectError; 2] {
+    let mut sources = Vec::new();
+    for _ in 0..2 {
+        let BackendOpenError::PostgresUnreachable(PostgresConnectError::Unreachable { source }) =
+            refused_by_postgres().await
+        else {
+            panic!("a refused connection is unreachable");
+        };
+        sources.push(source);
+    }
+    let (Some(second), Some(first)) = (sources.pop(), sources.pop()) else {
+        panic!("two refusals were taken");
+    };
+    [
+        PostgresConnectError::TlsHandshakeFailed { source: first },
+        PostgresConnectError::ServerCertificateRejected {
+            problem: CertificateProblem::UnknownIssuer,
+            source: second,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_postgres_that_refuses_the_node_in_any_other_way_is_not_attempted_again() {
+    let [tls_failed, certificate_rejected] = tls_refusals().await;
+    tokio::time::pause();
+    let refusals = [
+        tls_failed,
+        certificate_rejected,
+        PostgresConnectError::NoticeNotReceived {
+            within: Duration::from_secs(5),
+        },
+        PostgresConnectError::ListenUnanswered {
+            within: Duration::from_secs(5),
+        },
+        PostgresConnectError::CommandUnanswered {
+            within: Duration::from_secs(5),
+        },
+    ];
+
+    for refusal in refusals {
+        let expected = format!("the backend cannot be reached: {refusal}");
+        let refusal = std::cell::RefCell::new(Some(refusal));
+        let attempts = Cell::new(0_u32);
+        let started = tokio::time::Instant::now();
+
+        let outcome: Result<(), _> = retrying(retry_of(5), || async {
+            attempts.set(attempts.get() + 1);
+            Err(BackendOpenError::PostgresUnreachable(
+                refusal.borrow_mut().take().expect("attempted once"),
+            ))
+        })
+        .await;
+
+        assert_eq!(
+            outcome.expect_err("no attempt connects").to_string(),
+            expected
+        );
+        assert_eq!(attempts.get(), 1, "{expected}");
+        assert_eq!(started.elapsed(), Duration::ZERO, "{expected}");
+    }
+}
+
+#[test]
+fn a_postgres_is_set_up_keeping_what_the_node_retains() {
+    let retention = Retention {
+        audit: Duration::from_secs(3 * 3600),
+        revisions: NonZeroU32::new(2).expect("two is not zero"),
+        revision_age: Duration::from_secs(5 * 3600),
+    };
+    let at = postgres_at("postgres://ostrel:secret@db.invalid:5432/ostrel".to_owned());
+    let secrets = SecretSource {
+        env_var: &at,
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+
+    let (settings, _warning) =
+        postgres_settings_keeping(&postgres_config(), &secrets, retention).expect("the url reads");
+
+    assert!(
+        format!("{settings:?}").contains(&format!("retention: {retention:?}")),
+        "{settings:?}"
+    );
 }
 
 #[test]

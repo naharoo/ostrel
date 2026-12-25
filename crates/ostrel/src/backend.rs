@@ -58,6 +58,17 @@ fn postgres_settings(
     Ok((settings, warning))
 }
 
+/// The Postgres settings of the section keeping what `retention` says, with the warning a node logs about how its
+/// connections to Postgres travel, if that is worth a warning.
+fn postgres_settings_keeping(
+    config: &PostgresConfig,
+    secrets: &SecretSource<'_>,
+    retention: Retention,
+) -> Result<(PostgresSettings, Option<&'static str>), BackendOpenError> {
+    let (settings, warning) = postgres_settings(config, secrets)?;
+    Ok((settings.with_retention(retention), warning))
+}
+
 /// What a node opens the Backend for: serving calls, or only writing the data layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Purpose {
@@ -121,8 +132,7 @@ async fn open_for(
                 .ok_or(BackendOpenError::SectionMissing {
                     kind: BackendKind::Postgres,
                 })?;
-            let (settings, warning) = postgres_settings(postgres, secrets)?;
-            let settings = settings.with_retention(retention);
+            let (settings, warning) = postgres_settings_keeping(postgres, secrets, retention)?;
             if let Some(warning) = warning {
                 tracing::warn!("{warning}");
             }
