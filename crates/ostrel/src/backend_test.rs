@@ -490,26 +490,34 @@ async fn a_postgres_that_refuses_the_node_is_not_attempted_again() {
     assert_eq!(started.elapsed(), Duration::ZERO);
 }
 
-#[tokio::test(start_paused = true)]
-async fn migrating_a_postgres_nothing_listens_on_attempts_the_connection_five_times_over_thirty_seconds()
- {
-    let (_held, address) = crate::test_support::refusing();
-    let at = postgres_at(format!("postgres://ostrel:secret@{address}/ostrel"));
-    let secrets = SecretSource {
-        env_var: &at,
-        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
-    };
+/// `count` refusals of a Postgres, obtained before a test pauses time so that no timer races the refusal.
+async fn postgres_refusals(count: usize) -> std::cell::RefCell<Vec<BackendOpenError>> {
+    let mut all = Vec::new();
+    for _ in 0..count {
+        all.push(refused_by_postgres().await);
+    }
+    std::cell::RefCell::new(all)
+}
+
+#[tokio::test]
+async fn the_first_connection_of_a_migration_is_attempted_five_times_over_thirty_seconds() {
+    let failures = postgres_refusals(5).await;
+    tokio::time::pause();
+    let attempts = Cell::new(0_u32);
     let started = tokio::time::Instant::now();
 
-    let error = open_for_migration(&postgres(), &secrets)
-        .await
-        .err()
-        .expect("nothing listens there");
+    let outcome: Result<(), _> = retrying(ConnectRetry::FIRST_CONNECTION, || async {
+        attempts.set(attempts.get() + 1);
+        Err(failures.borrow_mut().remove(0))
+    })
+    .await;
 
+    let error = outcome.expect_err("no attempt connects");
     assert!(
         error.to_string().starts_with(POSTGRES_UNREACHABLE),
         "{error}"
     );
+    assert_eq!(attempts.get(), 5);
     assert_waited(started, 2 + 4 + 8 + 16);
 }
 
