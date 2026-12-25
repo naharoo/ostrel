@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use ostrel_backend::types::{StreamItem, StreamState};
+use ostrel_backend::types::{CallSelector, CancelRequest, StreamItem, StreamState};
 use ostrel_backend::{Backend, Clock};
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
@@ -578,6 +578,60 @@ async fn a_client_that_closed_its_channel_is_not_blocked() {
         .expect("the grant is read");
 
     assert!(!grant.blocked);
+}
+
+#[tokio::test]
+async fn the_grant_of_a_live_channel_of_a_running_call_reads_as_open() {
+    let (backend, call_id) = channel_call((4, 100)).await;
+
+    let grant = CreditForwarder::up(call_id, 4, 100)
+        .forward(&backend)
+        .await
+        .expect("the grant is read");
+
+    assert!(!grant.closed);
+}
+
+#[tokio::test]
+async fn the_grant_of_a_channel_the_client_closed_reads_as_closed() {
+    let (backend, call_id) = channel_call((4, 100)).await;
+    let up = stream(call_id, StreamDirection::Up);
+    backend
+        .append(&up, StreamItem::End { seq: 1 })
+        .await
+        .expect("the end marker is appended");
+    assert!(state_of(&backend, &up).await.closed);
+
+    let grant = CreditForwarder::up(call_id, 4, 100)
+        .forward(&backend)
+        .await
+        .expect("the grant is read");
+
+    assert!(grant.closed);
+}
+
+#[tokio::test]
+async fn the_grant_of_a_channel_of_a_call_that_ended_reads_as_closed() {
+    let (backend, call_id) = channel_call((4, 100)).await;
+    backend
+        .cancel(
+            CallSelector::CallId(call_id),
+            CancelRequest {
+                reason: "the caller went away".to_owned(),
+                by: "orders-app".to_owned(),
+            },
+        )
+        .await
+        .expect("the call is cancelled");
+    let up = stream(call_id, StreamDirection::Up);
+    assert!(state_of(&backend, &up).await.call_terminal);
+
+    let grant = CreditForwarder::up(call_id, 4, 100)
+        .forward(&backend)
+        .await
+        .expect("the grant is read");
+
+    assert!(grant.closed);
 }
 
 #[tokio::test]

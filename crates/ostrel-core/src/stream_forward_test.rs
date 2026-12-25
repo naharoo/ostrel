@@ -340,6 +340,60 @@ async fn a_grant_read_that_found_the_channel_closed_ends_the_polls_but_a_wake_st
 }
 
 #[tokio::test]
+async fn a_failed_read_of_the_grant_keeps_the_stream_polling_and_the_next_poll_reads_it() {
+    let script = Script::default();
+    script.tell(Err(failed()));
+    script.tell(Ok(grant(2, false)));
+    let (forward, first) = StreamForward::new(
+        None,
+        Some(CreditForwarder::down(CallId::generate(), 4, 100)),
+    )
+    .pass(script.reading(), script.telling(), Cause::Due)
+    .await;
+    assert!(
+        forward.polls(),
+        "a grant whose read failed is still wanted, so the stream keeps polling"
+    );
+
+    let (_forward, second) = forward
+        .pass(script.reading(), script.telling(), Cause::Due)
+        .await;
+
+    assert_eq!(first.credits, None);
+    assert_eq!(second.credits, Some(Credits { items: 2, bytes: 0 }));
+    assert_eq!(script.tells(), 2);
+}
+
+#[tokio::test]
+async fn a_poll_after_a_closed_grant_read_still_reads_the_grant_while_the_reader_lives() {
+    let script = Script::default();
+    script.tell(Ok(Forward {
+        credits: None,
+        blocked: false,
+        closed: true,
+    }));
+    script.tell(Ok(grant(3, false)));
+    let (forward, _first) = forwarding()
+        .pass(script.reading(), script.telling(), Cause::Woken)
+        .await;
+    assert!(
+        forward.polls(),
+        "the reader still lives, so the stream polls"
+    );
+
+    let (_forward, due) = forward
+        .pass(script.reading(), script.telling(), Cause::Due)
+        .await;
+
+    assert_eq!(due.credits, Some(Credits { items: 3, bytes: 0 }));
+    assert_eq!(
+        script.tells(),
+        2,
+        "every pass reads the grant; only a closed grant read ends the polling"
+    );
+}
+
+#[tokio::test]
 async fn a_failed_read_of_the_grant_changes_nothing_and_is_tried_at_the_next_wake() {
     let script = Script::default();
     script.tell(Err(failed()));
