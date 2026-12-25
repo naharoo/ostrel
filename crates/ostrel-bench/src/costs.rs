@@ -1,5 +1,5 @@
-//! Costs a node does not show from outside, measured in process against the Backend port on a Redis of the size
-//! the other benchmarks use: a claim under a queue of invocations it must skip, and the read of a Broadcast's
+//! Costs a node does not show from outside, measured in process against the Backend port on a Redis or a
+//! Postgres of the size the other benchmarks use: a claim under a queue of invocations it must skip, and the read of a Broadcast's
 //! branches.
 
 use std::collections::{BTreeMap, BTreeSet};

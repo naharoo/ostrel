@@ -1,5 +1,5 @@
-//! The queue wake, measured in process on Redis: one enqueue with idle registrations of one group holding credits,
-//! woken by the node's own `QueueWakes` as a node wakes the registrations of its Sessions. A registration claims
+//! The queue wake, measured in process against the Backend port: one enqueue with idle registrations of one group
+//! holding credits, woken by the node's own `QueueWakes` as a node wakes the registrations of its Sessions. A registration claims
 //! when its feed wakes it, goes on from each claim's continuation while there is one (as a Session's loop does)
 //! and tells the wake how every claim ended.
 

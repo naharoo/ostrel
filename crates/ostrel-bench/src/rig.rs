@@ -116,7 +116,7 @@ impl Node {
     }
 }
 
-/// What a benchmark asks of the node it runs on. A node on Redis takes all of it; a dev node on the memory
+/// What a benchmark asks of the node it runs on. A node on Redis or Postgres takes all of it; a dev node on the memory
 /// Backend takes none of it from the harness.
 #[derive(Default)]
 pub(crate) struct Settings {
@@ -125,7 +125,7 @@ pub(crate) struct Settings {
     pub(crate) op_timeout: Option<std::time::Duration>,
     /// The file the node writes its profile to when it ends, for a node built to profile.
     pub(crate) profile: Option<PathBuf>,
-    /// A second Listener of the node, over HTTP, which takes client tokens. Only a node on Redis has one.
+    /// A second Listener of the node, over HTTP, which takes client tokens. Only a node of a cluster has one.
     pub(crate) http: bool,
     /// How many connections the benchmark holds open on the node at most, so that the data listener takes them all
     /// where the listener's default would stop at 10 000.
@@ -266,7 +266,7 @@ pub(crate) struct LocalRig {
 
 impl LocalRig {
     /// One node on `backend` with the orders and billing contracts pushed, set up as `settings` says, which only a
-    /// node on Redis can be told.
+    /// node of a cluster can be told.
     pub(crate) async fn start(
         backend: Backend,
         options: &Options,
@@ -586,7 +586,7 @@ impl Rig for LocalRig {
         })
     }
 
-    /// The base URL of the HTTP Listener and a client token, for a rig on Redis that was started with one.
+    /// The base URL of the HTTP Listener and a client token, for a rig of a cluster that was started with one.
     async fn http_endpoint_and_token(&self) -> Result<(String, String), BenchError> {
         match self.node.deployment() {
             Some(deployment) => Ok((
@@ -649,7 +649,7 @@ impl Rig for LocalRig {
         }
     }
 
-    /// The text of the node's `/metrics`, for a rig on Redis.
+    /// The text of the node's `/metrics`, for a rig that has a node.
     async fn node_metrics(&self) -> Result<Option<String>, BenchError> {
         match self.node.deployment() {
             Some(deployment) => Ok(Some(deployment.node(0).metrics().await?)),

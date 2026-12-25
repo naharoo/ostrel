@@ -95,7 +95,7 @@ fn skipped(backend: Backend, name: &str) -> Option<&'static str> {
     match (backend, name) {
         (Backend::Memory, "retry") => Some("a memory node takes no retry policy"),
         (Backend::Memory, in_process) if runs_in_process(in_process) => {
-            Some("it is measured on Redis, where a claim and a read cost round trips")
+            Some("it is measured on Redis and Postgres, where a claim and a read cost round trips")
         }
         (Backend::Memory, "slow-backend") => Some("a latency is put on the link to Redis"),
         (Backend::Memory, "decomposition") => Some("it counts what Redis ran and used"),
@@ -246,7 +246,7 @@ async fn run() -> Result<(), BenchError> {
     Ok(())
 }
 
-/// The benchmarks that call the Backend port in process against a Redis of their own, and no node.
+/// The benchmarks that call the Backend port in process against a Backend of their own, and no node.
 async fn in_process_costs(backend: Backend, name: &str) -> Result<Vec<Row>, BenchError> {
     match backend {
         Backend::Postgres(rig) => {

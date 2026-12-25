@@ -82,7 +82,8 @@ pub struct Options {
     pub only: Vec<String>,
     /// How many calls the call benchmarks make.
     pub calls: usize,
-    /// The claim poll interval of the nodes on Redis, in milliseconds; unset leaves the harness's own.
+    /// The claim poll interval of the nodes, in milliseconds; unset leaves the harness's own, and the nodes behind a
+    /// pooler their own default.
     pub poll_ms: Option<u64>,
     /// The heartbeat interval of the nodes, in milliseconds, which is when a registration's credits reach the Backend
     /// again; unset leaves the harness's own, which no run of a benchmark reaches.

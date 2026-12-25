@@ -16,7 +16,7 @@ const LONGEST_SCHEMA: usize = 63;
 /// The hex digits of the id that tells one backend's schema from another's.
 pub const SCHEMA_ID_LENGTH: usize = 12;
 const LONGEST_BENCHMARK: usize = 14;
-/// What a schema name keeps beside its prefix: the benchmark's name, an id and the two underscores that join them.
+/// What a schema name keeps beside its prefix: the benchmark's name, an id and the underscore that joins them.
 pub const LONGEST_PREFIX: usize = LONGEST_SCHEMA - 1 - SCHEMA_ID_LENGTH - LONGEST_BENCHMARK;
 
 /// How the nodes of a row reach the server.

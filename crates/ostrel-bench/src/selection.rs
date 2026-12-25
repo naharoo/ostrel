@@ -52,7 +52,7 @@ pub fn check(only: &[String]) -> Result<(), UnknownBenchmark> {
 
 /// The benchmarks that run only when `--only` names them: `storm` is the second half of `unary`, alone, so that a
 /// profile of its node is a profile of the calls in flight and not of the serial ones too; `http` is the same calls
-/// over an HTTP listener, on Redis only; `slow-backend` is meant to run with `--backend-latency-ms`.
+/// over an HTTP listener, which a dev node has none of; `slow-backend` is meant to run with `--backend-latency-ms`.
 fn opt_in(name: &str) -> bool {
     matches!(name, "storm" | "http" | "revision-sweep" | "slow-backend")
 }

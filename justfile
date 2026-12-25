@@ -161,7 +161,7 @@ coverage:
     cargo llvm-cov report --lcov --output-path lcov.info
     cargo llvm-cov report --summary-only
 
-# Benchmarks of the ostrel binary (built with its profiling feature, in a build of its own so that no test-only feature of another crate is switched on in it): real nodes limited to 2 CPUs by affinity over the SDK, on a Redis limited to 2 vCPU and 3 GiB and on the memory Backend (needs Docker), each benchmark --runs times (default 5) with median and spread, and --connections; asserts no number
+# Benchmarks of the ostrel binary (built with its profiling feature, in a build of its own so that no test-only feature of another crate is switched on in it): real nodes limited to 2 CPUs by affinity over the SDK, on a Redis and on a Postgres (`--backend postgres`, `all`) each limited to 2 vCPU and 3 GiB and on the memory Backend (needs Docker), each benchmark --runs times (default 5) with median and spread, and --connections; asserts no number
 bench *args:
     cargo build --release --locked --package ostrel --features profiling
     cargo build --release --locked --package ostrel-e2e --bin ostrel-e2e-responder
