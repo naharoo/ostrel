@@ -52,10 +52,12 @@ FAKE
 cat > "$work/bin/psql" << 'FAKE'
 #!/usr/bin/env sh
 echo "psql $*" >> "$FAKE_LOG"
-echo "  pg:${PGHOST:-}:${PGPORT:-}:${PGDATABASE:-}:${PGUSER:-}:${PGPASSWORD:+password-set}:${PGSSLMODE:-}" >> "$FAKE_LOG"
+echo "  pg:${PGHOST:-}:${PGPORT:-}:${PGDATABASE:-}:${PGUSER:-}:${PGPASSWORD:+password-set}:${PGSSLMODE:-}:${PGSSLROOTCERT:-}" >> "$FAKE_LOG"
 sql=$(cat)
 printf '%s\n--sql-end--\n' "$sql" >> "$FAKE_LOG.sql"
-case "$sql" in *"$FAKE_FAIL"*) [ -n "${FAKE_FAIL:-}" ] && { echo "fake psql failed on: $FAKE_FAIL" >&2; exit 2; } ;; esac
+# On an error the real psql echoes the failing statement to stderr, password and all, which is what the
+# bootstrap's masking is for.
+case "$sql" in *"$FAKE_FAIL"*) [ -n "${FAKE_FAIL:-}" ] && { echo "fake psql failed on: $FAKE_FAIL" >&2; printf 'ERROR:  at statement:\n%s\n' "$sql" >&2; exit 2; } ;; esac
 exit 0
 FAKE
 chmod +x "$work/bin/aws" "$work/bin/ostrel-bench" "$work/bin/psql"
@@ -280,7 +282,7 @@ pg_secret_read="aws secretsmanager get-secret-value --region r-1 --secret-id pos
 node_secret_read="aws secretsmanager get-secret-value --region r-1 --secret-id node-secret --query SecretString --output text"
 runner_secret_read="aws secretsmanager get-secret-value --region r-1 --secret-id runner-secret --query SecretString --output text"
 psql_run="psql -v ON_ERROR_STOP=1 --quiet --no-psqlrc"
-pg_connection="  pg:db.example:5432:ostrel:ostrel_admin:password-set:require"
+pg_connection="  pg:db.example:5432:ostrel:ostrel_admin:password-set:verify-full:/etc/pki/ca-trust/source/anchors/rds-r-1.pem"
 
 expected_pg_reset=$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$pg_secret_read" "$psql_run" "$psql_run" "$psql_run" "$task_run" "$task_waited" "$task_read" "$service_up" "$up_waited")
 
@@ -289,7 +291,7 @@ expected_pg_reset=$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited"
 run_postgres sh "$script" reset
 check "pg reset exits 0" 0 "$status"
 check "pg reset runs its steps in order, with one psql per prefix and one for the schema" "$expected_pg_reset" "$(without_url_lines)"
-check "pg reset connects as the admin role through the environment, never the command line" "3" "$(grep -c "^$pg_connection\$" "$work/log")"
+check "pg reset connects as the admin role through the environment, never the command line, and psql verifies the server against the truststore cloud-init installed" "3" "$(grep -c "^$pg_connection\$" "$work/log")"
 check "pg reset never prints a password" "0" "$(grep -c 'fake-admin-pass' "$work/out")"
 check "pg reset never puts a password or a URL on a command line" "0" "$(grep -cE 'fake-admin-pass|postgres://' "$work/log")"
 check "pg reset drops with one statement per schema found" "2" "$(grep -c "DROP SCHEMA %I CASCADE" "$work/log.sql")"
@@ -318,6 +320,15 @@ check "bootstrap lets the admin drop what the two roles own" "1" "$(grep -c 'GRA
 check "bootstrap lets the runner create its prefixed schemas" "1" "$(grep -c 'GRANT CREATE ON DATABASE "ostrel" TO "bench_runner";' "$work/log.sql")"
 check "bootstrap installs pg_stat_statements" "1" "$(grep -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements;' "$work/log.sql")"
 check "bootstrap creates the nodes' schema owned by the serving role" "1" "$(grep -c 'CREATE SCHEMA IF NOT EXISTS "ostrel" AUTHORIZATION "ostrel_node";' "$work/log.sql")"
+check "bootstrap revokes the TEMPORARY every database grants PUBLIC, as the conformance least-privilege harness does" "1" "$(grep -c 'REVOKE TEMPORARY ON DATABASE "ostrel" FROM PUBLIC;' "$work/log.sql")"
+check "bootstrap's last statement empties pg_stat_statements, where its passwords would otherwise stay readable" "SELECT pg_stat_statements_reset();" "$(grep -v '^--sql-end--$' "$work/log.sql" | tail -1)"
+
+# --- a failed bootstrap echoes the failing statement, as psql does, and the passwords in it are masked.
+run_postgres "FAKE_FAIL=CREATE EXTENSION" sh "$script" bootstrap
+check "a failed bootstrap exits 1" "1" "$status"
+check "a failed bootstrap prints no password, though psql echoed the statements" "0" "$(grep -cE 'fake-node-pass|fake-runner-pass|fake-admin-pass' "$work/out")"
+check "a failed bootstrap shows each PASSWORD clause masked" "4" "$(grep -c "PASSWORD '<masked>'" "$work/out")"
+check "a failed bootstrap still says what failed" "yes" "$(says 'the roles could not be bootstrapped')"
 
 run_postgres sh "$script" up
 check "pg up exits 0" 0 "$status"
@@ -336,7 +347,18 @@ run_script sh "$script" bootstrap
 check "bootstrap on redis is refused" "1" "$status"
 check "bootstrap on redis touches nothing" "" "$(log_of)"
 
-# --- what a schema prefix may not be: refused before the nodes are touched.
+# --- what a schema prefix may not be: refused before the nodes are touched. A prefix of one or two characters
+# would sweep schemas that are not the bench's, so three characters is the shortest prefix taken.
+for bad in "ab" "a" "ostrel b_"; do
+    run_postgres "BENCH_DROP_SCHEMA_PREFIXES=$bad" sh "$script" reset
+    check "pg reset refuses the short prefix list '$bad'" "1" "$status"
+    check "pg reset says which prefix is shorter than three characters for '$bad'" "yes" "$(says 'shorter than three characters')"
+    check "pg reset touches nothing before refusing the short '$bad'" "" "$(log_of)"
+done
+run_postgres BENCH_DROP_SCHEMA_PREFIXES="ost bench_" sh "$script" drop-schemas
+check "a prefix of exactly three characters is taken" 0 "$status"
+check "the three-character prefix is the one dropped under" "1" "$(grep -c "left(nspname, 3) = 'ost'" "$work/log.sql")"
+
 for bad in "" " " "Bench" "a-b" "a;b" "a*" "pg_x" "ostrel pg_temp" "1abc" 'a"b'; do
     run_postgres "BENCH_DROP_SCHEMA_PREFIXES=$bad" sh "$script" reset
     check "pg reset refuses the prefix list '$bad'" "1" "$status"
