@@ -649,6 +649,23 @@ fn the_listen_target_is_warned_of_when_the_commands_are_secured_and_it_is_not() 
 }
 
 #[test]
+fn the_migration_warning_is_that_of_the_commands_alone() {
+    let secured = settings(SECURED_URL)
+        .with_listen_url(PLAIN_LISTEN_URL, None)
+        .unwrap();
+
+    assert_eq!(
+        secured.migration_warning(),
+        None,
+        "a migration opens no listen connection, so the plaintext listen URL is not its warning"
+    );
+    assert_eq!(
+        settings("postgres://ostrel@db.example/app").migration_warning(),
+        Some("Postgres connections are not encrypted; enable backend.postgres.tls")
+    );
+}
+
+#[test]
 fn a_listen_target_that_skips_the_server_check_is_warned_of_when_the_commands_verify_it() {
     let settings = settings(SECURED_URL)
         .with_listen_url(PLAIN_LISTEN_URL, Some(&unverified()))

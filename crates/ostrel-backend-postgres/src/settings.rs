@@ -288,6 +288,12 @@ impl PostgresSettings {
                 .flatten()
         })
     }
+
+    /// What `ostrel migrate` logs about how its connections travel: that of the commands alone, since a
+    /// migration opens no listen connection whatever the settings say about notifications.
+    pub fn migration_warning(&self) -> Option<&'static str> {
+        transport_of(&self.target).warning()
+    }
 }
 
 fn transport_of(target: &Target) -> Transport {

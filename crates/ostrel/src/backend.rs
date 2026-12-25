@@ -70,7 +70,7 @@ fn postgres_settings_keeping(
 }
 
 /// As [`postgres_settings_keeping`], for the connections `purpose` opens: a migration opens no listen connection,
-/// so it is warned of none.
+/// so it is warned of none ([`PostgresBackend::connect_for_migration`] itself opens none).
 fn postgres_settings_for(
     purpose: Purpose,
     config: &PostgresConfig,
@@ -81,8 +81,7 @@ fn postgres_settings_for(
     Ok(match purpose {
         Purpose::Serve => (settings, warning),
         Purpose::Migrate => {
-            let settings = settings.without_notifications();
-            let warning = settings.warning();
+            let warning = settings.migration_warning();
             (settings, warning)
         }
     })
