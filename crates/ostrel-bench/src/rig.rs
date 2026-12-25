@@ -9,10 +9,12 @@ use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::ThreadStat;
 use ostrel_bench::valkey_reading::Reading;
 use ostrel_contract_fixtures::{billing_contract, example_contract};
-use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_bench::postgres::{Durability, PostgresRig, Route, SERVER_CONFIG};
+use ostrel_e2e::cluster::{Cluster, ClusterOptions, Deployment, Migration};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::dev_node::DevNode;
 use ostrel_e2e::node_config::Extra;
+use ostrel_e2e::postgres::{PostgresCluster, PostgresStack, ServerSettings};
 use ostrel_e2e::raw_client::RawClient;
 use ostrel_e2e::redis::Limits;
 use ostrel_e2e::responder_args::ResponderArgs;
@@ -32,6 +34,9 @@ pub(crate) const REDIS_LIMITS: Limits = Limits {
     memory_bytes: 3 * 1024 * 1024 * 1024,
 };
 
+/// The Postgres the benchmarks run against: the same size as the Redis.
+pub(crate) const POSTGRES_LIMITS: Limits = REDIS_LIMITS;
+
 /// The HTTP Listener of the `http` benchmark.
 const HTTP_LISTENER: &str = "  - name: bench-web\n    kind: http\n    bind: 127.0.0.1:0\n    require_client_auth: true\n    http:\n      max_sync_wait: 30s";
 
@@ -42,20 +47,58 @@ const BILLING_PACKAGE: &str = "acme.billing.v1";
 pub(crate) enum Backend {
     Redis,
     Memory,
+    Postgres(PostgresRig),
 }
 
 impl Backend {
+    /// The label of the rows of this Backend: Postgres rows name the route and the commit they ran with.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Redis => "redis",
             Self::Memory => "memory",
+            Self::Postgres(PostgresRig {
+                route: Route::Direct,
+                durability: Durability::Durable,
+            }) => "postgres",
+            Self::Postgres(PostgresRig {
+                route: Route::Direct,
+                durability: Durability::Asynchronous,
+            }) => "postgres-async",
+            Self::Postgres(PostgresRig {
+                route: Route::PgBouncer,
+                durability: Durability::Durable,
+            }) => "postgres-pgbouncer",
+            Self::Postgres(PostgresRig {
+                route: Route::PgBouncer,
+                durability: Durability::Asynchronous,
+            }) => "postgres-pgbouncer-async",
         }
     }
 }
 
 enum Node {
     Cluster(Box<Cluster>),
+    Postgres(Box<PostgresCluster>),
     Dev(Box<DevNode>),
+}
+
+impl Node {
+    /// The nodes of a cluster, whichever Backend they share; a dev node is no cluster.
+    fn deployment(&self) -> Option<&Deployment> {
+        match self {
+            Self::Cluster(cluster) => Some(cluster),
+            Self::Postgres(cluster) => Some(cluster),
+            Self::Dev(_) => None,
+        }
+    }
+
+    fn deployment_mut(&mut self) -> Option<&mut Deployment> {
+        match self {
+            Self::Cluster(cluster) => Some(cluster),
+            Self::Postgres(cluster) => Some(cluster),
+            Self::Dev(_) => None,
+        }
+    }
 }
 
 /// What a benchmark asks of the node it runs on. A node on Redis takes all of it; a dev node on the memory
@@ -208,9 +251,10 @@ impl LocalRig {
 
     /// The process id of the node.
     pub(crate) fn node_pid(&self) -> Result<u32, BenchError> {
-        let pid = match &self.node {
-            Node::Cluster(cluster) => cluster.node(0).pid(),
-            Node::Dev(dev) => dev.pid(),
+        let pid = match (&self.node, self.node.deployment()) {
+            (_node, Some(deployment)) => deployment.node(0).pid(),
+            (Node::Dev(dev), None) => dev.pid(),
+            (_node, None) => None,
         };
         pid.ok_or_else(|| "the node has exited: its limit cannot be confirmed".into())
     }
@@ -219,17 +263,17 @@ impl LocalRig {
     /// profile; a node that does not exit successfully within [`STOP_BOUND`] is an error.
     pub(crate) async fn stop(&mut self) -> Result<(), BenchError> {
         let status = match &mut self.node {
-            Node::Cluster(cluster) => {
-                let node = cluster
-                    .nodes
-                    .first_mut()
-                    .ok_or("the cluster has no node to stop")?;
-                node.terminate()?;
-                node.exited_within(STOP_BOUND).await?
-            }
             Node::Dev(dev) => {
                 dev.terminate()?;
                 dev.exited_within(STOP_BOUND).await?
+            }
+            clustered => {
+                let node = clustered
+                    .deployment_mut()
+                    .and_then(|deployment| deployment.nodes.first_mut())
+                    .ok_or("the cluster has no node to stop")?;
+                node.terminate()?;
+                node.exited_within(STOP_BOUND).await?
             }
         };
         if status.success() {
@@ -261,49 +305,50 @@ impl LocalRig {
         let node_cpus = node_cpus.to_vec();
         match backend {
             Backend::Redis => {
-                let mut cluster_options = ClusterOptions::new(
-                    &options.node_binary.to_string_lossy(),
-                    &options.responder_binary.to_string_lossy(),
-                    1,
-                );
-                if let Some(poll) = options.poll_ms {
-                    cluster_options.timing.poll_interval = std::time::Duration::from_millis(poll);
-                }
-                if let Some(heartbeat) = options.heartbeat_ms {
-                    cluster_options.timing.heartbeat_interval =
-                        std::time::Duration::from_millis(heartbeat);
-                }
-                cluster_options.extra = Extra {
-                    listener_max_connections: settings.connections.map(|held| {
-                        u32::try_from(held.saturating_add(CONNECTIONS_BEYOND_THE_HELD))
-                            .unwrap_or(u32::MAX)
-                    }),
-                    redis_latency: options
-                        .backend_latency_ms
-                        .map(std::time::Duration::from_millis),
-                    options: ConfigOptions {
-                        retry: settings.retry,
-                        op_timeout: settings.op_timeout,
-                        ..ConfigOptions::default()
-                    },
-                    profile_output: settings.profile.clone(),
-                    more_listeners: if settings.http {
-                        vec![HTTP_LISTENER.to_owned()]
-                    } else {
-                        Vec::new()
-                    },
-                    ..Extra::default()
-                };
+                let mut cluster_options = cluster_options_of(options, &settings);
+                cluster_options.extra.redis_latency = options
+                    .backend_latency_ms
+                    .map(std::time::Duration::from_millis);
                 let cluster = Cluster::start_limited(cluster_options, Some(REDIS_LIMITS)).await?;
-                for (package, descriptor_set) in contracts() {
-                    let pushed = cluster.push_everywhere(0, package, descriptor_set).await?;
-                    if pushed.status != 200 {
-                        return Err(format!("{package} was refused: {:?}", pushed.body).into());
-                    }
-                }
+                push_contracts(&cluster).await?;
                 let client = cluster.client(0).await?;
                 Ok(Self {
                     node: Node::Cluster(Box::new(cluster)),
+                    node_cpus,
+                    client,
+                    responder_binary: options.responder_binary.clone(),
+                })
+            }
+            Backend::Postgres(rig) => {
+                if options.backend_latency_ms.is_some() {
+                    return Err(
+                        "a node on Postgres has no link to Redis to put a latency on".into(),
+                    );
+                }
+                let stack = PostgresStack::start_with(
+                    match rig.route {
+                        Route::Direct => ostrel_e2e::postgres::Route::Direct,
+                        Route::PgBouncer => ostrel_e2e::postgres::Route::PgBouncer,
+                    },
+                    ServerSettings {
+                        limits: Some(POSTGRES_LIMITS),
+                        config: Some(SERVER_CONFIG.to_owned()),
+                        durability: rig.durability,
+                    },
+                )
+                .await?;
+                let section = stack.section();
+                let cluster = PostgresCluster::start_on(
+                    &stack,
+                    section,
+                    cluster_options_of(options, &settings),
+                    Migration::Run,
+                )
+                .await?;
+                push_contracts(&cluster).await?;
+                let client = cluster.client(0).await?;
+                Ok(Self {
+                    node: Node::Postgres(Box::new(cluster)),
                     node_cpus,
                     client,
                     responder_binary: options.responder_binary.clone(),
@@ -355,6 +400,50 @@ impl LocalRig {
     }
 }
 
+/// What every cluster of the rig is started with, whichever Backend its nodes share.
+fn cluster_options_of(options: &Options, settings: &Settings) -> ClusterOptions {
+    let mut cluster_options = ClusterOptions::new(
+        &options.node_binary.to_string_lossy(),
+        &options.responder_binary.to_string_lossy(),
+        1,
+    );
+    if let Some(poll) = options.poll_ms {
+        cluster_options.timing.poll_interval = std::time::Duration::from_millis(poll);
+    }
+    if let Some(heartbeat) = options.heartbeat_ms {
+        cluster_options.timing.heartbeat_interval = std::time::Duration::from_millis(heartbeat);
+    }
+    cluster_options.extra = Extra {
+        listener_max_connections: settings.connections.map(|held| {
+            u32::try_from(held.saturating_add(CONNECTIONS_BEYOND_THE_HELD)).unwrap_or(u32::MAX)
+        }),
+        options: ConfigOptions {
+            retry: settings.retry,
+            op_timeout: settings.op_timeout,
+            ..ConfigOptions::default()
+        },
+        profile_output: settings.profile.clone(),
+        more_listeners: if settings.http {
+            vec![HTTP_LISTENER.to_owned()]
+        } else {
+            Vec::new()
+        },
+        ..Extra::default()
+    };
+    cluster_options
+}
+
+/// The orders and billing contracts, pushed to the one node of `deployment`.
+async fn push_contracts(deployment: &Deployment) -> Result<(), BenchError> {
+    for (package, descriptor_set) in contracts() {
+        let pushed = deployment.push_everywhere(0, package, descriptor_set).await?;
+        if pushed.status != 200 {
+            return Err(format!("{package} was refused: {:?}", pushed.body).into());
+        }
+    }
+    Ok(())
+}
+
 impl LocalRig {
     async fn responder_serving(
         &self,
@@ -362,10 +451,10 @@ impl LocalRig {
         capacity: u32,
         feed: bool,
     ) -> Result<ResponderProcess, BenchError> {
-        let responder = match &self.node {
-            Node::Cluster(cluster) if feed => cluster.feed_responder(0, group, capacity)?,
-            Node::Cluster(cluster) => cluster.responder(0, group, capacity)?,
-            Node::Dev(dev) => ResponderProcess::start(
+        let responder = match (&self.node, self.node.deployment()) {
+            (_node, Some(deployment)) if feed => deployment.feed_responder(0, group, capacity)?,
+            (_node, Some(deployment)) => deployment.responder(0, group, capacity)?,
+            (Node::Dev(dev), None) => ResponderProcess::start(
                 &self.responder_binary,
                 &ResponderArgs {
                     instance_label: None,
@@ -385,6 +474,7 @@ impl LocalRig {
                     group_label_key: None,
                 },
             )?,
+            (_node, None) => return Err("the rig has no node to start a Responder of".into()),
         };
         responder.until_ready(GRACE * 3).await?;
         Ok(responder)
@@ -399,32 +489,33 @@ impl Rig for LocalRig {
     /// The data endpoint of the node and an access token for it, fetched once: the connections of the connections
     /// benchmark present it, so that none of them asks the token endpoint for another.
     async fn endpoint_and_token(&self) -> Result<(String, String), BenchError> {
-        Ok(match &self.node {
-            Node::Cluster(cluster) => (
-                cluster.node(0).data_endpoint(),
-                cluster.raw_client(0).await?.token().to_owned(),
+        Ok(match (&self.node, self.node.deployment()) {
+            (_node, Some(deployment)) => (
+                deployment.node(0).data_endpoint(),
+                deployment.raw_client(0).await?.token().to_owned(),
             ),
-            Node::Dev(dev) => (
+            (Node::Dev(dev), None) => (
                 dev.data_endpoint(),
                 RawClient::connect(&dev.data_endpoint(), "bench", "bench-secret")
                     .await?
                     .token()
                     .to_owned(),
             ),
+            (_node, None) => return Err("the rig has no node to ask for a token".into()),
         })
     }
 
     /// The base URL of the HTTP Listener and a client token, for a rig on Redis that was started with one.
     async fn http_endpoint_and_token(&self) -> Result<(String, String), BenchError> {
-        match &self.node {
-            Node::Cluster(cluster) => Ok((
-                cluster
+        match self.node.deployment() {
+            Some(deployment) => Ok((
+                deployment
                     .node(0)
                     .listener_endpoint("bench-web", "http")
                     .ok_or("the node took no port for the HTTP Listener")?,
-                cluster.raw_client(0).await?.token().to_owned(),
+                deployment.raw_client(0).await?.token().to_owned(),
             )),
-            Node::Dev(_) => Err("a node on the memory Backend has no HTTP Listener".into()),
+            None => Err("a node on the memory Backend has no HTTP Listener".into()),
         }
     }
 
@@ -432,9 +523,10 @@ impl Rig for LocalRig {
     async fn callers(&self, count: usize) -> Result<Vec<Client>, BenchError> {
         let mut callers = Vec::with_capacity(count);
         for _ in 0..count {
-            callers.push(match &self.node {
-                Node::Cluster(cluster) => cluster.client(0).await?,
-                Node::Dev(dev) => dev_client(dev).await?,
+            callers.push(match (&self.node, self.node.deployment()) {
+                (_node, Some(deployment)) => deployment.client(0).await?,
+                (Node::Dev(dev), None) => dev_client(dev).await?,
+                (_node, None) => return Err("the rig has no node to connect a caller to".into()),
             });
         }
         Ok(callers)
@@ -444,7 +536,7 @@ impl Rig for LocalRig {
     async fn redis_limits(&self) -> Result<Option<String>, BenchError> {
         match &self.node {
             Node::Cluster(cluster) => Ok(Some(cluster.redis.cgroup_limits().await?)),
-            Node::Dev(_) => Ok(None),
+            Node::Postgres(_) | Node::Dev(_) => Ok(None),
         }
     }
 
@@ -452,15 +544,15 @@ impl Rig for LocalRig {
     async fn redis_info(&self, section: &str) -> Result<Option<String>, BenchError> {
         match &self.node {
             Node::Cluster(cluster) => Ok(Some(cluster.redis.info(section).await?)),
-            Node::Dev(_) => Ok(None),
+            Node::Postgres(_) | Node::Dev(_) => Ok(None),
         }
     }
 
     /// The text of the node's `/metrics`, for a rig on Redis.
     async fn node_metrics(&self) -> Result<Option<String>, BenchError> {
-        match &self.node {
-            Node::Cluster(cluster) => Ok(Some(cluster.node(0).metrics().await?)),
-            Node::Dev(_) => Ok(None),
+        match self.node.deployment() {
+            Some(deployment) => Ok(Some(deployment.node(0).metrics().await?)),
+            None => Ok(None),
         }
     }
 
@@ -470,7 +562,7 @@ impl Rig for LocalRig {
             Node::Cluster(cluster) => Ok(Some(CommandStats::parse(
                 &cluster.redis.info("commandstats").await?,
             )?)),
-            Node::Dev(_) => Ok(None),
+            Node::Postgres(_) | Node::Dev(_) => Ok(None),
         }
     }
 
@@ -499,7 +591,7 @@ impl Rig for LocalRig {
             Node::Cluster(cluster) => Ok(Some(
                 cluster.redis.stream_entries(call_id, direction).await?,
             )),
-            Node::Dev(_) => Ok(None),
+            Node::Postgres(_) | Node::Dev(_) => Ok(None),
         }
     }
 
@@ -507,7 +599,7 @@ impl Rig for LocalRig {
     async fn call_field(&self, call_id: &str, field: &str) -> Result<Option<String>, BenchError> {
         match &self.node {
             Node::Cluster(cluster) => Ok(Some(cluster.redis.call_field(call_id, field).await?)),
-            Node::Dev(_) => Ok(None),
+            Node::Postgres(_) | Node::Dev(_) => Ok(None),
         }
     }
 

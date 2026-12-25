@@ -11,6 +11,7 @@ use testcontainers::{ContainerAsync, GenericImage, ImageExt as _};
 
 use crate::cluster::{ClusterError, ClusterOptions, Deployment, Migration};
 use crate::node_config::{BackendChoice, PostgresSection};
+use crate::redis::Limits;
 use crate::wait::{GRACE, Stalled, until};
 
 const PORT: u16 = 5432;
@@ -31,6 +32,41 @@ pub enum PostgresUnavailable {
     Docker(#[from] testcontainers::TestcontainersError),
     #[error(transparent)]
     Stalled(#[from] Stalled),
+}
+
+/// Where the server reads its configuration file when a stack is given one.
+pub const CONFIG_PATH: &str = "/etc/postgresql/bench.conf";
+
+/// Whether a commit waits for its record to reach disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Durability {
+    /// `synchronous_commit` as the server defaults it: a commit is acknowledged once it is flushed.
+    #[default]
+    Durable,
+    /// `synchronous_commit = off`: a commit is acknowledged before its flush, and a crash may lose the last of them.
+    Asynchronous,
+}
+
+/// What a stack's server is started with beyond the image's own defaults.
+#[derive(Debug, Clone, Default)]
+pub struct ServerSettings {
+    /// The CPU and memory the server's container may use.
+    pub limits: Option<Limits>,
+    /// The text of a `postgresql.conf` the server reads instead of the one the image writes.
+    pub config: Option<String>,
+    pub durability: Durability,
+}
+
+/// The command the server's container runs: the options come after the config file, so that they win over it.
+fn server_command(settings: &ServerSettings) -> Vec<String> {
+    let mut command = vec!["postgres".to_owned()];
+    if settings.config.is_some() {
+        command.extend(["-c".to_owned(), format!("config_file={CONFIG_PATH}")]);
+    }
+    if settings.durability == Durability::Asynchronous {
+        command.extend(["-c".to_owned(), "synchronous_commit=off".to_owned()]);
+    }
+    command
 }
 
 /// How the nodes reach the server.
@@ -59,14 +95,33 @@ pub struct PostgresStack {
 impl PostgresStack {
     /// Starts a server that has answered a connection, and the `PgBouncer` that `route` names, which has too.
     pub async fn start(route: Route) -> Result<Arc<Self>, PostgresUnavailable> {
+        Self::start_with(route, ServerSettings::default()).await
+    }
+
+    /// As [`PostgresStack::start`], with a server started as `settings` say.
+    pub async fn start_with(
+        route: Route,
+        settings: ServerSettings,
+    ) -> Result<Arc<Self>, PostgresUnavailable> {
         let name = crate::container_name::unique("postgres");
-        let container = GenericImage::new(SERVER.0, SERVER.1)
+        let limits = settings.limits;
+        let mut image = GenericImage::new(SERVER.0, SERVER.1)
             .with_exposed_port(PORT.tcp())
             .with_wait_for(WaitFor::message_on_stderr(SERVER_READY))
             .with_env_var("POSTGRES_PASSWORD", PASSWORD)
             .with_container_name(&name)
-            .start()
-            .await?;
+            .with_cmd(server_command(&settings))
+            .with_host_config_modifier(move |host| {
+                if let Some(Limits { cpus, memory_bytes }) = limits {
+                    host.nano_cpus = Some(i64::from(cpus) * 1_000_000_000);
+                    host.memory = Some(memory_bytes);
+                    host.memory_swap = Some(memory_bytes);
+                }
+            });
+        if let Some(config) = settings.config {
+            image = image.with_copy_to(CONFIG_PATH, config.into_bytes());
+        }
+        let container = image.start().await?;
         let host = container.get_host().await?;
         let port = container.get_host_port_ipv4(PORT).await?;
         let url = format!("postgres://postgres:{PASSWORD}@{host}:{port}/postgres");

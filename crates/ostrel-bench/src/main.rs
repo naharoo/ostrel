@@ -7,6 +7,7 @@ use ostrel_bench::affinity;
 use ostrel_bench::args::{Backends, Options};
 use ostrel_bench::connections::{HELD_CALL_TIMEOUT, Held, capacity_line};
 use ostrel_bench::cpu_plan::{self, QuotaReading, Sharing, quota_reading_of};
+use ostrel_bench::postgres;
 use ostrel_bench::profile;
 use ostrel_bench::samples::{Aggregate, Row, aggregate, by_name};
 use ostrel_bench::selection::{runs_once, to_run};
@@ -80,6 +81,9 @@ fn cpu_header(plan: &cpu_plan::CpuPlan) -> Result<String, BenchError> {
 
 /// Why a benchmark is not run on `backend`, if it is not.
 fn skipped(backend: Backend, name: &str) -> Option<&'static str> {
+    if matches!(backend, Backend::Postgres(_)) {
+        return postgres::skipped(name);
+    }
     match (backend, name) {
         (Backend::Memory, "retry") => Some("a memory node takes no retry policy"),
         (Backend::Memory, "claim" | "revision-sweep" | "branches" | "waiters" | "herd") => {
@@ -186,6 +190,7 @@ async fn run() -> Result<(), BenchError> {
     let backends: &[Backend] = match options.backends {
         Backends::Redis => &[Backend::Redis],
         Backends::Memory => &[Backend::Memory],
+        Backends::Postgres(rig) => &[Backend::Postgres(rig)],
         Backends::Both => &[Backend::Redis, Backend::Memory],
     };
     let mut out = std::io::stdout();
@@ -223,13 +228,29 @@ async fn run() -> Result<(), BenchError> {
 }
 
 /// The benchmarks that call the Backend port in process against a Redis of their own, and no node.
-async fn in_process_costs(name: &str) -> Result<Vec<Row>, BenchError> {
-    let redis = ostrel_e2e::redis::Redis::start_limited(
-        ostrel_e2e::redis::Server::Redis,
-        Some(rig::REDIS_LIMITS),
-    )
-    .await?;
-    in_process_costs_on(Keyspace::local(redis.url()), name).await
+async fn in_process_costs(backend: Backend, name: &str) -> Result<Vec<Row>, BenchError> {
+    match backend {
+        Backend::Postgres(rig) => {
+            let stack = ostrel_e2e::postgres::PostgresStack::start_with(
+                ostrel_e2e::postgres::Route::Direct,
+                ostrel_e2e::postgres::ServerSettings {
+                    limits: Some(rig::POSTGRES_LIMITS),
+                    config: Some(postgres::SERVER_CONFIG.to_owned()),
+                    durability: rig.durability,
+                },
+            )
+            .await?;
+            in_process_costs_on(Keyspace::local_postgres(stack.direct_url()), name).await
+        }
+        Backend::Redis | Backend::Memory => {
+            let redis = ostrel_e2e::redis::Redis::start_limited(
+                ostrel_e2e::redis::Server::Redis,
+                Some(rig::REDIS_LIMITS),
+            )
+            .await?;
+            in_process_costs_on(Keyspace::local(redis.url()), name).await
+        }
+    }
 }
 
 /// The benchmarks that call the Backend port in process, against the Backend at `url`.
@@ -263,7 +284,7 @@ async fn measure(
         name,
         "claim" | "revision-sweep" | "branches" | "waiters" | "herd"
     ) {
-        return Ok(Measured::Rows(in_process_costs(name).await?));
+        return Ok(Measured::Rows(in_process_costs(backend, name).await?));
     }
     if name == "decomposition" {
         return Ok(Measured::Told(
@@ -286,6 +307,14 @@ async fn measure(
         writeln!(
             std::io::stdout(),
             "redis cgroup (cpu.max, memory.max): {limits}"
+        )?;
+    }
+    if let (true, Backend::Postgres(_)) = (first_run, backend) {
+        writeln!(
+            std::io::stdout(),
+            "postgres container limits: {} CPUs, {} bytes of memory",
+            rig::POSTGRES_LIMITS.cpus,
+            rig::POSTGRES_LIMITS.memory_bytes
         )?;
     }
     let mut responder = if matches!(name, "streams" | "stream-window" | "slow-backend") {

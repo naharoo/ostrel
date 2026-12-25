@@ -2936,6 +2936,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "ostrel-backend",
+ "ostrel-backend-postgres",
  "ostrel-backend-redis",
  "ostrel-config",
  "ostrel-contract-fixtures",

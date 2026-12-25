@@ -18,7 +18,7 @@ use ostrel_sdk::{Client, ClientId, ClientSecret, Config, Credentials, Endpoint};
 use serde_json::json;
 
 use crate::cloud::Connected;
-use crate::rig::{BenchError, NodeProcess, Rig, contracts};
+use crate::rig::{Backend, BenchError, NodeProcess, Rig, contracts};
 
 /// The reads of the nodes' calls in flight a run waits for, and how far apart they are: the gauge is sampled by one
 /// node every five seconds, so a wait that gives it a minute reads it a dozen times.
@@ -40,6 +40,7 @@ pub(crate) struct RemoteRig {
     next_caller: AtomicUsize,
     http: reqwest::Client,
     data_listener: String,
+    backend: Backend,
 }
 
 /// What a node said when it refused a contract: the status and the problem it described, which is where a node says
@@ -65,6 +66,7 @@ impl RemoteRig {
         connected: Connected<Client>,
         responder_binary: PathBuf,
         http: reqwest::Client,
+        backend: Backend,
     ) -> Self {
         Self {
             nodes: connected.nodes,
@@ -78,6 +80,7 @@ impl RemoteRig {
             next_responder: AtomicUsize::new(0),
             next_caller: AtomicUsize::new(0),
             http,
+            backend,
         }
     }
 
@@ -293,7 +296,10 @@ impl Rig for RemoteRig {
     }
 
     async fn backend_reading(&self) -> Result<Option<Reading>, BenchError> {
-        Ok(Some(self.reading().await?))
+        match self.backend {
+            Backend::Postgres(_) => Ok(None),
+            Backend::Redis | Backend::Memory => Ok(Some(self.reading().await?)),
+        }
     }
 
     fn redis_limits(&self) -> impl Future<Output = Result<Option<String>, BenchError>> {
@@ -301,6 +307,9 @@ impl Rig for RemoteRig {
     }
 
     async fn redis_info(&self, section: &str) -> Result<Option<String>, BenchError> {
+        if matches!(self.backend, Backend::Postgres(_)) {
+            return Ok(None);
+        }
         let section = match section {
             "everything" => "everything",
             "stats" => "stats",
@@ -316,6 +325,9 @@ impl Rig for RemoteRig {
     }
 
     async fn redis_command_stats(&self) -> Result<Option<CommandStats>, BenchError> {
+        if matches!(self.backend, Backend::Postgres(_)) {
+            return Ok(None);
+        }
         Ok(Some(CommandStats::parse(
             &info_of(&self.backend_url, "commandstats").await?,
         )?))

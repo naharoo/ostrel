@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::postgres::{PostgresRig, durability_of};
 use crate::remote::{RemoteFlags, refused_flag};
 
 const NODE_BINARY: &str = "ostrel";
@@ -43,8 +44,22 @@ pub enum ArgsError {
     NoResponders,
     #[error(transparent)]
     UnknownBenchmark(#[from] crate::selection::UnknownBenchmark),
-    #[error("`{0}` is not a Backend the harness runs on: redis, memory or both")]
+    #[error("`{0}` is not a Backend the harness runs on: redis, memory, postgres or both")]
     UnknownBackend(String),
+    #[error(transparent)]
+    UnknownPostgresSetting(#[from] crate::postgres::UnknownSetting),
+    #[error(
+        "`{flag}` is for `--backend postgres`: the Backend it names no Postgres to put it on"
+    )]
+    PostgresFlagWithoutPostgres { flag: &'static str },
+    #[error("`decomposition` is not run on Postgres: {}", crate::postgres::DECOMPOSITION)]
+    DecompositionOnPostgres,
+    #[error("`slow-backend` is not run on Postgres: {}", crate::postgres::SLOW_BACKEND)]
+    SlowBackendOnPostgres,
+    #[error(
+        "`--backend-latency-ms` is not run on Postgres: the latency is put on the link to Redis, and Postgres has no relay for it"
+    )]
+    LatencyOnPostgres,
     #[error(transparent)]
     Remote(#[from] crate::remote::RemoteRefusal),
 }
@@ -54,6 +69,9 @@ pub enum ArgsError {
 pub enum Backends {
     Redis,
     Memory,
+    /// Postgres, as the row of the record says: how the nodes reach it and whether its commits wait for the disk.
+    Postgres(PostgresRig),
+    /// Redis and then memory.
     Both,
 }
 
@@ -131,6 +149,8 @@ impl Options {
             }
         }
         let mut args = args.into_iter().peekable();
+        let mut route = None;
+        let mut synchronous_commit = None;
         let mut remote = args
             .next_if(|first| first == "remote")
             .map(|_remote| RemoteFlags::default());
@@ -162,22 +182,68 @@ impl Options {
                 "--connections" => options.connections = connections_to_open(&value)?,
                 "--responders" => options.responders = responders(&value)?,
                 "--profile" => options.profile = Some(value.into()),
+                "--postgres-route" => route = Some(crate::postgres::Route::parse(&value)?),
+                "--postgres-synchronous-commit" => {
+                    synchronous_commit = Some(durability_of(&value)?);
+                }
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
         crate::selection::check(&options.only)?;
-        options.remote = remote.map(RemoteFlags::finish).transpose()?;
-        if options.remote.is_some() {
+        options.backends = with_postgres_rig(options.backends, route, synchronous_commit)?;
+        refuse_on_postgres(&options)?;
+        if remote.is_some() && !matches!(options.backends, Backends::Postgres(_)) {
             options.backends = Backends::Redis;
         }
+        options.remote = remote
+            .map(|flags| flags.finish(options.backends))
+            .transpose()?;
         Ok(options)
     }
+}
+
+/// `backends` with the flags of the Postgres rows applied, which only Postgres takes.
+fn with_postgres_rig(
+    backends: Backends,
+    route: Option<crate::postgres::Route>,
+    durability: Option<crate::postgres::Durability>,
+) -> Result<Backends, ArgsError> {
+    if let Backends::Postgres(rig) = backends {
+        return Ok(Backends::Postgres(PostgresRig {
+            route: route.unwrap_or(rig.route),
+            durability: durability.unwrap_or(rig.durability),
+        }));
+    }
+    let flag = match (route, durability) {
+        (Some(_route), _durability) => "--postgres-route",
+        (None, Some(_durability)) => "--postgres-synchronous-commit",
+        (None, None) => return Ok(backends),
+    };
+    Err(ArgsError::PostgresFlagWithoutPostgres { flag })
+}
+
+/// The benchmarks and settings Postgres is not asked, refused where a run names them.
+fn refuse_on_postgres(options: &Options) -> Result<(), ArgsError> {
+    if !matches!(options.backends, Backends::Postgres(_)) {
+        return Ok(());
+    }
+    if options.only.iter().any(|name| name == "decomposition") {
+        return Err(ArgsError::DecompositionOnPostgres);
+    }
+    if options.only.iter().any(|name| name == "slow-backend") {
+        return Err(ArgsError::SlowBackendOnPostgres);
+    }
+    if options.backend_latency_ms.is_some() {
+        return Err(ArgsError::LatencyOnPostgres);
+    }
+    Ok(())
 }
 
 fn backends(name: String) -> Result<Backends, ArgsError> {
     match name.as_str() {
         "redis" => Ok(Backends::Redis),
         "memory" => Ok(Backends::Memory),
+        "postgres" => Ok(Backends::Postgres(PostgresRig::default())),
         "both" => Ok(Backends::Both),
         _unknown => Err(ArgsError::UnknownBackend(name)),
     }

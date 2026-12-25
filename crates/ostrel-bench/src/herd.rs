@@ -17,9 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::costs::{backend_on, claim_of, parsed, queue_for, registration_of, unassigned_for};
-use crate::keyspace::Keyspace;
+use crate::keyspace::{Keyspace, Store};
 use crate::rig::BenchError;
-use ostrel_backend_redis::RedisBackend;
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::{CpuMicros, parse_redis_cpu, section_of};
 use ostrel_bench::samples::{Row, summarize};
@@ -71,7 +70,7 @@ enum Report {
 /// The registrations of one group on one op, each an enrollment in a node's `QueueWakes` with credits, and the
 /// reports of the claims the wake makes them make.
 struct Herd {
-    backend: Arc<RedisBackend>,
+    backend: Arc<dyn Backend>,
     op: OpId,
     group: GroupName,
     reports: mpsc::UnboundedReceiver<Report>,
@@ -199,7 +198,7 @@ impl Herd {
 
 /// One registration: it claims when its feed wakes it, and when it is kicked.
 struct Watcher {
-    backend: Arc<RedisBackend>,
+    backend: Arc<dyn Backend>,
     report: mpsc::UnboundedSender<Report>,
     op: OpId,
     registration: Registration,
@@ -409,7 +408,7 @@ async fn watched(
     interval: Duration,
 ) -> Result<(), BenchError> {
     let mut herd = Herd::start(keys, registrations, backlog).await?;
-    let before = scripts_of(keys.url).await?;
+    let before = scripts_of(keys).await?;
     match start {
         Start::FirstClaim => herd.kick()?,
         Start::EnqueueForAnotherGroup => herd.enqueue_for_another_group().await?,
@@ -428,19 +427,28 @@ async fn watched(
         }
         per_interval.push(round.claims() - before);
     }
-    let ran = scripts_of(keys.url).await?.since(&before)?;
+    let ran = match (before, scripts_of(keys).await?) {
+        (Some(before), Some(after)) => Some(after.since(&before)?),
+        _not_read => None,
+    };
     herd.stop();
+    let counted = match ran {
+        Some(ran) => format!(
+            "Redis ran {} scripts for {} ms of script time and used {} ms of CPU in {} s",
+            ran.calls,
+            ran.script_micros / 1_000,
+            ran.cpu_micros / 1_000,
+            (interval * u32::try_from(intervals)?).as_secs()
+        ),
+        None => "the server's own counters are not read on Postgres".to_owned(),
+    };
     writeln!(
         std::io::stdout(),
-        "queue wake, nothing takeable enqueued, {backlog} passed-over invocations, {registrations} registrations, started by {}: claim scripts in each {} s {per_interval:?}, {} chains begun, {} running at the end; Redis ran {} scripts for {} ms of script time and used {} ms of CPU in {} s",
+        "queue wake, nothing takeable enqueued, {backlog} passed-over invocations, {registrations} registrations, started by {}: claim scripts in each {} s {per_interval:?}, {} chains begun, {} running at the end; {counted}",
         start.describe(),
         interval.as_secs(),
         round.chains(),
         round.open_chains(),
-        ran.calls,
-        ran.script_micros / 1_000,
-        ran.cpu_micros / 1_000,
-        (interval * u32::try_from(intervals)?).as_secs()
     )?;
     Ok(())
 }
@@ -474,16 +482,20 @@ impl Scripts {
     }
 }
 
-async fn scripts_of(url: &str) -> Result<Scripts, BenchError> {
-    let report = ostrel_bench::valkey_reading::info_of(url, "everything").await?;
+/// What Redis counted so far; `None` on a Backend that keeps no such counters.
+async fn scripts_of(keys: Keyspace<'_>) -> Result<Option<Scripts>, BenchError> {
+    if keys.store == Store::Postgres {
+        return Ok(None);
+    }
+    let report = ostrel_bench::valkey_reading::info_of(keys.url, "everything").await?;
     let section = |name: &str| {
         section_of(&report, name)
             .ok_or_else(|| format!("the INFO report of Redis has no {name} section"))
     };
-    Ok(Scripts {
+    Ok(Some(Scripts {
         commands: CommandStats::parse(&section("Commandstats")?)?,
         cpu: parse_redis_cpu(&section("CPU")?)?,
-    })
+    }))
 }
 
 async fn queue_wake_without_enqueues(keys: Keyspace<'_>) -> Result<(), BenchError> {
