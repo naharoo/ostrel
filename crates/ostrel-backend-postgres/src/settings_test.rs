@@ -315,6 +315,11 @@ fn sslmode_among_other_parameters_asks_for_tls_and_leaves_the_rest() {
         settings.target.config.get_target_session_attrs(),
         tokio_postgres::config::TargetSessionAttrs::ReadWrite
     );
+    assert_eq!(
+        settings.target.config.get_connect_timeout(),
+        Some(&Duration::from_secs(2)),
+        "the command timeout bounds the connect, overriding the URL's connect_timeout"
+    );
 }
 
 #[test]
