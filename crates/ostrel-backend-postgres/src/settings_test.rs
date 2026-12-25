@@ -318,6 +318,45 @@ fn sslmode_among_other_parameters_asks_for_tls_and_leaves_the_rest() {
 }
 
 #[test]
+fn a_connection_is_kept_alive_so_that_a_peer_that_vanished_is_noticed_within_a_minute_and_a_half() {
+    let config = settings(PLAIN_URL).target.config;
+
+    assert!(config.get_keepalives());
+    assert_eq!(config.get_keepalives_idle(), Duration::from_secs(30));
+    assert_eq!(config.get_keepalives_interval(), Some(Duration::from_secs(10)));
+    assert_eq!(config.get_keepalives_retries(), Some(3));
+}
+
+#[test]
+fn unacknowledged_data_ends_a_connection_after_four_command_timeouts() {
+    let default = settings(PLAIN_URL).target.config;
+    let longer = read("command_timeout: 5s", &at(PLAIN_URL))
+        .expect("the settings read")
+        .target
+        .config;
+
+    assert_eq!(
+        default.get_tcp_user_timeout(),
+        Some(&Duration::from_secs(8))
+    );
+    assert_eq!(longer.get_tcp_user_timeout(), Some(&Duration::from_secs(20)));
+}
+
+#[test]
+fn a_keepalive_or_user_timeout_the_url_sets_is_kept() {
+    let config = settings(
+        "postgres://ostrel@db.example/app?keepalives_idle=7&keepalives_interval=2&keepalives_retries=9&tcp_user_timeout=3000",
+    )
+    .target
+    .config;
+
+    assert_eq!(config.get_keepalives_idle(), Duration::from_secs(7));
+    assert_eq!(config.get_keepalives_interval(), Some(Duration::from_secs(2)));
+    assert_eq!(config.get_keepalives_retries(), Some(9));
+    assert_eq!(config.get_tcp_user_timeout(), Some(&Duration::from_secs(3)));
+}
+
+#[test]
 fn prefer_and_allow_are_refused_so_that_a_refused_handshake_never_falls_back_to_plaintext() {
     for mode in ["prefer", "allow"] {
         let error = refused(&format!("postgres://ostrel@db.example/app?sslmode={mode}"));
