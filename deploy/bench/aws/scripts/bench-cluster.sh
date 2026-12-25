@@ -162,6 +162,8 @@ check_schema_prefixes() {
         count=$((count + 1))
         is_identifier "$prefix" \
             || fail "the schema prefix '$prefix' is not the start of a schema name: lowercase letters, digits and underscores, beginning with a lowercase letter or an underscore, never pg_"
+        [ "${#prefix}" -ge 3 ] \
+            || fail "the schema prefix '$prefix' is shorter than three characters and would sweep schemas that are not the bench's"
     done
     set +f
     [ "$count" -gt 0 ] || fail "BENCH_DROP_SCHEMA_PREFIXES holds no prefix: nothing would be dropped"
@@ -208,17 +210,23 @@ parse_postgres_url() {
     esac
 }
 
-# psql connects through the environment: a URL on its command line would sit in every process listing. TLS is always
-# required, whatever the URL asked, so libpq never falls back to plaintext.
+# psql connects through the environment: a URL on its command line would sit in every process listing. Whatever the
+# URL asked, psql verifies the server and its name against the region's RDS truststore cloud-init installed, so libpq
+# never falls back to plaintext and never trusts an impostor with the admin password.
+export_connection() {
+    export PGHOST="$parsed_host" PGPORT="$parsed_port" PGDATABASE="$parsed_database" PGUSER="$parsed_user" \
+        PGPASSWORD="$parsed_password" PGSSLMODE=verify-full \
+        PGSSLROOTCERT="/etc/pki/ca-trust/source/anchors/rds-$BENCH_REGION.pem"
+}
+
 admin_connection() {
     url=$(read_secret "$BENCH_ADMIN_URL_SECRET") || fail "the bench-admin URL could not be read from Secrets Manager"
     parse_postgres_url "$url" "$BENCH_ADMIN_URL_SECRET"
-    export PGHOST="$parsed_host" PGPORT="$parsed_port" PGDATABASE="$parsed_database" PGUSER="$parsed_user" \
-        PGPASSWORD="$parsed_password" PGSSLMODE=require
+    export_connection
 }
 
 clear_connection() {
-    unset PGHOST PGPORT PGDATABASE PGUSER PGPASSWORD PGSSLMODE
+    unset PGHOST PGPORT PGDATABASE PGUSER PGPASSWORD PGSSLMODE PGSSLROOTCERT
 }
 
 run_sql() {
@@ -274,9 +282,11 @@ bootstrap_roles() {
     parse_postgres_url "$admin_url" "$BENCH_ADMIN_URL_SECRET"
     admin_role=$parsed_user
     admin_database=$parsed_database
-    export PGHOST="$parsed_host" PGPORT="$parsed_port" PGDATABASE="$parsed_database" PGUSER="$parsed_user" \
-        PGPASSWORD="$parsed_password" PGSSLMODE=require
-    run_sql << SQL || fail "the roles could not be bootstrapped"
+    export_connection
+    # On an error psql echoes the failing statement, which here holds the roles' passwords: its stderr is held back
+    # and every PASSWORD clause in it is masked before anything reaches the terminal.
+    bootstrap_stderr=$(mktemp)
+    if ! run_sql 2> "$bootstrap_stderr" << SQL; then
 DO \$\$
 BEGIN
   IF EXISTS (SELECT FROM pg_roles WHERE rolname = '$node_user') THEN
@@ -297,9 +307,17 @@ END
 \$\$;
 GRANT "$node_user" TO "$admin_role"; GRANT "$runner_user" TO "$admin_role";
 GRANT CREATE ON DATABASE "$admin_database" TO "$runner_user";
+REVOKE TEMPORARY ON DATABASE "$admin_database" FROM PUBLIC;
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 CREATE SCHEMA IF NOT EXISTS "$BENCH_NODE_SCHEMA" AUTHORIZATION "$BENCH_NODE_ROLE";
+SELECT pg_stat_statements_reset();
 SQL
+        sed "s/PASSWORD '[^']*'/PASSWORD '<masked>'/g" "$bootstrap_stderr" >&2
+        rm -f "$bootstrap_stderr"
+        fail "the roles could not be bootstrapped"
+    fi
+    sed "s/PASSWORD '[^']*'/PASSWORD '<masked>'/g" "$bootstrap_stderr" >&2
+    rm -f "$bootstrap_stderr"
     clear_connection
 }
 

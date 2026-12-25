@@ -298,7 +298,7 @@ On Postgres the same three parts are roles, which `bench-cluster bootstrap` crea
 | `bench_runner` | `CREATE` on the database, for the schemas the in-process benchmarks make under `BENCH_HARNESS_SCHEMA_PREFIX` (`bench_remote_`), which the reset's drops reclaim | the harness: `eval "$(bench-env)"` sets `OSTREL_BENCH_RUNNER_URL`, which is `--backend-url-env` |
 | `ostrel_admin` | the master role, a member of the other two so it may drop what they own and recreate the nodes' schema | the reset and the bootstrap only |
 
-TLS is forced by the server (`rds.force_ssl`); the bench host verifies the server through the region's RDS truststore its cloud-init installs, and the nodes encrypt without verifying, which each node says in one startup warning ([ADR 1327](../../../docs/adr/1327-tls-to-the-rds-is-forced-by-the-server-the-host-verifies-through-the-region-truststore-and-the-nodes-encrypt-unverified.md)).
+TLS is forced by the server (`rds.force_ssl`); the bench host verifies the server through the region's RDS truststore its cloud-init installs — the harness through the system roots, psql under `PGSSLMODE=verify-full` with `PGSSLROOTCERT` at the installed bundle — and the nodes encrypt without verifying, which each node says in one startup warning ([ADR 1327](../../../docs/adr/1327-tls-to-the-rds-is-forced-by-the-server-the-host-verifies-through-the-region-truststore-and-the-nodes-encrypt-unverified.md)).
 
 ## The reset
 

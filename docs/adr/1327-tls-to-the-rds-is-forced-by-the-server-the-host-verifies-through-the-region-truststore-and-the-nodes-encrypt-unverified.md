@@ -17,8 +17,10 @@ or `insecure_skip_verify` is set; there is no mode that encrypts without verifyi
    names, whatever any client asks.
 2. **The bench host verifies.** Cloud-init downloads the region's RDS truststore from
    `truststore.pki.rds.amazonaws.com` over verified public TLS and installs it with `update-ca-trust`, so the
-   harness's connections (the runner URL carries `sslmode=require`) verify through the native roots, and psql runs
-   under `PGSSLMODE=require`.
+   harness's connections (the runner URL carries `sslmode=require`) verify through the native roots, and every psql
+   of the bootstrap and the schema drops runs under `PGSSLMODE=verify-full` with `PGSSLROOTCERT` pointing at the
+   installed bundle, verifying the server and its name — `require` alone would encrypt to whoever answered and hand
+   it the admin password.
 3. **The nodes encrypt and do not verify**: their config sets `tls.enabled` with `insecure_skip_verify`, and their URL
    carries no `sslmode`. The node image carries no RDS CA and takes its config from one rendered file; the truststore
    is too large to ride the task definition, and an init container fetching it unverified would prove nothing a
