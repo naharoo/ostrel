@@ -12,8 +12,9 @@ would have the same problem. ElastiCache has no such gap because its users are A
 
 ## Decision
 
-1. **The bootstrap runs on the bench host.** `bench-cluster bootstrap` (run by `up`, after each apply) connects as the
-   master role and makes, idempotently: the serving role and the runner role with the passwords of their URLs from
+1. **The bootstrap runs on the bench host.** `bench-cluster bootstrap` (run there over SSH by `just bench-aws-up`
+   after each apply, because only the host's subnet reaches the database) connects as the master role and makes,
+   idempotently: the serving role and the runner role with the passwords of their URLs from
    Secrets Manager; `GRANT <role> TO <admin>` for both, which is what later lets the admin drop what they own and
    create the schema they own; `GRANT CREATE ON DATABASE` to the runner alone, whose in-process benchmarks create
    schemas under `--schema-prefix`; `CREATE EXTENSION pg_stat_statements`; and the nodes' schema, `AUTHORIZATION` the
