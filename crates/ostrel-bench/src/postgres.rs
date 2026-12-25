@@ -10,8 +10,6 @@ pub const SERVER_CONFIG: &str = include_str!("../postgresql.conf");
 
 pub(crate) const DECOMPOSITION: &str =
     "it counts what Redis ran and used, and what it would read from Postgres is not designed";
-pub(crate) const SLOW_BACKEND: &str =
-    "a latency is put on the link to Redis, which Postgres has no relay for";
 
 /// The longest name of a schema Postgres takes.
 const LONGEST_SCHEMA: usize = 63;
@@ -79,7 +77,6 @@ pub struct PostgresRig {
 pub fn skipped(name: &str) -> Option<&'static str> {
     match name {
         "decomposition" => Some(DECOMPOSITION),
-        "slow-backend" => Some(SLOW_BACKEND),
         _runs => None,
     }
 }

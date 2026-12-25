@@ -153,10 +153,7 @@ fn a_latency_on_the_link_to_postgres_is_taken() {
     let options = parse(&["--backend", "postgres", "--backend-latency-ms", "5"]).unwrap();
 
     assert_eq!(options.backend_latency_ms, Some(5));
-    assert_eq!(
-        options.backends,
-        Backends::Postgres(PostgresRig::default())
-    );
+    assert_eq!(options.backends, Backends::Postgres(PostgresRig::default()));
 }
 
 #[test]

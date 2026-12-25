@@ -55,15 +55,6 @@ pub enum ArgsError {
         crate::postgres::DECOMPOSITION
     )]
     DecompositionOnPostgres,
-    #[error(
-        "`slow-backend` is not run on Postgres: {}",
-        crate::postgres::SLOW_BACKEND
-    )]
-    SlowBackendOnPostgres,
-    #[error(
-        "`--backend-latency-ms` is not run on Postgres: the latency is put on the link to Redis, and Postgres has no relay for it"
-    )]
-    LatencyOnPostgres,
     #[error(transparent)]
     Remote(#[from] crate::remote::RemoteRefusal),
 }
@@ -94,8 +85,8 @@ pub struct Options {
     /// The heartbeat interval of the nodes, in milliseconds, which is when a registration's credits reach the Backend
     /// again; unset leaves the harness's own, which no run of a benchmark reaches.
     pub heartbeat_ms: Option<u64>,
-    /// How long each chunk between a node and its Redis is kept, in each direction, in milliseconds: a Backend that
-    /// answers slowly; unset leaves the node on the Redis directly.
+    /// How long each chunk between a node and its Backend, Redis or Postgres, is kept, in each direction, in
+    /// milliseconds: a Backend that answers slowly; unset leaves the node on the Backend directly.
     pub backend_latency_ms: Option<u64>,
     /// How many client connections the parties of the watch benchmark share.
     pub watch_connections: usize,
@@ -226,19 +217,13 @@ fn with_postgres_rig(
     Err(ArgsError::PostgresFlagWithoutPostgres { flag })
 }
 
-/// The benchmarks and settings Postgres is not asked, refused where a run names them.
+/// The benchmark Postgres is not asked, refused where a run names it.
 fn refuse_on_postgres(options: &Options) -> Result<(), ArgsError> {
     if !matches!(options.backends, Backends::Postgres(_)) {
         return Ok(());
     }
     if options.only.iter().any(|name| name == "decomposition") {
         return Err(ArgsError::DecompositionOnPostgres);
-    }
-    if options.only.iter().any(|name| name == "slow-backend") {
-        return Err(ArgsError::SlowBackendOnPostgres);
-    }
-    if options.backend_latency_ms.is_some() {
-        return Err(ArgsError::LatencyOnPostgres);
     }
     Ok(())
 }

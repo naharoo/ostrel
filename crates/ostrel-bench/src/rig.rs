@@ -305,11 +305,11 @@ impl LocalRig {
         let node_cpus = node_cpus.to_vec();
         match backend {
             Backend::Redis => {
-                let mut cluster_options = cluster_options_of(options, &settings);
-                cluster_options.extra.backend_latency = options
-                    .backend_latency_ms
-                    .map(std::time::Duration::from_millis);
-                let cluster = Cluster::start_limited(cluster_options, Some(REDIS_LIMITS)).await?;
+                let cluster = Cluster::start_limited(
+                    cluster_options_of(options, &settings),
+                    Some(REDIS_LIMITS),
+                )
+                .await?;
                 push_contracts(&cluster).await?;
                 let client = cluster.client(0).await?;
                 Ok(Self {
@@ -320,11 +320,6 @@ impl LocalRig {
                 })
             }
             Backend::Postgres(rig) => {
-                if options.backend_latency_ms.is_some() {
-                    return Err(
-                        "a node on Postgres has no link to Redis to put a latency on".into(),
-                    );
-                }
                 let stack = PostgresStack::start_with(
                     match rig.route {
                         Route::Direct => ostrel_e2e::postgres::Route::Direct,
@@ -414,6 +409,9 @@ fn cluster_options_of(options: &Options, settings: &Settings) -> ClusterOptions 
         cluster_options.timing.heartbeat_interval = std::time::Duration::from_millis(heartbeat);
     }
     cluster_options.extra = Extra {
+        backend_latency: options
+            .backend_latency_ms
+            .map(std::time::Duration::from_millis),
         listener_max_connections: settings.connections.map(|held| {
             u32::try_from(held.saturating_add(CONNECTIONS_BEYOND_THE_HELD)).unwrap_or(u32::MAX)
         }),
