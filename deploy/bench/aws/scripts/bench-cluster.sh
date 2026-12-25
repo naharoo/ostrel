@@ -267,6 +267,10 @@ SQL
 # the admin drop what they own, the runner's right to create its prefixed schemas, pg_stat_statements and the nodes'
 # schema. Idempotent: a role that exists has its password renewed. The passwords travel to the server on stdin and in
 # PGPASSWORD, never on a command line.
+mask_passwords() {
+    sed "s/PASSWORD '[^']*'/PASSWORD '<masked>'/g; s/PASSWORD '[^']*\$/PASSWORD '<masked>/"
+}
+
 bootstrap_roles() {
     admin_url=$(read_secret "$BENCH_ADMIN_URL_SECRET") || fail "the bench-admin URL could not be read from Secrets Manager"
     node_url=$(read_secret "$BENCH_NODE_URL_SECRET") || fail "the nodes' URL could not be read from Secrets Manager"
@@ -284,8 +288,11 @@ bootstrap_roles() {
     admin_database=$parsed_database
     export_connection
     # On an error psql echoes the failing statement, which here holds the roles' passwords: its stderr is held back
-    # and every PASSWORD clause in it is masked before anything reaches the terminal.
+    # and every PASSWORD clause in it is masked before anything reaches the terminal — a complete 'literal', and an
+    # unterminated one left when psql's clipped LINE excerpt cuts the closing quote. The trap keeps an interrupt from
+    # leaving the unmasked stderr behind.
     bootstrap_stderr=$(mktemp)
+    trap 'rm -f "$bootstrap_stderr"' EXIT
     if ! run_sql 2> "$bootstrap_stderr" << SQL; then
 DO \$\$
 BEGIN
@@ -312,12 +319,12 @@ CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 CREATE SCHEMA IF NOT EXISTS "$BENCH_NODE_SCHEMA" AUTHORIZATION "$BENCH_NODE_ROLE";
 SELECT pg_stat_statements_reset();
 SQL
-        sed "s/PASSWORD '[^']*'/PASSWORD '<masked>'/g" "$bootstrap_stderr" >&2
-        rm -f "$bootstrap_stderr"
+        mask_passwords < "$bootstrap_stderr" >&2
         fail "the roles could not be bootstrapped"
     fi
-    sed "s/PASSWORD '[^']*'/PASSWORD '<masked>'/g" "$bootstrap_stderr" >&2
+    mask_passwords < "$bootstrap_stderr" >&2
     rm -f "$bootstrap_stderr"
+    trap - EXIT
     clear_connection
 }
 
