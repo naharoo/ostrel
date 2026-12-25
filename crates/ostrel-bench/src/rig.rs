@@ -306,7 +306,7 @@ impl LocalRig {
         match backend {
             Backend::Redis => {
                 let cluster = Cluster::start_limited(
-                    cluster_options_of(options, &settings),
+                    cluster_options_of(options, backend, &settings),
                     Some(REDIS_LIMITS),
                 )
                 .await?;
@@ -336,7 +336,7 @@ impl LocalRig {
                 let cluster = PostgresCluster::start_on(
                     &stack,
                     section,
-                    cluster_options_of(options, &settings),
+                    cluster_options_of(options, backend, &settings),
                     Migration::Run,
                 )
                 .await?;
@@ -395,14 +395,52 @@ impl LocalRig {
     }
 }
 
+/// How often the nodes of a row behind a pooler poll when `--poll-ms` does not say: the node's own default, which
+/// is the first of the two intervals the record measures.
+const POOLED_POLL_MS: u64 = 1_000;
+
+/// The poll interval of the nodes on `backend` in milliseconds: what `--poll-ms` says, else what a row behind a pooler
+/// defaults to; none leaves the nodes on the harness's own.
+fn poll_ms_of(backend: Backend, options: &Options) -> Option<u64> {
+    options.poll_ms.or(match backend {
+        Backend::Postgres(PostgresRig {
+            route: Route::PgBouncer,
+            ..
+        }) => Some(POOLED_POLL_MS),
+        Backend::Postgres(_) | Backend::Redis | Backend::Memory => None,
+    })
+}
+
+/// The line that tells how often the nodes of a row behind a pooler poll, which tells those rows apart: none for a row
+/// that is not behind a pooler.
+pub(crate) fn poll_note(backend: Backend, options: &Options) -> Option<String> {
+    if !matches!(
+        backend,
+        Backend::Postgres(PostgresRig {
+            route: Route::PgBouncer,
+            ..
+        })
+    ) {
+        return None;
+    }
+    let (poll, source) = match options.poll_ms {
+        Some(poll) => (poll, "--poll-ms"),
+        None => (POOLED_POLL_MS, "the default of a row behind a pooler"),
+    };
+    Some(format!(
+        "[{}] nodes poll the Backend every {poll} ms ({source})",
+        backend.name()
+    ))
+}
+
 /// What every cluster of the rig is started with, whichever Backend its nodes share.
-fn cluster_options_of(options: &Options, settings: &Settings) -> ClusterOptions {
+fn cluster_options_of(options: &Options, backend: Backend, settings: &Settings) -> ClusterOptions {
     let mut cluster_options = ClusterOptions::new(
         &options.node_binary.to_string_lossy(),
         &options.responder_binary.to_string_lossy(),
         1,
     );
-    if let Some(poll) = options.poll_ms {
+    if let Some(poll) = poll_ms_of(backend, options) {
         cluster_options.timing.poll_interval = std::time::Duration::from_millis(poll);
     }
     if let Some(heartbeat) = options.heartbeat_ms {

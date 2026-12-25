@@ -94,7 +94,9 @@ fn the_rows_behind_a_pooler_say_how_often_their_nodes_poll_and_no_other_row_says
     let unset = options(&["--backend", "postgres", "--postgres-route", "pgbouncer"]);
     assert_eq!(
         poll_note(BOUNCED, &unset).as_deref(),
-        Some("[postgres-pgbouncer] nodes poll the Backend every 1000 ms (the default of a row behind a pooler)")
+        Some(
+            "[postgres-pgbouncer] nodes poll the Backend every 1000 ms (the default of a row behind a pooler)"
+        )
     );
     let told = options(&[
         "--backend",

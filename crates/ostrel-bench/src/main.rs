@@ -79,6 +79,14 @@ fn cpu_header(plan: &cpu_plan::CpuPlan) -> Result<String, BenchError> {
     })
 }
 
+/// `header` with the line each row behind a pooler says how often its nodes poll the Backend on.
+fn header_with_polls(header: String, backends: &[Backend], options: &Options) -> String {
+    backends
+        .iter()
+        .filter_map(|&backend| rig::poll_note(backend, options))
+        .fold(header, |header, note| format!("{header}\n{note}"))
+}
+
 /// Why a benchmark is not run on `backend`, if it is not.
 fn skipped(backend: Backend, name: &str) -> Option<&'static str> {
     if matches!(backend, Backend::Postgres(_)) {
@@ -192,9 +200,10 @@ async fn run() -> Result<(), BenchError> {
         Backends::Memory => &[Backend::Memory],
         Backends::Postgres(rig) => &[Backend::Postgres(rig)],
         Backends::Both => &[Backend::Redis, Backend::Memory],
+        Backends::All(rig) => &[Backend::Memory, Backend::Redis, Backend::Postgres(rig)],
     };
     let mut out = std::io::stdout();
-    let header = cpu_header(&plan)?;
+    let header = header_with_polls(cpu_header(&plan)?, backends, &options);
     writeln!(out, "{header}")?;
     let mut rows: Vec<Aggregate> = Vec::new();
     let mut closing_lines: Vec<String> = Vec::new();

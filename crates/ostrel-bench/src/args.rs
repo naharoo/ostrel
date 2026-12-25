@@ -44,11 +44,11 @@ pub enum ArgsError {
     NoResponders,
     #[error(transparent)]
     UnknownBenchmark(#[from] crate::selection::UnknownBenchmark),
-    #[error("`{0}` is not a Backend the harness runs on: redis, memory, postgres or both")]
+    #[error("`{0}` is not a Backend the harness runs on: redis, memory, postgres, both or all")]
     UnknownBackend(String),
     #[error(transparent)]
     UnknownPostgresSetting(#[from] crate::postgres::UnknownSetting),
-    #[error("`{flag}` is for `--backend postgres`: the Backend it names no Postgres to put it on")]
+    #[error("`{flag}` belongs to a run on Postgres: give `--backend postgres` or `--backend all`")]
     PostgresFlagWithoutPostgres { flag: &'static str },
     #[error(
         "`decomposition` is not run on Postgres: {}",
@@ -68,6 +68,8 @@ pub enum Backends {
     Postgres(PostgresRig),
     /// Redis and then memory.
     Both,
+    /// Memory, Redis and Postgres, the Postgres rows as [`Backends::Postgres`] says.
+    All(PostgresRig),
 }
 
 /// What a run is asked to do.
@@ -203,11 +205,14 @@ fn with_postgres_rig(
     route: Option<crate::postgres::Route>,
     durability: Option<crate::postgres::Durability>,
 ) -> Result<Backends, ArgsError> {
-    if let Backends::Postgres(rig) = backends {
-        return Ok(Backends::Postgres(PostgresRig {
-            route: route.unwrap_or(rig.route),
-            durability: durability.unwrap_or(rig.durability),
-        }));
+    let applied = |rig: PostgresRig| PostgresRig {
+        route: route.unwrap_or(rig.route),
+        durability: durability.unwrap_or(rig.durability),
+    };
+    match backends {
+        Backends::Postgres(rig) => return Ok(Backends::Postgres(applied(rig))),
+        Backends::All(rig) => return Ok(Backends::All(applied(rig))),
+        Backends::Redis | Backends::Memory | Backends::Both => {}
     }
     let flag = match (route, durability) {
         (Some(_route), _durability) => "--postgres-route",
@@ -234,6 +239,7 @@ fn backends(name: String) -> Result<Backends, ArgsError> {
         "memory" => Ok(Backends::Memory),
         "postgres" => Ok(Backends::Postgres(PostgresRig::default())),
         "both" => Ok(Backends::Both),
+        "all" => Ok(Backends::All(PostgresRig::default())),
         _unknown => Err(ArgsError::UnknownBackend(name)),
     }
 }

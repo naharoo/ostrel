@@ -42,7 +42,9 @@ const RESET_BOUND: Duration = Duration::from_mins(30);
 fn backend_of(options: &Options) -> crate::rig::Backend {
     match options.backends {
         Backends::Postgres(rig) => crate::rig::Backend::Postgres(rig),
-        Backends::Redis | Backends::Memory | Backends::Both => crate::rig::Backend::Redis,
+        Backends::Redis | Backends::Memory | Backends::Both | Backends::All(_) => {
+            crate::rig::Backend::Redis
+        }
     }
 }
 

@@ -263,7 +263,7 @@ pub fn refused_flag(flag: &str, value: &str) -> Option<RemoteRefusal> {
         ("--node-binary", _) => Some(RemoteRefusal::NodeBinary),
         ("--postgres-route", _) => Some(RemoteRefusal::PostgresRoute),
         ("--postgres-synchronous-commit", _) => Some(RemoteRefusal::PostgresSynchronousCommit),
-        ("--backend", "memory" | "both") => Some(RemoteRefusal::Backend(value.to_owned())),
+        ("--backend", "memory" | "both" | "all") => Some(RemoteRefusal::Backend(value.to_owned())),
         ("--only", name) => refused_benchmark(name),
         _honoured => None,
     }
@@ -399,7 +399,7 @@ impl RemoteFlags {
                 }
                 schema_prefix(self.schema_prefix)?
             }
-            Backends::Redis | Backends::Memory | Backends::Both => {
+            Backends::Redis | Backends::Memory | Backends::Both | Backends::All(_) => {
                 if is_postgres_url(backend_url.expose()) {
                     return Err(RemoteRefusal::PostgresUrlOnRedis);
                 }
