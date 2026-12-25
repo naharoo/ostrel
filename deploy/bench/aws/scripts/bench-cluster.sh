@@ -1,12 +1,18 @@
 #!/usr/bin/env sh
-# Moves the nodes of the bench environment: down, their Backend keys unlinked, migrated, and back up.
+# Moves the nodes of the bench environment: down, their Backend state cleared, migrated, and back up.
 #
-#   bench-cluster.sh stop      the service to zero tasks, and each task it had stopped
-#   bench-cluster.sh unlink    every key under each prefix of BENCH_UNLINK_PREFIXES, as bench-admin
-#   bench-cluster.sh migrate   the migrate task, run once, which must exit 0
-#   bench-cluster.sh start     the service to BENCH_NODE_DESIRED_COUNT tasks, stable
-#   bench-cluster.sh reset     stop, unlink, migrate, start: what the remote rig runs before each benchmark
-#   bench-cluster.sh up        stop, migrate, start: what `just bench-aws-up` runs after an apply
+#   bench-cluster.sh stop          the service to zero tasks, and each task it had stopped
+#   bench-cluster.sh unlink        (redis) every key under each prefix of BENCH_UNLINK_PREFIXES, as bench-admin
+#   bench-cluster.sh drop-schemas  (postgres) every schema under each prefix of BENCH_DROP_SCHEMA_PREFIXES, as the
+#                                  admin role, and the nodes' schema recreated empty, owned by the serving role
+#   bench-cluster.sh bootstrap     (postgres) the serving and runner roles, their grants, pg_stat_statements and the
+#                                  nodes' schema, idempotently, as the admin role
+#   bench-cluster.sh migrate       the migrate task, run once, which must exit 0
+#   bench-cluster.sh start         the service to BENCH_NODE_DESIRED_COUNT tasks, stable
+#   bench-cluster.sh reset         stop, unlink or drop-schemas, migrate, start: what the remote rig runs before each
+#                                  benchmark
+#   bench-cluster.sh up            stop, bootstrap on postgres, migrate, start: what `just bench-aws-up` runs after an
+#                                  apply
 #
 # Every task of a restarted service is a new task with a new address: the Cloud Map name answers with other
 # addresses afterwards, so whatever resolved it before a reset must resolve it again. A step that fails ends the script
@@ -14,8 +20,9 @@
 # takes the service back to its count when one of its own steps fails, so that a failure does not strand the fleet at
 # zero tasks; it still ends with status 1, because a restored service is not a completed reset.
 #
-# The environment names the cluster and what it holds; none of it is a secret. The bench-admin URL is read from
-# Secrets Manager when a key is unlinked, handed to the harness in the environment, and never printed.
+# The environment names the cluster and what it holds; none of it is a secret. The Backend URLs are read from
+# Secrets Manager when a step needs them, handed to the harness or to psql in the environment, and never printed:
+# a URL or a password on a command line would sit in every process listing.
 set -eu
 
 fail() {
@@ -24,20 +31,35 @@ fail() {
 }
 
 usage() {
-    echo "usage: bench-cluster.sh stop | unlink | migrate | start | reset | up" >&2
+    echo "usage: bench-cluster.sh stop | unlink | drop-schemas | bootstrap | migrate | start | reset | up" >&2
     exit 2
 }
 
 command_name=${1:-}
 case "$command_name" in
-    stop | unlink | migrate | start | reset | up) ;;
+    stop | unlink | drop-schemas | bootstrap | migrate | start | reset | up) ;;
     *) usage ;;
 esac
 
 for name in BENCH_REGION BENCH_CLUSTER BENCH_SERVICE BENCH_MIGRATE_FAMILY BENCH_SUBNET_ID BENCH_SECURITY_GROUP_ID \
-    BENCH_NODE_DESIRED_COUNT BENCH_UNLINK_PREFIXES BENCH_ADMIN_URL_SECRET; do
+    BENCH_NODE_DESIRED_COUNT BENCH_BACKEND BENCH_ADMIN_URL_SECRET; do
     [ -n "$(printenv "$name" || true)" ] || fail "$name is not set"
 done
+case "$BENCH_BACKEND" in
+    redis)
+        [ -n "$(printenv BENCH_UNLINK_PREFIXES || true)" ] || fail "BENCH_UNLINK_PREFIXES is not set"
+        ;;
+    postgres)
+        for name in BENCH_DROP_SCHEMA_PREFIXES BENCH_NODE_SCHEMA BENCH_NODE_ROLE BENCH_NODE_URL_SECRET BENCH_RUNNER_URL_SECRET; do
+            [ -n "$(printenv "$name" || true)" ] || fail "$name is not set"
+        done
+        ;;
+    *) fail "BENCH_BACKEND is '$BENCH_BACKEND', and this script moves a redis or a postgres Backend" ;;
+esac
+
+on_backend() { # refuses a command of the other Backend before anything runs
+    [ "$BENCH_BACKEND" = "$1" ] || fail "the Backend is $BENCH_BACKEND: $2"
+}
 
 # A prefix is made of letters, digits and . _ - : and ends in : or -; an empty list is refused, because a reset that
 # unlinks under no prefix has not reset anything, and a glob character is refused, because a prefix is not a pattern.
@@ -99,9 +121,12 @@ stop_service() {
     esac
 }
 
+read_secret() {
+    aws secretsmanager get-secret-value --region "$BENCH_REGION" --secret-id "$1" --query SecretString --output text
+}
+
 unlink_prefixes() {
-    OSTREL_BENCH_ADMIN_URL=$(aws secretsmanager get-secret-value --region "$BENCH_REGION" \
-        --secret-id "$BENCH_ADMIN_URL_SECRET" --query SecretString --output text) \
+    OSTREL_BENCH_ADMIN_URL=$(read_secret "$BENCH_ADMIN_URL_SECRET") \
         || fail "the bench-admin URL could not be read from Secrets Manager"
     export OSTREL_BENCH_ADMIN_URL
     set -f
@@ -112,6 +137,169 @@ unlink_prefixes() {
     done
     set +f
     unset OSTREL_BENCH_ADMIN_URL
+}
+
+# A schema name, a role name or the start of one: what this script may carry into SQL between double quotes.
+is_identifier() {
+    case "$1" in
+        pg_*) return 1 ;;
+        [a-z_]*) ;;
+        *) return 1 ;;
+    esac
+    case "$1" in
+        *[!a-z0-9_]*) return 1 ;;
+    esac
+    return 0
+}
+
+# As check_prefixes: an empty list is refused because it would reset nothing, and anything that is not the start of a
+# schema name is refused before a node is touched.
+check_schema_prefixes() {
+    set -f
+    count=0
+    # shellcheck disable=SC2086 # the list is split on whitespace on purpose, with globbing off
+    for prefix in $BENCH_DROP_SCHEMA_PREFIXES; do
+        count=$((count + 1))
+        is_identifier "$prefix" \
+            || fail "the schema prefix '$prefix' is not the start of a schema name: lowercase letters, digits and underscores, beginning with a lowercase letter or an underscore, never pg_"
+    done
+    set +f
+    [ "$count" -gt 0 ] || fail "BENCH_DROP_SCHEMA_PREFIXES holds no prefix: nothing would be dropped"
+    is_identifier "$BENCH_NODE_SCHEMA" || fail "BENCH_NODE_SCHEMA '$BENCH_NODE_SCHEMA' is not a schema name"
+    is_identifier "$BENCH_NODE_ROLE" || fail "BENCH_NODE_ROLE '$BENCH_NODE_ROLE' is not a role name"
+}
+
+# Takes a postgres:// URL apart into parsed_user, parsed_password, parsed_host, parsed_port and parsed_database, and
+# refuses in the name of $2 whatever the bootstrap could not carry into SQL between quotes.
+parse_postgres_url() {
+    case "$1" in
+        postgres://*) rest=${1#postgres://} ;;
+        postgresql://*) rest=${1#postgresql://} ;;
+        *) fail "the secret $2 is not a postgres:// URL" ;;
+    esac
+    case "$rest" in
+        *:*@*/*) ;;
+        *) fail "the secret $2 is not a postgres://user:password@host/database URL" ;;
+    esac
+    userinfo=${rest%%@*}
+    hostpart=${rest#*@}
+    parsed_user=${userinfo%%:*}
+    parsed_password=${userinfo#*:}
+    hostport=${hostpart%%/*}
+    parsed_database=${hostpart#*/}
+    parsed_database=${parsed_database%%\?*}
+    case "$hostport" in
+        *:*)
+            parsed_host=${hostport%%:*}
+            parsed_port=${hostport#*:}
+            ;;
+        *)
+            parsed_host=$hostport
+            parsed_port=5432
+            ;;
+    esac
+    [ -n "$parsed_user" ] && [ -n "$parsed_password" ] && [ -n "$parsed_host" ] && [ -n "$parsed_database" ] \
+        || fail "the secret $2 is missing a part of its URL"
+    is_identifier "$parsed_user" || fail "the secret $2 names a role this script cannot carry into SQL"
+    is_identifier "$parsed_database" || fail "the secret $2 names a database this script cannot carry into SQL"
+    case "$parsed_password" in
+        *[!A-Za-z0-9._~-]*) fail "the secret $2 holds a password this script cannot carry into SQL" ;;
+    esac
+}
+
+# psql connects through the environment: a URL on its command line would sit in every process listing. TLS is always
+# required, whatever the URL asked, so libpq never falls back to plaintext.
+admin_connection() {
+    url=$(read_secret "$BENCH_ADMIN_URL_SECRET") || fail "the bench-admin URL could not be read from Secrets Manager"
+    parse_postgres_url "$url" "$BENCH_ADMIN_URL_SECRET"
+    export PGHOST="$parsed_host" PGPORT="$parsed_port" PGDATABASE="$parsed_database" PGUSER="$parsed_user" \
+        PGPASSWORD="$parsed_password" PGSSLMODE=require
+}
+
+clear_connection() {
+    unset PGHOST PGPORT PGDATABASE PGUSER PGPASSWORD PGSSLMODE
+}
+
+run_sql() {
+    psql -v ON_ERROR_STOP=1 --quiet --no-psqlrc
+}
+
+# Drops every schema under each prefix, and no other: never the server's own, however a prefix is miswritten. The
+# nodes' schema comes back empty at once, owned by the serving role, so the migrate task only fills it (the serving
+# role may not create schemas).
+drop_schemas() {
+    admin_connection
+    set -f
+    # shellcheck disable=SC2086 # the list is split on whitespace on purpose, with globbing off
+    for prefix in $BENCH_DROP_SCHEMA_PREFIXES; do
+        run_sql << SQL || fail "the schemas under '$prefix' could not be dropped"
+DO \$\$
+DECLARE dropped name;
+BEGIN
+  FOR dropped IN
+    SELECT nspname FROM pg_namespace
+    WHERE left(nspname, ${#prefix}) = '$prefix'
+      AND nspname NOT IN ('public', 'information_schema') AND nspname NOT LIKE 'pg\_%'
+  LOOP
+    EXECUTE format('DROP SCHEMA %I CASCADE', dropped);
+  END LOOP;
+END
+\$\$;
+SQL
+    done
+    set +f
+    run_sql << SQL || fail "the nodes' schema could not be recreated"
+CREATE SCHEMA IF NOT EXISTS "$BENCH_NODE_SCHEMA" AUTHORIZATION "$BENCH_NODE_ROLE";
+SQL
+    clear_connection
+}
+
+# Makes what an apply cannot: the serving and runner roles with the passwords of their URLs, the memberships that let
+# the admin drop what they own, the runner's right to create its prefixed schemas, pg_stat_statements and the nodes'
+# schema. Idempotent: a role that exists has its password renewed. The passwords travel to the server on stdin and in
+# PGPASSWORD, never on a command line.
+bootstrap_roles() {
+    admin_url=$(read_secret "$BENCH_ADMIN_URL_SECRET") || fail "the bench-admin URL could not be read from Secrets Manager"
+    node_url=$(read_secret "$BENCH_NODE_URL_SECRET") || fail "the nodes' URL could not be read from Secrets Manager"
+    runner_url=$(read_secret "$BENCH_RUNNER_URL_SECRET") || fail "the bench-runner URL could not be read from Secrets Manager"
+    parse_postgres_url "$node_url" "$BENCH_NODE_URL_SECRET"
+    node_user=$parsed_user
+    node_password=$parsed_password
+    [ "$node_user" = "$BENCH_NODE_ROLE" ] \
+        || fail "the nodes' URL names the role '$node_user' and the environment names '$BENCH_NODE_ROLE'"
+    parse_postgres_url "$runner_url" "$BENCH_RUNNER_URL_SECRET"
+    runner_user=$parsed_user
+    runner_password=$parsed_password
+    parse_postgres_url "$admin_url" "$BENCH_ADMIN_URL_SECRET"
+    admin_role=$parsed_user
+    admin_database=$parsed_database
+    export PGHOST="$parsed_host" PGPORT="$parsed_port" PGDATABASE="$parsed_database" PGUSER="$parsed_user" \
+        PGPASSWORD="$parsed_password" PGSSLMODE=require
+    run_sql << SQL || fail "the roles could not be bootstrapped"
+DO \$\$
+BEGIN
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = '$node_user') THEN
+    ALTER ROLE "$node_user" LOGIN PASSWORD '$node_password';
+  ELSE
+    CREATE ROLE "$node_user" LOGIN PASSWORD '$node_password';
+  END IF;
+END
+\$\$;
+DO \$\$
+BEGIN
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = '$runner_user') THEN
+    ALTER ROLE "$runner_user" LOGIN PASSWORD '$runner_password';
+  ELSE
+    CREATE ROLE "$runner_user" LOGIN PASSWORD '$runner_password';
+  END IF;
+END
+\$\$;
+GRANT "$node_user" TO "$admin_role"; GRANT "$runner_user" TO "$admin_role";
+GRANT CREATE ON DATABASE "$admin_database" TO "$runner_user";
+CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+CREATE SCHEMA IF NOT EXISTS "$BENCH_NODE_SCHEMA" AUTHORIZATION "$BENCH_NODE_ROLE";
+SQL
+    clear_connection
 }
 
 migrate() {
@@ -142,17 +330,40 @@ start_service() {
 case "$command_name" in
     stop) stop_service ;;
     unlink)
+        on_backend redis "a reset on postgres drops schemas; run drop-schemas"
         check_prefixes
         unlink_prefixes
+        ;;
+    drop-schemas)
+        on_backend postgres "a reset on redis unlinks keys; run unlink"
+        check_schema_prefixes
+        drop_schemas
+        ;;
+    bootstrap)
+        on_backend postgres "the users of a redis Backend come from the apply, and nothing is to bootstrap"
+        check_schema_prefixes
+        bootstrap_roles
         ;;
     migrate) migrate ;;
     start) start_service ;;
     reset)
-        check_prefixes
+        case "$BENCH_BACKEND" in
+            redis)
+                check_prefixes
+                cleared="the keys may be unlinked"
+                ;;
+            postgres)
+                check_schema_prefixes
+                cleared="the schemas may be dropped"
+                ;;
+        esac
         # The steps run in a subshell, whose exit is how fail ends them without ending the restore.
         if ! (
             stop_service
-            unlink_prefixes
+            case "$BENCH_BACKEND" in
+                redis) unlink_prefixes ;;
+                postgres) drop_schemas ;;
+            esac
             migrate
             start_service
         ); then
@@ -161,13 +372,16 @@ case "$command_name" in
             else
                 restored="the service could not be restored and may be at zero tasks: run 'bench-cluster.sh start'"
             fi
-            fail "the reset did not complete (see the failed step above); $restored; the keys may be unlinked and migrate not run, so the Backend may be mid-reset and a started service is not a reset one"
+            fail "the reset did not complete (see the failed step above); $restored; $cleared and migrate not run, so the Backend may be mid-reset and a started service is not a reset one"
         fi
         ;;
     up)
         # A node task reserves its host whole, so a running service leaves the migrate task nowhere to be placed —
-        # and after an apply the service's tasks are on the old task definition anyway.
+        # and after an apply the service's tasks are on the old task definition anyway. On postgres the roles are
+        # bootstrapped first: an applied database holds only the master role, and migrate runs as the serving one.
+        [ "$BENCH_BACKEND" != postgres ] || check_schema_prefixes
         stop_service
+        [ "$BENCH_BACKEND" != postgres ] || bootstrap_roles
         migrate
         start_service
         ;;

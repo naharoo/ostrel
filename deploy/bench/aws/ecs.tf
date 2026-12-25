@@ -1,5 +1,7 @@
 locals {
   node_config = templatefile("${path.module}/config/ostrel.yaml.tftpl", {
+    backend_kind          = local.backend_kind
+    node_schema           = local.node_schema
     key_prefix            = var.key_prefix
     max_connections       = var.max_connections
     data_port             = local.node_ports.data
@@ -44,7 +46,7 @@ locals {
     stopTimeout      = 45
     logConfiguration = { logDriver = "awslogs", options = local.log_options }
     secrets = [
-      { name = "OSTREL_REDIS_URL", valueFrom = aws_secretsmanager_secret.bench["node_backend_url"].arn },
+      { name = var.rds_enabled ? "OSTREL_POSTGRES_URL" : "OSTREL_REDIS_URL", valueFrom = aws_secretsmanager_secret.bench["node_backend_url"].arn },
       { name = "OSTREL_SIGNING_KEYS", valueFrom = aws_secretsmanager_secret.bench["signing_keys"].arn },
     ]
   }
@@ -92,6 +94,13 @@ resource "aws_ecs_task_definition" "node" {
   container_definitions = jsonencode([local.config_init_container, local.node_container])
 
   tags = local.tags
+
+  lifecycle {
+    precondition {
+      condition     = var.valkey_enabled != var.rds_enabled
+      error_message = "The nodes serve one Backend: set exactly one of valkey_enabled and rds_enabled."
+    }
+  }
 }
 
 # The same containers with `migrate` as the command: a one-off task the scripts run, never a service.

@@ -4,10 +4,20 @@ cluster:
   name: ostrel-bench
 
 backend:
+%{ if backend_kind == "postgres" ~}
+  kind: postgres
+  postgres:
+    url_env: OSTREL_POSTGRES_URL
+    schema: ${node_schema}
+    tls:
+      enabled: true
+      insecure_skip_verify: true
+%{ else ~}
   kind: redis
   redis:
     url_env: OSTREL_REDIS_URL
     key_prefix: "${key_prefix}"
+%{ endif ~}
 
 listeners:
   - name: internal
