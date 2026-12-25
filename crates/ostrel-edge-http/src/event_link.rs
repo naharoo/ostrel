@@ -4,9 +4,7 @@
 use std::future::Future;
 
 use ostrel_core::attachments::Finished;
-use ostrel_core::call_conversation::{
-    Answered, Asked, BranchSink, Drained, Open, PartyLink,
-};
+use ostrel_core::call_conversation::{Answered, Asked, BranchSink, Drained, Open, PartyLink};
 use ostrel_core::call_revision::CallTelling;
 use ostrel_core::call_use_cases::CallUseCases;
 use ostrel_core::caller_stream::{CallerStream, StreamSink};

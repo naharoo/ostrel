@@ -342,9 +342,7 @@ async fn a_grant_the_backend_failed_does_not_fail_the_frame_and_is_made_again_at
         )
         .await;
     Wire::refuse(&wire.refusing_grants, false);
-    let open = stream
-        .forward(&calls, &mut Told::default())
-        .await;
+    let open = stream.forward(&calls, &mut Told::default()).await;
 
     assert!(taken.is_ok(), "{taken:?}");
     assert_eq!(open, Open::Yes);

@@ -83,7 +83,11 @@ fn the_tests_that_subscribe_are_exactly_the_pinned_set_and_every_one_is_of_the_c
     let mut sorted = NEED_A_SUBSCRIPTION.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
-    assert_eq!(sorted.len(), NEED_A_SUBSCRIPTION.len(), "a name is listed twice");
+    assert_eq!(
+        sorted.len(),
+        NEED_A_SUBSCRIPTION.len(),
+        "a name is listed twice"
+    );
     for test in NEED_A_SUBSCRIPTION {
         assert!(
             WIRED.contains(&format!("            {test},\n")),
