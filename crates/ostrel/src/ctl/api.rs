@@ -105,7 +105,9 @@ impl<'a> Api<'a> {
             }
             cursor = next;
         }
-        Err(CtlError::TooManyPages { pages: self.pages_bound })
+        Err(CtlError::TooManyPages {
+            pages: self.pages_bound,
+        })
     }
 }
 
