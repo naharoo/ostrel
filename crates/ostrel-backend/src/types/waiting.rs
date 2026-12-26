@@ -3,9 +3,9 @@
 use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_values::Ts;
 
-use super::calls::CallState;
+use super::calls::{CallState, check_time_range};
 use super::moved::Moved;
-use crate::Result;
+use crate::{BackendError, Result};
 
 /// How many entries one `wait` takes: a script or function that makes each entry its own step stays short enough
 /// not to hold the Backend's one executor for long, and a pass over a full node's waiters is a handful of requests.
@@ -49,6 +49,35 @@ pub enum WaitAnswer {
 /// # Errors
 ///
 /// [`BackendError::Invalid`] naming the refusal; nothing is written.
-pub fn check_wait_batch(_entries: &[WaitEntry]) -> Result<()> {
+pub fn check_wait_batch(entries: &[WaitEntry]) -> Result<()> {
+    if entries.is_empty() {
+        return Err(invalid("a batch of waits holds no entry".to_owned()));
+    }
+    if entries.len() > WAIT_BATCH_BOUND {
+        return Err(invalid(format!(
+            "a batch of {} waits is above the bound of {WAIT_BATCH_BOUND}",
+            entries.len()
+        )));
+    }
+    for entry in entries {
+        check_time_range(entry.until).map_err(|beyond| {
+            invalid(format!(
+                "the end {} of the wait of call {} is beyond the backend time range",
+                beyond.at, entry.call
+            ))
+        })?;
+        if entry.due() > entry.until {
+            return Err(invalid(format!(
+                "the re-check {} of call {} is after the end of its wait {}",
+                entry.due(),
+                entry.call,
+                entry.until
+            )));
+        }
+    }
     Ok(())
+}
+
+fn invalid(detail: String) -> BackendError {
+    BackendError::Invalid { detail }
 }

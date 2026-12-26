@@ -12,7 +12,7 @@ use ostrel_backend::types::{
     Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
     SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Transition, WaitAnswer, WaitEntry, WrappedDek,
+    Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result};
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
@@ -263,17 +263,11 @@ impl Backend for MemoryBackend {
     }
 
     async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
+        check_wait_batch(entries)?;
         let (mut state, now) = self.lock_at_now()?;
         entries
             .iter()
-            .map(|entry| {
-                Ok(
-                    match state.wait(&entry.call, entry.until, entry.recheck_at, now)? {
-                        Transition::Applied(moved) => WaitAnswer::Applied(moved),
-                        Transition::Stale => WaitAnswer::Stale { state: None },
-                    },
-                )
-            })
+            .map(|entry| Ok(state.wait_entry(entry, now)?))
             .collect()
     }
 
