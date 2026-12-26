@@ -1,6 +1,6 @@
 # 0058. Redis contracts, nodes and membership
 
-- Status: Accepted; amended by [0069](0069-redis-expiry-sweeping-results-notifications-and-calls.md)
+- Status: Accepted; amended by [0069](0069-redis-expiry-sweeping-results-notifications-and-calls.md) and [1410](1410-each-redis-script-carries-only-the-shared-library-declarations-it-reaches-and-redis-functions-are-not-adopted.md)
 - Date: 2026-12-03
 
 ## Context
