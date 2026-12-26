@@ -491,7 +491,8 @@ end
 
 -- How many attempts of `op` run in `group` by their leases alone: the members of its set whose lease has not passed.
 -- One command for the whole set, whatever its size, where `running_in_group` reads every member's call; for the
--- count a selection reads, which the claim's exact count corrects.
+-- count a selection reads. It checks no call, so a member whose call is gone counts until its lease lapses; only the
+-- exact count of a limited claim checks calls.
 local function leased_in_group(op, group, now)
   return redis.call('ZCOUNT', keys.ginflight(op, group), '(' .. digits(now), '+inf')
 end
