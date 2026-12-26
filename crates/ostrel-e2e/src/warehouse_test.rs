@@ -1,4 +1,7 @@
 use ostrel_contract_fixtures::shipping_contract::pb as shipping;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use ostrel_sdk::{DeclaredReply, Handled};
 
 use super::*;
@@ -262,4 +265,81 @@ fn a_notice_of_a_number_waits_at_the_gate_that_number_names() {
 fn the_start_of_a_notice_is_told_from_the_start_of_another() {
     assert_ne!(notice_order(7), notice_order(8));
     assert_ne!(notice_order(0), notice_order(8));
+}
+
+fn reporting() -> (Warehouse, Arc<Mutex<Vec<(String, String)>>>) {
+    let reports = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&reports);
+    let warehouse = Warehouse {
+        group: "bench".to_owned(),
+        gates: Gates::default(),
+        report: Arc::new(move |event, order_id| {
+            sink.lock()
+                .unwrap()
+                .push((event.to_owned(), order_id.to_owned()));
+        }),
+    };
+    (warehouse, reports)
+}
+
+#[test]
+fn a_timed_order_is_scripted_like_an_answer_and_says_so_in_its_id() {
+    assert_eq!(timed_order_id("serial-3"), "timed:serial-3");
+    assert_eq!(
+        Behaviour::of(&timed_order_id("serial-3")),
+        Behaviour::Answer
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_timed_order_reports_how_long_its_handler_took_to_the_nanosecond_on_the_paused_clock() {
+    let (warehouse, reports) = reporting();
+
+    let answered = warehouse
+        .timed("timed:a-1", async {
+            tokio::time::sleep(Duration::from_millis(7)).await;
+            "answer"
+        })
+        .await;
+
+    assert_eq!(answered, "answer");
+    assert_eq!(
+        *reports.lock().unwrap(),
+        [("handled".to_owned(), "timed:a-1 7000000".to_owned())]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_that_takes_no_time_reports_zero_and_one_that_waits_longer_reports_more() {
+    let (warehouse, reports) = reporting();
+
+    warehouse.timed("timed:quick", async {}).await;
+    warehouse
+        .timed("timed:slow", async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        })
+        .await;
+
+    assert_eq!(
+        *reports.lock().unwrap(),
+        [
+            ("handled".to_owned(), "timed:quick 0".to_owned()),
+            ("handled".to_owned(), "timed:slow 2000000000".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_order_that_is_not_timed_reports_nothing_and_still_answers() {
+    let (warehouse, reports) = reporting();
+
+    let answered = warehouse
+        .timed(&Behaviour::Answer.order_id("plain"), async {
+            tokio::time::sleep(Duration::from_millis(7)).await;
+            5
+        })
+        .await;
+
+    assert_eq!(answered, 5);
+    assert_eq!(*reports.lock().unwrap(), []);
 }

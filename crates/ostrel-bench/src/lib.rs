@@ -1,5 +1,6 @@
 //! The benchmark harness behind `just bench`: it measures, prints a table and asserts no number.
 
+pub mod added_latency;
 pub mod affinity;
 pub mod args;
 pub mod claim_chain;
@@ -12,6 +13,7 @@ pub mod decomposition;
 pub mod engine;
 pub mod members_share;
 pub mod method_costs;
+pub mod per_call;
 pub mod postgres;
 pub mod postgres_reading;
 pub mod prefix_unlink;

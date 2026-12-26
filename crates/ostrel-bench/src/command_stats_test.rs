@@ -1,4 +1,4 @@
-use super::{CommandStat, CommandStats, CommandStatsError};
+use super::{CommandStat, CommandStats, CommandStatsError, ScriptFigures};
 
 const REPORT: &str = "# Commandstats\r\n\
 cmdstat_evalsha:calls=1200,usec=96000,usec_per_call=80.00,rejected_calls=0,failed_calls=0\r\n\
@@ -103,5 +103,34 @@ fn every_command_the_report_names_is_listed_by_name() {
     assert_eq!(
         listed,
         vec![("evalsha", stat(1200, 96_000)), ("publish", stat(30, 300))]
+    );
+}
+
+#[test]
+fn the_figures_of_scripts_leave_out_the_info_that_read_them_and_the_start_of_each_script() {
+    let stats = CommandStats::parse(
+        "cmdstat_info:calls=4,usec=400,usec_per_call=100.00\r\ncmdstat_evalsha:calls=3,usec=90,usec_per_call=30.00\r\ncmdstat_eval:calls=2,usec=10,usec_per_call=5.00\r\ncmdstat_hget:calls=7,usec=20,usec_per_call=3.00\r\ncmdstat_zadd:calls=1,usec=5,usec_per_call=5.00\r\n",
+    )
+    .expect("well formed");
+
+    assert_eq!(
+        stats.script_figures(),
+        ScriptFigures {
+            scripts: 5,
+            commands: 8,
+            script_usec: 100
+        }
+    );
+}
+
+#[test]
+fn a_report_of_no_command_has_the_figures_of_none() {
+    assert_eq!(
+        CommandStats::parse("").expect("empty").script_figures(),
+        ScriptFigures {
+            scripts: 0,
+            commands: 0,
+            script_usec: 0
+        }
     );
 }
