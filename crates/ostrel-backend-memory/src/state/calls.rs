@@ -29,6 +29,8 @@ use super::time::due_after;
 #[derive(Debug, Default)]
 pub(crate) struct CallsState {
     calls: BTreeMap<CallId, Stored>,
+    #[cfg(test)]
+    group_place_checks: std::cell::RefCell<Vec<AttemptRef>>,
 }
 
 /// Whether `admit` created the call or found it admitted already with the same request.
@@ -171,9 +173,19 @@ impl CallsState {
     /// Whether an attempt still holds its place in its group: its call exists, and the attempt has not ended and
     /// its lease has not passed.
     pub(crate) fn holds_group_place(&self, attempt_ref: &AttemptRef, now: Ts) -> bool {
+        #[cfg(test)]
+        self.group_place_checks
+            .borrow_mut()
+            .push(attempt_ref.clone());
         self.live(&attempt_ref.call_id, now)
             .and_then(|stored| stored.engine(&attempt_ref.branch))
             .is_some_and(|branch| branch.holds_group_place(attempt_ref, now))
+    }
+
+    /// The attempts [`Self::holds_group_place`] was asked about since the last call of this, in order.
+    #[cfg(test)]
+    pub(crate) fn take_group_place_checks(&self) -> Vec<AttemptRef> {
+        std::mem::take(&mut self.group_place_checks.borrow_mut())
     }
 
     /// The token of the call an attempt belongs to as the call holds it now: none once the call has ended.

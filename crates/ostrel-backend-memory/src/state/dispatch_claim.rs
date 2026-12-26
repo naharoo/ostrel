@@ -270,3 +270,7 @@ impl State {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+#[path = "dispatch_claim_test.rs"]
+mod dispatch_claim_test;

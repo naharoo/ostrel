@@ -330,3 +330,53 @@ impl QueuesState {
 pub(crate) fn span() -> ostrel_backend::types::SpanId {
     ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN)
 }
+
+/// `call` with a group limit of `limit` for every group.
+pub(crate) fn with_group_limit(mut call: NewCall, limit: u32) -> NewCall {
+    call.record.policy.as_mut().unwrap().group_max_in_flight = Some(policy_snapshot::GroupLimits {
+        default_limit: Some(limit),
+        per_group: std::collections::HashMap::new(),
+    });
+    call
+}
+
+/// A registration of `ops` in `group_name` that can claim as many attempts as the tests run.
+pub(crate) fn roomy_registration(group_name: &str, ops: &[OpId]) -> Registration {
+    Registration {
+        capacity: 100,
+        ..registration("s1", group_name, ops)
+    }
+}
+
+/// Registers `r` at 0, then admits and queues `count` calls of `op` for its group, without a group limit, and has
+/// `r` claim them all at [`CLAIMED_AT`]: the attempts that run.
+pub(crate) fn run_many(
+    state: &mut State,
+    r: &Registration,
+    op: &OpId,
+    count: u32,
+) -> Vec<AttemptRef> {
+    for _ in 0..count {
+        let call = new_call(op, ts(5_000));
+        state.admit(call.clone(), ts(0)).unwrap();
+        state
+            .dispatch(
+                &call.call_id,
+                &dispatch_to(&r.group.to_string(), ts(3_000)),
+                ts(0),
+            )
+            .unwrap();
+    }
+    let claimed = state
+        .claim(
+            claim_request(r, &format!("claim-of-{}", CallId::generate()), count),
+            ts(CLAIMED_AT),
+        )
+        .unwrap();
+    claimed
+        .invocations
+        .iter()
+        .filter(|invocation| invocation.op == *op)
+        .map(|invocation| invocation.attempt_ref.clone())
+        .collect()
+}
