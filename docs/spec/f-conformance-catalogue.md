@@ -337,3 +337,9 @@ F475 parallel claims for calls with a group limit, among running attempts of cal
 F476 an attempt of a call without a group limit whose lease has passed counts for nothing, in `members` and for the next limited call, though no reaper has ended it
 
 F477 an attempt of a call without a group limit that ends by a result, by a final error or by a lost lease frees exactly one place for a limited call of its op
+
+F478 one claim that takes a call without a group limit and then calls with one, of the same op, counts the attempt it just started: with a limit of L and L minus one attempts running, it takes the unlimited call and no limited one behind it
+
+F479 one claim that takes a call with a group limit, then one without and then another with one, counts every attempt it started: the last limited call finds no place
+
+F480 claims in parallel for calls with and without a group limit of one op take every unlimited call once, and no more limited calls than the places the limit leaves, whichever order they run in

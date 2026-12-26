@@ -344,3 +344,175 @@ pub async fn f477_an_unlimited_attempt_that_ends_frees_exactly_one_place_for_a_l
     assert_eq!(running_in_group(backend).await?, 3);
     Ok(())
 }
+
+/// Queues one call of `place()` at the second `at` after the start, so that the queue holds them in the order the
+/// scenario names: `limit` is the call's group limit, none for an unlimited call.
+async fn queued_at<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    at: u32,
+    limit: Option<u32>,
+) -> Result<crate::types::NewCall, ConformanceError> {
+    fixture
+        .clock()
+        .set(later(conformance_start(), SECOND * at))?;
+    let backend = fixture.backend();
+    let call = match limit {
+        Some(limit) => limited_now(backend, &place(), limit).await?,
+        None => new_call(&place(), backend.now().await?),
+    };
+    queued_in(backend, &call, GROUP).await?;
+    Ok(call)
+}
+
+fn same_attempts(taken: &[AttemptRef], expected: &[AttemptRef]) -> bool {
+    taken.len() == expected.len() && expected.iter().all(|attempt| taken.contains(attempt))
+}
+
+pub async fn f478_one_claim_that_takes_an_unlimited_call_then_limited_ones_counts_what_it_just_started<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let unlimited = unlimited_running(backend, 2, Duration::from_secs(30)).await?;
+    let first = queued_at(&fixture, 1, None).await?;
+    let second = queued_at(&fixture, 2, Some(3)).await?;
+    let third = queued_at(&fixture, 3, Some(3)).await?;
+    let prober = prober(backend).await?;
+
+    let taken = refs(&claim(backend, &prober, "one-claim", 5).await?);
+
+    assert!(
+        same_attempts(&taken, &[unicast_attempt(first.call_id, 1)]),
+        "two attempts run and a limit of three: the claim takes the unlimited call, which makes three run, and the limited calls behind it find no place: {taken:?}"
+    );
+    assert_eq!(running_in_group(backend).await?, 3);
+    backend
+        .complete(&first_of(&unlimited, 0)?, ok_result("done"), Next::Final)
+        .await?;
+    let after_an_end = refs(&claim(backend, &prober, "after-an-end", 5).await?);
+    assert!(
+        same_attempts(&after_an_end, &[unicast_attempt(second.call_id, 1)]),
+        "an end frees one place, which the older limited call takes: {after_an_end:?}"
+    );
+    assert_eq!(
+        claim(backend, &prober, "then-full", 5).await?.len(),
+        0,
+        "the younger limited call ({}) still finds the group full",
+        third.call_id
+    );
+    Ok(())
+}
+
+pub async fn f479_one_claim_that_takes_a_limited_call_an_unlimited_one_and_a_limited_one_counts_all_it_started<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    unlimited_running(backend, 1, Duration::from_secs(30)).await?;
+    let first = queued_at(&fixture, 1, Some(3)).await?;
+    let second = queued_at(&fixture, 2, None).await?;
+    let third = queued_at(&fixture, 3, Some(3)).await?;
+    let prober = prober(backend).await?;
+
+    let taken = refs(&claim(backend, &prober, "one-claim", 5).await?);
+
+    assert!(
+        same_attempts(
+            &taken,
+            &[
+                unicast_attempt(first.call_id, 1),
+                unicast_attempt(second.call_id, 1)
+            ]
+        ),
+        "one runs and a limit of three: the claim takes the limited call and the unlimited one behind it, which make three run, and the last limited call finds no place: {taken:?}"
+    );
+    assert_eq!(running_in_group(backend).await?, 3);
+    assert_eq!(
+        claim(backend, &prober, "then-full", 5).await?.len(),
+        0,
+        "the last limited call ({}) still finds the group full",
+        third.call_id
+    );
+    Ok(())
+}
+
+pub async fn f480_claims_for_unlimited_and_limited_calls_of_one_op_in_parallel_never_pass_the_limit<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    const CLAIMERS: usize = 20;
+    const UNLIMITED_QUEUED: usize = 10;
+    const LIMITED_QUEUED: usize = 10;
+    const LIMIT: u32 = 5;
+    const RUNNING_BEFORE: u32 = 3;
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    unlimited_running(backend, RUNNING_BEFORE, Duration::from_secs(30)).await?;
+    let mut unlimited_calls = Vec::new();
+    let mut at = 0_u32;
+    for _ in 0..UNLIMITED_QUEUED {
+        at += 1;
+        unlimited_calls.push(queued_at(&fixture, at, None).await?.call_id);
+        at += 1;
+        queued_at(&fixture, at, Some(LIMIT)).await?;
+    }
+    let mut responders = Vec::new();
+    for number in 0..CLAIMERS {
+        responders.push(
+            super::group_concurrency::responder(
+                backend,
+                &format!("mixed-session-{number}"),
+                GROUP,
+                &[place()],
+            )
+            .await?,
+        );
+    }
+
+    let claims = concurrently(
+        responders
+            .iter()
+            .enumerate()
+            .map(|(number, responder)| {
+                backend.claim_invocations(claim_request(responder, &format!("mixed-{number}"), 1))
+            })
+            .collect(),
+    )
+    .await
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()?;
+
+    let taken: Vec<AttemptRef> = claims
+        .iter()
+        .flat_map(|claimed| refs(&claimed.invocations))
+        .collect();
+    let unlimited_taken = taken
+        .iter()
+        .filter(|attempt| unlimited_calls.contains(&attempt.call_id))
+        .count();
+    let limited_taken = taken.len() - unlimited_taken;
+    assert_eq!(
+        distinct(&taken),
+        taken.len(),
+        "each invocation is taken once"
+    );
+    assert_eq!(
+        unlimited_taken, UNLIMITED_QUEUED,
+        "nothing limits an unlimited call: every one is taken, whichever claim comes first"
+    );
+    assert!(
+        limited_taken <= usize::try_from(LIMIT - RUNNING_BEFORE).unwrap_or(0),
+        "a limited call starts only while fewer than {LIMIT} run, and attempts only join: {limited_taken} limited calls were taken"
+    );
+    assert_eq!(
+        running_in_group(backend).await?,
+        u64::try_from(taken.len()).unwrap_or(u64::MAX) + u64::from(RUNNING_BEFORE),
+        "every attempt taken runs"
+    );
+    Ok(())
+}

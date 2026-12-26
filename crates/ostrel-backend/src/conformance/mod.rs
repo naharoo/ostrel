@@ -440,6 +440,9 @@ pub use unlimited_running::{
     f475_parallel_claims_for_a_limited_call_among_unlimited_attempts_take_exactly_the_free_places,
     f476_an_unlimited_attempt_whose_lease_has_passed_counts_for_no_limited_call_and_no_member_count,
     f477_an_unlimited_attempt_that_ends_frees_exactly_one_place_for_a_limited_call,
+    f478_one_claim_that_takes_an_unlimited_call_then_limited_ones_counts_what_it_just_started,
+    f479_one_claim_that_takes_a_limited_call_an_unlimited_one_and_a_limited_one_counts_all_it_started,
+    f480_claims_for_unlimited_and_limited_calls_of_one_op_in_parallel_never_pass_the_limit,
 };
 pub use waiting::{
     f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_a_responder_appears,
@@ -927,6 +930,9 @@ macro_rules! run_conformance {
             f475_parallel_claims_for_a_limited_call_among_unlimited_attempts_take_exactly_the_free_places,
             f476_an_unlimited_attempt_whose_lease_has_passed_counts_for_no_limited_call_and_no_member_count,
             f477_an_unlimited_attempt_that_ends_frees_exactly_one_place_for_a_limited_call,
+            f478_one_claim_that_takes_an_unlimited_call_then_limited_ones_counts_what_it_just_started,
+            f479_one_claim_that_takes_a_limited_call_an_unlimited_one_and_a_limited_one_counts_all_it_started,
+            f480_claims_for_unlimited_and_limited_calls_of_one_op_in_parallel_never_pass_the_limit,
             f30_the_unassigned_queue_is_claimable_by_any_group_once,
             f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of_an_attempt,
             f91_two_ops_of_one_registration_are_limited_each_by_its_own_limit,
