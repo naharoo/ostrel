@@ -65,7 +65,10 @@ fn a_name_that_is_not_a_variable_is_not_a_reference() {
         ("a long string with a level", "return [==[ ]] unused ]==]"),
         ("a line comment", "return 1 -- unused"),
         ("a long comment", "--[[ unused\nunused ]] return 1"),
-        ("a long comment with a level", "--[==[ ]] unused ]==] return 1"),
+        (
+            "a long comment with a level",
+            "--[==[ ]] unused ]==] return 1",
+        ),
     ];
 
     for (what, body) in cases {
@@ -145,14 +148,21 @@ fn an_edit_of_a_declaration_a_body_does_not_reach_leaves_what_it_carries_unchang
     let edited = SharedLibrary::parse(
         "local function a() return 1 end\nlocal function unused() return 2 end\n",
     );
-    let original =
-        SharedLibrary::parse("local function a() return 1 end\nlocal function unused() return 1 end\n");
+    let original = SharedLibrary::parse(
+        "local function a() return 1 end\nlocal function unused() return 1 end\n",
+    );
     let a_edited = SharedLibrary::parse(
         "local function a() return 3 end\nlocal function unused() return 1 end\n",
     );
 
-    assert_eq!(edited.reaching("return a()"), original.reaching("return a()"));
-    assert_ne!(a_edited.reaching("return a()"), original.reaching("return a()"));
+    assert_eq!(
+        edited.reaching("return a()"),
+        original.reaching("return a()")
+    );
+    assert_ne!(
+        a_edited.reaching("return a()"),
+        original.reaching("return a()")
+    );
 }
 
 #[test]
@@ -198,8 +208,12 @@ fn every_script_declares_every_shared_name_it_uses() {
     let scripts = Scripts::new(TimeSource::Redis, &KeyPrefix::new("p:").unwrap());
 
     for name in ScriptName::ALL {
+        let source = &scripts.script(name).source;
+        let (_prelude, library_and_body) = source
+            .split_once("local MAX_REVISION = 4294967295\n")
+            .unwrap();
         assert_eq!(
-            library.missing_from(&scripts.script(name).source),
+            library.missing_from(library_and_body),
             Vec::<&str>::new(),
             "script {}",
             name.as_str()
