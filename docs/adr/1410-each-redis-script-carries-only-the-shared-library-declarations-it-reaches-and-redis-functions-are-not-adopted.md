@@ -9,7 +9,7 @@ Every one of the 53 Redis scripts was its time prelude, its constants, the whole
 
 ## Decision
 
-**Trimming.** The shared library is split at its top-level `local` declarations (functions, tables and constants, with the comment lines above each). A script is assembled as its time prelude, its constants, the declarations its body names and those they name in turn, in the library's own order, and its body. The walk reads names as a Lua lexer does: names inside comments and strings and field names after `.` or `:` are not references, so it can only include too much, never too little; no script reaches a declaration by a dynamic name (`_G`, `loadstring`, `rawget`, ...), which a test pins. A test over the 53 scripts checks, apart from the walk, that every shared name an assembled script uses is declared in it, so a left-out declaration fails the build and not a call. Scripts still load with `SCRIPT LOAD` and run with `EVALSHA`, so the nodes' ACL, [§21](../spec/21-backend-redis.md) and the operations guide do not change.
+**Trimming.** The shared library is split at its top-level `local` declarations (functions, tables and constants, with the comment lines above each). A script is assembled as its time prelude, its constants, the declarations its body names and those they name in turn, in the library's own order, and its body. A table whose fields start at two spaces of indent (`keys`, `channels`) is cut again, by field: it is carried with the fields reached as `table.field`, and whole only where the table is used bare, so a script builds only the key builders it calls. The walk reads names as a Lua lexer does: names inside comments and strings and field names after `.` or `:` are not references, so it can only include too much, never too little; no script reaches a declaration by a dynamic name (`_G`, `loadstring`, `rawget`, ...), which a test pins. A test over the 53 scripts checks, apart from the walk, that every shared name an assembled script uses is declared in it and every `table.field` it uses is carried, so a left-out declaration or key builder fails the build and not a call. Scripts still load with `SCRIPT LOAD` and run with `EVALSHA`, so the nodes' ACL, [§21](../spec/21-backend-redis.md) and the operations guide do not change.
 
 ### The spike
 
@@ -30,25 +30,25 @@ Functions also carry costs the figures do not show. Their library keeps its loca
 
 ### Built, measured again
 
-The built option was measured with the same harness against the same server, six runs (three, then three more, because the rig is shared and the first runs were visibly loaded), each run `today` and `built` in turn; the saving is the median of the per-run differences, in µs per call. On the commit `aa8f69b29`:
+The built option was measured with the same harness against the same server, six runs, each run `today` and `built` in turn; the saving is the median of the per-run differences, in µs per call. The first build cut the shared library by declaration only (commit `aa8f69b29`); the `keys` table was still carried whole, and `admit` saved a median 14.0 µs [-4.2 to 46.3], one run of six showing none, below the plan's target of 15 µs. The cut of `keys` by field (commit `58ee930a5`) closes that. On `58ee930a5`:
 
 | Script | Today | Built | Saving |
 |---|---|---|---|
-| `now` | 41.4 [32.8-65.9] | 5.0 [3.3-12.9] | 36.4 [29.5-53.0] |
-| `admit` | 79.1 [63.3-146.8] | 70.0 [49.9-114.1] | 14.0 [-4.2-46.3] |
-| `node_heartbeat` | 53.1 [34.1-87.1] | 28.0 [19.9-56.4] | 22.2 [14.2-30.8] |
-| `nodes` | 58.9 [40.2-82.7] | 22.8 [17.6-46.7] | 32.8 [20.0-40.3] |
-| `call_status` | 55.1 [45.6-102.1] | 35.4 [26.6-49.1] | 22.7 [15.6-58.3] |
-| `wait` | 83.3 [64.7-115.7] | 54.8 [44.1-101.5] | 20.9 [8.3-37.3] |
+| `now` | 35.0 [32.4-42.4] | 4.7 [3.6-7.7] | 31.1 [28.5-36.9] |
+| `admit` | 85.2 [72.7-97.3] | 52.9 [50.1-63.3] | 28.1 [20.7-47.2] |
+| `node_heartbeat` | 48.1 [40.3-51.4] | 14.7 [14.0-23.0] | 30.0 [25.8-37.4] |
+| `nodes` | 45.8 [42.9-62.3] | 14.9 [12.4-24.9] | 29.9 [23.9-46.7] |
+| `call_status` | 55.1 [50.5-63.0] | 20.5 [19.8-27.5] | 32.0 [29.3-42.5] |
+| `wait` | 68.1 [62.5-88.8] | 40.4 [39.7-69.0] | 25.3 [19.8-42.2] |
 
-The target of the plan, that `now` and `admit` each cost at least 15 µs less on local Valkey 8.0, is **met for `now` and missed for `admit`**: its median saving is 14.0 µs, and one run of six shows none. `admit` reaches the `keys` table of about fifty closures and the stream, quota and call declarations, and evaluates them on every call; how its time divides between those and its own writes was not measured. A finer cut inside the `keys` table would reduce it and is left open (see the consequences). These are micro-measurements of one script on one connection; the bench's figures are the record of [the benchmarks](../benchmarks/optimisation-2026-12.md).
+The target of the plan, that `now` and `admit` each cost at least 15 µs less on local Valkey 8.0, is **met**: 31.1 µs for `now` and 28.1 µs for `admit`, every run of six above 20 µs for both. The figures of this table are a second set of runs on a rig shared with other work, so its `today` column differs from the one measured before the cut of `keys`; the saving of each run is taken against the `today` of the same run. These are micro-measurements of one script on one connection; the bench's figures are the record of [the benchmarks](../benchmarks/optimisation-2026-12.md).
 
 ## Consequences
 
 - Each script is smaller and cheaper to evaluate; its SHA1 changes with the declarations it reaches and with nothing else, so an edit of a shared function changes the scripts that reach it and no others.
 - The load path, the ACL of the nodes, the bench runner's rule and the skills do not change.
 - A declaration unit is a top-level `local` of `shared.lua` at the start of a line; a new shared declaration follows that form, and the test over the 53 scripts fails if a script uses one its assembly left out.
-- The saving of `admit`, the heaviest script of a unary call, is below the plan's target. The `keys` table holds every key builder of every script; building only the builders a script uses would cut more and is recorded as deferred work.
+- A new shared table follows the same shape (`local name = {`, fields at two spaces of indent) to be cut by field; one of any other shape is carried whole.
 
 ## Alternatives considered
 

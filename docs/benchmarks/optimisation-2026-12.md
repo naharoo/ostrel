@@ -42,18 +42,18 @@ Options, three runs, measured on `888d9990c` with an uncommitted prototype of ea
 
 Trimmed less Functions: a mean of 9.2 µs over the six medians, so Functions do not clear the 10 µs bar and trimming is built.
 
-The built option, six runs, on `aa8f69b29` (the saving is the median of the per-run differences):
+The built option, six runs (the saving is the median of the per-run differences). First cut, by declaration, on `aa8f69b29`: `now` saved 36.4 [29.5-53.0] and `admit` 14.0 [-4.2-46.3] µs. With the `keys` table cut by field, on `58ee930a5`:
 
 | Script | Today | Built | Saving |
 |---|---|---|---|
-| `now` | 41.4 [32.8-65.9] | 5.0 [3.3-12.9] | 36.4 [29.5-53.0] |
-| `admit` | 79.1 [63.3-146.8] | 70.0 [49.9-114.1] | 14.0 [-4.2-46.3] |
-| `node_heartbeat` | 53.1 [34.1-87.1] | 28.0 [19.9-56.4] | 22.2 [14.2-30.8] |
-| `nodes` | 58.9 [40.2-82.7] | 22.8 [17.6-46.7] | 32.8 [20.0-40.3] |
-| `call_status` | 55.1 [45.6-102.1] | 35.4 [26.6-49.1] | 22.7 [15.6-58.3] |
-| `wait` | 83.3 [64.7-115.7] | 54.8 [44.1-101.5] | 20.9 [8.3-37.3] |
+| `now` | 35.0 [32.4-42.4] | 4.7 [3.6-7.7] | 31.1 [28.5-36.9] |
+| `admit` | 85.2 [72.7-97.3] | 52.9 [50.1-63.3] | 28.1 [20.7-47.2] |
+| `node_heartbeat` | 48.1 [40.3-51.4] | 14.7 [14.0-23.0] | 30.0 [25.8-37.4] |
+| `nodes` | 45.8 [42.9-62.3] | 14.9 [12.4-24.9] | 29.9 [23.9-46.7] |
+| `call_status` | 55.1 [50.5-63.0] | 20.5 [19.8-27.5] | 32.0 [29.3-42.5] |
+| `wait` | 68.1 [62.5-88.8] | 40.4 [39.7-69.0] | 25.3 [19.8-42.2] |
 
-The plan's target, at least 15 µs less per call for `now` and for `admit`: met for `now`, **missed for `admit`** (a median saving of 14.0 µs, one run of six showing none). The bench rows of the package are measured once, on the tip, by the orchestrator.
+The plan's target, at least 15 µs less per call for `now` and for `admit`: **met** (31.1 and 28.1 µs, every run of six above 20 µs for both). The bench rows of the package are measured once, on the tip, by the orchestrator.
 
 ## M13-3
 
