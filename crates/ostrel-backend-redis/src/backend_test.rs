@@ -1048,7 +1048,8 @@ async fn a_call_admitted_without_a_stored_pattern_dispatches_naming_the_pattern_
         let redis = TestRedis::start().await;
         let backend = connect(&redis).await;
         let call = admit_as_an_earlier_build_did(&redis, &backend, pattern).await;
-        let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+        let queue_expires_at =
+            Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
 
         let dispatched = backend
             .dispatch(&call.call_id, to_default(queue_expires_at))
@@ -1354,7 +1355,8 @@ async fn a_call_is_in_the_waiting_index_of_its_op_from_its_wait_until_it_leaves_
         "every waiting call is in the index of its op"
     );
 
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     backend
         .dispatch(&dispatched.call_id, to_default(queue_expires_at))
         .await
@@ -1576,7 +1578,8 @@ async fn the_counts_of_the_cluster_rest_on_an_index_of_calls_in_flight_and_an_in
     );
     assert_eq!(queues().await, Vec::<String>::new());
 
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
         .await
@@ -1832,7 +1835,8 @@ async fn dispatch_enqueues_the_invocation_in_its_group_queue_with_its_queue_entr
     let call = sample_call();
     let call_key = format!("test:call:{}", call.call_id);
     backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
 
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
@@ -1888,7 +1892,8 @@ async fn claim_takes_the_invocation_out_of_its_queue_and_keeps_the_claim_for_rep
     let call = sample_call();
     let call_key = format!("test:call:{}", call.call_id);
     backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
         .await
@@ -1940,7 +1945,8 @@ async fn claim_drops_an_invocation_whose_call_has_moved_on() {
     for (claim, (field, value)) in moved_on.into_iter().enumerate() {
         let call = sample_call();
         backend.admit(call.clone()).await.unwrap();
-        let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+        let queue_expires_at =
+            Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
         backend
             .dispatch(&call.call_id, to_default(queue_expires_at))
             .await
@@ -2029,7 +2035,8 @@ async fn dispatch_and_claim_publish_on_the_channels_of_the_call_and_its_queue() 
         .subscribe(&[Channel::Call(call.call_id)])
         .await
         .unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
 
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
@@ -2089,7 +2096,8 @@ async fn run_call(redis: &TestRedis, backend: &RedisBackend, call: &NewCall) -> 
     let r = registration("default");
     backend.register(r.clone()).await.unwrap();
     backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
         .await
@@ -3364,7 +3372,8 @@ async fn a_redelivery_queues_the_next_attempt_and_the_dispatch_that_follows_a_re
     let backend = connect(&redis).await;
     let call = sample_call();
     let attempt = run_call(&redis, &backend, &call).await;
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
 
     backend
         .complete(
@@ -3454,6 +3463,9 @@ async fn stale_entries_count_against_the_bound_and_are_deleted_where_the_claim_p
     assert_eq!(scored(&redis, QUEUE).await.len(), 0);
 }
 
+/// A queue expiry no machine reaches while a test runs: two hours, where the slowest failure bound is minutes.
+const QUEUE_EXPIRY_OUT_OF_REACH: i64 = 7_200_000_000;
+
 const GINFLIGHT: &str = "test:ginflight:acme.orders.v1.Orders/Create:default";
 
 fn limited_call(limit: u32) -> NewCall {
@@ -3469,7 +3481,8 @@ fn limited_call(limit: u32) -> NewCall {
 
 async fn queue_for_default(redis: &TestRedis, backend: &RedisBackend, call: &NewCall) {
     backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
         .await
@@ -3666,7 +3679,8 @@ async fn a_unicast_call_is_stored_with_no_field_of_a_broadcast_and_is_read_whole
     let call = sample_call();
     let call_key = format!("test:call:{}", call.call_id);
     backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
         .await
@@ -3835,7 +3849,8 @@ async fn a_claim_gives_the_attempt_the_span_id_of_its_dispatch_and_the_call_keep
     let r = registration("default");
     backend.register(r.clone()).await.unwrap();
     backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
         .await
@@ -4198,7 +4213,8 @@ async fn a_dispatch_and_claim_of_a_call_without_a_group_limit_runs_the_same_comm
     backend.register(r.clone()).await.unwrap();
     let warm_up = sample_call();
     backend.admit(warm_up.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     let claimed = backend
         .dispatch_and_claim(
             &warm_up.call_id,
@@ -4224,7 +4240,8 @@ async fn a_dispatch_and_claim_of_a_call_without_a_group_limit_runs_the_same_comm
     let measure = async |claim_id: &str| {
         let call = sample_call();
         backend.admit(call.clone()).await.unwrap();
-        let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+        let queue_expires_at =
+            Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
         commands_of(&redis, async {
             let step = backend
                 .dispatch_and_claim(
