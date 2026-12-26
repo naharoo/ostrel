@@ -7,14 +7,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::conformance::{FaultyBackend, PassOf};
-use ostrel_backend::types::{ExpiryKind, NodeInfo, SweepKind};
-use ostrel_backend::{Clock, ManualClock};
+use ostrel_backend::types::{ClaimId, ExpiryKind, NodeInfo, SweepKind};
+use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::{BackendKind, ClusterConfig, ConfigDuration, SecretSource};
 use ostrel_core::cluster_sampler::ClusterSampler;
 use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::node_clock::NodeClock;
-use ostrel_core::node_lease::NodeLease;
+use ostrel_core::node_lease::{HEARTBEAT_INTERVAL, LEASE_TTL, NodeLease};
 use ostrel_core::reapers::Reapers;
 use ostrel_core::sweepers::SWEPT;
 use ostrel_registry::ContractRules;
@@ -30,11 +30,7 @@ use crate::dev::settings::DevSettings;
 
 const SECOND: Duration = Duration::from_secs(1);
 
-/// The clock seconds that pass between a claim being made and the test seeing that it panicked.
-const SLIP: Duration = Duration::from_secs(10);
-
-/// More seconds than the claim ttl and a reaper interval take together.
-const CLAIM_TTL_STEPS: u32 = 300;
+const A_MICROSECOND: Duration = Duration::from_micros(1);
 
 fn start() -> Ts {
     Ts::try_from(1_800_000_000_000_000).expect("an instant")
@@ -263,6 +259,60 @@ impl World {
         }
     }
 
+    /// Moves the clock by `by` and waits until the node's own heartbeat has caught up with it, so that the
+    /// node's lease never runs out in the middle of a scenario that is not about it: the lease lasts
+    /// `LEASE_TTL` from a renewal and the heartbeat renews every `HEARTBEAT_INTERVAL`, so it has caught up while
+    /// at least the difference of the two is left of it.
+    async fn advance_keeping_the_node_alive(&self, by: Duration) {
+        self.advance(by).await;
+        let needed = LEASE_TTL - HEARTBEAT_INTERVAL;
+        loop {
+            let left = self.own_lease_left().await;
+            if left.is_some_and(|left| left >= needed) {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// How much of its lease the node has left on the Backend's clock; none while the Backend lists no such node.
+    async fn own_lease_left(&self) -> Option<Duration> {
+        let nodes = self
+            .faulty
+            .nodes()
+            .await
+            .expect("the in-memory backend answers");
+        let ends_at = nodes
+            .into_iter()
+            .find(|node| node.node_id == self.id)?
+            .lease_ends_at?;
+        let left = ends_at.unix_micros() - self.clock.now().unix_micros();
+        Some(Duration::from_micros(u64::try_from(left).unwrap_or(0)))
+    }
+
+    /// Moves the clock a second at a time, as `advance_keeping_the_node_alive` does, until `done`.
+    async fn moving_alive_until(&self, done: impl Fn(&Self) -> bool) {
+        while !done(self) {
+            self.advance_keeping_the_node_alive(SECOND).await;
+        }
+    }
+
+    /// Moves the clock to `target` a second at a time, as `advance_keeping_the_node_alive` does; the last step
+    /// is as short as it takes to land on it.
+    async fn moving_alive_to(&self, target: Ts) {
+        loop {
+            let left = target.unix_micros() - self.clock.now().unix_micros();
+            let Ok(left) = u64::try_from(left) else {
+                return;
+            };
+            if left == 0 {
+                return;
+            }
+            self.advance_keeping_the_node_alive(SECOND.min(Duration::from_micros(left)))
+                .await;
+        }
+    }
+
     /// Whether every loop but `held` has passed, the lease has renewed and the sampler has sampled.
     fn everything_but(&self, held: PassOf) -> bool {
         let reapers = Reapers::KINDS
@@ -417,35 +467,55 @@ async fn a_reaper_pass_that_panics_holding_a_claim_leaves_its_entries_to_come_du
     world
         .running(async {
             world
-                .moving_until(|world| {
+                .moving_alive_until(|world| {
                     world
                         .faulty
                         .faults()
-                        .claims_to_panic_of(ExpiryKind::NodeLease)
-                        == 0
+                        .claimed_at_of(ExpiryKind::NodeLease)
+                        .is_some()
                 })
                 .await;
-            // A loaded machine shows the panic to the test some clock seconds after the claim was made.
-            world.advance(SLIP).await;
+            let claimed_at = world
+                .faulty
+                .faults()
+                .claimed_at_of(ExpiryKind::NodeLease)
+                .expect("the claim that panicked took its entries");
+            let a_microsecond_short_of_the_ttl = Ts::try_from(
+                claimed_at.unix_micros()
+                    + i64::try_from(ostrel_core::reapers::CLAIM_TTL.as_micros())
+                        .expect("a duration in range")
+                    - i64::try_from(A_MICROSECOND.as_micros()).expect("a duration in range"),
+            )
+            .expect("an instant");
+            world.moving_alive_to(a_microsecond_short_of_the_ttl).await;
+            let claimable = world
+                .faulty
+                .inner()
+                .claim_expired(
+                    ClaimId::generate(),
+                    ExpiryKind::NodeLease,
+                    10,
+                    ostrel_core::reapers::CLAIM_TTL,
+                )
+                .await
+                .expect("the in-memory backend answers");
             assert_eq!(
-                world.faulty.faults().acked_at_of(ExpiryKind::NodeLease),
-                None,
-                "nothing was acknowledged by the claim that panicked"
+                claimable,
+                Vec::new(),
+                "the entry of the lost node is still hidden by the claim that panicked, a microsecond before its ttl is over"
             );
-            for _ in 0..CLAIM_TTL_STEPS {
-                if world
-                    .faulty
-                    .faults()
-                    .acked_at_of(ExpiryKind::NodeLease)
-                    .is_some()
-                {
-                    break;
-                }
-                world.advance(SECOND).await;
-                for _ in 0..100 {
-                    tokio::task::yield_now().await;
-                }
-            }
+            world
+                .moving_alive_until(|world| {
+                    world
+                        .faulty
+                        .faults()
+                        .acked_at_of(ExpiryKind::NodeLease)
+                        .is_some()
+                })
+                .await;
+            world
+                .moving_alive_until(|world| world.readiness.failing().is_empty())
+                .await;
         })
         .await;
 
