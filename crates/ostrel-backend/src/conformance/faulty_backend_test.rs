@@ -992,3 +992,34 @@ async fn only_the_first_acknowledgement_after_a_claim_that_panicked_is_timed() {
         Some(seconds(12))
     );
 }
+
+#[tokio::test]
+async fn an_acknowledgement_of_other_entries_after_a_claim_that_panicked_records_no_time_and_one_of_its_entries_does()
+ {
+    let (backend, clock) = gated(7_000_000);
+    panicking_claim(&backend, ExpiryKind::Queue).await;
+    step(&backend, &clock, Duration::from_secs(5)).await;
+    let other = ExpiryId::try_from("another-entry".to_owned()).expect("an id");
+
+    backend
+        .ack_expired(ExpiryKind::Queue, &ClaimId::generate(), &[other])
+        .await
+        .expect("the ack succeeded");
+
+    assert_eq!(backend.faults().acked_at_of(ExpiryKind::Queue), None);
+    step(&backend, &clock, Duration::from_secs(8)).await;
+
+    backend
+        .ack_expired(
+            ExpiryKind::Queue,
+            &ClaimId::generate(),
+            &[RecordingBackend::claimed_expiry(1).id().clone()],
+        )
+        .await
+        .expect("the ack succeeded");
+
+    assert_eq!(
+        backend.faults().acked_at_of(ExpiryKind::Queue),
+        Some(seconds(20))
+    );
+}
