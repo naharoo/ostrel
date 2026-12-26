@@ -13,6 +13,8 @@ fn a_run_that_names_nothing_measures_every_benchmark_but_storm_and_http_in_order
             "watch",
             "retry",
             "claim",
+            "claim-cost",
+            "members-share",
             "branches",
             "waiters",
             "herd",
@@ -92,7 +94,7 @@ fn only_the_capacity_and_cost_benchmarks_run_once() {
 }
 
 #[test]
-fn the_benchmarks_that_call_the_backend_port_in_process_are_five_and_no_node_serves_them() {
+fn the_benchmarks_that_call_the_backend_port_in_process_are_seven_and_no_node_serves_them() {
     let in_process: Vec<&str> = BENCHMARKS
         .into_iter()
         .filter(|name| runs_in_process(name))
@@ -100,6 +102,14 @@ fn the_benchmarks_that_call_the_backend_port_in_process_are_five_and_no_node_ser
 
     assert_eq!(
         in_process,
-        ["claim", "revision-sweep", "branches", "waiters", "herd"]
+        [
+            "claim",
+            "claim-cost",
+            "members-share",
+            "revision-sweep",
+            "branches",
+            "waiters",
+            "herd"
+        ]
     );
 }
