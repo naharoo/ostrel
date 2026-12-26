@@ -582,7 +582,8 @@ jobs:
 
   coverage:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The instrumented suite now carries the Postgres conformance variants; 60 minutes stopped fitting with M12.
+    timeout-minutes: 150
     # `just coverage` asserts no threshold, but it runs the suite again under instrumentation, and its failure
     # fails the build: a test that fails there and passes in `test` is a defect to find.
     steps:
