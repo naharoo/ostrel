@@ -769,3 +769,17 @@ fn every_allowed_benchmark_has_a_route_and_a_refused_one_has_none() {
         assert_eq!(route_of(name), None, "{name} must not be routed");
     }
 }
+
+#[test]
+fn a_name_without_a_route_is_refused_with_the_error_the_rig_reports() {
+    use crate::remote_route::require_route;
+    let refused = require_route("nonsense").unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "`nonsense` has no route on the remote rig: it is not a benchmark the rig measures"
+    );
+    assert_eq!(
+        require_route("unary").unwrap(),
+        crate::remote_route::RemoteRoute::Unary
+    );
+}
