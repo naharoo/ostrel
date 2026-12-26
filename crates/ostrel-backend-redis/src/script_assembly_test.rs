@@ -244,3 +244,113 @@ fn no_script_reaches_a_shared_declaration_by_a_dynamic_name() {
         assert_eq!(used, Vec::<&str>::new(), "{what}");
     }
 }
+
+const TABLES: &str = "\
+local function plain() return 1 end
+local keys = {
+  one = function() return plain() end,
+  two = function(x)
+    return 'two' .. x
+  end,
+  three = function() return 3 end,
+}
+local other = {
+  go = function() return keys.three() end,
+  stay = function() return 0 end,
+}
+";
+
+fn tables() -> SharedLibrary {
+    SharedLibrary::parse(TABLES)
+}
+
+#[test]
+fn a_table_is_carried_with_only_the_fields_a_body_names() {
+    assert_eq!(
+        tables().reaching("return keys.two(1)"),
+        "local keys = {\n  two = function(x)\n    return 'two' .. x\n  end,\n}\n"
+    );
+}
+
+#[test]
+fn the_fields_carried_keep_the_order_of_the_table() {
+    assert_eq!(
+        tables().reaching("return keys.three() + keys.two(1)"),
+        "local keys = {\n  two = function(x)\n    return 'two' .. x\n  end,\n  three = function() return 3 end,\n}\n"
+    );
+}
+
+#[test]
+fn a_field_reaches_what_it_names() {
+    assert_eq!(
+        tables().reaching("return keys.one()"),
+        "local function plain() return 1 end\nlocal keys = {\n  one = function() return plain() end,\n}\n"
+    );
+}
+
+#[test]
+fn a_field_of_one_table_reaches_a_field_of_another() {
+    assert_eq!(
+        tables().reaching("return other.go()"),
+        "local keys = {\n  three = function() return 3 end,\n}\nlocal other = {\n  go = function() return keys.three() end,\n}\n"
+    );
+}
+
+#[test]
+fn a_table_used_as_a_whole_is_carried_whole() {
+    assert_eq!(
+        tables().reaching("for name, make in pairs(other) do end"),
+        "local keys = {\n  three = function() return 3 end,\n}\nlocal other = {\n  go = function() return keys.three() end,\n  stay = function() return 0 end,\n}\n"
+    );
+}
+
+#[test]
+fn a_field_name_that_is_no_field_of_the_table_carries_no_field() {
+    assert_eq!(tables().reaching("return keys.four()"), "local keys = {\n}\n");
+}
+
+#[test]
+fn a_key_field_an_assembly_left_out_is_found() {
+    let library = tables();
+    let kept = library.reaching("return keys.two(1)");
+
+    assert_eq!(
+        library.missing_from(&format!("{kept}return keys.two(1) + keys.three()")),
+        Vec::<&str>::new(),
+        "the names of the table are declared"
+    );
+    assert_eq!(
+        library.missing_fields_from(&format!("{kept}return keys.two(1) + keys.three()")),
+        ["keys.three"]
+    );
+    assert_eq!(
+        library.missing_fields_from(&format!("{kept}return keys.two(1)")),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn every_script_declares_every_shared_table_field_it_uses() {
+    let library = real_library();
+    let scripts = Scripts::new(TimeSource::Redis, &KeyPrefix::new("p:").unwrap());
+
+    for name in ScriptName::ALL {
+        assert_eq!(
+            library.missing_fields_from(&scripts.script(name).source),
+            Vec::<String>::new(),
+            "script {}",
+            name.as_str()
+        );
+    }
+}
+
+#[test]
+fn a_script_carries_the_key_builders_it_uses_and_not_the_others() {
+    let scripts = Scripts::new(TimeSource::Redis, &KeyPrefix::new("p:").unwrap());
+
+    let admit = &scripts.script(ScriptName::Admit).source;
+
+    assert!(admit.contains("  answer = function(call_id)"));
+    assert!(!admit.contains("  contract_blob = function("));
+    assert!(!admit.contains("  dek = function("));
+}
