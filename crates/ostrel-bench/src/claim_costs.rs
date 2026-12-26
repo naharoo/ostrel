@@ -195,3 +195,7 @@ pub(crate) async fn members_share(keys: Keyspace<'_>) -> Result<Vec<Row>, BenchE
         None,
     )?])
 }
+
+#[cfg(test)]
+#[path = "claim_costs_test.rs"]
+mod claim_costs_test;

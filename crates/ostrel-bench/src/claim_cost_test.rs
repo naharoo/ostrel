@@ -263,3 +263,44 @@ fn a_count_is_told_with_the_median_commands_scripts_and_script_time_of_its_claim
         "claim with 1000 running attempts: median of 3 claims: 1 scripts, 12 commands, 120 us of script time"
     );
 }
+
+#[tokio::test]
+async fn a_window_with_another_script_than_the_one_expected_fails_the_row_with_the_count() {
+    let reads = Cell::new(0);
+    let reports = [Ok(BEFORE.to_owned()), Ok(AFTER.to_owned())];
+    let failed = claim_window(2, read_of(&reports, &reads), async {}).await;
+    assert_eq!(
+        failed,
+        Err(ClaimCostError::ScriptCount {
+            expected: 2,
+            found: 1
+        })
+    );
+    assert_eq!(
+        ClaimCostError::ScriptCount {
+            expected: 2,
+            found: 1
+        }
+        .to_string(),
+        "the window holds 1 scripts where 2 were expected: something besides the claim ran in it, and its figures are not the claim's"
+    );
+}
+
+#[tokio::test]
+async fn a_window_with_several_scripts_where_one_is_expected_fails_and_never_counts_them_silently()
+{
+    let before =
+        "cmdstat_evalsha:calls=1,usec=10,usec_per_call=10.00,rejected_calls=0,failed_calls=0\r\n";
+    let after =
+        "cmdstat_evalsha:calls=4,usec=50,usec_per_call=12.00,rejected_calls=0,failed_calls=0\r\n";
+    let reads = Cell::new(0);
+    let reports = [Ok(before.to_owned()), Ok(after.to_owned())];
+    let failed = claim_window(1, read_of(&reports, &reads), async {}).await;
+    assert_eq!(
+        failed,
+        Err(ClaimCostError::ScriptCount {
+            expected: 1,
+            found: 3
+        })
+    );
+}
