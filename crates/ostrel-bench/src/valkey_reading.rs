@@ -108,14 +108,15 @@ impl Reading {
 
 impl Delta {
     /// The CPU the Backend used, the commands and the scripts it ran and the time they took, for each of `calls` calls
-    /// of the window `over`.
+    /// of the window `over`: the whole server's, whatever else ran in the window besides the calls, such as the nodes'
+    /// background loops, divided by the calls.
     ///
     /// # Errors
     ///
     /// A window of no calls.
     pub fn per_call_line(&self, over: &str, calls: u64) -> Result<String, PerCallError> {
         Ok(format!(
-            "valkey per call over {over}: {} us engine CPU, {} commands, {} scripts, {} us of script time ({calls} calls)",
+            "valkey per call over {over} (server-wide, the nodes' background loops included): {} us engine CPU, {} commands, {} scripts, {} us of script time ({calls} calls)",
             tenths(self.cpu.total(), calls)?,
             tenths(self.commands, calls)?,
             tenths(self.scripts, calls)?,

@@ -4,11 +4,12 @@ use std::io::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ostrel_bench::added_latency::{UNARY_IN_FLIGHT, added_latencies, handler_times, names};
+use ostrel_bench::added_latency::{UNARY_IN_FLIGHT, names};
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::ticks_per_second;
 use ostrel_bench::per_call::node_cpu_line;
-use ostrel_bench::valkey_reading::Reading;
+use ostrel_bench::unary_rows::{Loaded, unary_rows};
+use ostrel_bench::window_lines::{NodeCpu, window_lines};
 use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
 use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::config_options::RetrySpec;
@@ -115,41 +116,17 @@ pub(crate) async fn windowed_over<T>(
         (Some(before), Some(after)) => Some((before, after)),
         _unread => None,
     };
-    let mut told = Vec::new();
-    if let (Some(calls), Some((before, after))) = (calls, &valkey) {
-        told.push(after.since(before)?.per_call_line(row, calls)?);
-    }
-    if let (Some(calls), Some(process), Some(before)) = (calls, process, cpu_before) {
-        let ticks = process.cpu_ticks()?.saturating_sub(before);
-        told.push(node_cpu_line(row, ticks, ticks_per_second()?, calls)?);
-    }
-    for line in readings_told(row, valkey, postgres)?
-        .into_iter()
-        .chain(told)
-    {
+    let node = match (calls, process, cpu_before) {
+        (Some(_), Some(process), Some(before)) => Some(NodeCpu {
+            ticks: process.cpu_ticks()?.saturating_sub(before),
+            per_second: ticks_per_second()?,
+        }),
+        _unread => None,
+    };
+    for line in window_lines(row, calls, valkey.as_ref(), postgres.as_ref(), node)? {
         writeln!(std::io::stdout(), "{line}")?;
     }
     Ok(measured)
-}
-
-/// The lines told beside `row` for what each Backend's reading found over the window: none for a Backend the rig did
-/// not read.
-fn readings_told(
-    row: &str,
-    valkey: Option<(Reading, Reading)>,
-    postgres: Option<(
-        ostrel_bench::postgres_reading::Reading,
-        ostrel_bench::postgres_reading::Reading,
-    )>,
-) -> Result<Vec<String>, BenchError> {
-    let mut told = Vec::new();
-    if let Some((before, after)) = valkey {
-        told.push(after.since(&before)?.line(row));
-    }
-    if let Some((before, after)) = postgres {
-        told.push(after.since(&before)?.line(row));
-    }
-    Ok(told)
 }
 
 /// Unary calls to a Responder that answers at once: one at a time for the latency a call adds, then with each of
@@ -162,7 +139,7 @@ pub(crate) async fn unary(
 ) -> Result<Vec<Row>, BenchError> {
     warm_up_every_node(rig).await?;
     let dispatches_before = dispatches_of(rig).await?;
-    let (serial_name, serial_added) = names(1);
+    let (serial_name, _serial_added) = names(1);
     let (served_one_at_a_time, serial_took) =
         windowed_over(rig, &serial_name, Some(u64::try_from(calls)?), async {
             let began = Instant::now();
@@ -178,20 +155,12 @@ pub(crate) async fn unary(
     if let (Some(before), Some(after)) = (dispatches_before, dispatches_of(rig).await?) {
         report_dispatches("1 in flight", before, after)?;
     }
-    let mut rows = vec![
-        summarize(
-            &serial_name,
-            &durations_of(&served_one_at_a_time),
-            Some(serial_took),
-        )?
-        .spread_over_nodes(),
-        added_latency_row(&serial_added, &served_one_at_a_time, responders).await?,
-    ];
+    let mut loaded = Vec::new();
     for in_flight in UNARY_IN_FLIGHT
         .into_iter()
         .filter(|&in_flight| in_flight > 1)
     {
-        let (name, added) = names(in_flight);
+        let (name, _added) = names(in_flight);
         let (row, served) = windowed_over(
             rig,
             &name,
@@ -199,29 +168,21 @@ pub(crate) async fn unary(
             calls_in_flight(rig, calls, in_flight, timed_order_id),
         )
         .await?;
-        rows.push(row);
-        rows.push(added_latency_row(&added, &served, responders).await?);
+        loaded.push(Loaded {
+            in_flight,
+            row,
+            served,
+        });
     }
-    Ok(rows)
-}
-
-fn durations_of(served: &[(String, Duration)]) -> Vec<Duration> {
-    served.iter().map(|(_order, took)| *took).collect()
-}
-
-/// The row of the latency the `served` calls were given by everything but their handlers, whose own times the
-/// `responders` report.
-async fn added_latency_row(
-    name: &str,
-    served: &[(String, Duration)],
-    responders: &[&ResponderProcess],
-) -> Result<Row, BenchError> {
     let mut reported = Vec::new();
     for responder in responders {
         reported.extend(responder.settled_lines("handled ").await?);
     }
-    let added = added_latencies(served, &handler_times(&reported)?)?;
-    Ok(summarize(name, &added, None)?)
+    unary_rows(&served_one_at_a_time, serial_took, loaded, &reported)
+}
+
+fn durations_of(served: &[(String, Duration)]) -> Vec<Duration> {
+    served.iter().map(|(_order, took)| *took).collect()
 }
 
 /// The second half of [`unary`] alone: [`CALLS_IN_FLIGHT`] calls in flight and none before them, so that a profile of
@@ -544,7 +505,3 @@ fn report_commands(
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "benches_test.rs"]
-mod benches_test;
