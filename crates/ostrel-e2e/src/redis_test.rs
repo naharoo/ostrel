@@ -62,3 +62,20 @@ fn only_ok_is_the_acceptance_of_a_user() {
     ));
     assert!(!user_accepted(""));
 }
+
+#[test]
+fn the_bench_server_is_valkey_eight_in_its_own_image() {
+    assert_eq!(Server::Valkey8.image(), ("valkey/valkey", "8.0-alpine"));
+    assert_eq!(Server::Valkey8.binary(), "valkey-server");
+    assert_eq!(Server::Valkey8.cli(), "valkey-cli");
+    assert_eq!(Server::Valkey8.image_reference(), "valkey/valkey:8.0-alpine");
+}
+
+#[test]
+fn the_test_servers_stay_the_oldest_supported_and_redis_stays_the_default() {
+    assert_eq!(Server::Redis.image(), ("redis", "7.0-alpine"));
+    assert_eq!(Server::Valkey.image(), ("valkey/valkey", "7.2-alpine"));
+    assert_eq!(Server::Redis.image_reference(), "redis:7.0-alpine");
+    assert_eq!(Server::Valkey.image_reference(), "valkey/valkey:7.2-alpine");
+    assert_eq!(Server::default(), Server::Redis);
+}

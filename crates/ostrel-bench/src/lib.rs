@@ -8,6 +8,7 @@ pub mod connection_check;
 pub mod connections;
 pub mod cpu_plan;
 pub mod decomposition;
+pub mod engine;
 pub mod method_costs;
 pub mod postgres;
 pub mod postgres_reading;
