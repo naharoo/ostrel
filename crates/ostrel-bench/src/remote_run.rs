@@ -9,7 +9,7 @@ use ostrel_bench::args::{Backends, Options};
 use ostrel_bench::connections::capacity_line;
 use ostrel_bench::remote::{ControlAuth, NodeUrls, RemoteInput, resolve, system_lookup, to_run};
 use ostrel_bench::remote_reset::{HttpReadiness, ShellReset};
-use ostrel_bench::remote_route::{RemoteRoute, route_of};
+use ostrel_bench::remote_route::{RemoteRoute, require_route};
 use ostrel_bench::reset::{Attempt, CadenceError, Fleet, benchmark_runs, establish};
 use ostrel_bench::samples::{Aggregate, Row};
 use ostrel_bench::selection::runs_once;
@@ -278,9 +278,7 @@ async fn body(
     input: &RemoteInput,
     backend: crate::rig::Backend,
 ) -> Result<Measured, BenchError> {
-    let route = route_of(name).ok_or_else(|| {
-        format!("`{name}` has no route on the remote rig: it is not a benchmark the rig measures")
-    })?;
+    let route = require_route(name)?;
     if route == RemoteRoute::InProcess {
         let label = format!("{name} (whole benchmark, seeding included)");
         return Ok(Measured::Rows(

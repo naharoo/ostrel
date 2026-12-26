@@ -288,6 +288,10 @@ pub(crate) struct Script {
 }
 
 impl Script {
+    #[expect(
+        clippy::expect_used,
+        reason = "the scripts are embedded at build time, and a test assembles every one"
+    )]
     fn new(
         name: ScriptName,
         time: &TimeSource,
@@ -354,6 +358,10 @@ pub(crate) struct Scripts {
 }
 
 impl Scripts {
+    #[expect(
+        clippy::expect_used,
+        reason = "the library and the scripts are embedded at build time, and a test assembles every one"
+    )]
     pub(crate) fn new(time: TimeSource, prefix: &KeyPrefix) -> Self {
         let shared = SharedLibrary::parse(include_str!("scripts/shared.lua"))
             .expect("the embedded shared library has only declarations at its top level");

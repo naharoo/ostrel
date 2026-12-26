@@ -85,7 +85,9 @@ fn a_name_after_a_concatenation_is_a_reference() {
 
 #[test]
 fn a_name_inside_a_nested_function_or_a_table_is_a_reference() {
-    let reached = library().reaching("return {run = function() return unused() end}").unwrap();
+    let reached = library()
+        .reaching("return {run = function() return unused() end}")
+        .unwrap();
 
     assert_eq!(reached, "local function unused() return 1 end\n");
 }
@@ -147,13 +149,16 @@ fn the_names_are_every_name_the_library_declares_in_order() {
 fn an_edit_of_a_declaration_a_body_does_not_reach_leaves_what_it_carries_unchanged() {
     let edited = SharedLibrary::parse(
         "local function a() return 1 end\nlocal function unused() return 2 end\n",
-    ).unwrap();
+    )
+    .unwrap();
     let original = SharedLibrary::parse(
         "local function a() return 1 end\nlocal function unused() return 1 end\n",
-    ).unwrap();
+    )
+    .unwrap();
     let a_edited = SharedLibrary::parse(
         "local function a() return 3 end\nlocal function unused() return 1 end\n",
-    ).unwrap();
+    )
+    .unwrap();
 
     assert_eq!(
         edited.reaching("return a()").unwrap(),
@@ -275,7 +280,9 @@ fn a_table_is_carried_with_only_the_fields_a_body_names() {
 #[test]
 fn the_fields_carried_keep_the_order_of_the_table() {
     assert_eq!(
-        tables().reaching("return keys.three() + keys.two(1)").unwrap(),
+        tables()
+            .reaching("return keys.three() + keys.two(1)")
+            .unwrap(),
         "local keys = {\n  two = function(x)\n    return 'two' .. x\n  end,\n  three = function() return 3 end,\n}\n"
     );
 }
@@ -299,7 +306,9 @@ fn a_field_of_one_table_reaches_a_field_of_another() {
 #[test]
 fn a_table_used_as_a_whole_is_carried_whole() {
     assert_eq!(
-        tables().reaching("for name, make in pairs(other) do end").unwrap(),
+        tables()
+            .reaching("for name, make in pairs(other) do end")
+            .unwrap(),
         "local keys = {\n  three = function() return 3 end,\n}\nlocal other = {\n  go = function() return keys.three() end,\n  stay = function() return 0 end,\n}\n"
     );
 }
@@ -461,10 +470,13 @@ fn a_field_of_one_table_does_not_stand_for_the_same_field_of_another() {
         "local keys = {\n  call = function(id) return id end,\n}\nlocal channels = {\n  call = function(id) return id end,\n}\n",
     )
     .unwrap();
-    let keys_only = "local keys = {\n  call = function(id) return id end,\n}\nlocal channels = {\n}\n";
+    let keys_only =
+        "local keys = {\n  call = function(id) return id end,\n}\nlocal channels = {\n}\n";
 
     assert_eq!(
-        library.missing_fields_from(&format!("{keys_only}return keys.call(1) + channels.call(1)")),
+        library.missing_fields_from(&format!(
+            "{keys_only}return keys.call(1) + channels.call(1)"
+        )),
         ["channels.call"]
     );
     assert_eq!(
@@ -476,7 +488,8 @@ fn a_field_of_one_table_does_not_stand_for_the_same_field_of_another() {
 #[test]
 fn a_use_of_a_field_the_library_lacks_is_reported_by_the_guard_too() {
     let library = tables();
-    let assembled = "local keys = {\n  two = function(x)\n    return 'two' .. x\n  end,\n}\nreturn keys.nine()";
+    let assembled =
+        "local keys = {\n  two = function(x)\n    return 'two' .. x\n  end,\n}\nreturn keys.nine()";
 
     assert_eq!(library.missing_fields_from(assembled), ["keys.nine"]);
 }
@@ -505,7 +518,9 @@ async fn a_real_server_compiles_every_assembled_script_under_each_time_source() 
                 .arg(&script.source)
                 .query_async(&mut admin)
                 .await
-                .unwrap_or_else(|error| panic!("script {} does not compile: {error}", name.as_str()));
+                .unwrap_or_else(|error| {
+                    panic!("script {} does not compile: {error}", name.as_str())
+                });
             assert_eq!(sha, script.sha, "script {}", name.as_str());
         }
     }

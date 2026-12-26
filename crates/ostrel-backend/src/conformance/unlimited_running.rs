@@ -504,9 +504,9 @@ pub async fn f480_claims_for_unlimited_and_limited_calls_of_one_op_in_parallel_n
         unlimited_taken, UNLIMITED_QUEUED,
         "nothing limits an unlimited call: every one is taken, whichever claim comes first"
     );
-    assert!(
-        limited_taken <= usize::try_from(LIMIT - RUNNING_BEFORE).unwrap_or(0),
-        "a limited call starts only while fewer than {LIMIT} run, and attempts only join: {limited_taken} limited calls were taken"
+    assert_eq!(
+        limited_taken, 1,
+        "the queue order puts every unlimited call first, so the limit leaves exactly one place to a limited call, in every serialization: {limited_taken} limited calls were taken"
     );
     assert_eq!(
         running_in_group(backend).await?,

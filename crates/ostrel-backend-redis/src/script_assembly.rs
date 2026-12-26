@@ -247,11 +247,9 @@ impl SharedLibrary {
             let (Some(table), Some(name)) = (&declaration.table, declaration.names.first()) else {
                 continue;
             };
-            if let Some((_, field)) = wanted
-                .fields
-                .iter()
-                .find(|(used, field)| used == name && !table.fields.iter().any(|f| f.name == *field))
-            {
+            if let Some((_, field)) = wanted.fields.iter().find(|(used, field)| {
+                used == name && !table.fields.iter().any(|f| f.name == *field)
+            }) {
                 return Err(UnknownField {
                     table: (*name).to_owned(),
                     field: (*field).to_owned(),

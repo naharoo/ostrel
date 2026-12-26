@@ -14,6 +14,30 @@ pub enum RemoteRoute {
     Streams,
 }
 
+/// The remote rig has no route for the benchmark it was asked to measure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoRoute(String);
+
+impl std::fmt::Display for NoRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "`{}` has no route on the remote rig: it is not a benchmark the rig measures",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for NoRoute {}
+
+/// The route of `name`, or the refusal the rig reports.
+///
+/// # Errors
+/// [`NoRoute`] for a name the remote rig does not measure.
+pub fn require_route(name: &str) -> Result<RemoteRoute, NoRoute> {
+    route_of(name).ok_or_else(|| NoRoute(name.to_owned()))
+}
+
 /// The route of `name`, or none for a name the remote rig does not measure.
 #[must_use]
 pub fn route_of(name: &str) -> Option<RemoteRoute> {
