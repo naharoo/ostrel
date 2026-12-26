@@ -28,6 +28,8 @@ pub mod samples;
 pub mod selection;
 pub mod support_window;
 pub mod table;
+pub mod unary_rows;
 pub mod unlink_command;
 pub mod valkey_reading;
 pub mod wake_round;
+pub mod window_lines;

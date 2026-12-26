@@ -61,7 +61,7 @@ fn the_figures_of_a_window_are_told_per_call_in_tenths() {
         delta_of_a_window()
             .per_call_line("unary call, 64 in flight", 30)
             .unwrap(),
-        "valkey per call over unary call, 64 in flight: 91666.6 us engine CPU, 10.0 commands, 2.0 scripts, 30.0 us of script time (30 calls)"
+        "valkey per call over unary call, 64 in flight (server-wide, the nodes' background loops included): 91666.6 us engine CPU, 10.0 commands, 2.0 scripts, 30.0 us of script time (30 calls)"
     );
 }
 
