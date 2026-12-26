@@ -203,7 +203,9 @@ async fn listed_within(control: &ScriptedControl, pages_bound: usize) -> Result<
     let client = client(&control.url);
     tokio::time::timeout(
         BOUND,
-        Api::new(&client).list_within("/api/v1/ops", &[], None, pages_bound),
+        Api::new(&client)
+            .reading_at_most(pages_bound)
+            .list("/api/v1/ops", &[], None),
     )
     .await
     .expect("the control plane answers within the bound")
@@ -247,4 +249,20 @@ async fn a_list_of_exactly_the_bound_of_pages_is_read_whole() {
         Ok(Some(3))
     );
     assert_eq!(control.seen().len(), 3);
+}
+
+#[test]
+fn the_commands_read_at_most_ten_thousand_pages_of_a_list() {
+    let client = client("http://127.0.0.1:1");
+
+    assert_eq!(PAGES_BOUND, 10_000);
+    assert_eq!(Api::new(&client).pages_bound, PAGES_BOUND);
+}
+
+#[test]
+fn a_list_that_went_on_too_long_tells_the_user_the_bound_it_stopped_at() {
+    assert_eq!(
+        CtlError::TooManyPages { pages: PAGES_BOUND }.to_string(),
+        "the list went on after 10000 pages: stopping instead of reading on"
+    );
 }
