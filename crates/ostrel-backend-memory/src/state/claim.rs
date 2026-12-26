@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -122,11 +124,7 @@ impl State {
         let group = &registration.group;
         let now = claimer.now;
         let room = usize::try_from(max.get()).unwrap_or(usize::MAX);
-        let calls = &self.calls;
-        for op in &registration.ops {
-            self.places
-                .prune(op, group, |attempt| calls.holds_group_place(attempt, now));
-        }
+        let consulted = RefCell::new(BTreeSet::<OpId>::new());
         let taker = Taker {
             ops: &registration.ops,
             group,
@@ -137,12 +135,26 @@ impl State {
         let mut sweep = Sweep::begin(start);
         let mut started = Vec::new();
         while started.len() < room {
-            let round = self.queues.take_round(
-                &mut sweep,
-                &taker,
-                room - started.len(),
-                group_has_room(&self.calls, &self.places, group, now),
-            );
+            let round = {
+                let calls = &self.calls;
+                let has_room = group_has_room(calls, &self.places, group, now);
+                self.queues.take_round(
+                    &mut sweep,
+                    &taker,
+                    room - started.len(),
+                    |op: &OpId, attempt: &AttemptRef| {
+                        if calls.group_limit(&attempt.call_id, group).is_some() {
+                            consulted.borrow_mut().insert(op.clone());
+                        }
+                        has_room(op, attempt)
+                    },
+                )
+            };
+            for op in consulted.take() {
+                let calls = &self.calls;
+                self.places
+                    .prune(&op, group, |attempt| calls.holds_group_place(attempt, now));
+            }
             if round.is_empty() {
                 break;
             }
