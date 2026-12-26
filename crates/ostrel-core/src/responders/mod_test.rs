@@ -897,7 +897,7 @@ async fn a_registration_dispatches_the_call_waiting_for_its_op() {
         .expect("the call is admitted");
     fixture
         .backend
-        .wait(&call.call_id, call.deadline, None)
+        .wait_one(&call.call_id, call.deadline, None)
         .await
         .expect("the call waits");
 
@@ -931,7 +931,7 @@ async fn the_attempt_a_registration_dispatches_for_a_waiting_call_carries_the_sp
         .expect("the call is admitted");
     fixture
         .backend
-        .wait(&call.call_id, call.deadline, None)
+        .wait_one(&call.call_id, call.deadline, None)
         .await
         .expect("the call waits");
     fixture.backend.take_calls();

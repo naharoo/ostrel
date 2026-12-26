@@ -1880,7 +1880,7 @@ async fn waiting_broadcast<B: Backend>(
     let call = broadcast_call(conformance_start());
     backend.admit(call.clone()).await?;
     backend
-        .wait(&call.call_id, later(conformance_start(), WAIT), None)
+        .wait_one(&call.call_id, later(conformance_start(), WAIT), None)
         .await?;
     Ok(call)
 }
@@ -1960,7 +1960,7 @@ pub async fn f92_a_waiting_broadcast_is_rescheduled_from_waiting_to_waiting_and_
     let until = later(conformance_start(), WAIT);
     let recheck = later(conformance_start(), 2 * SECOND);
 
-    let Transition::Applied(moved) = backend.wait(&id, until, Some(recheck)).await? else {
+    let Transition::Applied(moved) = backend.wait_one(&id, until, Some(recheck)).await? else {
         return Err(ConformanceError::Setup {
             what: "a waiting Broadcast is rescheduled",
         });
@@ -1971,7 +1971,7 @@ pub async fn f92_a_waiting_broadcast_is_rescheduled_from_waiting_to_waiting_and_
         call_moved(CallState::Waiting, CallState::Waiting, None)
     );
     assert_eq!(
-        backend.wait(&id, until, Some(recheck)).await?,
+        backend.wait_one(&id, until, Some(recheck)).await?,
         Transition::Applied(Moved {
             made: Made::Replay,
             call: call_moved(CallState::Waiting, CallState::Waiting, None),

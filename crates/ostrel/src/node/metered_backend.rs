@@ -14,7 +14,7 @@ use ostrel_backend::types::{
     NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, Resolve, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
     RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
-    SweepKind, Transition, WrappedDek,
+    SweepKind, Transition, WaitAnswer, WaitEntry, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_core::metrics::Metrics;
@@ -310,9 +310,8 @@ impl Backend for MeteredBackend {
         self.measured("admit", self.inner.admit(c)).await
     }
 
-    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        self.measured("wait", self.inner.wait(call, until, recheck_at))
-            .await
+    async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
+        self.measured("wait", self.inner.wait(entries)).await
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {

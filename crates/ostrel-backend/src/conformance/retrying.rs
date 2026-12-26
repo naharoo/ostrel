@@ -700,7 +700,7 @@ pub async fn f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_ba
     let call = new_call(&create(), conformance_start());
     let responder = register_responder(backend, "responder-session", &call).await?;
     backend.admit(call.clone()).await?;
-    backend.wait(&call.call_id, expiry, None).await?;
+    backend.wait_one(&call.call_id, expiry, None).await?;
     fixture.clock().set(expiry)?;
     assert_eq!(
         backend

@@ -19,7 +19,7 @@ use crate::types::{
     Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
     Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
-    WrappedDek,
+    WaitAnswer, WaitEntry, WrappedDek,
 };
 use crate::{Backend, BackendError, Result};
 
@@ -213,9 +213,8 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         self.deliver(|| self.inner.admit(c.clone())).await
     }
 
-    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        self.deliver(|| self.inner.wait(call, until, recheck_at))
-            .await
+    async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
+        self.deliver(|| self.inner.wait(entries)).await
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {

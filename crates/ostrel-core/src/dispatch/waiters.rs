@@ -365,7 +365,7 @@ impl<'a> Dispatcher<'a> {
         let until = held.until;
         let lease = instant_after(now, self.recheck_interval.saturating_mul(2))
             .map_or(until, |at| at.min(until));
-        match self.backend.wait(&call_id, until, Some(lease)).await {
+        match self.backend.wait_one(&call_id, until, Some(lease)).await {
             Ok(Transition::Applied(_)) => {}
             Ok(Transition::Stale) => waiters.release(&call_id),
             Err(error) => {

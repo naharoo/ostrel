@@ -311,7 +311,7 @@ async fn use_the_call_path(backend: &PostgresBackend, op: &OpId) {
     let waiting = a_call(op, now);
     backend.admit(waiting.clone()).await.unwrap();
     backend
-        .wait(
+        .wait_one(
             &waiting.call_id,
             Ts::try_from(now.unix_micros() + 1_000_000).unwrap(),
             None,

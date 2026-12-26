@@ -129,7 +129,7 @@ async fn the_calls_listing_matches_each_state_alone_and_the_non_terminal_ones_to
     let admitted_only = admitted(&rig, &call(None)?).await?;
     let waiting = admitted(&rig, &call(None)?).await?;
     rig.backend
-        .wait(&waiting, at(START + 10_000_000)?, None)
+        .wait_one(&waiting, at(START + 10_000_000)?, None)
         .await?;
     let queued = admitted(&rig, &call(None)?).await?;
     rig.backend

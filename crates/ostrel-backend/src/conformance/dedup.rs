@@ -1332,7 +1332,7 @@ async fn a_duplicate_of_a_held_call<F: BackendFactory>(
         }
         Held::Waiting => {
             backend.admit(call.clone()).await?;
-            backend.wait(&call.call_id, until, None).await?;
+            backend.wait_one(&call.call_id, until, None).await?;
         }
     }
     let before = record_of(backend, &call.call_id).await?.branches;

@@ -241,7 +241,7 @@ pub async fn f192_a_failure_at_or_after_the_deadline_is_stale<F: BackendFactory>
             let call = admitted(backend).await?;
             if waiting {
                 backend
-                    .wait(
+                    .wait_one(
                         &call.call_id,
                         earlier(call.deadline, Duration::from_secs(1)),
                         None,
@@ -396,7 +396,7 @@ pub async fn f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended<
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = admitted(backend).await?;
-    backend.wait(&call.call_id, wait_until, None).await?;
+    backend.wait_one(&call.call_id, wait_until, None).await?;
     let before = record_of(backend, &call.call_id).await?;
 
     for at in [conformance_start(), earlier(wait_until, ONE_MICROSECOND)] {
@@ -445,7 +445,7 @@ pub async fn f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended<
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = admitted(backend).await?;
-    backend.wait(&call.call_id, wait_until, None).await?;
+    backend.wait_one(&call.call_id, wait_until, None).await?;
     fixture.clock().set(wait_until)?;
     assert_eq!(
         backend

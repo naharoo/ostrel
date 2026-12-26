@@ -675,7 +675,7 @@ async fn a_responder_that_appears_takes_a_waiting_call<F: BackendFactory>(
         }])
         .await?;
     backend.admit(waiting.clone()).await?;
-    backend.wait(&waiting_id, wait_end(), None).await?;
+    backend.wait_one(&waiting_id, wait_end(), None).await?;
     assert_changes(
         &mut waiting_events,
         waiting_id,
@@ -714,7 +714,7 @@ async fn the_end_of_a_wait_completes_its_call<F: BackendFactory>(
     let expiring_id = expiring.call_id;
     let mut expiring_events = backend.subscribe(&[Channel::Call(expiring_id)]).await?;
     backend.admit(expiring.clone()).await?;
-    backend.wait(&expiring_id, wait_end(), None).await?;
+    backend.wait_one(&expiring_id, wait_end(), None).await?;
     assert_changes(
         &mut expiring_events,
         expiring_id,

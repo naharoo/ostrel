@@ -1308,7 +1308,7 @@ async fn waiting_for(redis: &TestRedis, backend: &RedisBackend, wait_micros: i64
     call.deadline = Ts::try_from(redis_time_micros(redis).await + 60_000_000).unwrap();
     backend.admit(call.clone()).await.unwrap();
     let until = Ts::try_from(redis_time_micros(redis).await + wait_micros).unwrap();
-    backend.wait(&call.call_id, until, None).await.unwrap();
+    backend.wait_one(&call.call_id, until, None).await.unwrap();
     call
 }
 
@@ -3171,7 +3171,7 @@ mod test_clock {
         call.deadline = Ts::try_from(4_000_000_000_000_000).unwrap();
         backend.admit(call.clone()).await.unwrap();
         let until = Ts::try_from(clock.now().unix_micros() + 5_000_000).unwrap();
-        backend.wait(&call.call_id, until, None).await.unwrap();
+        backend.wait_one(&call.call_id, until, None).await.unwrap();
         let removed: i64 = redis
             .admin()
             .await

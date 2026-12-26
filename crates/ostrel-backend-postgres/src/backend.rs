@@ -14,7 +14,7 @@ use ostrel_backend::types::{
     Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
     SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Transition, WrappedDek,
+    Transition, WaitAnswer, WaitEntry, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
@@ -375,8 +375,18 @@ impl Backend for PostgresBackend {
         self.admit_call(&c).await
     }
 
-    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        self.wait_for_responders(call, until, recheck_at).await
+    async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
+        let mut answers = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let transition = self
+                .wait_for_responders(&entry.call, entry.until, entry.recheck_at)
+                .await?;
+            answers.push(match transition {
+                Transition::Applied(moved) => WaitAnswer::Applied(moved),
+                Transition::Stale => WaitAnswer::Stale { state: None },
+            });
+        }
+        Ok(answers)
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {

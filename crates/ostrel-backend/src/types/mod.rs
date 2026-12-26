@@ -22,6 +22,7 @@ mod sampled;
 mod sampler;
 mod span_id;
 mod streams;
+mod waiting;
 
 pub use admission::{
     CallRecordError, CancelReason, CancelReasonError, Ttl, TtlError, UnsupportedFeature,
@@ -66,3 +67,4 @@ pub use sampled::{is_sampled, sampled_trace_id};
 pub use sampler::{ClusterCounts, SamplerLease};
 pub use span_id::{SpanId, SpanIdError};
 pub use streams::{AppendResult, StreamDirection, StreamItem, StreamRef, StreamState};
+pub use waiting::{WAIT_BATCH_BOUND, WaitAnswer, WaitEntry, check_wait_batch};

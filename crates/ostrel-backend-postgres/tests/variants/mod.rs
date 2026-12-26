@@ -247,7 +247,7 @@ async fn use_every_call_method(
     };
     let waiting = admitted()?;
     backend.admit(waiting.clone()).await?;
-    backend.wait(&waiting.call_id, later(1)?, None).await?;
+    backend.wait_one(&waiting.call_id, later(1)?, None).await?;
     let queued = admitted()?;
     backend.admit(queued.clone()).await?;
     backend.dispatch(&queued.call_id, to_group(2)?).await?;

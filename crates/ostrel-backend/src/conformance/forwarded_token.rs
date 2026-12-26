@@ -328,7 +328,7 @@ pub async fn f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelive
     assert_held(waiting.backend(), &call, "admitted").await?;
     waiting
         .backend()
-        .wait(&call.call_id, later(conformance_start(), STOP_GRACE), None)
+        .wait_one(&call.call_id, later(conformance_start(), STOP_GRACE), None)
         .await?;
     assert_eq!(
         record_of(waiting.backend(), &call.call_id).await?.state,
@@ -574,7 +574,7 @@ async fn a_wait_that_ended_ends_a_call_with_no_responder<F: BackendFactory>(
     let call = token_call(conformance_start());
     backend.admit(call.clone()).await?;
     let until = later(conformance_start(), STOP_GRACE);
-    backend.wait(&call.call_id, until, None).await?;
+    backend.wait_one(&call.call_id, until, None).await?;
     fixture.clock().set(until)?;
 
     applied(

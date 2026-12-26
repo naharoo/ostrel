@@ -14,7 +14,7 @@ use ostrel_backend::types::{
     Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, ReportId, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
     SamplerLease, Seq, SessionId, SpanId, StoredResult, StreamItem, StreamRef, StreamState,
-    SweepKind, Target, Transition, WrappedDek,
+    SweepKind, Target, Transition, WaitAnswer, WaitEntry, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
@@ -187,11 +187,11 @@ impl Backend for TappedBackend {
         self.inner.admit(c).await
     }
 
-    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        let transition = self.inner.wait(call, until, recheck_at).await?;
-        recorded(&self.tap.waits_made).push(*call);
+    async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
+        let answers = self.inner.wait(entries).await?;
+        recorded(&self.tap.waits_made).extend(entries.iter().map(|entry| entry.call));
         self.tap.changed.notify_waiters();
-        Ok(transition)
+        Ok(answers)
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {

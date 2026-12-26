@@ -272,10 +272,10 @@ async fn a_wait_a_dispatch_and_a_cancel_name_their_call<F: BackendFactory>(
     let mut time = Passing::new();
 
     time.on(&fixture).await?;
-    let waited = applied(backend.wait(&id, until, None).await?)?;
+    let waited = applied(backend.wait_one(&id, until, None).await?)?;
     whose.is_named_by("a wait", &waited, 0);
     time.on(&fixture).await?;
-    let waited_again = applied(backend.wait(&id, until, None).await?)?;
+    let waited_again = applied(backend.wait_one(&id, until, None).await?)?;
     whose.is_named_by("a wait sent again", &waited_again, 0);
 
     let responder = responder_in(backend, "billing", BILLING).await?;

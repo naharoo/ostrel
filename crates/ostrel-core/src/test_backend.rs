@@ -43,7 +43,7 @@ use ostrel_backend::types::{
     Registration, RegistrationInfo, ReportId, Resolve, ResolveReason, ResolveTarget, Revision,
     RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, SpanId,
     StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition,
-    WrappedDek, dedup_hash, expires_at,
+    WaitAnswer, WaitEntry, WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
@@ -1950,6 +1950,38 @@ impl FakeBackend {
 
     /// `dispatch` of a unicast call: an `ADMITTED` call becomes `QUEUED`, its `Dispatch` watchdog gives way to
     /// the `Queue` entry of the enqueued invocation.
+    fn wait_entry(&self, entry: &WaitEntry) -> Result<WaitAnswer> {
+        let (call, until, recheck_at) = (&entry.call, entry.until, entry.recheck_at);
+        let mut state = self.state();
+        match state.wait_replies.pop_front() {
+            Some(TransitionReply::NotExecuted) => {
+                return scripted(|source| BackendError::NotExecuted { source });
+            }
+            Some(TransitionReply::Stale) => return Ok(WaitAnswer::Stale { state: None }),
+            None => {}
+        }
+        let Some(stored) = state
+            .admitted
+            .get_mut(call)
+            .filter(|stored| matches!(stored.state, CallState::Admitted | CallState::Waiting))
+        else {
+            return Ok(WaitAnswer::Stale { state: None });
+        };
+        let left = stored.state;
+        stored.state = CallState::Waiting;
+        stored.wait_until = Some(until);
+        state
+            .expiry
+            .remove(&(ExpiryKind::Dispatch, ExpirySubject::Call(*call)));
+        schedule_call_entry(
+            &mut state.expiry,
+            ExpiryKind::Wait,
+            *call,
+            recheck_at.unwrap_or(until),
+        );
+        Ok(WaitAnswer::Applied(moved(left, CallState::Waiting, None)))
+    }
+
     fn apply_dispatch(&self, call_id: CallId, spec: &DispatchSpec) -> Result<Transition> {
         let mut state = self.state();
         match state.dispatch_replies.pop_front() {
@@ -4763,45 +4795,20 @@ impl Backend for FakeBackend {
         }
     }
 
-    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        self.record(FakeCall::Wait {
-            call_id: *call,
-            until,
-            recheck_at,
-        });
+    async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
+        for entry in entries {
+            self.record(FakeCall::Wait {
+                call_id: entry.call,
+                until: entry.until,
+                recheck_at: entry.recheck_at,
+            });
+        }
         let hold = self.state().wait_holds.pop_front();
         if let Some(gate) = hold {
             gate.entered.notify_one();
             gate.release.notified().await;
         }
-        let mut state = self.state();
-        match state.wait_replies.pop_front() {
-            Some(TransitionReply::NotExecuted) => {
-                return scripted(|source| BackendError::NotExecuted { source });
-            }
-            Some(TransitionReply::Stale) => return Ok(Transition::Stale),
-            None => {}
-        }
-        let Some(stored) = state
-            .admitted
-            .get_mut(call)
-            .filter(|stored| matches!(stored.state, CallState::Admitted | CallState::Waiting))
-        else {
-            return Ok(Transition::Stale);
-        };
-        let left = stored.state;
-        stored.state = CallState::Waiting;
-        stored.wait_until = Some(until);
-        state
-            .expiry
-            .remove(&(ExpiryKind::Dispatch, ExpirySubject::Call(*call)));
-        schedule_call_entry(
-            &mut state.expiry,
-            ExpiryKind::Wait,
-            *call,
-            recheck_at.unwrap_or(until),
-        );
-        Ok(Transition::Applied(moved(left, CallState::Waiting, None)))
+        entries.iter().map(|entry| self.wait_entry(entry)).collect()
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {

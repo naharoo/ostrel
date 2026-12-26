@@ -392,7 +392,7 @@ async fn a_held_wait_applies_only_after_the_hold_is_released() {
     let gate = backend.hold_next_wait();
     let until = Ts::try_from(5_000_000).unwrap();
 
-    let (waited, during) = tokio::join!(backend.wait(&call.call_id, until, None), async {
+    let (waited, during) = tokio::join!(backend.wait_one(&call.call_id, until, None), async {
         gate.entered().await;
         let during = backend.state_of(&call.call_id);
         gate.release();
@@ -3846,7 +3846,7 @@ async fn the_fake_makes_a_call_wait_and_dispatches_a_waiting_call_to_the_unassig
     backend.admit(call.clone()).await.unwrap();
     let until = call.deadline;
 
-    let waiting = backend.wait(&call.call_id, until, None).await.unwrap();
+    let waiting = backend.wait_one(&call.call_id, until, None).await.unwrap();
 
     assert!(matches!(waiting, Transition::Applied(_)), "{waiting:?}");
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Waiting));
@@ -3904,7 +3904,7 @@ async fn the_fake_ends_the_wait_of_a_call_that_backs_off_as_the_adapters_do() {
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
     let until = Ts::try_from(backend_now().unix_micros() + 2_000_000).unwrap();
-    backend.wait(&call.call_id, until, None).await.unwrap();
+    backend.wait_one(&call.call_id, until, None).await.unwrap();
     clock.advance(Duration::from_secs(3)).unwrap();
     let retry_at = Ts::try_from(backend_now().unix_micros() + 5_000_000).unwrap();
 
@@ -3934,7 +3934,7 @@ async fn the_fake_answers_stale_to_a_failure_of_a_call_that_waits_until_its_wait
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
     let until = Ts::try_from(backend_now().unix_micros() + 2_000_000).unwrap();
-    backend.wait(&call.call_id, until, None).await.unwrap();
+    backend.wait_one(&call.call_id, until, None).await.unwrap();
 
     let transition = backend
         .resolve(unclaimed_failure(call.call_id, 1, Next::Final))
@@ -6432,9 +6432,9 @@ async fn the_fake_answers_the_waits_a_test_scripts_and_then_waits_as_it_does_uns
     backend.script_waits([TransitionReply::Stale, TransitionReply::NotExecuted]);
     let until = call.deadline;
 
-    let stale = backend.wait(&call.call_id, until, None).await.unwrap();
-    let failed = backend.wait(&call.call_id, until, None).await;
-    let applied = backend.wait(&call.call_id, until, None).await.unwrap();
+    let stale = backend.wait_one(&call.call_id, until, None).await.unwrap();
+    let failed = backend.wait_one(&call.call_id, until, None).await;
+    let applied = backend.wait_one(&call.call_id, until, None).await.unwrap();
 
     assert_eq!(stale, Transition::Stale);
     assert!(
