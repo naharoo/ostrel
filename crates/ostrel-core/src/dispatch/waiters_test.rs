@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_backend::types::{CallState, Channel, Event, ExpiryId, ExpiryKind, ExpirySubject};
+use ostrel_backend::types::{
+    CallState, Channel, Event, ExpiryId, ExpiryKind, ExpirySubject, WAIT_BATCH_BOUND,
+};
 use ostrel_backend::{Backend, ManualClock};
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_values::Ts;
@@ -1444,4 +1446,75 @@ async fn a_waiter_whose_lease_is_not_renewed_writes_its_line_in_the_trace_and_sp
     let lines = logs.lines_with("a waiter did not renew its lease");
     assert_eq!(lines.len(), 1, "{lines:?}");
     the_line_is_in_the_trace_and_span_of_the_call(&lines[0], fixture.admitted.call_id);
+}
+
+/// What a pass over `count` waiters of one op with no usable group sent to the Backend: the number of entries of
+/// each `wait` request, largest first, and the calls the entries named.
+async fn pass_over(count: usize) -> (Vec<usize>, Vec<CallId>, Vec<CallId>) {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(WAIT_BATCH_BOUND * 3);
+    let mut held = Vec::new();
+    for _ in 0..count {
+        let call_id = another_admitted_call(&fixture).await;
+        hold_call(&fixture, &waiters, call_id).await;
+        held.push(call_id);
+    }
+    assert_eq!(waiters.len(), count);
+    fixture.backend.take_calls();
+    fixture.backend.take_wait_batches();
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .renew_waiters()
+        .await;
+
+    let mut batches = fixture.backend.take_wait_batches();
+    batches.sort_unstable_by(|a, b| b.cmp(a));
+    let calls = fixture.backend.take_calls();
+    let mut renewed: Vec<CallId> = calls
+        .iter()
+        .filter_map(|call| {
+            if let FakeCall::Wait { call_id, .. } = call {
+                Some(*call_id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    renewed.sort();
+    held.sort();
+    (batches, renewed, held)
+}
+
+#[tokio::test]
+async fn a_pass_over_two_bounds_and_one_waiters_sends_three_wait_requests_naming_each_waiter_once()
+{
+    let (batches, renewed, held) = Box::pin(pass_over(WAIT_BATCH_BOUND * 2 + 1)).await;
+
+    assert_eq!(batches, vec![WAIT_BATCH_BOUND, WAIT_BATCH_BOUND, 1]);
+    assert_eq!(renewed, held, "each waiter's lease is renewed once");
+}
+
+#[tokio::test]
+async fn a_pass_over_exactly_the_bound_of_waiters_sends_one_wait_request() {
+    let (batches, renewed, held) = Box::pin(pass_over(WAIT_BATCH_BOUND)).await;
+
+    assert_eq!(batches, vec![WAIT_BATCH_BOUND]);
+    assert_eq!(renewed, held);
+}
+
+#[tokio::test]
+async fn a_pass_over_one_waiter_above_the_bound_sends_two_wait_requests() {
+    let (batches, renewed, held) = Box::pin(pass_over(WAIT_BATCH_BOUND + 1)).await;
+
+    assert_eq!(batches, vec![WAIT_BATCH_BOUND, 1]);
+    assert_eq!(renewed, held);
+}
+
+#[tokio::test]
+async fn a_pass_over_no_waiter_sends_no_wait_request() {
+    let (batches, renewed, _) = Box::pin(pass_over(0)).await;
+
+    assert_eq!(batches, Vec::<usize>::new());
+    assert_eq!(renewed, Vec::<CallId>::new());
 }

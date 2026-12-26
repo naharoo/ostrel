@@ -81,6 +81,7 @@ mod unclaimed_attempt_ends;
 mod unclaimed_failures;
 mod unlimited_running;
 mod waiting;
+mod waiting_batch;
 
 use std::num::NonZeroU32;
 use std::time::Duration;
@@ -455,6 +456,19 @@ pub use waiting::{
     f156_a_waiting_call_keeps_its_dedup_record_in_flight_until_it_ends,
     f157_a_wait_whose_answer_was_lost_reports_a_replay_and_one_not_executed_changes_nothing,
     f158_a_dispatch_or_claim_of_a_waiting_call_whose_answer_was_lost_takes_effect_once,
+};
+
+pub use waiting_batch::{
+    f481_an_empty_batch_of_waits_is_refused_and_writes_nothing,
+    f482_a_batch_of_the_bound_is_answered_whole_and_one_above_it_is_refused_whole,
+    f483_an_entry_the_backend_cannot_keep_refuses_the_whole_batch_before_any_write,
+    f484_each_entry_of_a_batch_is_answered_in_order_with_the_state_after_its_own_step,
+    f485_a_call_that_completed_is_answered_as_completed_and_its_entry_is_not_renewed,
+    f486_a_call_another_node_took_over_is_answered_in_its_state_and_not_renewed,
+    f487_an_unknown_call_is_answered_stale_and_the_entries_after_it_still_apply,
+    f488_an_entry_whose_wait_outlasts_its_deadline_is_answered_alone,
+    f489_a_call_named_twice_in_a_batch_is_answered_by_each_step_it_made,
+    f490_a_batch_executed_twice_answers_every_entry_as_the_replay_of_its_wait,
 };
 
 pub use admission_codes::{
@@ -933,6 +947,16 @@ macro_rules! run_conformance {
             f478_one_claim_that_takes_an_unlimited_call_then_limited_ones_counts_what_it_just_started,
             f479_one_claim_that_takes_a_limited_call_an_unlimited_one_and_a_limited_one_counts_all_it_started,
             f480_claims_for_unlimited_and_limited_calls_of_one_op_in_parallel_never_pass_the_limit,
+            f481_an_empty_batch_of_waits_is_refused_and_writes_nothing,
+            f482_a_batch_of_the_bound_is_answered_whole_and_one_above_it_is_refused_whole,
+            f483_an_entry_the_backend_cannot_keep_refuses_the_whole_batch_before_any_write,
+            f484_each_entry_of_a_batch_is_answered_in_order_with_the_state_after_its_own_step,
+            f485_a_call_that_completed_is_answered_as_completed_and_its_entry_is_not_renewed,
+            f486_a_call_another_node_took_over_is_answered_in_its_state_and_not_renewed,
+            f487_an_unknown_call_is_answered_stale_and_the_entries_after_it_still_apply,
+            f488_an_entry_whose_wait_outlasts_its_deadline_is_answered_alone,
+            f489_a_call_named_twice_in_a_batch_is_answered_by_each_step_it_made,
+            f490_a_batch_executed_twice_answers_every_entry_as_the_replay_of_its_wait,
             f30_the_unassigned_queue_is_claimable_by_any_group_once,
             f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of_an_attempt,
             f91_two_ops_of_one_registration_are_limited_each_by_its_own_limit,

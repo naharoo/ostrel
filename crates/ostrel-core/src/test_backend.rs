@@ -716,6 +716,8 @@ struct FakeState {
     branch_holds: VecDeque<Arc<AdmitGate>>,
     /// The gates the next `wait` calls wait on, before they apply, one gate per call.
     wait_holds: VecDeque<Arc<AdmitGate>>,
+    /// The number of entries of each `wait` request received since they were last taken.
+    wait_batches: Vec<usize>,
     /// The gates the next `subscribe` calls wait on, before they subscribe, one gate per call.
     subscribe_holds: VecDeque<Arc<AdmitGate>>,
     /// The gates the next `acquire_sampler` calls wait on, after they were recorded, one gate per call.
@@ -1176,6 +1178,11 @@ impl FakeBackend {
     /// Backend time, in microseconds, as a test reads it.
     pub(crate) fn now_micros(&self) -> i64 {
         self.clock.now().unix_micros()
+    }
+
+    /// The number of entries of each `wait` request received since the last call, in order.
+    pub(crate) fn take_wait_batches(&self) -> Vec<usize> {
+        std::mem::take(&mut self.state().wait_batches)
     }
 
     pub(crate) fn take_calls(&self) -> Vec<FakeCall> {
@@ -4796,6 +4803,7 @@ impl Backend for FakeBackend {
     }
 
     async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
+        self.state().wait_batches.push(entries.len());
         for entry in entries {
             self.record(FakeCall::Wait {
                 call_id: entry.call,

@@ -22,7 +22,7 @@ use super::{
 use crate::types::{
     CallRecord, CallSelector, CallState, CancelRequest, CancelResult, Channel, ClaimId, Claimed,
     Event, ExpiryKind, ExpirySubject, Made, Moved, NewCall, Next, QueueGroup, Registration,
-    Resolve, ResolveReason, ResolveTarget, Transition,
+    Resolve, ResolveReason, ResolveTarget, Transition, WaitAnswer,
 };
 use crate::{Backend, BackendError};
 
@@ -31,20 +31,20 @@ const RECHECK: Duration = Duration::from_secs(8);
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 const REASON: &str = "caller gave up";
 
-fn create() -> OpId {
+pub(super) fn create() -> OpId {
     op("acme.orders.v1.Orders/Create")
 }
 
 /// When a call admitted at the start of a test stops waiting for a responder: well before its deadline.
-fn until(call: &NewCall) -> Ts {
+pub(super) fn until(call: &NewCall) -> Ts {
     earlier(call.deadline, CALL_TIMEOUT.saturating_sub(WAIT))
 }
 
-fn new_move(call: &NewCall, left: CallState, entered: CallState) -> Transition {
+pub(super) fn new_move(call: &NewCall, left: CallState, entered: CallState) -> Transition {
     moved(call, Made::New, left, entered, None)
 }
 
-fn replay_move(call: &NewCall, left: CallState, entered: CallState) -> Transition {
+pub(super) fn replay_move(call: &NewCall, left: CallState, entered: CallState) -> Transition {
     moved(call, Made::Replay, left, entered, None)
 }
 
@@ -98,7 +98,7 @@ fn no_responders(call_id: CallId) -> Outcome {
     call_outcome(call_id, OutcomeCode::NoResponders, Executed::No, 0)
 }
 
-async fn admitted_call<B: Backend>(
+pub(super) async fn admitted_call<B: Backend>(
     backend: &FaultyBackend<B>,
 ) -> Result<NewCall, ConformanceError> {
     let call = new_call(&create(), backend.now().await?);
@@ -107,7 +107,9 @@ async fn admitted_call<B: Backend>(
 }
 
 /// A call admitted now that waits for a responder until [`until`].
-async fn waiting_call<B: Backend>(backend: &FaultyBackend<B>) -> Result<NewCall, ConformanceError> {
+pub(super) async fn waiting_call<B: Backend>(
+    backend: &FaultyBackend<B>,
+) -> Result<NewCall, ConformanceError> {
     let call = admitted_call(backend).await?;
     assert_eq!(
         backend.wait_one(&call.call_id, until(&call), None).await?,
@@ -127,7 +129,7 @@ fn responder_in(call: &NewCall, name: &str, group_name: &str) -> Registration {
 }
 
 /// The `Wait` entries due now, claimed.
-async fn claimed_waits<B: Backend>(
+pub(super) async fn claimed_waits<B: Backend>(
     backend: &FaultyBackend<B>,
 ) -> Result<Vec<(ExpiryKind, ExpirySubject)>, ConformanceError> {
     Ok(subjects(
@@ -137,11 +139,19 @@ async fn claimed_waits<B: Backend>(
     ))
 }
 
-fn wait_of(call: &NewCall) -> Vec<(ExpiryKind, ExpirySubject)> {
+pub(super) fn wait_of(call: &NewCall) -> Vec<(ExpiryKind, ExpirySubject)> {
     vec![(ExpiryKind::Wait, ExpirySubject::Call(call.call_id))]
 }
 
-fn cancel_request() -> CancelRequest {
+/// The answer of a `wait` entry that made the move `transition` names.
+pub(super) fn applied_wait(transition: Transition) -> Option<WaitAnswer> {
+    match transition {
+        Transition::Applied(moved) => Some(WaitAnswer::Applied(moved)),
+        Transition::Stale => None,
+    }
+}
+
+pub(super) fn cancel_request() -> CancelRequest {
     CancelRequest {
         reason: REASON.to_owned(),
         by: "client-a".to_owned(),

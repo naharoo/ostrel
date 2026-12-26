@@ -343,3 +343,23 @@ F478 one claim that takes a call without a group limit and then calls with one, 
 F479 one claim that takes a call with a group limit, then one without and then another with one, counts every attempt it started: the last limited call finds no place
 
 F480 claims in parallel for calls with and without a group limit of one op take every unlimited call once, and exactly the one place the limit leaves to a limited call, whichever order they run in
+
+F481 an empty batch of waits is refused as invalid with the exact detail, and writes nothing
+
+F482 a batch of `WAIT_BATCH_BOUND` waits is answered whole, one per entry in order, and a batch one above the bound is refused as invalid with the exact detail before any entry is written
+
+F483 an entry whose end is beyond the backend time range, or whose re-check is after its end, refuses the whole batch as invalid naming that entry, and no entry of the batch is written
+
+F484 each entry of a batch is answered in order with the move its own step made: an admitted call starts to wait, a waiting call is rescheduled to its re-check
+
+F485 a call that completed before its entry is answered as completed and its `Wait` entry is not renewed, while the entries after it of the batch are
+
+F486 a call another node took over (dispatched, so no longer waiting) is answered in the state it is in, is not moved back to waiting and gets no `Wait` entry, while the entries after it of the batch are renewed
+
+F487 a call that does not exist is answered stale with no state, is not made, and the entries after it still apply
+
+F488 an entry whose wait ends after its call's deadline is answered with that deadline and changes nothing, while the other entries of the batch apply
+
+F489 a call named twice in a batch is answered by each step it made, each seeing the call as the step before left it: a start, the same wait again as a replay, a re-schedule
+
+F490 a batch executed twice, as after a lost answer, answers every entry as the replay of the wait it made, and every call waits once
