@@ -182,13 +182,13 @@ fn a_row_behind_a_pooler_says_its_in_process_benchmarks_bypass_it_and_no_other_r
     assert_eq!(
         in_process_note(BOUNCED).as_deref(),
         Some(
-            "[postgres-pgbouncer] the in-process benchmarks (claim, revision-sweep, branches, waiters, herd) call the Backend port straight at the server and bypass the pooler: their rows are labelled [postgres]"
+            "[postgres-pgbouncer] the in-process benchmarks (claim, claim-cost, members-share, revision-sweep, branches, waiters, herd) call the Backend port straight at the server and bypass the pooler: their rows are labelled [postgres]"
         )
     );
     assert_eq!(
         in_process_note(postgres(Route::PgBouncer, ASYNCHRONOUS)).as_deref(),
         Some(
-            "[postgres-pgbouncer-async] the in-process benchmarks (claim, revision-sweep, branches, waiters, herd) call the Backend port straight at the server and bypass the pooler: their rows are labelled [postgres-async]"
+            "[postgres-pgbouncer-async] the in-process benchmarks (claim, claim-cost, members-share, revision-sweep, branches, waiters, herd) call the Backend port straight at the server and bypass the pooler: their rows are labelled [postgres-async]"
         )
     );
     assert_eq!(in_process_note(Backend::Redis), None);

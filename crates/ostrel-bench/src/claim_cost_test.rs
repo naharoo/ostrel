@@ -28,7 +28,8 @@ fn window(scripts: u64, commands: u64, script_usec: u64) -> ClaimWindow {
 }
 
 #[test]
-fn a_window_counts_the_scripts_their_time_and_the_commands_they_ran_and_not_the_info_that_read_it() {
+fn a_window_counts_the_scripts_their_time_and_the_commands_they_ran_and_not_the_info_that_read_it()
+{
     assert_eq!(
         ClaimWindow::between(BEFORE, AFTER).unwrap(),
         window(1, 8, 230)
@@ -50,16 +51,14 @@ cmdstat_evalsha:calls=2,usec=15,usec_per_call=7.00,rejected_calls=0,failed_calls
 
 #[test]
 fn a_window_in_which_no_script_ran_is_an_error_and_not_a_claim_of_zero_cost() {
-    let only_info = "cmdstat_info:calls=9,usec=900,usec_per_call=100.00,rejected_calls=0,failed_calls=0\r\n";
+    let only_info =
+        "cmdstat_info:calls=9,usec=900,usec_per_call=100.00,rejected_calls=0,failed_calls=0\r\n";
 
     assert_eq!(
         ClaimWindow::between(BEFORE, BEFORE),
         Err(ClaimCostError::NoScript)
     );
-    assert_eq!(
-        ClaimWindow::between("", ""),
-        Err(ClaimCostError::NoScript)
-    );
+    assert_eq!(ClaimWindow::between("", ""), Err(ClaimCostError::NoScript));
     assert_eq!(
         ClaimWindow::between("", only_info),
         Err(ClaimCostError::NoScript)
@@ -103,7 +102,10 @@ fn read_of<'a>(
     async move || {
         let read = reads.get();
         reads.set(read + 1);
-        reports.get(read).cloned().expect("a read the test scripted")
+        reports
+            .get(read)
+            .cloned()
+            .expect("a read the test scripted")
     }
 }
 
@@ -161,7 +163,9 @@ async fn a_reading_that_fails_after_the_claim_fails_the_row_and_never_reports_ze
 
     assert_eq!(
         failed,
-        Err(ClaimCostError::Read(ReadingError::NoSection("commandstats")))
+        Err(ClaimCostError::Read(ReadingError::NoSection(
+            "commandstats"
+        )))
     );
     assert_eq!((reads.get(), ran.get()), (2, 1));
 }
@@ -193,11 +197,23 @@ fn a_count_of_zero_a_negative_one_or_none_at_all_is_refused_exactly() {
     assert_eq!(counts_of("0"), Err(CountError::Zero));
     assert_eq!(counts_of("10,0"), Err(CountError::Zero));
     assert_eq!(counts_of("-5"), Err(CountError::Negative("-5".to_owned())));
-    assert_eq!(counts_of("10,-1"), Err(CountError::Negative("-1".to_owned())));
-    assert_eq!(counts_of("abc"), Err(CountError::NotANumber("abc".to_owned())));
-    assert_eq!(counts_of("1.5"), Err(CountError::NotANumber("1.5".to_owned())));
+    assert_eq!(
+        counts_of("10,-1"),
+        Err(CountError::Negative("-1".to_owned()))
+    );
+    assert_eq!(
+        counts_of("abc"),
+        Err(CountError::NotANumber("abc".to_owned()))
+    );
+    assert_eq!(
+        counts_of("1.5"),
+        Err(CountError::NotANumber("1.5".to_owned()))
+    );
     assert_eq!(counts_of(""), Err(CountError::Empty));
-    assert_eq!(counts_of("10,,20"), Err(CountError::NotANumber(String::new())));
+    assert_eq!(
+        counts_of("10,,20"),
+        Err(CountError::NotANumber(String::new()))
+    );
     assert_eq!(counts_of("10,10"), Err(CountError::Twice(10)));
     assert_eq!(
         CountError::NotANumber("abc".to_owned()).to_string(),

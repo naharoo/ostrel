@@ -15,6 +15,7 @@ use ostrel_bench::table::{progress_line, render_runs, run_notes};
 use ostrel_bench::unlink_command;
 
 mod benches;
+mod claim_costs;
 mod cloud;
 mod costs;
 mod decompose;
@@ -249,7 +250,11 @@ async fn run() -> Result<(), BenchError> {
 }
 
 /// The benchmarks that call the Backend port in process against a Backend of their own, and no node.
-async fn in_process_costs(backend: Backend, name: &str) -> Result<Vec<Row>, BenchError> {
+async fn in_process_costs(
+    backend: Backend,
+    name: &str,
+    running: &[usize],
+) -> Result<Vec<Row>, BenchError> {
     match backend {
         Backend::Postgres(rig) => {
             let stack = ostrel_e2e::postgres::PostgresStack::start_with(
@@ -261,7 +266,7 @@ async fn in_process_costs(backend: Backend, name: &str) -> Result<Vec<Row>, Benc
                 },
             )
             .await?;
-            in_process_costs_on(Keyspace::local_postgres(&stack), name).await
+            in_process_costs_on(Keyspace::local_postgres(&stack), name, running).await
         }
         Backend::Redis | Backend::Memory => {
             let server = ostrel_e2e::redis::Server::Valkey8;
@@ -275,15 +280,21 @@ async fn in_process_costs(backend: Backend, name: &str) -> Result<Vec<Row>, Benc
                     &redis.info("server").await?
                 )?
             )?;
-            in_process_costs_on(Keyspace::local(redis.url()), name).await
+            in_process_costs_on(Keyspace::local(redis.url()), name, running).await
         }
     }
 }
 
 /// The benchmarks that call the Backend port in process, against the Backend at `url`.
-async fn in_process_costs_on(keys: Keyspace<'_>, name: &str) -> Result<Vec<Row>, BenchError> {
+async fn in_process_costs_on(
+    keys: Keyspace<'_>,
+    name: &str,
+    running: &[usize],
+) -> Result<Vec<Row>, BenchError> {
     let rows = match name {
         "claim" => costs::claim_under_a_queue(keys).await,
+        "claim-cost" => claim_costs::claim_cost(keys, running).await,
+        "members-share" => claim_costs::members_share(keys).await,
         "revision-sweep" => costs::revision_sweeps(keys).await,
         "branches" => costs::branch_reads(keys).await,
         "waiters" => {
@@ -308,7 +319,9 @@ async fn measure(
 ) -> Result<Measured, BenchError> {
     let first_run = run == 1;
     if runs_in_process(name) {
-        return Ok(Measured::Rows(in_process_costs(backend, name).await?));
+        return Ok(Measured::Rows(
+            in_process_costs(backend, name, &options.running_attempts).await?,
+        ));
     }
     if name == "decomposition" {
         return Ok(Measured::Told(

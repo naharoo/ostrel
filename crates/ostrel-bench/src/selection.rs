@@ -1,13 +1,15 @@
 //! Which benchmarks a run measures.
 
 /// Every benchmark, in the order a run measures them.
-pub const BENCHMARKS: [&str; 15] = [
+pub const BENCHMARKS: [&str; 17] = [
     "unary",
     "storm",
     "http",
     "watch",
     "retry",
     "claim",
+    "claim-cost",
+    "members-share",
     "revision-sweep",
     "branches",
     "waiters",
@@ -20,7 +22,15 @@ pub const BENCHMARKS: [&str; 15] = [
 ];
 
 /// The benchmarks that call the Backend port in process against a Backend of their own, and no node.
-pub const IN_PROCESS: [&str; 5] = ["claim", "revision-sweep", "branches", "waiters", "herd"];
+pub const IN_PROCESS: [&str; 7] = [
+    "claim",
+    "claim-cost",
+    "members-share",
+    "revision-sweep",
+    "branches",
+    "waiters",
+    "herd",
+];
 
 /// Whether `name` is a benchmark that calls the Backend port in process.
 #[must_use]

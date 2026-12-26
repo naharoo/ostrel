@@ -19,24 +19,37 @@ pub enum ReadingError {
     Backend(String),
 }
 
-/// The `INFO` report of `section` (`everything` for all of them), read over a connection of its own. A report that is
-/// empty is a Backend that does not know the section, and fails.
-pub async fn info_of(url: &str, section: &'static str) -> Result<String, ReadingError> {
+/// A connection to the Backend that reads its `INFO`, opened once so that what opening it ran is not counted in a
+/// window it reads the edges of.
+pub async fn connect(url: &str) -> Result<redis::aio::MultiplexedConnection, ReadingError> {
     ostrel_backend_redis::name_ring_as_process_default_provider();
     let client = redis::Client::open(url).map_err(|error| ReadingError::Url(error.to_string()))?;
-    let mut connection = client
+    client
         .get_multiplexed_async_connection()
         .await
-        .map_err(|error| ReadingError::Backend(error.to_string()))?;
+        .map_err(|error| ReadingError::Backend(error.to_string()))
+}
+
+/// The `INFO` report of `section` (`everything` for all of them), read over `connection`. A report that is empty is a
+/// Backend that does not know the section, and fails.
+pub async fn info_over(
+    connection: &mut redis::aio::MultiplexedConnection,
+    section: &'static str,
+) -> Result<String, ReadingError> {
     let report: String = redis::cmd("INFO")
         .arg(section)
-        .query_async(&mut connection)
+        .query_async(connection)
         .await
         .map_err(|error| ReadingError::Backend(error.to_string()))?;
     if report.trim().is_empty() {
         return Err(ReadingError::NoSection(section));
     }
     Ok(report)
+}
+
+/// The `INFO` report of `section` (`everything` for all of them), read over a connection of its own.
+pub async fn info_of(url: &str, section: &'static str) -> Result<String, ReadingError> {
+    info_over(&mut connect(url).await?, section).await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

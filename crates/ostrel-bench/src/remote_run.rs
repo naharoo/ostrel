@@ -286,6 +286,7 @@ async fn body(
                 in_process_costs_on(
                     keyspace_of(backend, rig.backend_url(), &input.key_prefix),
                     name,
+                    &options.running_attempts,
                 ),
             ))
             .await?,

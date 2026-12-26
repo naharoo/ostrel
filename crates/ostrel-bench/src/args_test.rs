@@ -38,11 +38,15 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
 #[test]
 fn the_running_attempts_of_the_claim_cost_come_from_the_flag_in_the_order_given() {
     assert_eq!(
-        parse(&["--running-attempts", "5,20"]).unwrap().running_attempts,
+        parse(&["--running-attempts", "5,20"])
+            .unwrap()
+            .running_attempts,
         [5, 20]
     );
     assert_eq!(
-        parse(&["--running-attempts", "7"]).unwrap().running_attempts,
+        parse(&["--running-attempts", "7"])
+            .unwrap()
+            .running_attempts,
         [7]
     );
 }
@@ -101,6 +105,8 @@ fn every_flag_sets_its_option() {
         "400",
         "--responders",
         "4",
+        "--running-attempts",
+        "5,20",
         "--profile",
         "/a/profiles",
     ])
@@ -121,6 +127,7 @@ fn every_flag_sets_its_option() {
             runs: 3,
             connections: 400,
             responders: 4,
+            running_attempts: vec![5, 20],
             profile: Some("/a/profiles".into()),
             remote: None,
         }
@@ -338,7 +345,7 @@ fn an_only_that_names_no_benchmark_is_refused_at_parse_time_with_the_name() {
     );
     assert_eq!(
         parse(&["--only", "stormy"]).unwrap_err().to_string(),
-        "`stormy` is not a benchmark: unary, storm, http, watch, retry, claim, revision-sweep, branches, waiters, herd, connections, decomposition, streams, stream-window, slow-backend"
+        "`stormy` is not a benchmark: unary, storm, http, watch, retry, claim, claim-cost, members-share, revision-sweep, branches, waiters, herd, connections, decomposition, streams, stream-window, slow-backend"
     );
 }
 

@@ -219,13 +219,15 @@ pub enum RemoteRefusal {
 }
 
 /// The benchmarks the remote rig runs, in the order a run measures them.
-pub const ALLOWED_BENCHMARKS: [&str; 11] = [
+pub const ALLOWED_BENCHMARKS: [&str; 13] = [
     "unary",
     "storm",
     "http",
     "watch",
     "retry",
     "claim",
+    "claim-cost",
+    "members-share",
     "branches",
     "waiters",
     "herd",

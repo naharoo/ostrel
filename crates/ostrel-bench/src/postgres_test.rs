@@ -56,7 +56,9 @@ fn the_benchmarks_that_read_what_redis_scripts_ran_are_not_run_on_postgres_and_s
     for name in ["claim-cost", "members-share"] {
         assert_eq!(
             skipped(name),
-            Some("it counts the commands and the time of Redis scripts, which Postgres has none of"),
+            Some(
+                "it counts the commands and the time of Redis scripts, which Postgres has none of"
+            ),
             "{name}"
         );
     }

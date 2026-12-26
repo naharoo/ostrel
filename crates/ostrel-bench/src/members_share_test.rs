@@ -1,6 +1,6 @@
 use crate::claim_cost::ClaimWindow;
 
-use super::{RESPONDERS, ShareError, share_of, share_line};
+use super::{RESPONDERS, ShareError, share_line, share_of};
 
 fn window(scripts: u64, commands: u64, script_usec: u64) -> ClaimWindow {
     ClaimWindow {
@@ -16,7 +16,8 @@ fn the_admission_is_measured_with_sixty_responders_on_the_op() {
 }
 
 #[test]
-fn the_share_is_each_figure_of_the_members_script_over_that_of_the_whole_admission_in_tenths_of_a_percent() {
+fn the_share_is_each_figure_of_the_members_script_over_that_of_the_whole_admission_in_tenths_of_a_percent()
+ {
     let share = share_of(window(1, 61, 300), window(2, 40, 700)).unwrap();
 
     assert_eq!(share.micros_tenths, 300);

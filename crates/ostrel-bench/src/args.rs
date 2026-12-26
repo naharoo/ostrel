@@ -43,6 +43,8 @@ pub enum ArgsError {
     #[error("`--responders` is zero: a call needs a Responder to serve it")]
     NoResponders,
     #[error(transparent)]
+    RunningAttempts(#[from] crate::claim_cost::CountError),
+    #[error(transparent)]
     UnknownBenchmark(#[from] crate::selection::UnknownBenchmark),
     #[error("`{0}` is not a Backend the harness runs on: redis, memory, postgres, both or all")]
     UnknownBackend(String),
@@ -99,6 +101,9 @@ pub struct Options {
     pub connections: usize,
     /// How many Responders, each with a Session of its own, serve the unary call benchmarks and the decomposition.
     pub responders: usize,
+    /// How many attempts of an unlimited op the claim-cost benchmark has running in the claimer's group, besides the
+    /// row with none.
+    pub running_attempts: Vec<usize>,
     /// The directory a profile of each benchmark's node is written to; unset takes none.
     pub profile: Option<PathBuf>,
     /// What the remote rig is given, for a run that asks for it by its first argument.
@@ -133,6 +138,7 @@ impl Options {
             runs: DEFAULT_RUNS,
             connections: DEFAULT_CONNECTIONS,
             responders: DEFAULT_RESPONDERS,
+            running_attempts: crate::claim_cost::DEFAULT_RUNNING.to_vec(),
             profile: None,
             remote: None,
         };
@@ -179,6 +185,9 @@ impl Options {
                 "--runs" => options.runs = runs(&value)?,
                 "--connections" => options.connections = connections_to_open(&value)?,
                 "--responders" => options.responders = responders(&value)?,
+                "--running-attempts" => {
+                    options.running_attempts = crate::claim_cost::counts_of(&value)?;
+                }
                 "--profile" => options.profile = Some(value.into()),
                 "--postgres-route" => route = Some(crate::postgres::Route::parse(&value)?),
                 "--postgres-synchronous-commit" => {

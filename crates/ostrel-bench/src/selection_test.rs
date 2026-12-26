@@ -73,7 +73,7 @@ fn a_name_that_is_no_benchmark_is_refused_naming_it_and_the_ones_there_are() {
     );
     assert_eq!(
         refused.to_string(),
-        "`stormy` is not a benchmark: unary, storm, http, watch, retry, claim, revision-sweep, branches, waiters, herd, connections, decomposition, streams, stream-window, slow-backend"
+        "`stormy` is not a benchmark: unary, storm, http, watch, retry, claim, claim-cost, members-share, revision-sweep, branches, waiters, herd, connections, decomposition, streams, stream-window, slow-backend"
     );
 }
 
