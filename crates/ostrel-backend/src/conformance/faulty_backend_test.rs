@@ -852,8 +852,15 @@ async fn panicking_claim(backend: &Arc<Gated>, kind: ExpiryKind) {
     assert!(claim.await.expect_err("the claim panicked").is_panic());
 }
 
+/// Acknowledges the entry the first claim of the recording Backend took.
 async fn ack(backend: &Gated, kind: ExpiryKind) -> Result<()> {
-    backend.ack_expired(kind, &ClaimId::generate(), &[]).await
+    backend
+        .ack_expired(
+            kind,
+            &ClaimId::generate(),
+            &[RecordingBackend::claimed_expiry(1).id().clone()],
+        )
+        .await
 }
 
 /// Polls `future` once, so that a step blocked behind the Backend's time is queued without being waited for;

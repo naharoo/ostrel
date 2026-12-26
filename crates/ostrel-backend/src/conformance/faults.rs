@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -6,7 +6,7 @@ use tokio::sync::{Notify, watch};
 
 use ostrel_values::Ts;
 
-use crate::types::{ExpiryKind, SweepKind};
+use crate::types::{ExpiryId, ExpiryKind, SweepKind};
 
 /// The faults a [`FaultyBackend`](super::FaultyBackend) injects into the calls passing through it. Each count
 /// set here replaces the remaining one; `capabilities` is never affected.
@@ -30,7 +30,7 @@ struct FaultPlan {
     pass_blocks: BTreeMap<PassOf, Arc<Block>>,
     pass_panics: BTreeMap<PassOf, u32>,
     claim_panics: BTreeMap<ExpiryKind, u32>,
-    claimed_at: BTreeMap<ExpiryKind, Ts>,
+    claimed_at: BTreeMap<ExpiryKind, (Ts, BTreeSet<ExpiryId>)>,
     acked_at: BTreeMap<ExpiryKind, Ts>,
 }
 
@@ -329,32 +329,35 @@ impl Faults {
     /// The Backend's time at the latest claim of `kind` that panicked once it had taken its entries, which is when
     /// the claim ttl of those entries began; none before such a claim.
     pub fn claimed_at_of(&self, kind: ExpiryKind) -> Option<Ts> {
-        self.plan().claimed_at.get(&kind).copied()
+        self.plan().claimed_at.get(&kind).map(|(at, _)| *at)
     }
 
-    /// The Backend's time at the first `ack_expired` of `kind` that followed a claim of `kind` that
-    /// panicked once it had taken its entries; none before such an acknowledgement.
+    /// The Backend's time at the first `ack_expired` of `kind` that named an entry of the latest claim of `kind`
+    /// that panicked once it had taken its entries; none before such an acknowledgement. An acknowledgement of
+    /// other entries is not timed.
     pub fn acked_at_of(&self, kind: ExpiryKind) -> Option<Ts> {
         self.plan().acked_at.get(&kind).copied()
     }
 
-    /// Whether an `ack_expired` of `kind` is to be timed: a claim of it panicked and none was timed since.
-    pub(crate) fn awaits_ack_time(&self, kind: ExpiryKind) -> bool {
+    /// Whether an `ack_expired` of `kind` naming `ids` is to be timed: it names an entry a claim of `kind` that
+    /// panicked took, and none was timed since.
+    pub(crate) fn awaits_ack_time(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> bool {
         let plan = self.plan();
-        plan.claimed_at.contains_key(&kind) && !plan.acked_at.contains_key(&kind)
+        !plan.acked_at.contains_key(&kind) && names_a_claimed_entry(&plan, kind, ids)
     }
 
-    /// Keeps `at` as the ack time of `kind` when a claim of it panicked and no ack was timed since: the check and
-    /// the write are one step, so that of two acks racing for it the one that gets here first stays.
-    pub(crate) fn record_acked_at(&self, kind: ExpiryKind, at: Ts) {
+    /// Keeps `at` as the ack time of `kind` when `ids` name an entry a claim of it that panicked took and no ack
+    /// was timed since: the check and the write are one step, so that of two acks racing for it the one that gets
+    /// here first stays.
+    pub(crate) fn record_acked_at(&self, kind: ExpiryKind, ids: &[ExpiryId], at: Ts) {
         let mut plan = self.plan();
-        if plan.claimed_at.contains_key(&kind) {
+        if names_a_claimed_entry(&plan, kind, ids) {
             let _kept = plan.acked_at.entry(kind).or_insert(at);
         }
     }
 
-    pub(crate) fn record_claimed_at(&self, kind: ExpiryKind, at: Ts) {
-        let _replaced = self.plan().claimed_at.insert(kind, at);
+    pub(crate) fn record_claimed_at(&self, kind: ExpiryKind, at: Ts, entries: BTreeSet<ExpiryId>) {
+        let _replaced = self.plan().claimed_at.insert(kind, (at, entries));
     }
 
     pub(crate) fn take_panic_after_claim(&self, kind: ExpiryKind) -> bool {
@@ -432,3 +435,9 @@ fn take_one(remaining: &mut u32) -> bool {
 #[cfg(test)]
 #[path = "faults_test.rs"]
 mod faults_test;
+
+fn names_a_claimed_entry(plan: &FaultPlan, kind: ExpiryKind, ids: &[ExpiryId]) -> bool {
+    plan.claimed_at
+        .get(&kind)
+        .is_some_and(|(_, entries)| ids.iter().any(|id| entries.contains(id)))
+}

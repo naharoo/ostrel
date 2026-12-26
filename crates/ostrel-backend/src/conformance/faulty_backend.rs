@@ -350,7 +350,8 @@ impl<B: Backend> Backend for FaultyBackend<B> {
             .await?;
         let panics = !due.is_empty() && self.faults.take_panic_after_claim(kind);
         if panics && let Some(claimed_at) = claimed_at {
-            self.faults.record_claimed_at(kind, claimed_at);
+            let entries = due.iter().map(|entry| entry.id().clone()).collect();
+            self.faults.record_claimed_at(kind, claimed_at, entries);
         }
         assert!(
             !panics,
@@ -372,7 +373,7 @@ impl<B: Backend> Backend for FaultyBackend<B> {
     ) -> Result<()> {
         let acked_at = self
             .deliver(|| async move {
-                let timed = self.faults.awaits_ack_time(kind);
+                let timed = self.faults.awaits_ack_time(kind, ids);
                 let _still = if timed {
                     Some(self.faults.hold_clock_still().await)
                 } else {
@@ -387,7 +388,7 @@ impl<B: Backend> Backend for FaultyBackend<B> {
             })
             .await?;
         if let Some(acked_at) = acked_at {
-            self.faults.record_acked_at(kind, acked_at);
+            self.faults.record_acked_at(kind, ids, acked_at);
         }
         Ok(())
     }
