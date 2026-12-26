@@ -306,7 +306,10 @@ fn a_table_used_as_a_whole_is_carried_whole() {
 
 #[test]
 fn a_field_name_that_is_no_field_of_the_table_carries_no_field() {
-    assert_eq!(tables().reaching("return keys.four()"), "local keys = {\n}\n");
+    assert_eq!(
+        tables().reaching("return keys.four()"),
+        "local keys = {\n}\n"
+    );
 }
 
 #[test]

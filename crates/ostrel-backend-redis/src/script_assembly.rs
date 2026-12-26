@@ -6,8 +6,25 @@ use std::collections::BTreeSet;
 struct Declaration {
     names: Vec<&'static str>,
     text: &'static str,
-    references: BTreeSet<&'static str>,
+    references: Vec<Use<'static>>,
+    table: Option<Table>,
 }
+
+/// A declaration `local name = {` of fields, which a script may carry in part.
+struct Table {
+    head: &'static str,
+    fields: Vec<Field>,
+    tail: &'static str,
+}
+
+struct Field {
+    name: &'static str,
+    text: &'static str,
+    references: Vec<Use<'static>>,
+}
+
+/// A use of a name: bare, or as `name.field`.
+type Use<'a> = (&'a str, Option<&'a str>);
 
 /// The shared Lua library split into its top-level `local` declarations.
 pub(crate) struct SharedLibrary {
@@ -84,17 +101,62 @@ impl SharedLibrary {
             .collect()
     }
 
-    /// The declarations `body` reaches, directly or through one another, in their original order.
+    /// The fields `table.field` of the library's tables that `assembled` uses and does not carry.
+    #[cfg(test)]
+    pub(crate) fn missing_fields_from(&self, assembled: &str) -> Vec<String> {
+        let used: BTreeSet<Use<'_>> = uses(assembled).into_iter().collect();
+        let mut missing = Vec::new();
+        for declaration in &self.declarations {
+            let (Some(table), Some(name)) = (&declaration.table, declaration.names.first()) else {
+                continue;
+            };
+            for field in &table.fields {
+                if used.contains(&(*name, Some(field.name))) && !assembled.contains(field.text) {
+                    missing.push(format!("{name}.{}", field.name));
+                }
+            }
+        }
+        missing
+    }
+
+    /// The declarations `body` reaches, directly or through one another, in their original order. A table is
+    /// carried with the fields reached through `table.field` only, unless the table is used as a whole.
     pub(crate) fn reaching(&self, body: &str) -> String {
-        let mut wanted: BTreeSet<&str> = identifiers(body).into_iter().collect();
+        let mut wanted = Wanted::default();
+        wanted.add(uses(body));
         let mut included = vec![false; self.declarations.len()];
+        let mut fields: Vec<BTreeSet<&str>> = vec![BTreeSet::new(); self.declarations.len()];
         loop {
             let mut grew = false;
-            for (declaration, taken) in self.declarations.iter().zip(included.iter_mut()) {
-                if !*taken && declaration.names.iter().any(|name| wanted.contains(name)) {
-                    *taken = true;
-                    grew = true;
-                    wanted.extend(declaration.references.iter().copied());
+            for ((declaration, taken), carried) in self
+                .declarations
+                .iter()
+                .zip(included.iter_mut())
+                .zip(fields.iter_mut())
+            {
+                let Some(name) = declaration
+                    .names
+                    .iter()
+                    .find(|name| wanted.names.contains(*name))
+                else {
+                    continue;
+                };
+                let Some(table) = &declaration.table else {
+                    if !*taken {
+                        *taken = true;
+                        grew = true;
+                        wanted.add(declaration.references.iter().copied());
+                    }
+                    continue;
+                };
+                *taken = true;
+                for field in &table.fields {
+                    let reached =
+                        wanted.whole.contains(name) || wanted.fields.contains(&(*name, field.name));
+                    if reached && carried.insert(field.name) {
+                        grew = true;
+                        wanted.add(field.references.iter().copied());
+                    }
                 }
             }
             if !grew {
@@ -102,12 +164,42 @@ impl SharedLibrary {
             }
         }
         let mut trimmed = String::from(self.preamble);
-        for (declaration, taken) in self.declarations.iter().zip(included) {
-            if taken {
-                trimmed.push_str(declaration.text);
+        for ((declaration, taken), carried) in self.declarations.iter().zip(included).zip(&fields) {
+            if !taken {
+                continue;
+            }
+            match &declaration.table {
+                None => trimmed.push_str(declaration.text),
+                Some(table) => {
+                    trimmed.push_str(table.head);
+                    for field in table.fields.iter().filter(|f| carried.contains(f.name)) {
+                        trimmed.push_str(field.text);
+                    }
+                    trimmed.push_str(table.tail);
+                }
             }
         }
         trimmed
+    }
+}
+
+/// What the text reached so far uses: every name, those used bare, and the fields used as `name.field`.
+#[derive(Default)]
+struct Wanted<'a> {
+    names: BTreeSet<&'a str>,
+    whole: BTreeSet<&'a str>,
+    fields: BTreeSet<(&'a str, &'a str)>,
+}
+
+impl<'a> Wanted<'a> {
+    fn add(&mut self, used: impl IntoIterator<Item = (&'a str, Option<&'a str>)>) {
+        for (name, field) in used {
+            self.names.insert(name);
+            match field {
+                Some(field) => self.fields.insert((name, field)).then_some(()),
+                None => self.whole.insert(name).then_some(()),
+            };
+        }
     }
 }
 
@@ -120,9 +212,66 @@ impl Declaration {
         Self {
             names: declared_names(header),
             text,
-            references: identifiers(text).into_iter().collect(),
+            references: uses(text),
+            table: Table::of(text, header),
         }
     }
+}
+
+impl Table {
+    /// The table of a `local name = {` declaration whose fields start at two spaces of indent.
+    fn of(text: &'static str, header: &str) -> Option<Self> {
+        if !header.ends_with(" = {") {
+            return None;
+        }
+        let head_end = text.find(header)? + header.len() + 1;
+        let tail_start = text.rfind("\n}")? + 1;
+        let body = text.get(head_end..tail_start)?;
+        let mut starts: Vec<usize> = Vec::new();
+        let mut offset = 0;
+        for line in body.split_inclusive('\n') {
+            if is_field_start(line) {
+                starts.push(offset);
+            }
+            offset += line.len();
+        }
+        let fields: Vec<Field> = starts
+            .iter()
+            .enumerate()
+            .filter_map(|(position, start)| {
+                let end = starts.get(position + 1).copied().unwrap_or(body.len());
+                let field = body.get(*start..end)?;
+                let name = field.trim_start().split(' ').next()?;
+                Some(Field {
+                    name,
+                    text: field,
+                    references: uses(field),
+                })
+            })
+            .collect();
+        if fields.is_empty() || starts.first() != Some(&0) {
+            return None;
+        }
+        Some(Self {
+            head: text.get(..head_end)?,
+            fields,
+            tail: text.get(tail_start..)?,
+        })
+    }
+}
+
+fn is_field_start(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("  ") else {
+        return false;
+    };
+    let name_length = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    name_length > 0
+        && rest
+            .get(name_length..)
+            .is_some_and(|after| after.starts_with(" = "))
 }
 
 /// The names a top-level `local` line declares: `local function f(`, `local t = {`, `local a, b = 1, 2`.
@@ -140,7 +289,13 @@ fn declared_names(line: &str) -> Vec<&str> {
 }
 
 /// Every name `text` uses as a variable: comments, strings and field names are skipped.
+#[cfg(test)]
 pub(crate) fn identifiers(text: &str) -> Vec<&str> {
+    uses(text).into_iter().map(|(name, _field)| name).collect()
+}
+
+/// Every use of a variable in `text`, with the field when it is used as `name.field`.
+fn uses(text: &str) -> Vec<Use<'_>> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
     let mut at = 0;
@@ -169,7 +324,7 @@ pub(crate) fn identifiers(text: &str) -> Vec<&str> {
                 if !is_field(bytes, start)
                     && let Some(word) = text.get(start..at)
                 {
-                    found.push(word);
+                    found.push((word, field_after(text, at)));
                 }
             }
             b'0'..=b'9' => {
@@ -184,6 +339,21 @@ pub(crate) fn identifiers(text: &str) -> Vec<&str> {
         }
     }
     found
+}
+
+/// The field of a `.field` that directly follows `at`.
+fn field_after(text: &str, at: usize) -> Option<&str> {
+    let rest = text.get(at..)?.strip_prefix('.')?;
+    let length = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    let field = rest.get(..length)?;
+    let starts_a_name = field
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+    starts_a_name.then_some(field)
 }
 
 /// Whether the word at `start` follows a `.` or `:`, which makes it a field and not a variable.
