@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use ostrel_backend::types::{CallState, Event, ExpirySubject, Registration};
+use ostrel_backend::types::{
+    AttemptResult, CallState, Event, ExpirySubject, Next, Registration, Resolve, ResolveReason,
+    ResolveTarget,
+};
 use ostrel_values::Ts;
 
 use ostrel_backend::types::{Channel, NewCall};
@@ -359,5 +362,86 @@ fn a_claim_of_a_call_with_a_group_limit_checks_the_attempts_of_its_op_and_group_
         "exactly the five attempts of the claimed op in the claimer's group are looked up, not the other op's \
          three nor the other group's two ({} others)",
         busy.others.len()
+    );
+}
+
+fn running_places(state: &State, op: &OpId, group_name: &str) -> usize {
+    state
+        .places
+        .running(op, &crate::state::test_support::group(group_name), |_| true)
+}
+
+#[test]
+fn the_place_of_an_unlimited_attempt_leaves_the_set_when_a_result_ends_it() {
+    let mut busy = busy();
+    let ended = busy.create_in_default[0].clone();
+    assert_eq!(running_places(&busy.state, &create(), "default"), 5);
+
+    busy.state
+        .complete(
+            &ended,
+            AttemptResult::Ok {
+                result: bytes::Bytes::from_static(b"done"),
+            },
+            &Next::Final,
+            ts(50),
+        )
+        .unwrap();
+
+    assert_eq!(running_places(&busy.state, &create(), "default"), 4);
+    assert_eq!(
+        running_places(&busy.state, &blue(), "default"),
+        3,
+        "and no other op's place with it"
+    );
+}
+
+#[test]
+fn the_place_of_an_unlimited_attempt_whose_lease_lapsed_leaves_the_set_when_the_lease_is_lost() {
+    let mut busy = busy();
+    let lost = busy.create_in_default[0].clone();
+
+    busy.state
+        .resolve(
+            &Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Attempt(lost),
+                next: Next::Final,
+            },
+            ts(200),
+        )
+        .unwrap();
+
+    assert_eq!(running_places(&busy.state, &create(), "default"), 4);
+}
+
+#[test]
+fn a_claim_of_a_call_with_a_group_limit_forgets_the_places_of_its_op_whose_lease_lapsed() {
+    let mut busy = busy();
+    let call = with_group_limit(new_call(&create(), ts(5_000)), 10);
+    queue_create(&mut busy.state, &call);
+    busy.state
+        .membership
+        .register(busy.registration.clone(), ts(190))
+        .unwrap();
+
+    let claimed = busy
+        .state
+        .claim(
+            claim_request(&busy.registration, "claim-after-the-leases", 1),
+            ts(200),
+        )
+        .unwrap();
+
+    assert_eq!(claimed_attempts(&claimed), vec![attempt(call.call_id, 1)]);
+    assert_eq!(
+        running_places(&busy.state, &create(), "default"),
+        1,
+        "the five lapsed attempts are forgotten and the claimed one is the place left"
+    );
+    assert_eq!(
+        running_places(&busy.state, &blue(), "default"),
+        3,
+        "another op's lapsed places are not this claim's to forget"
     );
 }
