@@ -31,7 +31,7 @@ fn window(scripts: u64, commands: u64, script_usec: u64) -> ClaimWindow {
 fn a_window_counts_the_scripts_their_time_and_the_commands_they_ran_and_not_the_info_that_read_it()
 {
     assert_eq!(
-        ClaimWindow::between(BEFORE, AFTER).unwrap(),
+        ClaimWindow::between(BEFORE, AFTER, 1).unwrap(),
         window(1, 8, 230)
     );
 }
@@ -44,7 +44,7 @@ cmdstat_evalsha:calls=1,usec=10,usec_per_call=10.00,rejected_calls=0,failed_call
 cmdstat_evalsha:calls=2,usec=15,usec_per_call=7.00,rejected_calls=0,failed_calls=0\r\n";
 
     assert_eq!(
-        ClaimWindow::between(before, after).unwrap(),
+        ClaimWindow::between(before, after, 3).unwrap(),
         window(3, 0, 45)
     );
 }
@@ -53,25 +53,19 @@ cmdstat_evalsha:calls=2,usec=15,usec_per_call=7.00,rejected_calls=0,failed_calls
 fn a_window_in_which_no_script_ran_is_an_error_and_not_a_claim_of_zero_cost() {
     let only_info =
         "cmdstat_info:calls=9,usec=900,usec_per_call=100.00,rejected_calls=0,failed_calls=0\r\n";
+    let none = Err(ClaimCostError::ScriptCount {
+        expected: 1,
+        found: 0,
+    });
 
-    assert_eq!(
-        ClaimWindow::between(BEFORE, BEFORE),
-        Err(ClaimCostError::NoScript)
-    );
-    assert_eq!(ClaimWindow::between("", ""), Err(ClaimCostError::NoScript));
-    assert_eq!(
-        ClaimWindow::between("", only_info),
-        Err(ClaimCostError::NoScript)
-    );
-    assert_eq!(
-        ClaimCostError::NoScript.to_string(),
-        "the claim ran no script between the two readings: the window did not see it"
-    );
+    assert_eq!(ClaimWindow::between(BEFORE, BEFORE, 1), none);
+    assert_eq!(ClaimWindow::between("", "", 1), none);
+    assert_eq!(ClaimWindow::between("", only_info, 1), none);
 }
 
 #[test]
 fn a_report_that_cannot_be_parsed_fails_the_window_naming_the_line() {
-    let error = ClaimWindow::between("cmdstat_evalsha:calls=x", AFTER).unwrap_err();
+    let error = ClaimWindow::between("cmdstat_evalsha:calls=x", AFTER, 1).unwrap_err();
 
     assert_eq!(
         error,
@@ -87,7 +81,7 @@ fn a_report_that_cannot_be_parsed_fails_the_window_naming_the_line() {
 
 #[test]
 fn counters_that_went_back_between_the_readings_fail_the_window() {
-    let error = ClaimWindow::between(AFTER, BEFORE).unwrap_err();
+    let error = ClaimWindow::between(AFTER, BEFORE, 1).unwrap_err();
 
     assert_eq!(
         error,
@@ -115,7 +109,7 @@ async fn the_claim_is_read_before_and_after_and_its_own_result_comes_back_with_t
     let ran = Cell::new(0);
     let reports = [Ok(BEFORE.to_owned()), Ok(AFTER.to_owned())];
 
-    let (window_of_claim, answer) = claim_window(read_of(&reports, &reads), async {
+    let (window_of_claim, answer) = claim_window(1, read_of(&reports, &reads), async {
         ran.set(ran.get() + 1);
         "claimed"
     })
@@ -133,7 +127,7 @@ async fn a_reading_that_fails_before_the_claim_fails_the_row_and_the_claim_is_no
     let ran = Cell::new(0);
     let reports = [Err(ReadingError::Backend("connection reset".to_owned()))];
 
-    let failed = claim_window(read_of(&reports, &reads), async {
+    let failed = claim_window(1, read_of(&reports, &reads), async {
         ran.set(ran.get() + 1);
     })
     .await;
@@ -156,7 +150,7 @@ async fn a_reading_that_fails_after_the_claim_fails_the_row_and_never_reports_ze
         Err(ReadingError::NoSection("commandstats")),
     ];
 
-    let failed = claim_window(read_of(&reports, &reads), async {
+    let failed = claim_window(1, read_of(&reports, &reads), async {
         ran.set(ran.get() + 1);
     })
     .await;
@@ -175,7 +169,7 @@ async fn an_unparsable_report_read_after_the_claim_fails_the_row() {
     let reads = Cell::new(0);
     let reports = [Ok(BEFORE.to_owned()), Ok("not a report".to_owned())];
 
-    let failed = claim_window(read_of(&reports, &reads), async {}).await;
+    let failed = claim_window(1, read_of(&reports, &reads), async {}).await;
 
     assert_eq!(
         failed,

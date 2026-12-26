@@ -15,8 +15,10 @@ pub enum ClaimCostError {
     Read(ReadingError),
     #[error("the command counters of the Backend: {0}")]
     Commands(CommandStatsError),
-    #[error("the claim ran no script between the two readings: the window did not see it")]
-    NoScript,
+    #[error(
+        "the window holds {found} scripts where {expected} were expected: something besides the claim ran in it, and its figures are not the claim's"
+    )]
+    ScriptCount { expected: u64, found: u64 },
     #[error("a median needs at least one claim")]
     NoWindows,
 }
@@ -37,9 +39,9 @@ impl ClaimWindow {
     ///
     /// # Errors
     ///
-    /// A report that is none, counters that went back, or a window in which no script ran: a claim that no script
-    /// served is a window that missed it, and is never a cost of zero.
-    pub fn between(before: &str, after: &str) -> Result<Self, ClaimCostError> {
+    /// A report that is none, counters that went back, or a window that does not hold exactly `expected` scripts: a
+    /// window that missed the claim is never a cost of zero, and one that caught another script is not the claim's.
+    pub fn between(before: &str, after: &str, expected: u64) -> Result<Self, ClaimCostError> {
         let before = CommandStats::parse(before).map_err(ClaimCostError::Commands)?;
         let after = CommandStats::parse(after).map_err(ClaimCostError::Commands)?;
         let ran = after.since(&before).map_err(ClaimCostError::Commands)?;
@@ -49,8 +51,11 @@ impl ClaimWindow {
             commands: figures.commands,
             script_usec: figures.script_usec,
         };
-        if window.scripts == 0 {
-            return Err(ClaimCostError::NoScript);
+        if window.scripts != expected {
+            return Err(ClaimCostError::ScriptCount {
+                expected,
+                found: window.scripts,
+            });
         }
         Ok(window)
     }
@@ -61,15 +66,19 @@ impl ClaimWindow {
 ///
 /// # Errors
 ///
-/// A reading that fails or cannot be parsed, or a claim no script served.
+/// A reading that fails or cannot be parsed, or a window that does not hold exactly the scripts expected.
 pub async fn claim_window<T>(
+    expected_scripts: u64,
     read: impl AsyncFn() -> Result<String, ReadingError>,
     claim: impl Future<Output = T>,
 ) -> Result<(ClaimWindow, T), ClaimCostError> {
     let before = read().await.map_err(ClaimCostError::Read)?;
     let answer = claim.await;
     let after = read().await.map_err(ClaimCostError::Read)?;
-    Ok((ClaimWindow::between(&before, &after)?, answer))
+    Ok((
+        ClaimWindow::between(&before, &after, expected_scripts)?,
+        answer,
+    ))
 }
 
 /// Why a list of counts of running attempts is refused.

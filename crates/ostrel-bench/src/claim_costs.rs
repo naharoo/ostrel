@@ -3,12 +3,13 @@
 
 use std::time::{Duration, Instant};
 
-use ostrel_backend::types::{DispatchSpec, SessionId};
+use bytes::Bytes;
+use ostrel_backend::types::{AttemptResult, DispatchSpec, Next, SessionId};
 use ostrel_bench::claim_cost::{claim_window, measured, median_of, row_name, window_line};
 use ostrel_bench::members_share::{RESPONDERS, share_line};
 use ostrel_bench::samples::{Row, summarize};
 use ostrel_bench::valkey_reading::{ReadingError, connect, info_over};
-use ostrel_gateway_proto::identifiers::{AttemptNumber, GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, GroupName, OpId};
 use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_values::NodeId;
 use tokio::task::JoinSet;
@@ -25,6 +26,12 @@ use std::sync::Arc;
 
 const CLAIMS_PER_COUNT: usize = 20;
 const ADMISSIONS: usize = 30;
+/// The scripts one claim runs: the claim itself.
+const CLAIM_SCRIPTS: u64 = 1;
+/// The scripts the read of the registrations of an op runs.
+const MEMBERS_SCRIPTS: u64 = 1;
+/// The scripts an admission and its dispatch run, one each.
+const ADMISSION_SCRIPTS: u64 = 2;
 const OP: &str = "acme.orders.v1.Orders/Create";
 
 /// Why `name` is not measured on the Backend of `keys`, if it is not.
@@ -49,19 +56,47 @@ async fn timed_claim(
     backend: &dyn Backend,
     registration: &ostrel_backend::types::Registration,
     claim: &str,
-) -> Result<Duration, BenchError> {
+) -> Result<(Duration, AttemptRef), BenchError> {
     let request = claim_of(registration, claim)?;
     let began = Instant::now();
     let claimed = backend.claim_invocations(request).await?;
     let took = began.elapsed();
-    if claimed.invocations.len() != 1 {
+    let [invocation] = claimed.invocations.as_slice() else {
         return Err(format!(
             "a claim took {} invocations, not one",
             claimed.invocations.len()
         )
         .into());
-    }
-    Ok(took)
+    };
+    Ok((took, invocation.attempt_ref.clone()))
+}
+
+/// The attempt `attempt` ends, as its Responder's answer would end it, so that it runs no more.
+async fn end_attempt(backend: &dyn Backend, attempt: &AttemptRef) -> Result<(), BenchError> {
+    backend
+        .complete(
+            attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await?;
+    Ok(())
+}
+
+/// How many attempts of `op` the Backend says run in `group` now.
+async fn running_in(
+    backend: &dyn Backend,
+    op: &OpId,
+    group: &GroupName,
+) -> Result<u64, BenchError> {
+    let groups = backend.members(op, &NodeId::generate()).await?;
+    let found = groups
+        .iter()
+        .find(|info| &info.group == group)
+        .ok_or_else(|| format!("the op lists no group `{group}`"))?;
+    Ok(found.running_attempts)
 }
 
 /// The cost of one claim while 0 and each of `running` attempts of an op without a group limit run in its group.
@@ -78,8 +113,7 @@ pub(crate) async fn claim_cost(
         let backend = backend_on(keys, "claim-cost").await?;
         let op: OpId = parsed(OP)?;
         let group: GroupName = parsed("mine")?;
-        let mut registration = registration_of(&group, &op, &SessionId::try_from("claimer")?);
-        registration.capacity = u32::MAX;
+        let registration = registration_of(&group, &op, &SessionId::try_from("claimer")?);
         backend.register(registration.clone()).await?;
         let mut starting = JoinSet::new();
         for attempt in 0..count {
@@ -93,13 +127,14 @@ pub(crate) async fn claim_cost(
                 queue_for(backend.as_ref(), &op, unassigned_for(&group))
                     .await
                     .map_err(|error| error.to_string())?;
-                timed_claim(
+                let (took, _stays_running) = timed_claim(
                     backend.as_ref(),
                     &registration,
                     &format!("running-{attempt}"),
                 )
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+                Ok::<_, String>(took)
             });
             if starting.len() >= SETUP_CONCURRENCY {
                 finish_one(&mut starting).await?;
@@ -111,8 +146,16 @@ pub(crate) async fn claim_cost(
         let mut samples = Vec::with_capacity(CLAIMS_PER_COUNT);
         let mut windows = Vec::with_capacity(CLAIMS_PER_COUNT);
         for claim in 0..CLAIMS_PER_COUNT {
+            let running = running_in(backend.as_ref(), &op, &group).await?;
+            if running != count as u64 {
+                return Err(format!(
+                    "{running} attempts run in the group before measured claim {claim}, not the {count} of the row"
+                )
+                .into());
+            }
             queue_for(backend.as_ref(), &op, unassigned_for(&group)).await?;
-            let (window, took) = claim_window(
+            let (window, claimed) = claim_window(
+                CLAIM_SCRIPTS,
                 &read,
                 timed_claim(
                     backend.as_ref(),
@@ -121,13 +164,23 @@ pub(crate) async fn claim_cost(
                 ),
             )
             .await?;
-            samples.push(took?);
+            let (took, measured_attempt) = claimed?;
+            end_attempt(backend.as_ref(), &measured_attempt).await?;
+            samples.push(took);
             windows.push(window);
         }
         writeln!(std::io::stdout(), "{}", window_line(count, &windows)?)?;
         rows.push(summarize(&row_name(count), &samples, None)?);
     }
     Ok(rows)
+}
+
+/// Whether the op lists the one group its Responders form.
+fn one_group(listed: usize) -> Result<(), BenchError> {
+    if listed == 1 {
+        return Ok(());
+    }
+    Err(format!("the op lists {listed} groups, not the one the Responders form").into())
 }
 
 /// The members read and the rest of an admission, each counted alone, with [`RESPONDERS`] Responders on the op.
@@ -148,22 +201,18 @@ pub(crate) async fn members_share(keys: Keyspace<'_>) -> Result<Vec<Row>, BenchE
     let asker = NodeId::generate();
     let (mut members, mut others, mut samples) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..ADMISSIONS {
-        let (window, took) = claim_window(&read, async {
+        let (window, took) = claim_window(MEMBERS_SCRIPTS, &read, async {
             let began = Instant::now();
             let listed = backend.members(&op, &asker).await?;
             Ok::<_, ostrel_backend::BackendError>((began.elapsed(), listed.len()))
         })
         .await?;
         let (took, listed) = took?;
-        if listed != 1 {
-            return Err(
-                format!("the op lists {listed} groups, not the one the Responders form").into(),
-            );
-        }
+        one_group(listed)?;
         members.push(window);
         samples.push(took);
         let call = call_of(&op, backend.now().await?, Dispatch::Unicast)?;
-        let (window, admitted) = claim_window(&read, async {
+        let (window, admitted) = claim_window(ADMISSION_SCRIPTS, &read, async {
             backend.admit(call.clone()).await?;
             backend
                 .dispatch(
