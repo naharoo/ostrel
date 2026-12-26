@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use thiserror::Error;
+
 /// One top-level declaration of the shared library, with the comments that lead it.
 struct Declaration {
     names: Vec<&'static str>,
@@ -26,6 +28,36 @@ struct Field {
 /// A use of a name: bare, or as `name.field`.
 type Use<'a> = (&'a str, Option<&'a str>);
 
+/// A shared library the split cannot trust.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub(crate) enum LibraryError {
+    #[error(
+        "line {line} of the shared library is `{text}`: a top-level line is a `local` declaration, `end`, `}}`, a comment or blank"
+    )]
+    StrayLine { line: usize, text: String },
+}
+
+/// A use of `table.field` that the split of the table found no field for.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "`{table}.{field}` is not a field of the table `{table}` of the shared library: a field starts a line as two spaces, its name and ` = `"
+)]
+pub(crate) struct UnknownField {
+    pub(crate) table: String,
+    pub(crate) field: String,
+}
+
+/// A script the library cannot assemble.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "script `{script}` uses `{table}.{field}`, which is not a field of the table `{table}` of the shared library: a field starts a line as two spaces, its name and ` = `"
+)]
+pub(crate) struct AssemblyError {
+    script: String,
+    table: String,
+    field: String,
+}
+
 /// The shared Lua library split into its top-level `local` declarations.
 pub(crate) struct SharedLibrary {
     preamble: &'static str,
@@ -33,8 +65,24 @@ pub(crate) struct SharedLibrary {
 }
 
 impl SharedLibrary {
-    /// Splits `source` at each top-level `local`, together with the comment lines right above it.
-    pub(crate) fn parse(source: &'static str) -> Self {
+    /// Splits `source` at each top-level `local`, together with the comment lines right above it. A top-level
+    /// line that is neither a `local`, `end`, `}`, a comment nor blank would be tied to the declaration above
+    /// without its references ever followed, so the library is refused.
+    pub(crate) fn parse(source: &'static str) -> Result<Self, LibraryError> {
+        for (index, line) in source.lines().enumerate() {
+            let top_level = line.starts_with(|c: char| !c.is_whitespace());
+            if top_level
+                && !(line.starts_with("local ")
+                    || line.starts_with("--")
+                    || line == "end"
+                    || line == "}")
+            {
+                return Err(LibraryError::StrayLine {
+                    line: index + 1,
+                    text: line.to_owned(),
+                });
+            }
+        }
         let lines: Vec<&'static str> = source.split_inclusive('\n').collect();
         let mut starts: Vec<usize> = Vec::new();
         for (index, line) in lines.iter().enumerate() {
@@ -72,10 +120,10 @@ impl SharedLibrary {
                 Declaration::of(text)
             })
             .collect();
-        Self {
+        Ok(Self {
             preamble: source.get(..first).unwrap_or_default(),
             declarations,
-        }
+        })
     }
 
     /// The names the library declares.
@@ -101,7 +149,8 @@ impl SharedLibrary {
             .collect()
     }
 
-    /// The fields `table.field` of the library's tables that `assembled` uses and does not carry.
+    /// The fields `table.field` of the library's tables that `assembled` uses and whose table, as `assembled`
+    /// carries it, lacks: a field the split did not find is lacking too.
     #[cfg(test)]
     pub(crate) fn missing_fields_from(&self, assembled: &str) -> Vec<String> {
         let used: BTreeSet<Use<'_>> = uses(assembled).into_iter().collect();
@@ -110,18 +159,49 @@ impl SharedLibrary {
             let (Some(table), Some(name)) = (&declaration.table, declaration.names.first()) else {
                 continue;
             };
-            for field in &table.fields {
-                if used.contains(&(*name, Some(field.name))) && !assembled.contains(field.text) {
-                    missing.push(format!("{name}.{}", field.name));
+            let opening = format!("local {name} = {{\n");
+            let carried = assembled
+                .find(&opening)
+                .and_then(|at| assembled.get(at..))
+                .map_or("", |from| from.split("\n}").next().unwrap_or_default());
+            let mut wanted: Vec<&str> = used
+                .iter()
+                .filter(|(table_name, _)| table_name == name)
+                .filter_map(|(_, field)| *field)
+                .collect();
+            wanted.sort_by_key(|field| {
+                table
+                    .fields
+                    .iter()
+                    .position(|known| known.name == *field)
+                    .unwrap_or(usize::MAX)
+            });
+            for field in wanted {
+                let found = table
+                    .fields
+                    .iter()
+                    .find(|known| known.name == field)
+                    .is_some_and(|known| carried.contains(known.text.trim_end_matches('\n')));
+                if !found {
+                    missing.push(format!("{name}.{field}"));
                 }
             }
         }
         missing
     }
 
+    /// The text of the script `script` whose body is `body`: the declarations it reaches.
+    pub(crate) fn assemble(&self, script: &str, body: &str) -> Result<String, AssemblyError> {
+        self.reaching(body).map_err(|unknown| AssemblyError {
+            script: script.to_owned(),
+            table: unknown.table,
+            field: unknown.field,
+        })
+    }
+
     /// The declarations `body` reaches, directly or through one another, in their original order. A table is
     /// carried with the fields reached through `table.field` only, unless the table is used as a whole.
-    pub(crate) fn reaching(&self, body: &str) -> String {
+    pub(crate) fn reaching(&self, body: &str) -> Result<String, UnknownField> {
         let mut wanted = Wanted::default();
         wanted.add(uses(body));
         let mut included = vec![false; self.declarations.len()];
@@ -163,6 +243,21 @@ impl SharedLibrary {
                 break;
             }
         }
+        for declaration in &self.declarations {
+            let (Some(table), Some(name)) = (&declaration.table, declaration.names.first()) else {
+                continue;
+            };
+            if let Some((_, field)) = wanted
+                .fields
+                .iter()
+                .find(|(used, field)| used == name && !table.fields.iter().any(|f| f.name == *field))
+            {
+                return Err(UnknownField {
+                    table: (*name).to_owned(),
+                    field: (*field).to_owned(),
+                });
+            }
+        }
         let mut trimmed = String::from(self.preamble);
         for ((declaration, taken), carried) in self.declarations.iter().zip(included).zip(&fields) {
             if !taken {
@@ -179,7 +274,7 @@ impl SharedLibrary {
                 }
             }
         }
-        trimmed
+        Ok(trimmed)
     }
 }
 

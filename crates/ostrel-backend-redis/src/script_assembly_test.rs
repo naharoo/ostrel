@@ -340,7 +340,7 @@ fn a_field_written_in_a_shape_the_split_does_not_know_is_refused_when_a_script_u
     }
     assert_eq!(
         library.reaching("return keys.one()").unwrap(),
-        "local keys = {\n  one = function() return 1 end,\n}\n"
+        "local keys = {\n  one = function() return 1 end,\n  two=function() return 2 end,\n  [\"three\"] = 3,\n    four = 4,\n}\n"
     );
 }
 

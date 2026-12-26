@@ -295,11 +295,14 @@ impl Script {
         shared: &SharedLibrary,
     ) -> Self {
         let body = name.body();
+        let shared_part = shared
+            .assemble(name.as_str(), body)
+            .expect("every embedded script uses only fields its table has");
         let source = format!(
             "{}\n{}\n{}\n{}",
             time.prelude(prefix),
             constants_prelude(prefix),
-            shared.reaching(body),
+            shared_part,
             body
         );
         let sha = redis::Script::new(&source).get_hash().to_owned();
@@ -352,7 +355,8 @@ pub(crate) struct Scripts {
 
 impl Scripts {
     pub(crate) fn new(time: TimeSource, prefix: &KeyPrefix) -> Self {
-        let shared = SharedLibrary::parse(include_str!("scripts/shared.lua"));
+        let shared = SharedLibrary::parse(include_str!("scripts/shared.lua"))
+            .expect("the embedded shared library has only declarations at its top level");
         Self {
             scripts: ScriptName::ALL
                 .into_iter()
