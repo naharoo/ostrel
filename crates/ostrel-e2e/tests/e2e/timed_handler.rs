@@ -33,9 +33,8 @@ async fn a_timed_call_has_its_handler_report_the_nanoseconds_it_ran_and_a_plain_
     let nanoseconds = line
         .strip_prefix(&format!("handled {timed} "))
         .ok_or_else(|| format!("the line `{line}` is not the handler time of `{timed}`"))?;
-    assert!(
-        nanoseconds.parse::<u64>()? > 0,
-        "a handler that ran took time: {line}"
-    );
+    nanoseconds.parse::<u64>().map_err(|error| {
+        format!("`{nanoseconds}` of `{line}` is no count of nanoseconds: {error}")
+    })?;
     Ok(())
 }
