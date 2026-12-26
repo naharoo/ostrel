@@ -42,7 +42,7 @@ Options, three runs, measured on `888d9990c` with an uncommitted prototype of ea
 
 Trimmed less Functions: a mean of 9.2 µs over the six medians, so Functions do not clear the 10 µs bar and trimming is built.
 
-The built option, six runs (the saving is the median of the per-run differences). First cut, by declaration, on `aa8f69b29`: `now` saved 36.4 [29.5-53.0] and `admit` 14.0 [-4.2-46.3] µs. With the `keys` table cut by field, on `58ee930a5`:
+The built option, six runs (the saving is the median of the per-run differences). First cut, by declaration: `now` saved 36.4 [29.5-53.0] and `admit` 14.0 [-4.2-46.3] µs. With the `keys` table cut by field:
 
 | Script | Today | Built | Saving |
 |---|---|---|---|

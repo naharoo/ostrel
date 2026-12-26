@@ -342,4 +342,4 @@ F478 one claim that takes a call without a group limit and then calls with one, 
 
 F479 one claim that takes a call with a group limit, then one without and then another with one, counts every attempt it started: the last limited call finds no place
 
-F480 claims in parallel for calls with and without a group limit of one op take every unlimited call once, and no more limited calls than the places the limit leaves, whichever order they run in
+F480 claims in parallel for calls with and without a group limit of one op take every unlimited call once, and exactly the one place the limit leaves to a limited call, whichever order they run in
