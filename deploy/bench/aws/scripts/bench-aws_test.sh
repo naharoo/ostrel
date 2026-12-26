@@ -49,12 +49,25 @@ exit 0
 FAKE
 cat > "$work/bin/tofu" << 'FAKE'
 #!/usr/bin/env sh
+echo "tofu $*" >> "$FAKE_LOG"
+case "$*" in *"${FAKE_TOFU_FAILS:-}"*) [ -n "${FAKE_TOFU_FAILS:-}" ] && { echo "fake tofu failed on: $*" >&2; exit 1; } ;; esac
 case "$*" in
+    *"output -json bench_host_environment"*) printf '{"BENCH_BACKEND":"%s"}' "${FAKE_ENV_BACKEND:-redis}" ;;
     *bench_host_instance_id*) printf 'i-0123' ;;
     *region*) printf 'r-1' ;;
 esac
 FAKE
-chmod +x "$work/bin/rsync" "$work/bin/tofu"
+cat > "$work/bin/ssh" << 'FAKE'
+#!/usr/bin/env sh
+echo "ssh $*" >> "$FAKE_LOG"
+[ -z "${FAKE_SSH_FAILS:-}" ] || exit 255
+exit 0
+FAKE
+cat > "$repo/deploy/bench/aws/scripts/bench-cluster.sh" << 'FAKE'
+#!/usr/bin/env sh
+echo "bench-cluster $*" >> "$FAKE_LOG"
+FAKE
+chmod +x "$work/bin/rsync" "$work/bin/tofu" "$work/bin/ssh" "$repo/deploy/bench/aws/scripts/bench-cluster.sh"
 
 run_script() { # NAME=value assignments, then the arguments of bench-aws.sh after a --
     : > "$work/log"
@@ -98,7 +111,57 @@ check "sync leaves no revision file behind when rsync fails" "no" "$([ -e "$repo
 # --- the revision file is the head and the count of dirty files, as the host will see it.
 run_script -- sync
 check "the revision file holds the head" "$(git -C "$repo" rev-parse HEAD)" "$(sed -n 1p "$work/log.revision")"
-check "the revision file counts the files that are not committed" "dirty files: 5" "$(sed -n 2p "$work/log.revision")"
+check "the revision file counts the files that are not committed" "dirty files: 6" "$(sed -n 2p "$work/log.revision")"
+
+# --- up applies and moves the nodes; on Postgres the role bootstrap runs on the bench host first, because only the
+# host's subnet reaches the database.
+bootstrap_line="ssh -F $repo/deploy/bench/aws/ssh_config ostrel-bench cloud-init status --wait > /dev/null && /usr/local/bin/bench-cluster bootstrap"
+run_script -- up
+check "up on the cache exits 0" 0 "$status"
+check "up applies first" 1 "$(grep -c "^tofu -chdir=$repo/deploy/bench/aws apply\$" "$work/log")"
+check "up moves the nodes through bench-cluster" 1 "$(grep -c '^bench-cluster up$' "$work/log")"
+check "up on the cache opens no ssh" 0 "$(grep -c '^ssh ' "$work/log")"
+
+run_script FAKE_ENV_BACKEND=postgres -- up
+check "up on the database exits 0" 0 "$status"
+check "up on the database bootstraps on the bench host once cloud-init is done" 1 "$(grep -cxF "$bootstrap_line" "$work/log")"
+check "up on the database moves the nodes after the bootstrap" "bench-cluster up" "$(tail -1 "$work/log")"
+
+rm -f "$repo/deploy/bench/aws/ssh_config"
+run_script FAKE_ENV_BACKEND=postgres -- up
+check "up on the database writes the ssh config it needs when there is none" 1 "$(grep -c "IdentityFile $work/home/.ssh/key\$" "$repo/deploy/bench/aws/ssh_config")"
+check "up on the database still bootstraps over the config it wrote" 1 "$(grep -cxF "$bootstrap_line" "$work/log")"
+
+run_script FAKE_ENV_BACKEND=postgres FAKE_SSH_FAILS=1 -- up
+check "up fails when the bootstrap on the host, or the cloud-init before it, fails" 1 "$([ "$status" -ne 0 ] && echo 1 || echo 0)"
+check "up does not move the nodes when the bootstrap failed" 0 "$(grep -c '^bench-cluster up$' "$work/log")"
+check "up says to run the whole of itself again, since migrate and start must follow the bootstrap" 1 "$(grep -c 'once the cause is fixed, run just bench-aws-up again' "$work/out")"
+
+# --- a config whose HostName is not the instance of the state is stale: the host was replaced, and up regenerates it.
+cat > "$repo/deploy/bench/aws/ssh_config" << EOF
+Host ostrel-bench
+    HostName i-stale
+    IdentityFile $work/home/.ssh/key
+EOF
+run_script FAKE_ENV_BACKEND=postgres -- up
+check "up on the database regenerates a config whose HostName is not the applied instance" 1 "$(grep -c '^    HostName i-0123$' "$repo/deploy/bench/aws/ssh_config")"
+check "up leaves nothing of the stale config behind" 0 "$(grep -c 'i-stale' "$repo/deploy/bench/aws/ssh_config")"
+check "up bootstraps over the regenerated config" 1 "$(grep -cxF "$bootstrap_line" "$work/log")"
+
+printf '# kept-by-the-operator\n' >> "$repo/deploy/bench/aws/ssh_config"
+run_script FAKE_ENV_BACKEND=postgres -- up
+check "up keeps a config whose HostName is the applied instance" 1 "$(grep -c '^# kept-by-the-operator$' "$repo/deploy/bench/aws/ssh_config")"
+
+# --- down removes the config, whose instance dies with the environment; a failed destroy keeps it.
+run_script -- down
+check "down exits 0" 0 "$status"
+check "down destroys through tofu" 1 "$(grep -c "^tofu -chdir=$repo/deploy/bench/aws destroy\$" "$work/log")"
+check "down removes the ssh config" "no" "$([ -e "$repo/deploy/bench/aws/ssh_config" ] && echo yes || echo no)"
+
+echo "Host ostrel-bench" > "$repo/deploy/bench/aws/ssh_config"
+run_script FAKE_TOFU_FAILS=destroy -- down
+check "down fails when the destroy fails" 1 "$([ "$status" -ne 0 ] && echo 1 || echo 0)"
+check "down keeps the ssh config when the destroy failed: the host may still be up" "yes" "$([ -e "$repo/deploy/bench/aws/ssh_config" ] && echo yes || echo no)"
 
 # --- ssh: an existing key the script did not make is refused, and its own is replaced.
 run_script -- ssh

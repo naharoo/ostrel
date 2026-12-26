@@ -69,7 +69,20 @@ listeners:
     fn the_hash_of_a_fixed_config_is_this_digest() {
         assert_eq!(
             canonical(MINIMAL).hash(),
-            "sha256:1bc7666227eb23b1813f0db3533af94f4f42c2b8e0c26b5b9f880a0aecdb9b88"
+            "sha256:f2425638fcd1fb470e8addba5a59b83e5cb404f5716cdeec9b5863bee15eb65c"
+        );
+    }
+
+    #[test]
+    fn the_canonical_bytes_of_default_postgres_notifications_hold_the_effective_listen_connections()
+    {
+        let canonical = canonical(
+            "cluster:\n  name: test\nbackend:\n  kind: postgres\n  postgres:\n    url_env: U\nlisteners:\n  - name: internal\n    kind: grpc\n    bind: 0.0.0.0:7700\n",
+        );
+        assert!(
+            text(&canonical).contains(r#""notifications":{"connections":1,"enabled":true}"#),
+            "{}",
+            text(&canonical)
         );
     }
 

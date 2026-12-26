@@ -18,6 +18,9 @@ mod kind_tasks;
 mod mcp_mount;
 pub mod metered_backend;
 mod node_started;
+#[cfg(test)]
+#[path = "notifications_wiring_test.rs"]
+mod notifications_wiring_test;
 pub mod ops_port;
 mod payload_seal;
 pub mod readiness;
@@ -600,13 +603,10 @@ async fn starting(
         .counting_in(sampled_metrics)
         .holding(waiters);
         let waiters_stop = ports.signal();
-        let notified = backend.capabilities().notifications;
-        ports.run("the waiters of waiting calls", async move {
-            tokio::select! {
-                () = waiting.serve(notified) => {}
-                () = waiters_stop => {}
-            }
-        });
+        ports.run(
+            "the waiters of waiting calls",
+            serve_waiters(waiting, backend, waiters_stop),
+        );
         let local_wakes = LocalCallWakes::new();
         let attachments: &'static Attachments<'static> = Box::leak(Box::new(
             Attachments::new(
@@ -858,6 +858,19 @@ struct Loops<'a> {
     stops: StopNotices,
 }
 
+/// Serves the waiting calls until `stop`, following the Backend's notifications only if it publishes any.
+async fn serve_waiters(
+    waiting: Dispatcher<'static>,
+    backend: &'static dyn Backend,
+    stop: impl Future<Output = ()>,
+) {
+    let notified = backend.capabilities().notifications;
+    tokio::select! {
+        () = waiting.serve(notified) => {}
+        () = stop => {}
+    }
+}
+
 /// Hands the stops the Backend announces to this node to its Sessions, for a Backend that announces anything.
 async fn follow_stop_notices(
     backend: &'static dyn Backend,
@@ -1017,7 +1030,7 @@ async fn single_replica_warning(
         BackendKind::Memory => {
             housekeeping::warn_about_a_single_replica(clock, node_id, stop).await;
         }
-        BackendKind::Redis => stop.await,
+        BackendKind::Redis | BackendKind::Postgres => stop.await,
     }
 }
 

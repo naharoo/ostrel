@@ -63,7 +63,7 @@ pub(crate) fn three_relayed_nodes() -> ClusterOptions {
 fn relay(cluster: &Cluster, node: usize) -> Result<&Proxy, String> {
     cluster
         .node(node)
-        .redis_relay()
+        .backend_relay()
         .ok_or_else(|| format!("node {node} has no relay to Redis"))
 }
 

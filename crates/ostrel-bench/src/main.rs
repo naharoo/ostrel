@@ -7,9 +7,10 @@ use ostrel_bench::affinity;
 use ostrel_bench::args::{Backends, Options};
 use ostrel_bench::connections::{HELD_CALL_TIMEOUT, Held, capacity_line};
 use ostrel_bench::cpu_plan::{self, QuotaReading, Sharing, quota_reading_of};
+use ostrel_bench::postgres;
 use ostrel_bench::profile;
 use ostrel_bench::samples::{Aggregate, Row, aggregate, by_name};
-use ostrel_bench::selection::{runs_once, to_run};
+use ostrel_bench::selection::{runs_in_process, runs_once, to_run};
 use ostrel_bench::table::{progress_line, render_runs, run_notes};
 use ostrel_bench::unlink_command;
 
@@ -78,14 +79,27 @@ fn cpu_header(plan: &cpu_plan::CpuPlan) -> Result<String, BenchError> {
     })
 }
 
+/// `header` with the line each row behind a pooler says how often its nodes poll the Backend on.
+fn header_with_polls(header: String, backends: &[Backend], options: &Options) -> String {
+    backends
+        .iter()
+        .filter_map(|&backend| rig::poll_note(backend, options))
+        .fold(header, |header, note| format!("{header}\n{note}"))
+}
+
 /// Why a benchmark is not run on `backend`, if it is not.
 fn skipped(backend: Backend, name: &str) -> Option<&'static str> {
+    if matches!(backend, Backend::Postgres(_)) {
+        return postgres::skipped(name);
+    }
     match (backend, name) {
         (Backend::Memory, "retry") => Some("a memory node takes no retry policy"),
-        (Backend::Memory, "claim" | "revision-sweep" | "branches" | "waiters" | "herd") => {
-            Some("it is measured on Redis, where a claim and a read cost round trips")
+        (Backend::Memory, in_process) if runs_in_process(in_process) => {
+            Some("it is measured on Redis and Postgres, where a claim and a read cost round trips")
         }
-        (Backend::Memory, "slow-backend") => Some("a latency is put on the link to Redis"),
+        (Backend::Memory, "slow-backend") => {
+            Some("a latency is put on the link to Redis or Postgres")
+        }
         (Backend::Memory, "decomposition") => Some("it counts what Redis ran and used"),
         (Backend::Memory, "http") => Some("a dev node has no HTTP Listener to add"),
         _else => None,
@@ -186,15 +200,27 @@ async fn run() -> Result<(), BenchError> {
     let backends: &[Backend] = match options.backends {
         Backends::Redis => &[Backend::Redis],
         Backends::Memory => &[Backend::Memory],
+        Backends::Postgres(rig) => &[Backend::Postgres(rig)],
         Backends::Both => &[Backend::Redis, Backend::Memory],
+        Backends::All(rig) => &[Backend::Memory, Backend::Redis, Backend::Postgres(rig)],
     };
     let mut out = std::io::stdout();
-    let header = cpu_header(&plan)?;
+    let header = header_with_polls(cpu_header(&plan)?, backends, &options);
     writeln!(out, "{header}")?;
     let mut rows: Vec<Aggregate> = Vec::new();
     let mut closing_lines: Vec<String> = Vec::new();
-    for &backend in backends {
+    for &asked in backends {
+        let mut bypass_told = false;
         for name in to_run(&options.only) {
+            let backend = asked.measured_by(name);
+            if let (false, true, Some(note)) = (
+                bypass_told,
+                runs_in_process(name),
+                rig::in_process_note(asked),
+            ) {
+                writeln!(out, "{note}")?;
+                bypass_told = true;
+            }
             if let Some(reason) = skipped(backend, name) {
                 writeln!(out, "[{}] {name}: skipped, {reason}", backend.name())?;
                 continue;
@@ -222,14 +248,30 @@ async fn run() -> Result<(), BenchError> {
     Ok(())
 }
 
-/// The benchmarks that call the Backend port in process against a Redis of their own, and no node.
-async fn in_process_costs(name: &str) -> Result<Vec<Row>, BenchError> {
-    let redis = ostrel_e2e::redis::Redis::start_limited(
-        ostrel_e2e::redis::Server::Redis,
-        Some(rig::REDIS_LIMITS),
-    )
-    .await?;
-    in_process_costs_on(Keyspace::local(redis.url()), name).await
+/// The benchmarks that call the Backend port in process against a Backend of their own, and no node.
+async fn in_process_costs(backend: Backend, name: &str) -> Result<Vec<Row>, BenchError> {
+    match backend {
+        Backend::Postgres(rig) => {
+            let stack = ostrel_e2e::postgres::PostgresStack::start_with(
+                ostrel_e2e::postgres::Route::Direct,
+                ostrel_e2e::postgres::ServerSettings {
+                    limits: Some(rig::POSTGRES_LIMITS),
+                    config: Some(postgres::SERVER_CONFIG.to_owned()),
+                    durability: rig.durability,
+                },
+            )
+            .await?;
+            in_process_costs_on(Keyspace::local_postgres(&stack), name).await
+        }
+        Backend::Redis | Backend::Memory => {
+            let redis = ostrel_e2e::redis::Redis::start_limited(
+                ostrel_e2e::redis::Server::Redis,
+                Some(rig::REDIS_LIMITS),
+            )
+            .await?;
+            in_process_costs_on(Keyspace::local(redis.url()), name).await
+        }
+    }
 }
 
 /// The benchmarks that call the Backend port in process, against the Backend at `url`.
@@ -259,11 +301,8 @@ async fn measure(
     run: usize,
 ) -> Result<Measured, BenchError> {
     let first_run = run == 1;
-    if matches!(
-        name,
-        "claim" | "revision-sweep" | "branches" | "waiters" | "herd"
-    ) {
-        return Ok(Measured::Rows(in_process_costs(name).await?));
+    if runs_in_process(name) {
+        return Ok(Measured::Rows(in_process_costs(backend, name).await?));
     }
     if name == "decomposition" {
         return Ok(Measured::Told(
@@ -288,6 +327,12 @@ async fn measure(
             "redis cgroup (cpu.max, memory.max): {limits}"
         )?;
     }
+    if let (true, Some(limits)) = (first_run, rig.postgres_limits().await?) {
+        writeln!(
+            std::io::stdout(),
+            "postgres cgroup (cpu.max, memory.max): {limits}"
+        )?;
+    }
     let mut responder = if matches!(name, "streams" | "stream-window" | "slow-backend") {
         rig.feed_responder("bench", benches::RESPONDER_CAPACITY)
             .await?
@@ -306,9 +351,9 @@ async fn measure(
         "http" => Measured::Rows(benches::http(&rig, options.calls).await?),
         "streams" => Measured::Rows(stream_benches::streams(&rig).await?),
         "slow-backend" => Measured::Rows(stream_benches::behind_saturated_streams(&rig).await?),
-        "stream-window" => Measured::Told(vec![
-            stream_benches::slow_consumer(&rig, backend.name()).await?,
-        ]),
+        "stream-window" => {
+            Measured::Told(vec![stream_benches::slow_consumer(&rig, backend).await?])
+        }
         "connections" => Measured::Held(
             local_connections::connections(&rig, &mut responder, options.connections).await?,
         ),

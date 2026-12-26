@@ -1,6 +1,8 @@
 use ostrel_config::{ClientEntry, ClientSecretHash, ClientSecretMethod, ClusterConfig, RedisMode};
 
 use super::*;
+use crate::config_options::OptionsError;
+use crate::redis::Server;
 
 fn config() -> NodeConfig {
     NodeConfig {
@@ -452,4 +454,189 @@ fn the_control_port_trusts_the_clients_tokens_where_the_extra_says_and_only_the_
             vec!["e2e-test".to_owned()]
         ))
     );
+}
+
+fn postgres_config(section: PostgresSection) -> ClusterConfig {
+    let rendered = NodeConfig {
+        extra: Extra {
+            backend: BackendChoice::Postgres(section),
+            ..Extra::default()
+        },
+        ..config()
+    }
+    .render();
+    let loaded = ClusterConfig::from_yaml(&rendered).expect("the rendered config parses");
+    loaded.validate().expect("the rendered config holds");
+    loaded
+}
+
+#[test]
+fn a_postgres_backend_renders_its_schema_and_listens_for_notices_unless_told_not_to() {
+    let loaded = postgres_config(PostgresSection::in_schema("e2e_one"));
+
+    let postgres = loaded.backend.postgres.expect("the section is there");
+    assert_eq!(loaded.backend.kind, ostrel_config::BackendKind::Postgres);
+    assert!(loaded.backend.redis.is_none());
+    assert_eq!(postgres.schema, "e2e_one");
+    assert!(postgres.notifications.enabled);
+    assert_eq!(postgres.notifications.url, None);
+    assert_eq!(postgres.notifications.connections(), 1);
+    assert_eq!(
+        Duration::from(postgres.command_timeout),
+        REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES
+    );
+}
+
+#[test]
+fn a_postgres_backend_without_notifications_renders_them_off() {
+    let loaded = postgres_config(PostgresSection {
+        notifications: false,
+        ..PostgresSection::in_schema("e2e_two")
+    });
+
+    let postgres = loaded.backend.postgres.expect("the section is there");
+    assert!(!postgres.notifications.enabled);
+}
+
+#[test]
+fn a_postgres_backend_names_the_listen_url_the_connections_the_pool_and_the_timeout_the_section_gives()
+ {
+    let loaded = postgres_config(PostgresSection {
+        listen_url: Some("postgres://direct".to_owned()),
+        listen_connections: Some(4),
+        pool_size: Some(9),
+        command_timeout: Some(Duration::from_secs(3)),
+        ..PostgresSection::in_schema("e2e_three")
+    });
+
+    let postgres = loaded.backend.postgres.expect("the section is there");
+    assert_eq!(
+        postgres.notifications.url,
+        Some(ostrel_config::SecretRef::Env(
+            POSTGRES_LISTEN_URL_VAR.to_owned()
+        ))
+    );
+    assert_eq!(postgres.notifications.connections(), 4);
+    assert_eq!(postgres.pool_size, 9);
+    assert_eq!(
+        Duration::from(postgres.command_timeout),
+        Duration::from_secs(3)
+    );
+}
+
+#[test]
+fn the_environment_of_a_redis_backend_is_its_url_and_of_a_postgres_backend_its_urls() {
+    assert_eq!(
+        BackendChoice::Redis.environment("redis://r"),
+        [(REDIS_URL_VAR, "redis://r".to_owned())]
+    );
+    let direct = BackendChoice::Postgres(PostgresSection::in_schema("e2e_four"));
+    assert_eq!(
+        direct.environment("postgres://p"),
+        [(POSTGRES_URL_VAR, "postgres://p".to_owned())]
+    );
+    let split = BackendChoice::Postgres(PostgresSection {
+        listen_url: Some("postgres://l".to_owned()),
+        ..PostgresSection::in_schema("e2e_five")
+    });
+    assert_eq!(
+        split.environment("postgres://p"),
+        [
+            (POSTGRES_URL_VAR, "postgres://p".to_owned()),
+            (POSTGRES_LISTEN_URL_VAR, "postgres://l".to_owned()),
+        ]
+    );
+}
+
+fn on_postgres(extra: Extra) -> Extra {
+    Extra {
+        backend: BackendChoice::Postgres(PostgresSection::in_schema("e2e_test")),
+        ..extra
+    }
+}
+
+#[test]
+fn a_setting_of_a_cluster_on_redis_is_refused_on_a_cluster_on_postgres_naming_it() {
+    let settings = [
+        (
+            "redis_command_timeout",
+            Extra {
+                redis_command_timeout: Some(Duration::from_secs(3)),
+                ..Extra::default()
+            },
+        ),
+        (
+            "redis_relay",
+            Extra {
+                redis_relay: true,
+                ..Extra::default()
+            },
+        ),
+        (
+            "redis_pool_size",
+            Extra {
+                redis_pool_size: Some(2),
+                ..Extra::default()
+            },
+        ),
+        (
+            "redis_sentinels",
+            Extra {
+                redis_sentinels: Some(RedisSentinels {
+                    master_name: "primary".to_owned(),
+                    nodes: vec!["sentinel:26379".to_owned()],
+                }),
+                ..Extra::default()
+            },
+        ),
+    ];
+
+    for (setting, extra) in settings {
+        let refused = on_postgres(extra).validate_backend(Server::Redis);
+
+        assert_eq!(
+            refused,
+            Err(OptionsError::RedisSettingOnPostgres { setting }),
+            "{setting}"
+        );
+    }
+}
+
+#[test]
+fn a_latency_on_the_link_to_the_backend_is_a_setting_of_either_backend() {
+    let slow = Extra {
+        backend_latency: Some(Duration::from_millis(5)),
+        ..Extra::default()
+    };
+
+    assert_eq!(
+        on_postgres(slow.clone()).validate_backend(Server::Redis),
+        Ok(())
+    );
+    assert_eq!(slow.validate_backend(Server::Redis), Ok(()));
+}
+
+#[test]
+fn a_redis_server_other_than_the_default_is_refused_on_a_cluster_on_postgres() {
+    let refused = on_postgres(Extra::default()).validate_backend(Server::Valkey);
+
+    assert_eq!(
+        refused,
+        Err(OptionsError::RedisSettingOnPostgres { setting: "server" })
+    );
+}
+
+#[test]
+fn a_cluster_on_postgres_that_sets_nothing_of_redis_is_accepted_and_a_cluster_on_redis_keeps_its_settings()
+ {
+    assert_eq!(
+        on_postgres(Extra::default()).validate_backend(Server::Redis),
+        Ok(())
+    );
+    let on_redis = Extra {
+        redis_relay: true,
+        redis_pool_size: Some(2),
+        ..Extra::default()
+    };
+    assert_eq!(on_redis.validate_backend(Server::Valkey), Ok(()));
 }

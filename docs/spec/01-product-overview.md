@@ -14,7 +14,7 @@ Between callers and responders, Ostrel enforces:
 - authentication of workloads (Ostrel is an OAuth 2.0 authorization server for its clients) and of end users (Ostrel is a resource server for external OIDC issuers), and CEL-based authorization per operation;
 - observability (OpenTelemetry traces, structured logs, Prometheus metrics, audit log).
 
-Ostrel is stateless; all shared state lives in a pluggable **Backend** (v1: in-memory and Redis).
+Ostrel is stateless; all shared state lives in a pluggable **Backend** (in-memory, Redis and Postgres).
 
 ## 1.2 Goals
 
@@ -30,7 +30,7 @@ Ostrel is stateless; all shared state lives in a pluggable **Backend** (v1: in-m
 ## 1.3 Non-goals (v1)
 
 - Topics / publish–subscribe (out of scope: Ostrel is an RPC system).
-- NATS, Postgres, Kafka backends (the design MUST allow adding them; they are not built in v1).
+- NATS and Kafka backends (the design MUST allow adding them; they are not built in v1). Postgres is built in M12 ([§21a](21a-backend-postgres.md), [ADR 1300](../adr/1300-the-roadmap-continues-past-m11-with-m12-the-postgres-backend.md)).
 - Exactly-once execution.
 - Resuming broken streams; retries/dedup/re-attach for streams; broadcast of streams.
 - Browser clients over gRPC (no gRPC-Web, no Connect protocol). Browser/external clients use the HTTP+SSE listener.

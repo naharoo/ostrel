@@ -15,6 +15,7 @@ mod timing;
 pub use auth::{
     MAX_TOKEN_BURST, MAX_TOKEN_BURST_SECONDS, MAX_TOKEN_RATE_PER_SECOND, token_limit_violations,
 };
+pub use backend::MAX_POSTGRES_LISTEN_CONNECTIONS;
 pub use control::redirect_path_is_servable;
 
 use std::collections::HashMap;
@@ -91,6 +92,10 @@ pub enum ViolationKind {
     NotARatio,
     #[error("must be lowercase")]
     NotLowercase,
+    #[error(
+        "must be a plain Postgres identifier: lowercase ASCII letters, digits and underscores, beginning with a letter or an underscore, at most 63 bytes, and not beginning with `pg_`"
+    )]
+    InvalidIdentifier,
     #[error("must be an absolute http:// or https:// URL")]
     InvalidUrl,
     #[error(
@@ -158,6 +163,8 @@ pub enum Condition {
     BackendKindIs(BackendKind),
     RedisModeIs(RedisMode),
     RedisTlsDisabled,
+    PostgresTlsDisabled,
+    PostgresNotificationsDisabled,
     ListenerKindIs(ListenerKind),
     UiEnabled,
     QuotaKindIs(QuotaKind),
@@ -171,6 +178,10 @@ impl fmt::Display for Condition {
             Self::BackendKindIs(kind) => write!(f, "`backend.kind` is {kind}"),
             Self::RedisModeIs(mode) => write!(f, "`backend.redis.mode` is {mode}"),
             Self::RedisTlsDisabled => f.write_str("`backend.redis.tls.enabled` is false"),
+            Self::PostgresTlsDisabled => f.write_str("`backend.postgres.tls.enabled` is false"),
+            Self::PostgresNotificationsDisabled => {
+                f.write_str("`backend.postgres.notifications.enabled` is false")
+            }
             Self::ListenerKindIs(kind) => write!(f, "the listener's `kind` is {kind}"),
             Self::UiEnabled => f.write_str(
                 "`control.ui.enabled` is true, which is its default: set it to false to serve no UI",

@@ -38,7 +38,7 @@ struct Link {
     streaming: bool,
     drained: Drained,
     open_for: usize,
-    forwarded: Vec<Cause>,
+    forwarded: usize,
     ended_by_node: bool,
 }
 
@@ -53,7 +53,7 @@ impl Link {
                 streaming: false,
                 drained: Drained::Complete,
                 open_for: usize::MAX,
-                forwarded: Vec::new(),
+                forwarded: 0,
                 ended_by_node: false,
             },
             events,
@@ -124,8 +124,8 @@ impl PartyLink for Link {
         self.streaming
     }
 
-    fn forward_stream(&mut self, cause: Cause) -> impl Future<Output = Open> + Send {
-        self.forwarded.push(cause);
+    fn forward_stream(&mut self) -> impl Future<Output = Open> + Send {
+        self.forwarded += 1;
         std::future::ready(Open::Yes)
     }
 
@@ -738,8 +738,7 @@ async fn activity_on_the_stream_of_the_call_forwards_the_stream_and_reads_nothin
 
     assert_eq!(*events.lock().unwrap(), vec![Event::Finished(ok())]);
     assert_eq!(
-        link.forwarded,
-        vec![Cause::Woken, Cause::Woken],
+        link.forwarded, 2,
         "the stream is forwarded once at the start and once for the activity"
     );
     assert_eq!(
@@ -1185,8 +1184,7 @@ async fn a_watch_that_opens_late_forwards_the_stream_of_the_call_the_moment_it_o
 
     assert_eq!(*events.lock().unwrap(), vec![Event::Finished(ok())]);
     assert_eq!(
-        link.forwarded,
-        vec![Cause::Woken, Cause::Woken],
+        link.forwarded, 2,
         "an item written before the subscription was open is forwarded when it opens, as no wake will tell of it"
     );
     assert_eq!(started.elapsed(), Duration::from_secs(2));
@@ -1301,6 +1299,138 @@ async fn each_read_that_finds_the_call_idle_while_its_notifications_are_delivere
             .collect::<Vec<_>>(),
         [0, 0, 1, 2, 3, 4],
         "the read that opens the watch is no idle read"
+    );
+}
+
+/// A watch opened on `backend` as a node opens it, on a node clock that stands still.
+fn opened_on(backend: crate::test_backend::FakeBackend) -> crate::call_use_cases::WatchCall {
+    let backend = Arc::new(backend);
+    let clock = crate::test_support::local_clock();
+    Arc::new(move |call_id| {
+        let (backend, clock) = (Arc::clone(&backend), Arc::clone(&clock));
+        Box::pin(async move { CallWatch::open(backend.as_ref(), &*clock, call_id).await })
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn on_a_backend_that_publishes_notifications_the_idle_reads_count_one_more_each_time_through_the_real_watch()
+ {
+    let backend = crate::test_backend::FakeBackend::new(crate::test_support::backend_clock());
+    backend.notifying();
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.watch = opened_on(backend);
+    calls.poll = idling(SECOND, 5, &reads, |_| {});
+
+    let events = converse_plainly(&calls, CallId::generate()).await;
+
+    assert_eq!(events, vec![Event::Finished(ok())]);
+    assert_eq!(
+        recorded(&reads)
+            .iter()
+            .map(|(idle, _)| *idle)
+            .collect::<Vec<_>>(),
+        [0, 0, 1, 2, 3, 4]
+    );
+}
+
+/// The wait each read is answered with, in the order of the reads: sentinels no formula of the conversation
+/// produces, so that a read made at the sum of them waited exactly what the poll said and nothing else.
+const SAID: [Duration; 6] = [
+    Duration::from_secs(3),
+    Duration::from_secs(5),
+    Duration::from_secs(7),
+    Duration::from_secs(11),
+    Duration::from_secs(13),
+    Duration::from_secs(17),
+];
+
+/// A poll that records each read (how many idle reads it was told of, and when on the paused clock), answers the
+/// read numbered `answer_at` (from zero) with the result and every other read with the wait `SAID` holds for
+/// its number.
+fn saying(answer_at: usize, reads: &Reads) -> crate::call_use_cases::PollAttachment {
+    let reads = Arc::clone(reads);
+    let started = tokio::time::Instant::now();
+    Arc::new(move |attachment| {
+        let number = {
+            let mut reads = reads.lock().expect("the reads lock");
+            reads.push((attachment.idle_reads(), started.elapsed()));
+            reads.len() - 1
+        };
+        Box::pin(async move {
+            Ok(if number == answer_at {
+                Waiting::Answered(finished(Vec::new()))
+            } else {
+                Waiting::Poll {
+                    after: SAID[number],
+                }
+            })
+        })
+    })
+}
+
+async fn converse_plainly_without_keepalive(calls: &CallUseCases) -> Vec<Event> {
+    let (mut link, events) = Link::new();
+    converse_every(
+        LONG,
+        calls,
+        &Drain::new(),
+        &mut link,
+        CallId::generate(),
+        (BranchFrames::Declined, ProgressFrames::Declined),
+    )
+    .await;
+    events.lock().unwrap().clone()
+}
+
+#[tokio::test(start_paused = true)]
+async fn on_a_backend_that_publishes_nothing_no_read_is_told_of_idle_reads_and_each_wait_is_the_one_the_poll_said()
+ {
+    let backend = crate::test_backend::FakeBackend::new(crate::test_support::backend_clock());
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.watch = opened_on(backend);
+    calls.poll = saying(5, &reads);
+
+    let events = converse_plainly_without_keepalive(&calls).await;
+
+    assert_eq!(events, vec![Event::Finished(ok())]);
+    assert_eq!(
+        recorded(&reads),
+        [
+            (0, Duration::ZERO),
+            (0, Duration::ZERO),
+            (0, SAID[1]),
+            (0, SAID[1] + SAID[2]),
+            (0, SAID[1] + SAID[2] + SAID[3]),
+            (0, SAID[1] + SAID[2] + SAID[3] + SAID[4]),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn on_a_backend_that_publishes_each_read_is_told_one_more_idle_read_and_waits_the_time_the_poll_said()
+ {
+    let backend = crate::test_backend::FakeBackend::new(crate::test_support::backend_clock());
+    backend.notifying();
+    let reads = Reads::default();
+    let mut calls = unused_calls();
+    calls.watch = opened_on(backend);
+    calls.poll = saying(5, &reads);
+
+    let events = converse_plainly_without_keepalive(&calls).await;
+
+    assert_eq!(events, vec![Event::Finished(ok())]);
+    assert_eq!(
+        recorded(&reads),
+        [
+            (0, Duration::ZERO),
+            (0, Duration::ZERO),
+            (1, SAID[1]),
+            (2, SAID[1] + SAID[2]),
+            (3, SAID[1] + SAID[2] + SAID[3]),
+            (4, SAID[1] + SAID[2] + SAID[3] + SAID[4]),
+        ]
     );
 }
 

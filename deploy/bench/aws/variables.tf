@@ -46,6 +46,18 @@ variable "ostrel_image_tag" {
   }
 }
 
+variable "valkey_enabled" {
+  description = "Whether the Backend is the ElastiCache for Valkey cache. Exactly one of valkey_enabled and rds_enabled is set: the nodes serve one Backend, and nothing is built (or paid for) that was not asked for."
+  type        = bool
+  default     = false
+}
+
+variable "rds_enabled" {
+  description = "Whether the Backend is the RDS for PostgreSQL database. Exactly one of valkey_enabled and rds_enabled is set."
+  type        = bool
+  default     = false
+}
+
 variable "node_type" {
   description = "The ElastiCache node type of the Backend: cache.t4g.medium is the type the spec names, cache.m7g.large the comparison without bursting."
   type        = string
@@ -65,6 +77,39 @@ variable "valkey_engine_version" {
   validation {
     condition     = can(regex("^8\\.", var.valkey_engine_version))
     error_message = "valkey_engine_version must be a Valkey 8.x version, which the parameter group's family names."
+  }
+}
+
+variable "db_instance_class" {
+  description = "The RDS instance class of the Backend: db.t4g.medium is the first cell the milestone names, db.m7g.large the comparison without bursting."
+  type        = string
+  default     = "db.t4g.medium"
+
+  validation {
+    condition     = can(regex("^db\\.[a-z0-9]+\\.[a-z0-9]+$", var.db_instance_class))
+    error_message = "db_instance_class must be an RDS instance class such as db.t4g.medium."
+  }
+}
+
+variable "postgres_engine_version" {
+  description = "The PostgreSQL engine version: the newest major, whose number the parameter group's family carries."
+  type        = string
+  default     = "18"
+
+  validation {
+    condition     = can(regex("^18(\\.|$)", var.postgres_engine_version))
+    error_message = "postgres_engine_version must be PostgreSQL 18, the newest major, which the parameter group's family names."
+  }
+}
+
+variable "rds_second_availability_zone_id" {
+  description = "The AZ ID of a second zone the RDS subnet group spans, because RDS refuses a subnet group of one zone even for a single-AZ instance. Nothing is placed in it; the database sits in the hot path's zone."
+  type        = string
+  default     = "use1-az2"
+
+  validation {
+    condition     = can(regex("^[a-z]+[0-9]-az[0-9]+$", var.rds_second_availability_zone_id))
+    error_message = "rds_second_availability_zone_id must be an AZ ID such as use1-az2, not a zone name such as us-east-1b."
   }
 }
 

@@ -1,6 +1,6 @@
 # 0001. Product scope
 
-- Status: Accepted. Crate list in L126 extended by [0023](0023-clean-architecture-crate-dependency-rule.md); licensing decided in [0027](0027-licensing-and-dependency-policy.md)
+- Status: Accepted. Crate list in L126 extended by [0023](0023-clean-architecture-crate-dependency-rule.md); licensing decided in [0027](0027-licensing-and-dependency-policy.md). L4 amended by [1300](1300-the-roadmap-continues-past-m11-with-m12-the-postgres-backend.md)
 - Date: 2026-12-03
 
 ## Context

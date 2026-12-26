@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 /// What the node logs where the loop of a Session returns.
 const SESSION_ENDED: &str = "\"msg\":\"a session ended";
 
-/// That a killed responder's Session has ended at the node: only [`crate::cluster::Cluster::kill_responder`]
+/// That a killed responder's Session has ended at the node: only [`crate::cluster::Deployment::kill_responder`]
 /// makes one, so a jump of the clock that needs the fence cannot be asked for without it.
 #[derive(Debug)]
 pub struct Ended(());

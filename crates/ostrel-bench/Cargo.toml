@@ -11,6 +11,7 @@ base64 = { workspace = true }
 bytes = { workspace = true }
 futures-util = { workspace = true }
 ostrel-backend = { path = "../ostrel-backend" }
+ostrel-backend-postgres = { path = "../ostrel-backend-postgres" }
 ostrel-backend-redis = { path = "../ostrel-backend-redis" }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-core = { path = "../ostrel-core" }

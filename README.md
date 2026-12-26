@@ -113,7 +113,7 @@ JSON is transcoded to protobuf and validated against the contract's revision; th
 ### 🧰 Operations included
 
 - **One stateless binary, Kubernetes-native** — Deployment + HPA, a migrate Job, probes, TLS certificates hot-reloaded from disk, and graceful drain that moves clients elsewhere without failing in-flight unary calls.
-- **A pluggable Backend, by design** — all shared state sits behind one abstraction with a conformance suite every adapter must pass, so semantics never differ between Backends. Today: in-memory (single node) and Redis (standalone or Sentinel). On the roadmap: **Postgres**, and a **replicated in-memory Backend** where Ostrel nodes form a quorum among themselves — HA with no external store at all.
+- **A pluggable Backend, by design** — all shared state sits behind one abstraction with a conformance suite every adapter must pass, so semantics never differ between Backends. Today: in-memory (single node), Redis (standalone or Sentinel) and **PostgreSQL** (15 or later, behind a transaction pooler if you run one). On the roadmap: a **replicated in-memory Backend** where Ostrel nodes form a quorum among themselves — HA with no external store at all.
 - **A built-in web UI** — contracts with revision history and diffs, effective policy *with the source layer shown per field*, registrations with leases and credits, calls with attempt timelines and cancel, dedup lookup, nodes, audit. Server-rendered, embedded, no SPA, no external assets.
 - **`ostrel ctl` and a REST Admin API** — list and inspect everything, cancel one call or a filtered bulk, force-deregister, check and push contracts from CI; device-grant `login` for humans, `OSTREL_TOKEN` for machines; `--output json|yaml` for scripts.
 - **An MCP endpoint** — your AI agents operate the cluster through the same audited, role-checked Admin API: read-only by default, every tool call audited.
@@ -208,7 +208,7 @@ match orders.create(request).await {
 
 ## 🤖 Use Ostrel with your coding agent
 
-Two agent skills teach your coding agent Ostrel. [`ostrel-ops`](skills/ostrel-ops/SKILL.md) deploys, configures, upgrades and operates a cluster: Kubernetes or any other platform, the node configuration, Redis or Valkey, auth, TLS, migrations and `ostrel ctl`. [`ostrel-clients`](skills/ostrel-clients/SKILL.md) writes contracts and applications: the `ostrel.op` policy options, `contract check` and `push`, code generation, the four SDKs and the plain HTTP edge. Both read, check and generate freely and ask before they change anything live.
+Two agent skills teach your coding agent Ostrel. [`ostrel-ops`](skills/ostrel-ops/SKILL.md) deploys, configures, upgrades and operates a cluster: Kubernetes or any other platform, the node configuration, Redis, Valkey or Postgres, auth, TLS, migrations and `ostrel ctl`. [`ostrel-clients`](skills/ostrel-clients/SKILL.md) writes contracts and applications: the `ostrel.op` policy options, `contract check` and `push`, code generation, the four SDKs and the plain HTTP edge. Both read, check and generate freely and ask before they change anything live.
 
 ```sh
 npx skills add naharoo/ostrel
@@ -244,7 +244,7 @@ Start with the [user guide](docs/guide/README.md): the [feature set](docs/guide/
 
 ## Development
 
-Prerequisites: [rustup](https://rustup.rs) (the toolchain in `rust-toolchain.toml` is installed automatically), [just](https://github.com/casey/just), [cargo-nextest](https://nexte.st), [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), and Docker for Redis-backed and end-to-end tests.
+Prerequisites: [rustup](https://rustup.rs) (the toolchain in `rust-toolchain.toml` is installed automatically), [just](https://github.com/casey/just), [cargo-nextest](https://nexte.st), [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), and Docker for the Redis-, Postgres- and end-to-end tests.
 
 ```sh
 just            # list recipes

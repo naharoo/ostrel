@@ -57,3 +57,43 @@ fn a_config_that_sets_every_secret_bearing_and_optional_key_renders_to_itself_af
     assert_eq!(serde_json::to_string(&read_back)?, written);
     Ok(())
 }
+
+#[test]
+fn a_postgres_config_with_explicit_connections_round_trips() -> Result<(), Box<dyn Error>> {
+    assert_round_trips(&fixture_yaml("postgres-sections.yaml")?)
+}
+
+#[test]
+fn a_postgres_config_without_connections_round_trips() -> Result<(), Box<dyn Error>> {
+    assert_round_trips(&fixture_yaml("postgres-default-connections.yaml")?)
+}
+
+#[test]
+fn a_postgres_config_renders_to_itself_after_it_is_read_back() -> Result<(), Box<dyn Error>> {
+    for name in [
+        "postgres-sections.yaml",
+        "postgres-default-connections.yaml",
+    ] {
+        let config = ClusterConfig::from_yaml(&fixture_yaml(name)?)?;
+        let written = serde_json::to_string(&config)?;
+
+        let read_back = ClusterConfig::from_yaml(&written).map_err(|error| {
+            format!("{name}: the serialised config does not parse: {error}\n{written}")
+        })?;
+
+        assert_eq!(serde_json::to_string(&read_back)?, written, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_served_config_of_a_default_notifications_postgres_shows_the_listen_connections()
+-> Result<(), Box<dyn Error>> {
+    let config = ClusterConfig::from_yaml(&fixture_yaml("postgres-default-connections.yaml")?)?;
+    let written: serde_json::Value = serde_json::to_value(&config)?;
+    assert_eq!(
+        written["backend"]["postgres"]["notifications"],
+        serde_json::json!({ "enabled": true, "url_env": "OSTREL_POSTGRES_LISTEN_URL", "connections": 1 })
+    );
+    Ok(())
+}

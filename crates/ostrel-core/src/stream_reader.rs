@@ -178,8 +178,8 @@ pub struct Credits {
 pub struct Forward {
     /// What to tell the client, none when the grant did not grow.
     pub credits: Option<Credits>,
-    /// Whether the client has used all it was told, so that its next entry would be refused and the node polls.
-    pub blocked: bool,
+    /// Whether the client closed its channel or the call is over: no credit is wanted from then on.
+    pub closed: bool,
 }
 
 /// The grant of the channel a client writes, as far as the client was told.
@@ -188,8 +188,6 @@ pub struct CreditForwarder {
     stream: StreamRef,
     told_items: u64,
     told_bytes: u64,
-    /// The largest item the client may send: the client is blocked while the bytes it was told leave less.
-    item_bound: u64,
 }
 
 impl CreditForwarder {
@@ -199,18 +197,6 @@ impl CreditForwarder {
             stream: StreamRef { call_id, direction },
             told_items: items,
             told_bytes: bytes,
-            item_bound: 0,
-        }
-    }
-
-    /// The same forwarder for a client whose largest item is `max_item_bytes`: it is read at each poll while the
-    /// client has fewer bytes left than its largest item needs, and not only once it has used them all, since the
-    /// node cannot know the size of the item the client waits to send.
-    #[must_use]
-    pub fn with_item_bound(self, max_item_bytes: u64) -> Self {
-        Self {
-            item_bound: max_item_bytes,
-            ..self
         }
     }
 
@@ -233,13 +219,9 @@ impl CreditForwarder {
         let items = u32::try_from(items).unwrap_or(u32::MAX);
         self.told_items = self.told_items.saturating_add(u64::from(items));
         self.told_bytes = self.told_bytes.saturating_add(bytes);
-        let used_all = state.last_seq >= self.told_items
-            || state.cum_bytes >= self.told_bytes
-            || (self.item_bound > 0
-                && self.told_bytes.saturating_sub(state.cum_bytes) < self.item_bound);
         Ok(Forward {
             credits: (items > 0 || bytes > 0).then_some(Credits { items, bytes }),
-            blocked: used_all && !state.closed && !state.call_terminal,
+            closed: state.closed || state.call_terminal,
         })
     }
 }

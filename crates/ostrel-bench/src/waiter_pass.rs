@@ -1,5 +1,5 @@
-//! The pass a node makes over the calls that wait for a Responder, measured in process on Redis with the
-//! dispatch of `ostrel-core`: the waiters of a full node against the lease the pass renews.
+//! The pass a node makes over the calls that wait for a Responder, measured in process against the Backend port with
+//! the dispatch of `ostrel-core`: the waiters of a full node against the lease the pass renews.
 
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use std::sync::Arc;

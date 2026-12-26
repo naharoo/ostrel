@@ -11,17 +11,18 @@ fn memory_backend_has_no_redis_section() {
         backend,
         BackendConfig {
             kind: BackendKind::Memory,
-            redis: None
+            redis: None,
+            postgres: None
         }
     );
 }
 
 #[test]
 fn unknown_backend_kind_is_rejected() {
-    let error = section_error::<BackendConfig>("kind: postgres\n");
+    let error = section_error::<BackendConfig>("kind: mysql\n");
     assert_eq!(
         error.message(),
-        "invalid value: string \"postgres\", expected one of `memory`, `redis`"
+        "invalid value: string \"mysql\", expected one of `memory`, `redis`, `postgres`"
     );
 }
 
@@ -34,7 +35,7 @@ fn redis_defaults_match_the_spec() {
             url: SecretRef::Env("OSTREL_REDIS_URL".to_owned()),
             mode: RedisMode::Standalone,
             sentinel: None,
-            tls: RedisTlsConfig {
+            tls: BackendTlsConfig {
                 enabled: false,
                 ca_file: None,
                 client_cert: None,
@@ -159,7 +160,7 @@ fn redis_tls_settings_are_read() {
     );
     assert_eq!(
         redis.tls,
-        RedisTlsConfig {
+        BackendTlsConfig {
             enabled: true,
             ca_file: Some(PathBuf::from("/etc/ca.pem")),
             client_cert: None,
@@ -175,7 +176,7 @@ fn redis_tls_client_cert_is_read_with_its_key_from_a_file() {
     );
     assert_eq!(
         redis.tls.client_cert,
-        Some(RedisClientCertConfig {
+        Some(BackendClientCertConfig {
             cert_file: PathBuf::from("/etc/client.pem"),
             key: SecretRef::File(PathBuf::from("/run/secrets/client.key")),
         })
@@ -184,7 +185,7 @@ fn redis_tls_client_cert_is_read_with_its_key_from_a_file() {
 
 #[test]
 fn redis_tls_client_cert_key_is_read_from_an_environment_variable() {
-    let client_cert: RedisClientCertConfig =
+    let client_cert: BackendClientCertConfig =
         parse_section("cert_file: /etc/client.pem\nkey_env: OSTREL_REDIS_CLIENT_KEY\n");
     assert_eq!(
         client_cert.key,
@@ -194,13 +195,13 @@ fn redis_tls_client_cert_key_is_read_from_an_environment_variable() {
 
 #[test]
 fn redis_tls_client_cert_requires_its_cert_file() {
-    let error = section_error::<RedisClientCertConfig>("key_file: /run/secrets/client.key\n");
+    let error = section_error::<BackendClientCertConfig>("key_file: /run/secrets/client.key\n");
     assert_eq!(error.message(), "missing field `cert_file`");
 }
 
 #[test]
 fn redis_tls_client_cert_requires_a_key_reference() {
-    let error = section_error::<RedisClientCertConfig>("cert_file: /etc/client.pem\n");
+    let error = section_error::<BackendClientCertConfig>("cert_file: /etc/client.pem\n");
     assert_eq!(
         error.message(),
         "invalid value: map, expected a valid secret reference: one of `key_env` or `key_file` is required"
@@ -209,7 +210,7 @@ fn redis_tls_client_cert_requires_a_key_reference() {
 
 #[test]
 fn inline_redis_tls_client_key_is_rejected() {
-    let error = section_error::<RedisClientCertConfig>(
+    let error = section_error::<BackendClientCertConfig>(
         "cert_file: /etc/client.pem\nkey: \"-----BEGIN PRIVATE KEY-----\"\n",
     );
     assert_eq!(
@@ -220,7 +221,7 @@ fn inline_redis_tls_client_key_is_rejected() {
 
 #[test]
 fn unknown_redis_tls_client_cert_key_is_rejected() {
-    let error = section_error::<RedisClientCertConfig>(
+    let error = section_error::<BackendClientCertConfig>(
         "cert_file: /etc/client.pem\nkey_file: /k\npassphrase_file: /p\n",
     );
     assert_eq!(
@@ -250,10 +251,273 @@ fn an_empty_redis_key_prefix_is_rejected() {
 
 #[test]
 fn backend_kinds_are_named_as_in_config() {
-    crate::test_support::assert_named(BackendKind::ALL, BackendKind::name, &["memory", "redis"]);
+    crate::test_support::assert_named(
+        BackendKind::ALL,
+        BackendKind::name,
+        &["memory", "redis", "postgres"],
+    );
 }
 
 #[test]
 fn redis_modes_are_named_as_in_config() {
     crate::test_support::assert_named(RedisMode::ALL, RedisMode::name, &["standalone", "sentinel"]);
+}
+
+#[test]
+fn the_postgres_kind_is_read_with_its_section() {
+    let backend: BackendConfig =
+        parse_section("kind: postgres\npostgres:\n  url_env: OSTREL_POSTGRES_URL\n");
+    assert_eq!(backend.kind, BackendKind::Postgres);
+    assert_eq!(backend.redis, None);
+    assert_eq!(
+        backend.postgres.expect("the section is read").url,
+        SecretRef::Env("OSTREL_POSTGRES_URL".to_owned())
+    );
+}
+
+#[test]
+fn postgres_defaults_match_the_spec() {
+    let postgres: PostgresConfig = parse_section("url_env: OSTREL_POSTGRES_URL\n");
+    assert_eq!(
+        postgres,
+        PostgresConfig {
+            url: SecretRef::Env("OSTREL_POSTGRES_URL".to_owned()),
+            schema: "ostrel".to_owned(),
+            pool_size: 16,
+            command_timeout: ConfigDuration::from_secs(2),
+            tls: BackendTlsConfig::default(),
+            notifications: PostgresNotificationsConfig {
+                enabled: true,
+                url: None,
+                connections: None,
+            },
+        }
+    );
+    assert_eq!(postgres.notifications.connections(), 1);
+}
+
+#[test]
+fn every_postgres_key_is_read() {
+    let postgres: PostgresConfig = parse_section(
+        "url_file: /run/secrets/postgres-url
+schema: tenant_a
+pool_size: 4
+command_timeout: 750ms
+tls: { enabled: true, ca_file: /etc/ca.pem, client_cert: { cert_file: /etc/client.pem, key_env: OSTREL_POSTGRES_CLIENT_KEY }, insecure_skip_verify: true }
+notifications: { enabled: true, url_env: OSTREL_POSTGRES_LISTEN_URL, connections: 3 }
+",
+    );
+    assert_eq!(
+        postgres,
+        PostgresConfig {
+            url: SecretRef::File(PathBuf::from("/run/secrets/postgres-url")),
+            schema: "tenant_a".to_owned(),
+            pool_size: 4,
+            command_timeout: ConfigDuration::from_millis(750),
+            tls: BackendTlsConfig {
+                enabled: true,
+                ca_file: Some(PathBuf::from("/etc/ca.pem")),
+                client_cert: Some(BackendClientCertConfig {
+                    cert_file: PathBuf::from("/etc/client.pem"),
+                    key: SecretRef::Env("OSTREL_POSTGRES_CLIENT_KEY".to_owned()),
+                }),
+                insecure_skip_verify: true,
+            },
+            notifications: PostgresNotificationsConfig {
+                enabled: true,
+                url: Some(SecretRef::Env("OSTREL_POSTGRES_LISTEN_URL".to_owned())),
+                connections: Some(3),
+            },
+        }
+    );
+    assert_eq!(postgres.notifications.connections(), 3);
+}
+
+#[test]
+fn the_listen_url_may_come_from_a_file() {
+    let notifications: PostgresNotificationsConfig =
+        parse_section("url_file: /run/secrets/listen-url\n");
+    assert_eq!(
+        notifications.url,
+        Some(SecretRef::File(PathBuf::from("/run/secrets/listen-url")))
+    );
+    assert!(notifications.enabled);
+}
+
+#[test]
+fn postgres_url_reference_is_required() {
+    let error = section_error::<PostgresConfig>("schema: ostrel\n");
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: one of `url_env` or `url_file` is required"
+    );
+}
+
+#[test]
+fn postgres_url_with_both_env_and_file_is_rejected() {
+    let error = section_error::<PostgresConfig>("url_env: U\nurl_file: /u\n");
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: set exactly one of `url_env` and `url_file`, not both"
+    );
+}
+
+#[test]
+fn inline_postgres_url_is_rejected() {
+    let error = section_error::<PostgresConfig>("url: postgres://user:pass@host:5432/db\n");
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: `url` must not hold a secret inline; reference it with `url_env` or `url_file`"
+    );
+}
+
+#[test]
+fn inline_listen_url_is_rejected() {
+    let error = section_error::<PostgresNotificationsConfig>("url: postgres://u:p@h:5432/db\n");
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: `url` must not hold a secret inline; reference it with `url_env` or `url_file`"
+    );
+}
+
+#[test]
+fn listen_url_with_both_env_and_file_is_rejected() {
+    let error = section_error::<PostgresNotificationsConfig>("url_env: U\nurl_file: /u\n");
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: set exactly one of `url_env` and `url_file`, not both"
+    );
+}
+
+#[test]
+fn an_unknown_postgres_key_is_rejected() {
+    let error = section_error::<PostgresConfig>("url_env: U\nsslmode: require\n");
+    assert_eq!(
+        error.message(),
+        "unknown field `sslmode`, expected one of url, url_env, url_file, schema, pool_size, command_timeout, tls, notifications"
+    );
+}
+
+#[test]
+fn an_unknown_notifications_key_is_rejected() {
+    let error = section_error::<PostgresNotificationsConfig>("channels: 4\n");
+    assert_eq!(
+        error.message(),
+        "unknown field `channels`, expected one of enabled, url, url_env, url_file, connections"
+    );
+}
+
+#[test]
+fn a_redis_key_in_the_postgres_section_is_rejected() {
+    let error = section_error::<PostgresConfig>("url_env: U\nkey_prefix: x\n");
+    assert_eq!(
+        error.message(),
+        "unknown field `key_prefix`, expected one of url, url_env, url_file, schema, pool_size, command_timeout, tls, notifications"
+    );
+}
+
+#[test]
+fn a_unitless_postgres_command_timeout_is_rejected() {
+    let error = section_error::<PostgresConfig>("url_env: U\ncommand_timeout: \"30\"\n");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"30\", expected a duration such as \"30s\" (duration `30` has no unit; use ms, s, m, h or d, as in \"30s\")"
+    );
+}
+
+#[test]
+fn a_negative_postgres_pool_size_is_rejected() {
+    let error = section_error::<PostgresConfig>("url_env: U\npool_size: -1\n");
+    assert_eq!(error.message(), "invalid u32");
+}
+
+#[test]
+fn postgres_secrets_serialize_as_references_never_as_values() {
+    let postgres: PostgresConfig = parse_section(
+        "url_env: OSTREL_POSTGRES_URL
+tls: { enabled: true, client_cert: { cert_file: /etc/client.pem, key_file: /run/client.key } }
+notifications: { url_file: /run/listen-url, connections: 2 }
+",
+    );
+    assert_eq!(
+        serde_json::to_value(&postgres).expect("the section serializes"),
+        serde_json::json!({
+            "url_env": "OSTREL_POSTGRES_URL",
+            "schema": "ostrel",
+            "pool_size": 16,
+            "command_timeout": "2s",
+            "tls": {
+                "enabled": true,
+                "ca_file": null,
+                "client_cert": { "cert_file": "/etc/client.pem", "key_file": "/run/client.key" },
+                "insecure_skip_verify": false
+            },
+            "notifications": {
+                "enabled": true,
+                "url_file": "/run/listen-url",
+                "connections": 2
+            }
+        })
+    );
+}
+
+#[test]
+fn a_serialized_postgres_section_reads_back_as_itself() {
+    let shapes = [
+        ("the default, with no notifications key", "url_env: U\n"),
+        (
+            "notifications enabled with explicit connections",
+            "url_env: U\nnotifications: { enabled: true, connections: 3 }\n",
+        ),
+        (
+            "notifications enabled with a listen url",
+            "url_env: U\nnotifications: { url_env: L }\n",
+        ),
+        (
+            "notifications disabled",
+            "url_env: U\nnotifications: { enabled: false }\ntls: { enabled: true }\n",
+        ),
+    ];
+    for (shape, yaml) in shapes {
+        let postgres: PostgresConfig = parse_section(yaml);
+        let again: PostgresConfig =
+            serde_json::from_value(serde_json::to_value(&postgres).expect("serializes"))
+                .expect("reads back");
+        assert_eq!(again, postgres, "{shape}");
+    }
+}
+
+#[test]
+fn a_notifications_section_serializes_the_effective_connections_only_while_enabled() {
+    let enabled: PostgresNotificationsConfig = parse_section("{}");
+    assert_eq!(
+        serde_json::to_value(&enabled).expect("serializes"),
+        serde_json::json!({ "enabled": true, "connections": 1 })
+    );
+    let disabled: PostgresNotificationsConfig = parse_section("enabled: false\n");
+    assert_eq!(
+        serde_json::to_value(&disabled).expect("serializes"),
+        serde_json::json!({ "enabled": false })
+    );
+}
+
+#[test]
+fn writing_the_default_connections_is_the_same_config_as_leaving_them_out() {
+    let left_out: PostgresNotificationsConfig = parse_section("{}");
+    let written: PostgresNotificationsConfig = parse_section("connections: 1\n");
+    assert_eq!(left_out, written);
+    let other: PostgresNotificationsConfig = parse_section("connections: 2\n");
+    assert_ne!(left_out, other);
+}
+
+#[test]
+fn the_effective_rendering_of_default_notifications_shows_the_listen_connections_and_reads_back() {
+    let postgres: PostgresConfig = parse_section("url_env: U\n");
+    let rendered = serde_json::to_value(&postgres).expect("serializes");
+    assert_eq!(
+        rendered["notifications"],
+        serde_json::json!({ "enabled": true, "connections": 1 })
+    );
+    let again: PostgresConfig = serde_json::from_value(rendered).expect("reads back");
+    assert_eq!(again, postgres);
 }

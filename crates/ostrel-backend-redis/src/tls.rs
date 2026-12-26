@@ -3,7 +3,7 @@ use std::fmt;
 use std::io;
 use std::sync::Arc;
 
-use ostrel_config::{RedisClientCertConfig, RedisTlsConfig, SecretRef, SecretSource};
+use ostrel_config::{BackendClientCertConfig, BackendTlsConfig, SecretRef, SecretSource};
 use redis::{
     Client, ClientTlsConfig, ConnectionAddr, ConnectionInfo, RedisError, TlsCertificates, TlsMode,
 };
@@ -64,7 +64,7 @@ impl RedisTls {
     /// The `backend.redis.tls` section, or `None` while it is disabled; its files and key are read through
     /// `secrets`, here and nowhere else.
     pub fn from_config(
-        config: &RedisTlsConfig,
+        config: &BackendTlsConfig,
         secrets: &SecretSource<'_>,
     ) -> Result<Option<Self>, SettingsError> {
         if !config.enabled {
@@ -174,7 +174,7 @@ fn read_ca_file(ca_file: &SecretRef, secrets: &SecretSource<'_>) -> Result<Vec<u
 }
 
 fn read_client_cert(
-    client_cert: &RedisClientCertConfig,
+    client_cert: &BackendClientCertConfig,
     secrets: &SecretSource<'_>,
 ) -> Result<ClientTlsConfig, SettingsError> {
     let cert_pem = SecretRef::File(client_cert.cert_file.clone())

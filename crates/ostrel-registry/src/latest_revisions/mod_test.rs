@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::types::{RevisionNumber, Seq};
@@ -473,6 +473,115 @@ async fn following_without_a_subscription_relies_on_polling() {
     follower.abort();
 }
 
+/// What the log lines of a test say, kept in memory.
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogBuffer {
+    fn text(&self) -> String {
+        String::from_utf8(
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        )
+        .expect("a log is text")
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+fn logging_to(log: &LogBuffer) -> tracing::subscriber::DefaultGuard {
+    tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(log.clone())
+            .with_ansi(false)
+            .finish(),
+    )
+}
+
+const RELYING_ON_POLLING: &str = "no contracts notifications; relying on polling";
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_subscription_on_a_backend_that_publishes_notifications_is_warned_of() {
+    let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
+    backend.refuse_subscriptions();
+    let log = LogBuffer::default();
+    let _installed = logging_to(&log);
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let follower = tokio::spawn({
+        let (backend, revisions, clock) = (
+            Arc::clone(&backend),
+            Arc::clone(&revisions),
+            Arc::clone(&clock),
+        );
+        async move { revisions.follow(backend.as_ref(), &*clock, POLL).await }
+    });
+
+    until(|| backend.contracts_calls() == 1).await;
+
+    assert_eq!(backend.subscribe_calls(), 1);
+    assert!(
+        log.text().contains(RELYING_ON_POLLING),
+        "the refusal is warned of: {}",
+        log.text()
+    );
+    follower.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn following_a_backend_that_publishes_nothing_never_subscribes_never_warns_and_polls() {
+    let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
+    backend.publishing_nothing();
+    let log = LogBuffer::default();
+    let _installed = logging_to(&log);
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let follower = tokio::spawn({
+        let (backend, revisions, clock) = (
+            Arc::clone(&backend),
+            Arc::clone(&revisions),
+            Arc::clone(&clock),
+        );
+        async move { revisions.follow(backend.as_ref(), &*clock, POLL).await }
+    });
+    until(|| backend.contracts_calls() == 1).await;
+
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    until_waiting_for_the_poll(&clock).await;
+    clock.advance(POLL).unwrap();
+    until(|| revisions.contract(&package()).is_some()).await;
+
+    assert_eq!(backend.subscribe_calls(), 0);
+    assert!(
+        !log.text().contains(RELYING_ON_POLLING),
+        "a Backend configured without notifications is not a failure: {}",
+        log.text()
+    );
+    follower.abort();
+}
+
 #[tokio::test(start_paused = true)]
 async fn when_notifications_end_polling_keeps_the_node_up_to_date() {
     let backend = Arc::new(FakeBackend::new());
@@ -642,6 +751,32 @@ async fn a_follower_without_a_subscription_announces_itself_after_its_first_sync
             .contracts_calls_at_the_first
             .load(std::sync::atomic::Ordering::SeqCst),
         1
+    );
+    follower.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_follower_of_a_backend_that_publishes_nothing_announces_itself_after_its_first_sync() {
+    let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
+    backend.publishing_nothing();
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let announcements = Arc::new(Announcements::default());
+    let follower = announcing_follower(&backend, &clock, &revisions, &announcements);
+
+    until(|| announced(&announcements) == 1).await;
+
+    assert_eq!(
+        (
+            announcements
+                .contracts_calls_at_the_first
+                .load(std::sync::atomic::Ordering::SeqCst),
+            announcements
+                .subscribe_calls_at_the_first
+                .load(std::sync::atomic::Ordering::SeqCst),
+        ),
+        (1, 0),
+        "the node of a polling-only Backend is announced ready after its first sync, with no subscription"
     );
     follower.abort();
 }

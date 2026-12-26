@@ -19,6 +19,15 @@ pub const BENCHMARKS: [&str; 15] = [
     "slow-backend",
 ];
 
+/// The benchmarks that call the Backend port in process against a Backend of their own, and no node.
+pub const IN_PROCESS: [&str; 5] = ["claim", "revision-sweep", "branches", "waiters", "herd"];
+
+/// Whether `name` is a benchmark that calls the Backend port in process.
+#[must_use]
+pub fn runs_in_process(name: &str) -> bool {
+    IN_PROCESS.contains(&name)
+}
+
 /// A name `--only` gave that is no benchmark.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("`{name}` is not a benchmark: {}", BENCHMARKS.join(", "))]
@@ -43,7 +52,7 @@ pub fn check(only: &[String]) -> Result<(), UnknownBenchmark> {
 
 /// The benchmarks that run only when `--only` names them: `storm` is the second half of `unary`, alone, so that a
 /// profile of its node is a profile of the calls in flight and not of the serial ones too; `http` is the same calls
-/// over an HTTP listener, on Redis only; `slow-backend` is meant to run with `--backend-latency-ms`.
+/// over an HTTP listener, which a dev node has none of; `slow-backend` is meant to run with `--backend-latency-ms`.
 fn opt_in(name: &str) -> bool {
     matches!(name, "storm" | "http" | "revision-sweep" | "slow-backend")
 }

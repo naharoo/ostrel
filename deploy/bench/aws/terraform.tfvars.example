@@ -10,9 +10,19 @@ agent_trusted_role_arn = "<the ARN of your SSO permission-set role>"
 # One architecture at a time: x86_64 (c7i.large) or arm64 (c7g.large).
 # node_arch = "x86_64"
 
+# Exactly one Backend per plan: the ElastiCache for Valkey cache or the RDS for PostgreSQL database.
+valkey_enabled = true
+# rds_enabled  = false
+
 # The cache: cache.t4g.medium is the type the spec names, cache.m7g.large the comparison without bursting.
 # node_type     = "cache.t4g.medium"
 # replica_count = 0
+
+# The database: db.t4g.medium is the first cell the milestone names, db.m7g.large the comparison without bursting.
+# The second zone only satisfies RDS's subnet group; nothing is placed in it.
+# db_instance_class               = "db.t4g.medium"
+# postgres_engine_version         = "18"
+# rds_second_availability_zone_id = "use1-az2"
 
 # The zone of the hot path, by its AZ ID. Read which zones of your account offer the instance and cache types first.
 # availability_zone_id = "use1-az1"

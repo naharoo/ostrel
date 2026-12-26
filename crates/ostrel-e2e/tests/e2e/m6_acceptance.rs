@@ -912,7 +912,7 @@ async fn credentials_refused_on_every_surface(
 async fn a_backend_error_counted(cluster: &Cluster) -> Result<(), Box<dyn std::error::Error>> {
     let relay = cluster
         .node(0)
-        .redis_relay()
+        .backend_relay()
         .ok_or("node 0 has no relay of its Redis")?;
     let backends = relay.backends();
     assert!(!backends.is_empty(), "the relay goes to a Redis");
@@ -1570,7 +1570,7 @@ pub(crate) async fn fail_over_to(
     replica.promote(GRACE).await?;
     let address = replica.socket_address().await?;
     for node in &cluster.nodes {
-        let relay = node.redis_relay().ok_or("a node without a Redis relay")?;
+        let relay = node.backend_relay().ok_or("a node without a Redis relay")?;
         relay.point_at(vec![address]);
         relay.cut_connections();
     }
@@ -1585,14 +1585,14 @@ async fn lose_the_primary_silently_and_fail_over_to(
     replica: &ostrel_e2e::redis::Redis,
 ) -> Result<(), Box<dyn std::error::Error>> {
     for node in &cluster.nodes {
-        node.redis_relay()
+        node.backend_relay()
             .ok_or("a node without a Redis relay")?
             .swallow_open_connections();
     }
     replica.promote(GRACE).await?;
     let address = replica.socket_address().await?;
     for node in &cluster.nodes {
-        node.redis_relay()
+        node.backend_relay()
             .ok_or("a node without a Redis relay")?
             .point_at(vec![address]);
     }

@@ -60,7 +60,7 @@ async fn a_node_whose_backend_cannot_answer_its_probe_is_unready_once_the_clock_
     let cluster = cluster_with(options).await?;
     let relay = cluster
         .node(0)
-        .redis_relay()
+        .backend_relay()
         .ok_or("the node reaches Redis through no relay")?;
     cluster.until_asleep(0, BACKEND_PROBE_LABEL).await?;
     relay.hold().await;

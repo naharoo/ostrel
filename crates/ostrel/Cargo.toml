@@ -29,6 +29,7 @@ hyper-util = { workspace = true, features = ["server-auto", "server-graceful", "
 ostrel-auth = { path = "../ostrel-auth" }
 ostrel-backend = { path = "../ostrel-backend" }
 ostrel-backend-memory = { path = "../ostrel-backend-memory" }
+ostrel-backend-postgres = { path = "../ostrel-backend-postgres" }
 ostrel-backend-redis = { path = "../ostrel-backend-redis" }
 ostrel-codegen = { path = "../ostrel-codegen" }
 ostrel-config = { path = "../ostrel-config" }

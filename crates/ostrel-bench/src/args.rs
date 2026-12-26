@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::postgres::{PostgresRig, durability_of};
 use crate::remote::{RemoteFlags, refused_flag};
 
 const NODE_BINARY: &str = "ostrel";
@@ -43,8 +44,17 @@ pub enum ArgsError {
     NoResponders,
     #[error(transparent)]
     UnknownBenchmark(#[from] crate::selection::UnknownBenchmark),
-    #[error("`{0}` is not a Backend the harness runs on: redis, memory or both")]
+    #[error("`{0}` is not a Backend the harness runs on: redis, memory, postgres, both or all")]
     UnknownBackend(String),
+    #[error(transparent)]
+    UnknownPostgresSetting(#[from] crate::postgres::UnknownSetting),
+    #[error("`{flag}` belongs to a run on Postgres: give `--backend postgres` or `--backend all`")]
+    PostgresFlagWithoutPostgres { flag: &'static str },
+    #[error(
+        "`decomposition` is not run on Postgres: {}",
+        crate::postgres::DECOMPOSITION
+    )]
+    DecompositionOnPostgres,
     #[error(transparent)]
     Remote(#[from] crate::remote::RemoteRefusal),
 }
@@ -54,7 +64,12 @@ pub enum ArgsError {
 pub enum Backends {
     Redis,
     Memory,
+    /// Postgres, as the row of the record says: how the nodes reach it and whether its commits wait for the disk.
+    Postgres(PostgresRig),
+    /// Redis and then memory.
     Both,
+    /// Memory, Redis and Postgres, the Postgres rows as [`Backends::Postgres`] says.
+    All(PostgresRig),
 }
 
 /// What a run is asked to do.
@@ -67,13 +82,14 @@ pub struct Options {
     pub only: Vec<String>,
     /// How many calls the call benchmarks make.
     pub calls: usize,
-    /// The claim poll interval of the nodes on Redis, in milliseconds; unset leaves the harness's own.
+    /// The claim poll interval of the nodes, in milliseconds; unset leaves the harness's own, and the nodes behind a
+    /// pooler their own default.
     pub poll_ms: Option<u64>,
     /// The heartbeat interval of the nodes, in milliseconds, which is when a registration's credits reach the Backend
     /// again; unset leaves the harness's own, which no run of a benchmark reaches.
     pub heartbeat_ms: Option<u64>,
-    /// How long each chunk between a node and its Redis is kept, in each direction, in milliseconds: a Backend that
-    /// answers slowly; unset leaves the node on the Redis directly.
+    /// How long each chunk between a node and its Backend, Redis or Postgres, is kept, in each direction, in
+    /// milliseconds: a Backend that answers slowly; unset leaves the node on the Backend directly.
     pub backend_latency_ms: Option<u64>,
     /// How many client connections the parties of the watch benchmark share.
     pub watch_connections: usize,
@@ -131,6 +147,8 @@ impl Options {
             }
         }
         let mut args = args.into_iter().peekable();
+        let mut route = None;
+        let mut synchronous_commit = None;
         let mut remote = args
             .next_if(|first| first == "remote")
             .map(|_remote| RemoteFlags::default());
@@ -162,23 +180,67 @@ impl Options {
                 "--connections" => options.connections = connections_to_open(&value)?,
                 "--responders" => options.responders = responders(&value)?,
                 "--profile" => options.profile = Some(value.into()),
+                "--postgres-route" => route = Some(crate::postgres::Route::parse(&value)?),
+                "--postgres-synchronous-commit" => {
+                    synchronous_commit = Some(durability_of(&value)?);
+                }
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
         crate::selection::check(&options.only)?;
-        options.remote = remote.map(RemoteFlags::finish).transpose()?;
-        if options.remote.is_some() {
+        options.backends = with_postgres_rig(options.backends, route, synchronous_commit)?;
+        refuse_on_postgres(&options)?;
+        if remote.is_some() && !matches!(options.backends, Backends::Postgres(_)) {
             options.backends = Backends::Redis;
         }
+        options.remote = remote
+            .map(|flags| flags.finish(options.backends))
+            .transpose()?;
         Ok(options)
     }
+}
+
+/// `backends` with the flags of the Postgres rows applied, which only Postgres takes.
+fn with_postgres_rig(
+    backends: Backends,
+    route: Option<crate::postgres::Route>,
+    durability: Option<crate::postgres::Durability>,
+) -> Result<Backends, ArgsError> {
+    let applied = |rig: PostgresRig| PostgresRig {
+        route: route.unwrap_or(rig.route),
+        durability: durability.unwrap_or(rig.durability),
+    };
+    match backends {
+        Backends::Postgres(rig) => return Ok(Backends::Postgres(applied(rig))),
+        Backends::All(rig) => return Ok(Backends::All(applied(rig))),
+        Backends::Redis | Backends::Memory | Backends::Both => {}
+    }
+    let flag = match (route, durability) {
+        (Some(_route), _durability) => "--postgres-route",
+        (None, Some(_durability)) => "--postgres-synchronous-commit",
+        (None, None) => return Ok(backends),
+    };
+    Err(ArgsError::PostgresFlagWithoutPostgres { flag })
+}
+
+/// The benchmark Postgres is not asked, refused where a run names it.
+fn refuse_on_postgres(options: &Options) -> Result<(), ArgsError> {
+    if !matches!(options.backends, Backends::Postgres(_)) {
+        return Ok(());
+    }
+    if options.only.iter().any(|name| name == "decomposition") {
+        return Err(ArgsError::DecompositionOnPostgres);
+    }
+    Ok(())
 }
 
 fn backends(name: String) -> Result<Backends, ArgsError> {
     match name.as_str() {
         "redis" => Ok(Backends::Redis),
         "memory" => Ok(Backends::Memory),
+        "postgres" => Ok(Backends::Postgres(PostgresRig::default())),
         "both" => Ok(Backends::Both),
+        "all" => Ok(Backends::All(PostgresRig::default())),
         _unknown => Err(ArgsError::UnknownBackend(name)),
     }
 }
@@ -274,3 +336,7 @@ fn connections_to_open(value: &str) -> Result<usize, ArgsError> {
 #[cfg(test)]
 #[path = "args_test.rs"]
 mod args_test;
+
+#[cfg(test)]
+#[path = "args_postgres_test.rs"]
+mod args_postgres_test;

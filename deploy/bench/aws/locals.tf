@@ -47,4 +47,21 @@ locals {
 
   # The prefixes the reset unlinks under, in this order: the nodes' own and the harness's own.
   unlink_prefixes = [var.key_prefix, local.harness_key_prefix]
+
+  # What the node config's backend section is, chosen by the one enabled Backend (the node task definition refuses a
+  # plan that enables both or neither).
+  backend_kind = var.rds_enabled ? "postgres" : "redis"
+
+  # The Postgres names, mirroring the Valkey prefixes: the serving role owns the nodes' schema, the harness's
+  # in-process benchmarks create schemas under their own prefix, and the reset drops both families.
+  node_schema           = "ostrel"
+  node_role             = "ostrel_node"
+  runner_role           = "bench_runner"
+  admin_role            = "ostrel_admin"
+  rds_database          = "ostrel"
+  harness_schema_family = "bench_"
+  # The keyspace analog on Postgres (`--schema-prefix`): under the harness's own family, so the reset reclaims it, and
+  # ending in the underscore the remote rig requires.
+  harness_schema_prefix = "${local.harness_schema_family}remote_"
+  drop_schema_prefixes  = [local.node_schema, local.harness_schema_family]
 }

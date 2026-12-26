@@ -36,6 +36,16 @@ A reset that really replaces the nodes, run against real nodes: [#117](https://g
 
 [#120](https://github.com/naharoo/ostrel/issues/120).
 
+## What the Postgres Backend leaves out (M12)
+
+[M12](milestones/M12.md) measured and tested the Postgres Backend without these, one issue each.
+
+The bench record: a PgBouncer deployment on AWS: [#123](https://github.com/naharoo/ostrel/issues/123). The `decomposition` benchmark on Postgres: [#124](https://github.com/naharoo/ostrel/issues/124). The `slow-backend` benchmark at `--backend-latency-ms 5` on Postgres: [#125](https://github.com/naharoo/ostrel/issues/125).
+
+The adapter's windows, each the length of one transaction: the branches of one Broadcast claimed over several polls: [#128](https://github.com/naharoo/ostrel/issues/128). A heartbeat batch's lock window passes a queued attempt over: [#129](https://github.com/naharoo/ostrel/issues/129). An invocation queued late can be missed by a chain of claims: [#130](https://github.com/naharoo/ostrel/issues/130). A claim row pruned at the edge of the replay window: [#131](https://github.com/naharoo/ostrel/issues/131). An audit listing's oldest edge while appends overlap: [#133](https://github.com/naharoo/ostrel/issues/133).
+
+The rest: A Postgres primary-failover end-to-end scenario: [#127](https://github.com/naharoo/ostrel/issues/127). A Postgres restart in the middle of a call as a scenario: [#135](https://github.com/naharoo/ostrel/issues/135). No index serves the quota sweep: [#132](https://github.com/naharoo/ostrel/issues/132). The notification inbox is written three times: [#134](https://github.com/naharoo/ostrel/issues/134).
+
 ## More than one Backend engine thread
 
 [#121](https://github.com/naharoo/ostrel/issues/121).

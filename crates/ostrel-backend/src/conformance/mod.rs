@@ -73,6 +73,7 @@ mod scheduled_retries;
 mod span_ids;
 mod stale_continuations;
 mod streams;
+mod subscribing;
 mod superseded_branch;
 mod superseding;
 mod trace_user_attributes;
@@ -427,6 +428,8 @@ pub use sampler_lease::{
     f393_a_sampler_ttl_the_backend_cannot_represent_is_invalid_and_changes_nothing,
 };
 pub use scheduled_retries::f384_the_record_dates_each_retry_a_branch_scheduled_and_when_it_is_due;
+#[doc(hidden)]
+pub use subscribing::skips;
 pub use superseded_branch::f385_a_result_that_wins_a_branch_names_the_live_attempts_of_the_branch_it_superseded;
 pub use trace_user_attributes::f387_the_record_keeps_the_user_attributes_the_spans_show_as_they_were_admitted;
 pub use unclaimed_attempt_ends::f386_the_record_dates_the_queueing_of_each_attempt_and_the_end_of_one_nobody_claimed;
@@ -1171,7 +1174,11 @@ macro_rules! run_conformance {
             $(
                 #[::tokio::test]
                 async fn $test() -> ::std::result::Result<(), $crate::conformance::ConformanceError> {
-                    $crate::conformance::$test(&super::conformance_factory()).await
+                    let factory = super::conformance_factory();
+                    if $crate::conformance::skips($crate::conformance::BackendFactory::publishes_notifications(&factory), stringify!($test)) {
+                        return ::std::result::Result::Ok(());
+                    }
+                    $crate::conformance::$test(&factory).await
                 }
             )+
         }

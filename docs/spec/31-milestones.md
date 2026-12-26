@@ -69,6 +69,23 @@ Acceptance:
 
 Not in M11: any protocol, frame, capability or product behaviour; a change to the targets; an open-loop load generator; Responders on compute of their own; an agent applying or destroying infrastructure.
 
+## M12 — Postgres Backend
+Scope ([ADR 1300](../adr/1300-the-roadmap-continues-past-m11-with-m12-the-postgres-backend.md), the plan in [`docs/milestones/M12.md`](../milestones/M12.md)):
+- a third Backend, `ostrel-backend-postgres` ([§21a](21a-backend-postgres.md), [Appendix G](g-postgres-schema.md)): PostgreSQL 15 or later, one PL/pgSQL function for each mutating method, READ COMMITTED with a written lock order and `SKIP LOCKED`, a schema for each deployment, safe behind a transaction pooler, notifications by `LISTEN`/`NOTIFY` that can be switched off for a polling-only node;
+- the core rule that a node never subscribes on a Backend whose capabilities say it publishes nothing;
+- the whole conformance suite on it in six variants, end-to-end scenarios on it, and a CI job of its own for the conformance runs;
+- the benchmark rig made Backend-neutral, a local record beside memory and Redis, and an optional RDS for PostgreSQL in the bench environment.
+
+Acceptance:
+1. The conformance suite passes on Postgres in all six variants.
+2. The end-to-end Postgres scenarios pass, including polling-only through PgBouncer.
+3. `just ready` is green with the new job split recorded.
+4. The local record `docs/benchmarks/m12.md` is committed, measured on one commit after the tip check, with no Redis or memory regression beyond the noise floor if the port changed.
+5. `just bench-aws-check` covers the RDS option.
+6. The spec, glossary, guide, README and `DEFERRED.md` rows are true.
+
+Not in M12: Redis Cluster-style variants, Aurora, multi-region, a PgBouncer deployment on AWS, the `decomposition` benchmark on Postgres, a primary-failover scenario, an agent applying infrastructure, the release itself, any performance gate.
+
 ## M13 — Backend efficiency
 Scope ([ADR 1400](../adr/1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md), the plan in [`docs/milestones/M13.md`](../milestones/M13.md)), with no delivery, safety or security guarantee weakened:
 - the claim's count of a group's running attempts made only when a group limit needs it, on Redis and the in-memory Backend;

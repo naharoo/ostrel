@@ -2,6 +2,9 @@
 
 use std::net::IpAddr;
 
+use crate::args::Backends;
+use crate::postgres::{SchemaError, check_prefix};
+
 /// A value that never shows in debug output.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(String);
@@ -72,10 +75,12 @@ pub struct RemoteInput {
     pub client_secret: Secret,
     pub control: ControlAuth,
     /// The url of the Backend the rig reads `INFO` from and the in-process benchmarks run on: the user it names must
-    /// be allowed the keys under `key_prefix` and the commands those benchmarks use.
+    /// be allowed the keys under `key_prefix` and the commands those benchmarks use. On Postgres it is the server's
+    /// url, and the user must be allowed to create schemas that begin with `key_prefix`.
     pub backend_url: Secret,
     /// The keyspace the in-process benchmarks write under, which is not the nodes' own: the reset the rig is given
-    /// reclaims what they leave, and the rig itself never unlinks.
+    /// reclaims what they leave, and the rig itself never unlinks. On Postgres it is the start of the names of the
+    /// schemas they create, which the reset drops.
     pub key_prefix: String,
     /// The name the data listener of a node carries in `ostrel_connections`.
     pub data_listener: String,
@@ -122,7 +127,7 @@ pub enum RemoteRefusal {
     #[error("`--node-binary` is not run remotely: the remote rig starts no node")]
     NodeBinary,
     #[error(
-        "`--backend {0}` is not run remotely: the remote rig measures the Redis the nodes were given"
+        "`--backend {0}` is not run remotely: the remote rig measures the one Backend the nodes were given, which `--backend redis` or `--backend postgres` names"
     )]
     Backend(String),
     #[error(
@@ -157,6 +162,40 @@ pub enum RemoteRefusal {
     NoBackendUrl,
     #[error("the remote rig has no key prefix: give `--key-prefix`")]
     NoKeyPrefix,
+    #[error("the remote rig has no schema prefix: give `--schema-prefix`")]
+    NoSchemaPrefix,
+    #[error("`--key-prefix` is a Redis keyspace: a remote run on Postgres takes `--schema-prefix`")]
+    KeyPrefixOnPostgres,
+    #[error("`--schema-prefix` is a Postgres schema: a remote run on Redis takes `--key-prefix`")]
+    SchemaPrefixOnRedis,
+    #[error(
+        "`--schema-prefix` is `{0}`, which is not the start of a schema name: it holds only lowercase letters, digits and underscores, begins with a lowercase letter or an underscore, and does not begin with pg_"
+    )]
+    SchemaPrefixNotAnIdentifier(String),
+    #[error(
+        "`--schema-prefix` is `{prefix}`, which is longer than {longest} bytes: the benchmark's name and an id follow it in a schema name of 63 bytes at most"
+    )]
+    SchemaPrefixTooLong { prefix: String, longest: usize },
+    #[error(
+        "`--schema-prefix` is `{0}`, which does not end in `_`: the benchmark's name follows it at once, and a grant over `{0}*` would also cover every other schema that begins with it"
+    )]
+    SchemaPrefixNotDelimited(String),
+    #[error(
+        "the Backend url of `--backend-url-env` is not a Postgres url: it begins `postgres://` or `postgresql://`"
+    )]
+    BackendUrlNotPostgres,
+    #[error(
+        "the Backend url of `--backend-url-env` is a Postgres url: a remote run on Postgres takes `--backend postgres`"
+    )]
+    PostgresUrlOnRedis,
+    #[error(
+        "`--postgres-route` is not run remotely: the remote rig starts no Postgres and no pooler"
+    )]
+    PostgresRoute,
+    #[error(
+        "`--postgres-synchronous-commit` is not run remotely: the remote rig starts no Postgres"
+    )]
+    PostgresSynchronousCommit,
     #[error(
         "`--key-prefix` is `{0}`, which does not end in `:`: the keys of each benchmark follow it at once, and a rule over `{0}*` would also cover every other keyspace that begins with it"
     )]
@@ -222,7 +261,9 @@ pub fn refused_flag(flag: &str, value: &str) -> Option<RemoteRefusal> {
         ("--heartbeat-ms", _) => Some(RemoteRefusal::HeartbeatMs),
         ("--backend-latency-ms", _) => Some(RemoteRefusal::BackendLatency),
         ("--node-binary", _) => Some(RemoteRefusal::NodeBinary),
-        ("--backend", "memory" | "both") => Some(RemoteRefusal::Backend(value.to_owned())),
+        ("--postgres-route", _) => Some(RemoteRefusal::PostgresRoute),
+        ("--postgres-synchronous-commit", _) => Some(RemoteRefusal::PostgresSynchronousCommit),
+        ("--backend", "memory" | "both" | "all") => Some(RemoteRefusal::Backend(value.to_owned())),
         ("--only", name) => refused_benchmark(name),
         _honoured => None,
     }
@@ -246,6 +287,7 @@ pub struct RemoteFlags {
     control_token: Option<Secret>,
     backend_url: Option<Secret>,
     key_prefix: Option<String>,
+    schema_prefix: Option<String>,
     data_listener: Option<String>,
     expected_nodes: Option<usize>,
     reset_command: Option<String>,
@@ -294,6 +336,7 @@ impl RemoteFlags {
             "--control-token-env" => self.control_token = Some(secret(flag, value, env)?),
             "--backend-url-env" => self.backend_url = Some(secret(flag, value, env)?),
             "--key-prefix" => self.key_prefix = Some(value.to_owned()),
+            "--schema-prefix" => self.schema_prefix = Some(value.to_owned()),
             "--expected-nodes" => {
                 self.expected_nodes = Some(
                     value
@@ -310,8 +353,8 @@ impl RemoteFlags {
         Ok(true)
     }
 
-    /// The input of the remote rig, or the first thing it lacks.
-    pub fn finish(self) -> Result<RemoteInput, RemoteRefusal> {
+    /// The input of the remote rig on `backends`, or the first thing it lacks.
+    pub fn finish(self, backends: Backends) -> Result<RemoteInput, RemoteRefusal> {
         let expected_nodes = match (self.listed.len(), self.expected_nodes) {
             (0, given) => given.unwrap_or(DEFAULT_EXPECTED_NODES),
             (listed, None) => listed,
@@ -345,17 +388,38 @@ impl RemoteFlags {
             (None, Some(id), Some(secret)) => ControlAuth::ClientSecret { id, secret },
             (None, _id, _secret) => return Err(RemoteRefusal::NoControlCredentials),
         };
+        let backend_url = self.backend_url.ok_or(RemoteRefusal::NoBackendUrl)?;
+        let key_prefix = match backends {
+            Backends::Postgres(_rig) => {
+                if !is_postgres_url(backend_url.expose()) {
+                    return Err(RemoteRefusal::BackendUrlNotPostgres);
+                }
+                if self.key_prefix.is_some() {
+                    return Err(RemoteRefusal::KeyPrefixOnPostgres);
+                }
+                schema_prefix(self.schema_prefix)?
+            }
+            Backends::Redis | Backends::Memory | Backends::Both | Backends::All(_) => {
+                if is_postgres_url(backend_url.expose()) {
+                    return Err(RemoteRefusal::PostgresUrlOnRedis);
+                }
+                if self.schema_prefix.is_some() {
+                    return Err(RemoteRefusal::SchemaPrefixOnRedis);
+                }
+                match self.key_prefix.filter(|prefix| !prefix.is_empty()) {
+                    Some(prefix) if prefix.ends_with(':') => prefix,
+                    Some(prefix) => return Err(RemoteRefusal::KeyPrefixNotDelimited(prefix)),
+                    None => return Err(RemoteRefusal::NoKeyPrefix),
+                }
+            }
+        };
         Ok(RemoteInput {
             nodes,
             client_id,
             client_secret,
             control,
-            backend_url: self.backend_url.ok_or(RemoteRefusal::NoBackendUrl)?,
-            key_prefix: match self.key_prefix.filter(|prefix| !prefix.is_empty()) {
-                Some(prefix) if prefix.ends_with(':') => prefix,
-                Some(prefix) => return Err(RemoteRefusal::KeyPrefixNotDelimited(prefix)),
-                None => return Err(RemoteRefusal::NoKeyPrefix),
-            },
+            backend_url,
+            key_prefix,
             expected_nodes,
             data_listener: match self.data_listener {
                 Some(name) if name.is_empty() => return Err(RemoteRefusal::NoDataListener),
@@ -367,6 +431,28 @@ impl RemoteFlags {
                 .filter(|command| !command.is_empty())
                 .ok_or(RemoteRefusal::NoResetCommand)?,
         })
+    }
+}
+
+fn is_postgres_url(url: &str) -> bool {
+    url.starts_with("postgres://") || url.starts_with("postgresql://")
+}
+
+/// The prefix the schemas of the in-process benchmarks begin with, which must give a schema name for each of them and
+/// end where the benchmark's name begins.
+fn schema_prefix(given: Option<String>) -> Result<String, RemoteRefusal> {
+    let prefix = given
+        .filter(|prefix| !prefix.is_empty())
+        .ok_or(RemoteRefusal::NoSchemaPrefix)?;
+    match check_prefix(&prefix) {
+        Err(SchemaError::NotAnIdentifier(prefix)) => {
+            Err(RemoteRefusal::SchemaPrefixNotAnIdentifier(prefix))
+        }
+        Err(SchemaError::TooLong { prefix, longest }) => {
+            Err(RemoteRefusal::SchemaPrefixTooLong { prefix, longest })
+        }
+        Ok(()) if prefix.ends_with('_') => Ok(prefix),
+        Ok(()) => Err(RemoteRefusal::SchemaPrefixNotDelimited(prefix)),
     }
 }
 
@@ -474,3 +560,7 @@ pub fn system_lookup(host: &str) -> std::io::Result<Vec<IpAddr>> {
 #[cfg(test)]
 #[path = "remote_test.rs"]
 mod remote_test;
+
+#[cfg(test)]
+#[path = "remote_postgres_test.rs"]
+mod remote_postgres_test;

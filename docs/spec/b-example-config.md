@@ -125,3 +125,38 @@ crypto:
 observability:
   otlp: { endpoint: http://otel-collector.observability:4317, protocol: grpc, sample_ratio: 0.1 }
 ```
+
+The same cluster on the Postgres Backend differs in its `backend` block alone; a second, smaller example shows that block in a minimal cluster whose command connections go through a transaction pooler while the `LISTEN` connections take a direct URL ([§21a](21a-backend-postgres.md)):
+
+```yaml
+cluster:
+  name: prod-eu
+
+backend:
+  kind: postgres
+  postgres:
+    url_env: OSTREL_POSTGRES_URL            # through the pooler
+    schema: ostrel
+    pool_size: 16
+    command_timeout: 2s
+    tls: { enabled: true, ca_file: /etc/ostrel/postgres-ca.pem }
+    notifications:
+      enabled: true
+      url_env: OSTREL_POSTGRES_LISTEN_URL   # straight to the server: LISTEN needs a session
+      connections: 2
+
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 0.0.0.0:7700
+    expose: [internal]
+    require_client_auth: true
+    serve_oauth: true
+
+auth:
+  client:
+    issuer: https://ostrel.internal.acme.com
+    audience: ostrel-prod
+    signing_keys_env: OSTREL_SIGNING_KEYS
+  authz: { default_call: "false", default_serve: "false" }
+```

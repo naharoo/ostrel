@@ -1,7 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use ostrel_config::{RedisClientCertConfig, SecretRef, SecretResolutionError};
+use ostrel_config::{BackendClientCertConfig, SecretRef, SecretResolutionError};
 use redis::RedisError;
 use rustls::pki_types::{UnixTime, pem};
 use rustls::{AlertDescription, CertificateError, InconsistentKeys, InvalidMessage};
@@ -13,23 +13,23 @@ const CA_FILE: &str = "/etc/ostrel/redis-ca.pem";
 const CERT_FILE: &str = "/etc/ostrel/redis-client.pem";
 const KEY_FILE: &str = "/run/secrets/redis-client.key";
 
-fn enabled() -> RedisTlsConfig {
-    RedisTlsConfig {
+fn enabled() -> BackendTlsConfig {
+    BackendTlsConfig {
         enabled: true,
-        ..RedisTlsConfig::default()
+        ..BackendTlsConfig::default()
     }
 }
 
-fn with_ca_file() -> RedisTlsConfig {
-    RedisTlsConfig {
+fn with_ca_file() -> BackendTlsConfig {
+    BackendTlsConfig {
         ca_file: Some(PathBuf::from(CA_FILE)),
         ..enabled()
     }
 }
 
-fn with_client_cert() -> RedisTlsConfig {
-    RedisTlsConfig {
-        client_cert: Some(RedisClientCertConfig {
+fn with_client_cert() -> BackendTlsConfig {
+    BackendTlsConfig {
+        client_cert: Some(BackendClientCertConfig {
             cert_file: PathBuf::from(CERT_FILE),
             key: SecretRef::File(PathBuf::from(KEY_FILE)),
         }),
@@ -38,13 +38,13 @@ fn with_client_cert() -> RedisTlsConfig {
 }
 
 fn from_config(
-    config: &RedisTlsConfig,
+    config: &BackendTlsConfig,
     secrets: &FakeSecrets,
 ) -> Result<Option<RedisTls>, SettingsError> {
     secrets.as_source(|source| RedisTls::from_config(config, source))
 }
 
-fn tls(config: &RedisTlsConfig, secrets: &FakeSecrets) -> RedisTls {
+fn tls(config: &BackendTlsConfig, secrets: &FakeSecrets) -> RedisTls {
     from_config(config, secrets)
         .unwrap()
         .expect("TLS is enabled")
@@ -59,27 +59,27 @@ fn client_cert_files(pki: &TestPki) -> FakeSecrets {
 
 #[test]
 fn disabled_tls_is_no_tls() {
-    let tls = from_config(&RedisTlsConfig::default(), &FakeSecrets::default()).unwrap();
+    let tls = from_config(&BackendTlsConfig::default(), &FakeSecrets::default()).unwrap();
 
     assert!(tls.is_none(), "{tls:?}");
 }
 
 #[test]
 fn disabled_tls_refuses_every_tls_setting() {
-    let disabled = RedisTlsConfig {
+    let disabled = BackendTlsConfig {
         enabled: false,
-        ..RedisTlsConfig::default()
+        ..BackendTlsConfig::default()
     };
     let settings = [
-        RedisTlsConfig {
+        BackendTlsConfig {
             enabled: false,
             ..with_ca_file()
         },
-        RedisTlsConfig {
+        BackendTlsConfig {
             enabled: false,
             ..with_client_cert()
         },
-        RedisTlsConfig {
+        BackendTlsConfig {
             insecure_skip_verify: true,
             ..disabled
         },
@@ -207,7 +207,7 @@ fn a_pem_failure_reports_the_parser_error_as_its_source() {
 
 #[test]
 fn insecure_skip_verify_skips_the_server_check() {
-    let config = RedisTlsConfig {
+    let config = BackendTlsConfig {
         insecure_skip_verify: true,
         ..enabled()
     };
@@ -219,7 +219,7 @@ fn insecure_skip_verify_skips_the_server_check() {
 
 #[test]
 fn a_ca_file_is_refused_when_the_server_check_is_skipped() {
-    let config = RedisTlsConfig {
+    let config = BackendTlsConfig {
         insecure_skip_verify: true,
         ..with_ca_file()
     };
@@ -248,8 +248,8 @@ fn a_client_cert_is_presented_with_its_key() {
 fn the_client_key_is_read_from_an_environment_variable() {
     let pki = TestPki::new();
     let client = pki.issue(&["ostrel-node"]);
-    let config = RedisTlsConfig {
-        client_cert: Some(RedisClientCertConfig {
+    let config = BackendTlsConfig {
+        client_cert: Some(BackendClientCertConfig {
             cert_file: PathBuf::from(CERT_FILE),
             key: SecretRef::Env("OSTREL_REDIS_CLIENT_KEY".to_owned()),
         }),

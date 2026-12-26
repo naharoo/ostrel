@@ -30,6 +30,7 @@ Read [§0](00-how-to-read.md) first. Product decisions behind this spec are in [
 | 19 | [Backend abstraction](19-backend-abstraction.md) |
 | 20 | [In-memory backend (`ostrel-backend-memory`)](20-backend-memory.md) |
 | 21 | [Redis backend (`ostrel-backend-redis`)](21-backend-redis.md) |
+| 21a | [Postgres backend (`ostrel-backend-postgres`)](21a-backend-postgres.md) |
 | 22 | [Clustering, reapers, notifications, failure handling](22-clustering-reapers.md) |
 | 23 | [Edge: gRPC gateway protocol](23-edge-grpc.md) |
 | 24 | [Edge: HTTP + SSE API](24-edge-http.md) |
@@ -48,5 +49,6 @@ Read [§0](00-how-to-read.md) first. Product decisions behind this spec are in [
 | App. D | [Redis key schema](d-redis-key-schema.md) |
 | App. E | [State machines](e-state-machines.md) |
 | App. F | [Backend conformance test catalogue](f-conformance-catalogue.md) |
+| App. G | [Postgres schema](g-postgres-schema.md) |
 
 Finding a subsection: headings carry their § number, e.g. `grep -rn "^#.* 13.5 " docs/spec`.

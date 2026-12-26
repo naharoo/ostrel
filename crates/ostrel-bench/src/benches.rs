@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::ticks_per_second;
+use ostrel_bench::valkey_reading::Reading;
 use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
 use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::config_options::RetrySpec;
@@ -76,21 +77,49 @@ pub(crate) async fn timed(client: &Client, call: Call) -> Result<Duration, Bench
     }
 }
 
-/// What the Backend used and ran while `section` did, told beside the row it measured as `valkey over <row>`: a
-/// rig that does not read the Backend's `INFO` tells nothing, and one that cannot read it fails the section.
+/// What the Backend used and ran while `section` did, told beside the row it measured as `valkey over <row>` or
+/// `postgres over <row>`: a rig that does not read the Backend tells nothing, and one that cannot read it fails the
+/// section.
 pub(crate) async fn windowed<T>(
     rig: &impl Rig,
     row: &str,
     section: impl Future<Output = Result<T, BenchError>>,
 ) -> Result<T, BenchError> {
     let before = rig.backend_reading().await?;
+    let postgres_before = rig.postgres_reading().await?;
     let measured = section.await?;
-    if let Some(before) = before
-        && let Some(after) = rig.backend_reading().await?
-    {
-        writeln!(std::io::stdout(), "{}", after.since(&before)?.line(row))?;
+    let valkey = match (before, rig.backend_reading().await?) {
+        (Some(before), Some(after)) => Some((before, after)),
+        _unread => None,
+    };
+    let postgres = match (postgres_before, rig.postgres_reading().await?) {
+        (Some(before), Some(after)) => Some((before, after)),
+        _unread => None,
+    };
+    for line in readings_told(row, valkey, postgres)? {
+        writeln!(std::io::stdout(), "{line}")?;
     }
     Ok(measured)
+}
+
+/// The lines told beside `row` for what each Backend's reading found over the window: none for a Backend the rig did
+/// not read.
+fn readings_told(
+    row: &str,
+    valkey: Option<(Reading, Reading)>,
+    postgres: Option<(
+        ostrel_bench::postgres_reading::Reading,
+        ostrel_bench::postgres_reading::Reading,
+    )>,
+) -> Result<Vec<String>, BenchError> {
+    let mut told = Vec::new();
+    if let Some((before, after)) = valkey {
+        told.push(after.since(&before)?.line(row));
+    }
+    if let Some((before, after)) = postgres {
+        told.push(after.since(&before)?.line(row));
+    }
+    Ok(told)
 }
 
 /// Unary calls to a Responder that answers at once: one at a time for the latency a call adds, then with
@@ -418,3 +447,7 @@ fn report_commands(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "benches_test.rs"]
+mod benches_test;

@@ -15,14 +15,20 @@ const UI_GUIDE: &str = include_str!("../../../../docs/guide/ui.md");
 const INDEX: &str = include_str!("../../../../docs/guide/README.md");
 const APPENDIX_B: &str = include_str!("../../../../docs/spec/b-example-config.md");
 
-fn effective_config_of_the_example() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let yaml = APPENDIX_B
-        .split("```yaml\n")
-        .nth(1)
-        .and_then(|rest| rest.split("```").next())
-        .ok_or("the example config has no yaml block")?;
-    let canonical = CanonicalConfig::of(&ClusterConfig::from_yaml(yaml)?)?;
-    Ok(serde_json::from_slice(canonical.bytes())?)
+/// The dotted paths of the effective config of every example of Appendix B, together: the Redis example and
+/// the Postgres one each contribute their Backend's keys.
+fn paths_of_the_examples() -> Result<std::collections::BTreeSet<String>, Box<dyn std::error::Error>>
+{
+    let mut paths = std::collections::BTreeSet::new();
+    let mut examples = 0;
+    for block in APPENDIX_B.split("```yaml\n").skip(1) {
+        let yaml = block.split("```").next().ok_or("an unclosed yaml block")?;
+        let canonical = CanonicalConfig::of(&ClusterConfig::from_yaml(yaml)?)?;
+        paths.extend(config_paths(&serde_json::from_slice(canonical.bytes())?));
+        examples += 1;
+    }
+    assert!(examples >= 2, "Appendix B holds {examples} example(s)");
+    Ok(paths)
 }
 
 #[test]
@@ -39,7 +45,7 @@ fn the_guide_cites_the_metrics_of_the_specification_and_cites_some() {
 
 #[test]
 fn the_guide_cites_only_config_keys_the_example_config_has() -> Test {
-    let paths = config_paths(&effective_config_of_the_example()?);
+    let paths = paths_of_the_examples()?;
 
     assert_eq!(unknown_keys(GUIDE, &paths), Vec::<String>::new());
     assert!(cited_keys(GUIDE).len() >= 10, "{:?}", cited_keys(GUIDE));
@@ -49,7 +55,7 @@ fn the_guide_cites_only_config_keys_the_example_config_has() -> Test {
 #[test]
 fn the_ui_page_of_the_guide_cites_only_keys_the_effective_config_has_and_links_from_the_index()
 -> Result<(), Box<dyn std::error::Error>> {
-    let paths = config_paths(&effective_config_of_the_example()?);
+    let paths = paths_of_the_examples()?;
 
     assert_eq!(unknown_keys(UI_GUIDE, &paths), Vec::<String>::new());
     assert!(

@@ -27,6 +27,8 @@ const CLIENT_KEY_ID: &str = "client-key-1";
 /// Why the options a scenario asked for do not make a cluster.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OptionsError {
+    #[error("`{setting}` is a setting of a cluster on Redis, and this cluster is on Postgres")]
+    RedisSettingOnPostgres { setting: &'static str },
     #[error("the secret of client `{client}` is empty")]
     EmptyClientSecret { client: String },
     #[error("the secret of client `{client}` cannot be hashed")]

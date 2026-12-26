@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use ostrel_backend::types::{StreamItem, StreamState};
+use ostrel_backend::types::{CallSelector, CancelRequest, StreamItem, StreamState};
 use ostrel_backend::{Backend, Clock};
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 
@@ -494,90 +494,59 @@ async fn a_grant_more_than_a_frame_can_say_is_told_in_two_frames() {
 }
 
 #[tokio::test]
-async fn a_client_that_used_every_item_it_was_told_is_blocked() {
-    let (backend, call_id) = channel_call((2, 1000)).await;
-    append_items(&backend, &stream(call_id, StreamDirection::Up), 1..=2).await;
-    let mut forwarder = CreditForwarder::up(call_id, 2, 1000);
+async fn the_grant_of_a_live_channel_of_a_running_call_reads_as_open() {
+    let (backend, call_id) = channel_call((4, 100)).await;
 
-    let grant = forwarder
+    let grant = CreditForwarder::up(call_id, 4, 100)
         .forward(&backend)
         .await
         .expect("the grant is read");
 
-    assert!(grant.blocked);
+    assert!(!grant.closed);
 }
 
 #[tokio::test]
-async fn a_client_with_an_item_left_is_not_blocked() {
-    let (backend, call_id) = channel_call((2, 1000)).await;
-    append_items(&backend, &stream(call_id, StreamDirection::Up), 1..=1).await;
-    let mut forwarder = CreditForwarder::up(call_id, 2, 1000);
-
-    let grant = forwarder
-        .forward(&backend)
-        .await
-        .expect("the grant is read");
-
-    assert!(!grant.blocked);
-}
-
-#[tokio::test]
-async fn a_client_that_used_every_byte_it_was_told_is_blocked() {
-    let (backend, call_id) = channel_call((9, 6)).await;
-    backend
-        .append(
-            &stream(call_id, StreamDirection::Up),
-            StreamItem::Item {
-                seq: 1,
-                payload: Bytes::from_static(b"abcdef"),
-                charged: 6,
-            },
-        )
-        .await
-        .expect("the item is appended");
-    let mut forwarder = CreditForwarder::up(call_id, 9, 6);
-
-    let grant = forwarder
-        .forward(&backend)
-        .await
-        .expect("the grant is read");
-
-    assert!(grant.blocked);
-}
-
-#[tokio::test]
-async fn credits_told_in_the_same_read_leave_the_client_unblocked() {
-    let (backend, call_id) = channel_call((4, 1000)).await;
-    append_items(&backend, &stream(call_id, StreamDirection::Up), 1..=2).await;
-    let mut forwarder = CreditForwarder::up(call_id, 2, 1000);
-
-    let grant = forwarder
-        .forward(&backend)
-        .await
-        .expect("the grant is read");
-
-    assert_eq!(grant.credits, Some(credits(2, 0)));
-    assert!(!grant.blocked);
-}
-
-#[tokio::test]
-async fn a_client_that_closed_its_channel_is_not_blocked() {
-    let (backend, call_id) = channel_call((1, 1000)).await;
+async fn the_grant_of_a_channel_the_client_closed_reads_as_closed() {
+    let (backend, call_id) = channel_call((4, 100)).await;
     let up = stream(call_id, StreamDirection::Up);
-    append_items(&backend, &up, 1..=1).await;
     backend
-        .append(&up, StreamItem::End { seq: 2 })
+        .append(&up, StreamItem::End { seq: 1 })
         .await
         .expect("the end marker is appended");
     assert!(state_of(&backend, &up).await.closed);
-    let mut forwarder = CreditForwarder::up(call_id, 1, 1000);
 
-    let grant = forwarder
+    let grant = CreditForwarder::up(call_id, 4, 100)
         .forward(&backend)
         .await
         .expect("the grant is read");
 
-    assert!(!grant.blocked);
+    assert!(grant.closed);
+}
+
+#[tokio::test]
+async fn the_grant_of_a_channel_of_a_call_that_ended_reads_as_closed() {
+    let (backend, call_id) = channel_call((4, 100)).await;
+    backend
+        .cancel(
+            CallSelector::CallId(call_id),
+            CancelRequest {
+                reason: "the caller went away".to_owned(),
+                by: "orders-app".to_owned(),
+            },
+        )
+        .await
+        .expect("the call is cancelled");
+    let up = stream(call_id, StreamDirection::Up);
+    let state = state_of(&backend, &up).await;
+    assert!(state.call_terminal);
+    assert!(!state.closed, "the cancel ends the call, not the channel");
+
+    let grant = CreditForwarder::up(call_id, 4, 100)
+        .forward(&backend)
+        .await
+        .expect("the grant is read");
+
+    assert!(grant.closed);
 }
 
 #[tokio::test]
@@ -595,68 +564,4 @@ async fn a_grant_the_backend_failed_to_read_is_read_again_and_told_then() {
 
     assert!(failed.is_err(), "{failed:?}");
     assert_eq!(again.credits, Some(credits(2, 0)));
-}
-
-/// A forwarder of a client told (items, bytes) that sent one item of `sent` bytes, as the grant the Backend keeps
-/// says, with `max_item_bytes` the largest item it may send.
-async fn blocked_after_sending(told: (u64, u64), sent: u64, max_item_bytes: u64) -> bool {
-    let (backend, call_id) = channel_call(told).await;
-    backend
-        .append(
-            &stream(call_id, StreamDirection::Up),
-            StreamItem::Item {
-                seq: 1,
-                payload: Bytes::from(vec![0; usize::try_from(sent).expect("a few bytes")]),
-                charged: sent,
-            },
-        )
-        .await
-        .expect("the item is appended");
-    CreditForwarder::up(call_id, told.0, told.1)
-        .with_item_bound(max_item_bytes)
-        .forward(&backend)
-        .await
-        .expect("the grant is read")
-        .blocked
-}
-
-#[tokio::test]
-async fn a_client_with_items_left_and_fewer_bytes_than_its_largest_item_is_blocked() {
-    assert!(blocked_after_sending((9, 25), 10, 20).await);
-}
-
-#[tokio::test]
-async fn a_client_whose_bytes_left_are_exactly_its_largest_item_is_not_blocked_and_one_byte_fewer_is()
- {
-    assert!(
-        !blocked_after_sending((9, 30), 10, 20).await,
-        "20 left of 20"
-    );
-    assert!(
-        blocked_after_sending((9, 29), 10, 20).await,
-        "19 left of 20"
-    );
-}
-
-#[tokio::test]
-async fn a_forwarder_given_no_item_bound_is_blocked_only_once_every_byte_is_used() {
-    let (backend, call_id) = channel_call((9, 25)).await;
-    backend
-        .append(
-            &stream(call_id, StreamDirection::Up),
-            StreamItem::Item {
-                seq: 1,
-                payload: Bytes::from_static(b"0123456789"),
-                charged: 10,
-            },
-        )
-        .await
-        .expect("the item is appended");
-
-    let grant = CreditForwarder::up(call_id, 9, 25)
-        .forward(&backend)
-        .await
-        .expect("the grant is read");
-
-    assert!(!grant.blocked);
 }

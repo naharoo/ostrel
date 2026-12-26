@@ -4,9 +4,7 @@
 use std::future::Future;
 
 use ostrel_core::attachments::Finished;
-use ostrel_core::call_conversation::{
-    Answered, Asked, BranchSink, Cause, Drained, Open, PartyLink,
-};
+use ostrel_core::call_conversation::{Answered, Asked, BranchSink, Drained, Open, PartyLink};
 use ostrel_core::call_revision::CallTelling;
 use ostrel_core::call_use_cases::CallUseCases;
 use ostrel_core::caller_stream::{CallerStream, StreamSink};
@@ -179,7 +177,7 @@ impl PartyLink for EventLink {
         self.stream.is_some()
     }
 
-    async fn forward_stream(&mut self, cause: Cause) -> Open {
+    async fn forward_stream(&mut self) -> Open {
         let Some(side) = self.stream.as_mut() else {
             return Open::Yes;
         };
@@ -188,7 +186,7 @@ impl PartyLink for EventLink {
             telling: self.telling.as_ref(),
             untold: false,
         };
-        let open = side.stream.forward(&side.calls, cause, &mut items).await;
+        let open = side.stream.forward(&side.calls, &mut items).await;
         if items.untold {
             self.interrupted = side.stream.end_interrupted(&side.calls).await;
         }

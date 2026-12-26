@@ -26,7 +26,7 @@ use crate::gateway::session::use_cases::{
     Answer, DeclareInvocationStream, DeclareInvocationTypes, OpenInvocation, Session,
 };
 use crate::gateway::status::ProtocolViolation;
-use ostrel_core::stream_forward::{Cause, Passed, StreamForward};
+use ostrel_core::stream_forward::{Passed, StreamForward};
 use ostrel_core::waits::{Sleeping, Wait, Waits};
 
 /// The most steps one Session has in flight at once, with the reports and heartbeats that wait for one to end. At
@@ -152,7 +152,6 @@ async fn stream_start(
             u64::from(stream.initial_credits),
             stream.initial_credit_bytes,
         ),
-        max_item_bytes: stream.max_item_bytes,
         watch,
         wait: waits.stream_poll.for_instance(&instance),
     }
@@ -165,7 +164,7 @@ pub(crate) type Counted = Option<OpId>;
 /// What woke the loop of a Session in flight: a step ended, or the channels of a stream need a pass.
 pub(crate) enum Event {
     Ended(Ended),
-    StreamWoke(AttemptRef, Cause),
+    StreamWoke(AttemptRef),
 }
 
 /// What a step that ended came to: it is handed back, or the task that ran it failed.
@@ -265,17 +264,17 @@ struct Forwarding {
     wait: Wait,
     /// The sleep that makes the next pass due, armed while the stream polls.
     poll: Option<Sleeping>,
-    /// A pass is wanted, for the cause that woke it.
-    due: Option<Cause>,
+    /// A pass is wanted: a wake told of activity, or the poll came due.
+    due: bool,
 }
 
 impl Forwarding {
     fn is_due(&self) -> bool {
-        self.due.is_some() && self.forward.is_some()
+        self.due && self.forward.is_some()
     }
 
-    fn note(&mut self, cause: Cause) {
-        self.due = Some(self.due.map_or(cause, |due| due.merged(cause)));
+    fn note(&mut self) {
+        self.due = true;
     }
 
     /// The forward comes back from a pass, and the poll is armed again while the stream polls.
@@ -288,19 +287,19 @@ impl Forwarding {
     }
 
     /// Whether the watch announced stream activity or the poll came due, which is taken by saying it.
-    fn poll_wake(&mut self, context: &mut std::task::Context<'_>) -> std::task::Poll<Cause> {
+    fn poll_wake(&mut self, context: &mut std::task::Context<'_>) -> std::task::Poll<()> {
         use std::future::Future as _;
         use std::task::Poll;
         if let Some(poll) = self.poll.as_mut()
             && poll.as_mut().poll(context).is_ready()
         {
             self.poll = None;
-            return Poll::Ready(Cause::Due);
+            return Poll::Ready(());
         }
         loop {
             let mut woken = std::pin::pin!(self.watch.woken());
             match woken.as_mut().poll(context) {
-                Poll::Ready(Woken::Stream) => return Poll::Ready(Cause::Woken),
+                Poll::Ready(Woken::Stream) => return Poll::Ready(()),
                 Poll::Ready(Woken::Call) => {}
                 Poll::Pending => return Poll::Pending,
             }
@@ -318,8 +317,6 @@ pub(crate) struct StreamStart {
     pub(crate) up_from: u64,
     /// What the Responder was told of the grant of `down` to begin with, in items and in bytes.
     pub(crate) down_told: (u64, u64),
-    /// The largest item the Responder may send, which the node reads its grant for while fewer bytes are left.
-    pub(crate) max_item_bytes: u64,
     pub(crate) watch: CallWatch,
     pub(crate) wait: Wait,
 }
@@ -514,15 +511,12 @@ impl Flight {
             judge,
             up_from,
             down_told: (items, bytes),
-            max_item_bytes,
             watch,
             wait,
         } = start;
         let forward = StreamForward::new(
             reads_up.then(|| ChannelReader::up(place.clone(), up_from)),
-            writes_down.then(|| {
-                CreditForwarder::down(attempt.call_id, items, bytes).with_item_bound(max_item_bytes)
-            }),
+            writes_down.then(|| CreditForwarder::down(attempt.call_id, items, bytes)),
         );
         self.streams.insert(
             attempt,
@@ -541,7 +535,7 @@ impl Flight {
                     watch,
                     wait,
                     poll: None,
-                    due: Some(Cause::Woken),
+                    due: true,
                 },
                 ended: None,
                 gap_interrupt: GapInterrupt::Settled,
@@ -750,8 +744,8 @@ impl Flight {
                 if stream.ended.is_some() {
                     continue;
                 }
-                if let Poll::Ready(cause) = stream.forwarding.poll_wake(context) {
-                    return Poll::Ready(Some(Event::StreamWoke(attempt.clone(), cause)));
+                if stream.forwarding.poll_wake(context).is_ready() {
+                    return Poll::Ready(Some(Event::StreamWoke(attempt.clone())));
                 }
             }
             Poll::Pending
@@ -769,7 +763,7 @@ impl Flight {
             return;
         }
         stream.ended = Some(StreamEnding::Waiting(reason.to_owned()));
-        stream.forwarding.due = None;
+        stream.forwarding.due = false;
         self.parked
             .retain(|parked| parked.stream_attempt() != Some(attempt));
     }
@@ -840,10 +834,10 @@ impl Flight {
         ended
     }
 
-    /// A pass over the channels of the attempt's stream is wanted, as the cause says.
-    pub(crate) fn note_wake(&mut self, attempt: &AttemptRef, cause: Cause) {
+    /// A pass over the channels of the attempt's stream is wanted.
+    pub(crate) fn note_wake(&mut self, attempt: &AttemptRef) {
         if let Some(stream) = self.streams.get_mut(attempt) {
-            stream.forwarding.note(cause);
+            stream.forwarding.note();
         }
     }
 
@@ -959,17 +953,15 @@ impl Flight {
             let Some(stream) = self.streams.get_mut(&attempt) else {
                 continue;
             };
-            let (Some(forward), Some(cause)) = (
-                stream.forwarding.forward.take(),
-                stream.forwarding.due.take(),
-            ) else {
+            let Some(forward) = stream.forwarding.forward.take() else {
                 continue;
             };
+            stream.forwarding.due = false;
             let read = Arc::clone(&service.calls.read_stream);
             let tell = Arc::clone(&service.calls.tell_credits);
             self.passing.push(attempt.clone());
             self.steps.spawn(async move {
-                let (forward, passed) = forward.pass(read, tell, cause).await;
+                let (forward, passed) = forward.pass(read, tell).await;
                 Done::StreamPass(attempt, Some(forward), passed)
             });
         }

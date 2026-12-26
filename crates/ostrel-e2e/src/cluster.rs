@@ -30,8 +30,7 @@ use crate::file_time::FileTime;
 use crate::issuer::{Issuer, IssuerError, now_seconds};
 use crate::node::{ExitError, Launch, Node, StartError};
 use crate::node_config::{
-    CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, REDIS_URL_VAR, RedisSentinels, SIGNING_KEYS_VAR,
-    Timing,
+    CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, RedisSentinels, SIGNING_KEYS_VAR, Timing,
 };
 use crate::ports::Ports;
 use crate::proxy::Proxy;
@@ -127,6 +126,8 @@ pub enum ClusterError {
     #[error(transparent)]
     Redis(#[from] RedisUnavailable),
     #[error(transparent)]
+    Postgres(#[from] crate::postgres::PostgresUnavailable),
+    #[error(transparent)]
     Replica(#[from] ReplicaFailure),
     #[error(transparent)]
     Options(#[from] OptionsError),
@@ -212,13 +213,9 @@ struct FollowedResponder {
     liveness: Liveness,
 }
 
-/// Nodes, Redis and the issuer of a test, and the directory the config files live in.
-pub struct Cluster {
-    pub redis: Redis,
-    /// The replica of `redis` that three Sentinels watch with it, when the cluster was started behind Sentinels.
-    pub replica: Option<Box<Redis>>,
-    /// The Sentinels the nodes find the primary through, when the cluster was started behind them.
-    pub sentinels: Option<Box<Sentinels>>,
+/// Nodes, the issuer of a test and the directory the config files live in: what a cluster has whichever Backend
+/// its nodes share.
+pub struct Deployment {
     pub issuer: Issuer,
     /// The issuer of the client assertions, when the options name a federation.
     pub federated_issuer: Option<Issuer>,
@@ -231,6 +228,38 @@ pub struct Cluster {
     launch: Launch,
     responder_binary: PathBuf,
     http: reqwest::Client,
+}
+
+/// Whether a deployment runs `ostrel migrate` before its nodes start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Migration {
+    Run,
+    /// For a scenario whose subject is a node that finds the layout missing, or already written.
+    Skip,
+}
+
+/// A [`Deployment`] on a Redis of its own.
+pub struct Cluster {
+    pub redis: Redis,
+    /// The replica of `redis` that three Sentinels watch with it, when the cluster was started behind Sentinels.
+    pub replica: Option<Box<Redis>>,
+    /// The Sentinels the nodes find the primary through, when the cluster was started behind them.
+    pub sentinels: Option<Box<Sentinels>>,
+    deployment: Deployment,
+}
+
+impl std::ops::Deref for Cluster {
+    type Target = Deployment;
+
+    fn deref(&self) -> &Deployment {
+        &self.deployment
+    }
+}
+
+impl std::ops::DerefMut for Cluster {
+    fn deref_mut(&mut self) -> &mut Deployment {
+        &mut self.deployment
+    }
 }
 
 impl Cluster {
@@ -253,21 +282,17 @@ impl Cluster {
         Box::pin(Self::start_on(options, None, true)).await
     }
 
+    /// What the timer of the SDK named `wait` has done in this process.
+    pub fn sdk_wait(wait: Wait) -> WaitSeen {
+        Deployment::sdk_wait(wait)
+    }
+
     async fn start_on(
         options: ClusterOptions,
         limits: Option<Limits>,
         behind_sentinels: bool,
     ) -> Result<Self, ClusterError> {
         let mut options = options;
-        let federated_issuer = match options.extra.options.federation.as_mut() {
-            Some(federation) => {
-                let issuer = Issuer::start().await?;
-                federation.bind(&issuer.issuer(), &issuer.jwks_uri());
-                Some(issuer)
-            }
-            None => None,
-        };
-        options.extra.options.validate(&options.timing)?;
         let redis = Redis::start_limited(options.server, limits).await?;
         let (replica, sentinels) = if behind_sentinels {
             let (replica, sentinels) = Box::pin(watched_by_sentinels(&redis)).await?;
@@ -279,6 +304,42 @@ impl Cluster {
         } else {
             (None, None)
         };
+        let deployment = Deployment::start(options, redis.url(), Migration::Run).await?;
+        Ok(Self {
+            redis,
+            replica,
+            sentinels,
+            deployment,
+        })
+    }
+}
+
+/// The issuer of the client assertions that the options name a federation of, bound into them, after the options
+/// are checked, and the Redis settings are refused beside a Postgres Backend.
+async fn federated_issuer_of(options: &mut ClusterOptions) -> Result<Option<Issuer>, ClusterError> {
+    let issuer = match options.extra.options.federation.as_mut() {
+        Some(federation) => {
+            let issuer = Issuer::start().await?;
+            federation.bind(&issuer.issuer(), &issuer.jwks_uri());
+            Some(issuer)
+        }
+        None => None,
+    };
+    options.extra.options.validate(&options.timing)?;
+    options.extra.validate_backend(options.server)?;
+    Ok(issuer)
+}
+
+impl Deployment {
+    /// Refuses options that cannot make a cluster on the Backend the options name, binds the federation they name,
+    /// writes the config of the nodes, migrates the Backend at `backend_url` with `ostrel migrate` and starts
+    /// `options.nodes` nodes that all answer `/readyz` with 200.
+    pub async fn start(
+        mut options: ClusterOptions,
+        backend_url: &str,
+        migration: Migration,
+    ) -> Result<Self, ClusterError> {
+        let federated_issuer = federated_issuer_of(&mut options).await?;
         let issuer = Issuer::start_serving(if options.extra.control_trusts_clients {
             options
                 .extra
@@ -297,7 +358,7 @@ impl Cluster {
             binary: options.node_binary,
             dir,
             cluster_name: format!("e2e-{}", uuid::Uuid::now_v7().simple()),
-            redis_url: redis.url().to_owned(),
+            backend_url: backend_url.to_owned(),
             control_issuer: issuer.issuer(),
             control_jwks_uri: issuer.jwks_uri(),
             timing: options.timing,
@@ -308,12 +369,11 @@ impl Cluster {
         } else {
             None
         };
-        migrate(&launch).await?;
-        let nodes = started_together(&launch, redis.url(), options.nodes).await?;
+        if migration == Migration::Run {
+            migrate(&launch).await?;
+        }
+        let nodes = started_together(&launch, backend_url, options.nodes).await?;
         Ok(Self {
-            redis,
-            replica,
-            sentinels,
             issuer,
             federated_issuer,
             clock,
@@ -336,7 +396,7 @@ impl Cluster {
     }
 
     /// Moves the clock file by `by` and tells no node, so that no node reads the move until something nudges it:
-    /// the state every node is in between the nudge of [`Cluster::move_clock`] and the moment its probe thread
+    /// the state every node is in between the nudge of [`Deployment::move_clock`] and the moment its probe thread
     /// has adopted the move, held open for as long as the scenario needs.
     pub fn move_clock_without_telling_the_nodes(&self, by: Duration) -> Result<(), ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
@@ -407,76 +467,6 @@ impl Cluster {
         Ok(())
     }
 
-    /// Moves the clock by `by` as [`Cluster::advance_clock`] does and answers once `registrations` registrations
-    /// serving `op` hold a lease that ends later than any lease held before the move could. A responder renews its lease by a heartbeat that runs
-    /// on real time, so a scenario that moves the clock by more than a lease in all, between two heartbeats, finds
-    /// the registration lapsed and the call it dispatches next ended `NO_RESPONDERS`.
-    pub async fn advance_clock_renewing(
-        &self,
-        by: Duration,
-        op: &str,
-        registrations: usize,
-    ) -> Result<(), ClusterError> {
-        crate::lease_jump::within_the_lease(by, self.launch.timing.lease_ttl)?;
-        let before = self.redis.registrations(op).await?;
-        let floor = before
-            .iter()
-            .map(|registration| registration.expires_at)
-            .max()
-            .unwrap_or_default()
-            .saturating_add(u64::try_from(by.as_micros()).unwrap_or(u64::MAX));
-        self.advance_clock(by).await?;
-        let seen = std::sync::Mutex::new(String::new());
-        let waited = until("registrations renewing their lease", GRACE, || async {
-            let listed = self.redis.registrations(op).await.ok()?;
-            *seen
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = format!("{listed:?}");
-            renewed(&listed, floor, registrations).then_some(())
-        })
-        .await;
-        waited.map_err(|stalled| {
-            let seen = seen
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            ClusterError::Io(std::io::Error::other(format!(
-                "{stalled}; the Backend lists the registrations {seen} for {op}, and {registrations} were to end at {floor} or later"
-            )))
-        })
-    }
-
-    /// The Session of the one responder of `group` that serves `op` and whose Session no node has ended: read it
-    /// while a single responder of the group serves `op`, before another that serves it starts, and hand it to
-    /// [`Cluster::kill_responder`]. Several live Sessions are an error: the harness never guesses which one is
-    /// a responder's.
-    pub async fn session_serving(
-        &self,
-        op: &str,
-        group: &str,
-    ) -> Result<LiveSession, ClusterError> {
-        self.session_serving_besides(op, group, &[]).await
-    }
-
-    /// As [`Cluster::session_serving`], for a responder started after those whose Sessions are `known`.
-    pub async fn session_serving_besides(
-        &self,
-        op: &str,
-        group: &str,
-        known: &[&LiveSession],
-    ) -> Result<LiveSession, ClusterError> {
-        let registered = self
-            .redis
-            .registered_sessions_of(op, |registered_group| registered_group == group)
-            .await?;
-        let mut ended = self.ended_sessions();
-        ended.extend(known.iter().map(|session| session.as_str().to_owned()));
-        the_one_live_session(&registered, &ended).map_err(|live| ClusterError::SessionNotTold {
-            op: op.to_owned(),
-            group: group.to_owned(),
-            live,
-        })
-    }
-
     /// Kills `responder`, whose Session is `session`, and answers once a node has logged the end of that
     /// Session, so that no frame of the responder is handled from then on. A responder behind `front` has its
     /// connection through the relay cut as well: the relay may hold frames of it that it would otherwise still
@@ -511,126 +501,6 @@ impl Cluster {
             .collect()
     }
 
-    /// Moves the clock past `lease_ttl`, so that the lease of whatever nobody renews ends, in two jumps of two
-    /// thirds of it that wait for `registrations` registrations serving `op` to have renewed after each. A single
-    /// jump past the lease also ends the lease of every registration that must survive: the Backend refuses its
-    /// renewal and its responder binds it again in a new Session after a backoff that no scenario orders.
-    ///
-    /// `dead` names each killed responder whose attempt must lapse, with the call it ran: a [`Dead`] is made of
-    /// the [`Ended`] that [`Cluster::kill_responder`] answers, so every one of them has had its Session ended at
-    /// the node before the first jump. Before the second, the lease of each such attempt is read from the Backend
-    /// and must be behind the clock the second jump reaches.
-    pub async fn advance_clock_past_the_lease(
-        &self,
-        op: &str,
-        registrations: usize,
-        dead: &[Dead<'_>],
-    ) -> Result<(), ClusterError> {
-        self.advance_clock_past_the_lease_keeping(op, registrations, dead, &[])
-            .await
-    }
-
-    /// As [`Cluster::advance_clock_past_the_lease`] for a scenario whose responders that serve `op` also run the
-    /// attempts `surviving`. A heartbeat renews the registrations and then rebinds the leases of the attempts it
-    /// reports, so the wait after each jump also reads each survivor's attempt lease in the Backend and goes on
-    /// once it ends at [`crate::session_fence::rebind_floor`] or later: the clock before the jump, the step and
-    /// the lease ttl, an end that only a rebind made after the jump reaches.
-    ///
-    /// When attempts are `dead`, the second jump also waits for the attempt lease reaper of every node to sleep
-    /// again: the pass the first jump woke may still be inside its claim, and a sleep it creates after the second
-    /// jump is one that no move wakes.
-    pub async fn advance_clock_past_the_lease_keeping(
-        &self,
-        op: &str,
-        registrations: usize,
-        dead: &[Dead<'_>],
-        surviving: &[Surviving<'_>],
-    ) -> Result<(), ClusterError> {
-        let step = self.launch.timing.lease_ttl / 3 * 2;
-        let before = self.redis.registered_sessions(op).await?;
-        self.jump_and_wait_for_the_survivors(step, op, registrations, surviving)
-            .await?;
-        self.lapsing(dead, step).await?;
-        if !dead.is_empty() {
-            self.until_every_node_asleep(
-                &ostrel_core::armed_waits::reaper_label(ExpiryKind::AttemptLease).to_string(),
-            )
-            .await?;
-        }
-        self.jump_and_wait_for_the_survivors(step, op, registrations, surviving)
-            .await?;
-        let after = self.redis.registered_sessions(op).await?;
-        let new = crate::registration_credits::new_sessions(&before, &after);
-        if new.is_empty() {
-            Ok(())
-        } else {
-            Err(ClusterError::RegistrationsLapsed {
-                op: op.to_owned(),
-                new,
-            })
-        }
-    }
-
-    async fn jump_and_wait_for_the_survivors(
-        &self,
-        step: Duration,
-        op: &str,
-        registrations: usize,
-        surviving: &[Surviving<'_>],
-    ) -> Result<(), ClusterError> {
-        let step_micros = u64::try_from(step.as_micros()).unwrap_or(u64::MAX);
-        let lease_ttl_micros =
-            u64::try_from(self.launch.timing.lease_ttl.as_micros()).unwrap_or(u64::MAX);
-        let floor = crate::session_fence::rebind_floor(
-            self.backend_micros()?,
-            step_micros,
-            lease_ttl_micros,
-        );
-        self.advance_clock_renewing(step, op, registrations).await?;
-        for survivor in surviving {
-            let seen = std::sync::Mutex::new(Vec::new());
-            let waited = until("a surviving attempt's lease rebound", GRACE, || async {
-                let ends = self.redis.attempt_lease_ends(survivor.call_id).await.ok()?;
-                let rebound = crate::session_fence::rebound(&ends, floor, survivor.attempts);
-                *seen
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = ends;
-                rebound.then_some(())
-            })
-            .await;
-            if waited.is_err() {
-                let ends = seen
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                return Err(ClusterError::SurvivorNotRebound {
-                    call_id: survivor.call_id.to_owned(),
-                    ends,
-                    wanted: survivor.attempts,
-                    floor,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    async fn lapsing(&self, dead: &[Dead<'_>], step: Duration) -> Result<(), ClusterError> {
-        let reached = self
-            .backend_micros()?
-            .saturating_add(u64::try_from(step.as_micros()).unwrap_or(u64::MAX));
-        for attempt in dead {
-            let ends = self.redis.attempt_lease_ends(attempt.call_id).await?;
-            if let Some(end) = ends.into_iter().find(|end| *end > reached) {
-                return Err(ClusterError::DeadAttemptRenewed {
-                    call_id: attempt.call_id.to_owned(),
-                    end,
-                    reached,
-                });
-            }
-        }
-        Ok(())
-    }
-
     /// The Backend's time in microseconds: the clock's start (the system clock where it flows) moved by the manual
     /// clock's offset, which is what the nodes hand the Backend.
     /// The Backend's time, in microseconds since the epoch, by the clock of the nodes.
@@ -659,7 +529,7 @@ impl Cluster {
             .await
     }
 
-    /// As [`Cluster::client_on_the_manual_clock`], of the gateway at `endpoint`, such as a proxy's, which asks
+    /// As [`Deployment::client_on_the_manual_clock`], of the gateway at `endpoint`, such as a proxy's, which asks
     /// `node` for its tokens.
     pub async fn client_through_on_the_manual_clock(
         &self,
@@ -682,7 +552,7 @@ impl Cluster {
     }
 
     /// Answers once exactly `count` timers of the SDK named `wait` (see `ostrel_sdk::time::waits`) are asleep in
-    /// this process, the callers made by [`Cluster::client_on_the_manual_clock`] among them.
+    /// this process, the callers made by [`Deployment::client_on_the_manual_clock`] among them.
     pub async fn until_sdk_asleep(&self, wait: Wait, count: usize) -> Result<(), ClusterError> {
         Ok(until(
             "the SDK's timers asleep on their waits",
@@ -715,7 +585,7 @@ impl Cluster {
         .await?)
     }
 
-    /// As [`Cluster::until_sdk_wait_settled`], in the responder process `responder`, which follows the manual
+    /// As [`Deployment::until_sdk_wait_settled`], in the responder process `responder`, which follows the manual
     /// clock.
     pub async fn until_responder_wait_settled(
         &self,
@@ -797,7 +667,7 @@ impl Cluster {
 
     /// Starts a responder process of the group `group` that reaches the cluster through `node` and whose timers
     /// (its Session's heartbeat and silence against the lease, its reconnect back-off, the deadline of its
-    /// handlers) read the manual clock of the cluster, as [`Cluster::client_on_the_manual_clock`] does for a
+    /// handlers) read the manual clock of the cluster, as [`Deployment::client_on_the_manual_clock`] does for a
     /// caller.
     pub fn responder_on_the_manual_clock(
         &self,
@@ -813,7 +683,7 @@ impl Cluster {
         )
     }
 
-    /// As [`Cluster::responder_on_the_manual_clock`], of the gateway at `endpoint`, such as a proxy's, with its
+    /// As [`Deployment::responder_on_the_manual_clock`], of the gateway at `endpoint`, such as a proxy's, with its
     /// tokens from the server at `token_server`.
     pub fn responder_on_the_manual_clock_via(
         &self,
@@ -827,7 +697,7 @@ impl Cluster {
         self.start_following_the_manual_clock(&args)
     }
 
-    /// As [`Cluster::responder_on_the_manual_clock`], of a responder that also serves the `Feed` streaming ops of
+    /// As [`Deployment::responder_on_the_manual_clock`], of a responder that also serves the `Feed` streaming ops of
     /// the orders contract: its heartbeat renews its registrations only when a scenario moves the clock, so the
     /// credits it advertises change only then.
     pub fn feed_responder_on_the_manual_clock(
@@ -970,7 +840,7 @@ impl Cluster {
         .await?)
     }
 
-    /// As [`Cluster::until_exactly_instances_asleep_after`] for the first move.
+    /// As [`Deployment::until_exactly_instances_asleep_after`] for the first move.
     pub async fn until_exactly_instances_asleep(
         &self,
         node: usize,
@@ -1124,7 +994,7 @@ impl Cluster {
             .await
     }
 
-    /// As [`Cluster::until_every_instance_asleep_after`] for the first move: every live instance sleeps.
+    /// As [`Deployment::until_every_instance_asleep_after`] for the first move: every live instance sleeps.
     pub async fn until_every_instance_asleep(
         &self,
         node: usize,
@@ -1134,7 +1004,7 @@ impl Cluster {
             .await
     }
 
-    /// Moves the clock by `by` as [`Cluster::advance_clock`] does, once the heartbeat of the lease of every running
+    /// Moves the clock by `by` as [`Deployment::advance_clock`] does, once the heartbeat of the lease of every running
     /// node sleeps. The heartbeat renews the lease only when a move reaches it, so a move that lands while it is
     /// inside a renewal is one it misses: the lease then ends in the new time and the node is given up although it
     /// is alive. A scenario that moves the clock by the lease of a node and needs the nodes it did not kill to stay
@@ -1156,7 +1026,7 @@ impl Cluster {
         self.launch.timing.invoke_keepalive_interval
     }
 
-    /// Answers once the loop `label` of every running node sleeps on its wait, as [`Cluster::until_asleep`] says
+    /// Answers once the loop `label` of every running node sleeps on its wait, as [`Deployment::until_asleep`] says
     /// for one node.
     pub async fn until_every_node_asleep(&self, label: &str) -> Result<(), ClusterError> {
         let asleep: Vec<Option<u64>> = self
@@ -1202,7 +1072,7 @@ impl Cluster {
         Ok(asleep)
     }
 
-    /// Moves the clock by `by` as [`Cluster::advance_clock`] does, once the reaper of `kind` of every running node
+    /// Moves the clock by `by` as [`Deployment::advance_clock`] does, once the reaper of `kind` of every running node
     /// sleeps: a reaper applies what a move brings due only when the move reaches it asleep, and a move that lands
     /// while it is inside a pass is one it misses.
     pub async fn advance_clock_once_reapers_sleep(
@@ -1232,7 +1102,7 @@ impl Cluster {
         .await
     }
 
-    /// As [`Cluster::until_reapers_passed`] for the sweeper of the record family `kind`. The Backend expires its own records, so
+    /// As [`Deployment::until_reapers_passed`] for the sweeper of the record family `kind`. The Backend expires its own records, so
     /// a sweeper waits ten intervals and time moves by the longest of them (12 s at the default interval).
     pub async fn until_sweeps_passed(&self, kind: SweepKind) -> Result<(), ClusterError> {
         let counted = ostrel_core::metrics::sweep_kind_label(kind);
@@ -1306,7 +1176,7 @@ impl Cluster {
 
     /// Starts one more node, and answers its index.
     pub async fn spawn_node(&mut self) -> Result<usize, ClusterError> {
-        let node = Node::start(&self.launch, self.redis.url()).await?;
+        let node = Node::start(&self.launch, self.launch.backend_url.as_str()).await?;
         self.nodes.push(node);
         Ok(self.nodes.len() - 1)
     }
@@ -1314,7 +1184,7 @@ impl Cluster {
     /// Starts one more node on `ports` without adding it to the cluster, and says why it did not start. A node
     /// that exits while it starts is not started again.
     pub async fn try_node_on(&self, ports: Ports) -> Result<Node, StartError> {
-        Node::start_on(&self.launch, self.redis.url(), ports).await
+        Node::start_on(&self.launch, self.launch.backend_url.as_str(), ports).await
     }
 
     /// Starts one more node whose data listener exposes only `labels`, so that it hides every op whose
@@ -1323,7 +1193,7 @@ impl Cluster {
     pub async fn spawn_node_exposing(&mut self, labels: &[&str]) -> Result<usize, ClusterError> {
         let mut launch = self.launch.clone();
         launch.extra.listener_expose = labels.iter().map(|label| (*label).to_owned()).collect();
-        let node = Node::start(&launch, self.redis.url()).await?;
+        let node = Node::start(&launch, self.launch.backend_url.as_str()).await?;
         self.nodes.push(node);
         Ok(self.nodes.len() - 1)
     }
@@ -1338,7 +1208,7 @@ impl Cluster {
     ) -> Result<usize, ClusterError> {
         let mut launch = self.launch.clone();
         launch.extra.options = options;
-        let node = Node::start(&launch, self.redis.url()).await?;
+        let node = Node::start(&launch, self.launch.backend_url.as_str()).await?;
         self.nodes.push(node);
         Ok(self.nodes.len() - 1)
     }
@@ -1355,7 +1225,7 @@ impl Cluster {
                 "node {index} is not killed, so it is not restarted"
             ))));
         }
-        *node = Node::start(&self.launch, self.redis.url()).await?;
+        *node = Node::start(&self.launch, self.launch.backend_url.as_str()).await?;
         Ok(())
     }
 
@@ -1381,7 +1251,7 @@ impl Cluster {
             ))));
         }
         self.launch.extra.options.signing_keys = signing_keys;
-        let started = Node::start(&self.launch, self.redis.url()).await?;
+        let started = Node::start(&self.launch, self.launch.backend_url.as_str()).await?;
         if let Some(slot) = self.nodes.get_mut(index) {
             *slot = started;
         }
@@ -1403,7 +1273,7 @@ impl Cluster {
                 "the node drained and exited with {exit}"
             ))));
         }
-        let started = Node::start(&self.launch, self.redis.url()).await?;
+        let started = Node::start(&self.launch, self.launch.backend_url.as_str()).await?;
         if let Some(slot) = self.nodes.get_mut(index) {
             *slot = started;
         }
@@ -1553,7 +1423,7 @@ impl Cluster {
         .await?)
     }
 
-    /// As [`Cluster::client_through`], whose channel awaits `hook` after each connection it dials and before the
+    /// As [`Deployment::client_through`], whose channel awaits `hook` after each connection it dials and before the
     /// request that needed it is written: the hook can break a connection at the one moment no network gives on
     /// demand.
     pub async fn client_through_hooked(
@@ -1736,114 +1606,6 @@ impl Cluster {
             second_group: None,
             group_label_key: None,
         }
-    }
-
-    /// Waits until a responder that already reported itself ready serves again through the nodes as they are now,
-    /// as after a node died or restarted and the responder resumed or reopened its Session: the ready signal is
-    /// spent once, so only the node's own view shows it. A call of an op nobody serves cannot tell it from a
-    /// responder that has not registered yet: it asks the cheapest op until it is answered, and then
-    /// until the Backend lists a credit for the op again, as [`Cluster::until_credits_advertised`] says.
-    pub async fn until_serving(&self, client: &Client) -> Result<(), ClusterError> {
-        let probe = billing::IssueRequest {
-            order_id: "probe".to_owned(),
-        }
-        .encode_to_vec();
-        let last = std::sync::Mutex::new(String::new());
-        let served = until("a responder serving the contracts", GRACE * 3, || {
-            let probe = probe.clone();
-            let last = &last;
-            async move {
-                let call = Call::of(Invoices::ISSUE.parse().ok()?, probe);
-                match client.call(call).await {
-                    Completion::Response(_) => Some(()),
-                    other @ (Completion::Declared(_) | Completion::Failed(_)) => {
-                        *last
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                            format!("{other:?}");
-                        None
-                    }
-                }
-            }
-        })
-        .await;
-        served.map_err(|stalled| {
-            let last = last
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            ClusterError::Io(std::io::Error::other(format!(
-                "{stalled}; the last probe ended {last}"
-            )))
-        })?;
-        self.until_credits_advertised(Invoices::ISSUE, 1).await
-    }
-
-    /// Waits until `registrations` registrations serving `op` are listed in the Backend with a lease that is live
-    /// by its clock, and one of them advertises a credit. A responder that served a call advertises the credits it held at its last heartbeat, which is
-    /// zero when that heartbeat followed its claim and not yet the grant that gives the credit back, and a
-    /// dispatch of a call that asked for no wait ends `OVERLOADED` against that zero. No caller can tell the two states apart, so a
-    /// scenario that depends on a responder of one credit waits here after the call that used it and before the
-    /// next dispatch, and one that starts another responder waits until it is listed too.
-    pub async fn until_credits_advertised(
-        &self,
-        op: &str,
-        registrations: usize,
-    ) -> Result<(), ClusterError> {
-        let seen = std::sync::Mutex::new(String::new());
-        let advertised = until("registrations advertising a credit", GRACE, || async {
-            let listed = self.redis.registrations(op).await;
-            let now = self.backend_micros().ok()?;
-            *seen
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                format!("{listed:?} at {now}");
-            served(&listed.ok()?, registrations, now).then_some(())
-        })
-        .await;
-        advertised.map_err(|stalled| {
-            let seen = seen
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            ClusterError::Io(std::io::Error::other(format!(
-                "{stalled}; the Backend lists the registrations {seen} for {op}, and {registrations} live registrations were to be listed, one advertising a credit"
-            )))
-        })
-    }
-
-    /// Waits until `node` said, after the lines `since` counts, that the claims of every registration of `op`
-    /// settled with `unpromised` credits held by its seat, and answers the lines it said, which the next wait
-    /// starts from. A registration claims only when asked, and holds `unpromised` credits only once its
-    /// responder granted back every credit an ended attempt freed: from that line on no claim of it is in flight
-    /// or owed, and its seat holds every credit, until a call takes one. Needs
-    /// [`ClusterOptions::claiming_only_when_asked`].
-    pub async fn until_claims_settled(
-        &self,
-        node: usize,
-        op: &str,
-        unpromised: u32,
-        since: &ClaimsSettled,
-    ) -> Result<ClaimsSettled, ClusterError> {
-        let mut settled = BTreeMap::new();
-        for reg_id in self.redis.registered_ids(op).await? {
-            let before = since.0.get(&reg_id).copied().unwrap_or(0);
-            let logs = &self.node(node).logs;
-            let said = until("the claims of a registration settling", GRACE, || async {
-                let said = settled_lines(&logs.lines(), &reg_id);
-                said.iter()
-                    .skip(before)
-                    .any(|held| *held == Some(u64::from(unpromised)))
-                    .then_some(said.len())
-            })
-            .await
-            .map_err(|stalled| {
-                let said = settled_lines(&logs.lines(), &reg_id);
-                ClusterError::Io(std::io::Error::other(format!(
-                    "{stalled}; registration {reg_id} of {op} on node {node} settled with {said:?} credits held, the first {before} of them before, and was to settle with {unpromised}"
-                )))
-            })?;
-            settled.insert(reg_id, said);
-        }
-        Ok(ClaimsSettled(settled))
     }
 
     /// A control token of the cluster's admin.
@@ -2044,9 +1806,319 @@ impl Cluster {
         let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
         Ok(ControlAnswer { status, body })
     }
+
+    /// Waits until a responder that already reported itself ready serves again through the nodes as they are now,
+    /// as after a node died or restarted and the responder resumed or reopened its Session: the ready signal is
+    /// spent once, so only the node's own view shows it. A call of an op nobody serves cannot tell it from a
+    /// responder that has not registered yet: it asks the cheapest op until it is answered.
+    pub async fn until_a_probe_is_answered(&self, client: &Client) -> Result<(), ClusterError> {
+        let probe = billing::IssueRequest {
+            order_id: "probe".to_owned(),
+        }
+        .encode_to_vec();
+        let last = std::sync::Mutex::new(String::new());
+        let served = until("a responder serving the contracts", GRACE * 3, || {
+            let probe = probe.clone();
+            let last = &last;
+            async move {
+                let call = Call::of(Invoices::ISSUE.parse().ok()?, probe);
+                match client.call(call).await {
+                    Completion::Response(_) => Some(()),
+                    other @ (Completion::Declared(_) | Completion::Failed(_)) => {
+                        *last
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            format!("{other:?}");
+                        None
+                    }
+                }
+            }
+        })
+        .await;
+        served.map_err(|stalled| {
+            let last = last
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ClusterError::Io(std::io::Error::other(format!(
+                "{stalled}; the last probe ended {last}"
+            )))
+        })?;
+        Ok(())
+    }
 }
 
-impl Drop for Cluster {
+/// What only a cluster on Redis can do: read the registrations and attempt leases it keeps.
+impl Cluster {
+    /// The Session of the one responder of `group` that serves `op` and whose Session no node has ended: read it
+    /// while a single responder of the group serves `op`, before another that serves it starts, and hand it to
+    /// [`Deployment::kill_responder`]. Several live Sessions are an error: the harness never guesses which one is
+    /// a responder's.
+    pub async fn session_serving(
+        &self,
+        op: &str,
+        group: &str,
+    ) -> Result<LiveSession, ClusterError> {
+        self.session_serving_besides(op, group, &[]).await
+    }
+
+    /// Moves the clock past `lease_ttl`, so that the lease of whatever nobody renews ends, in two jumps of two
+    /// thirds of it that wait for `registrations` registrations serving `op` to have renewed after each. A single
+    /// jump past the lease also ends the lease of every registration that must survive: the Backend refuses its
+    /// renewal and its responder binds it again in a new Session after a backoff that no scenario orders.
+    ///
+    /// `dead` names each killed responder whose attempt must lapse, with the call it ran: a [`Dead`] is made of
+    /// the [`Ended`] that [`Deployment::kill_responder`] answers, so every one of them has had its Session ended at
+    /// the node before the first jump. Before the second, the lease of each such attempt is read from the Backend
+    /// and must be behind the clock the second jump reaches.
+    pub async fn advance_clock_past_the_lease(
+        &self,
+        op: &str,
+        registrations: usize,
+        dead: &[Dead<'_>],
+    ) -> Result<(), ClusterError> {
+        self.advance_clock_past_the_lease_keeping(op, registrations, dead, &[])
+            .await
+    }
+
+    /// Moves the clock by `by` as [`Deployment::advance_clock`] does and answers once `registrations` registrations
+    /// serving `op` hold a lease that ends later than any lease held before the move could. A responder renews its lease by a heartbeat that runs
+    /// on real time, so a scenario that moves the clock by more than a lease in all, between two heartbeats, finds
+    /// the registration lapsed and the call it dispatches next ended `NO_RESPONDERS`.
+    pub async fn advance_clock_renewing(
+        &self,
+        by: Duration,
+        op: &str,
+        registrations: usize,
+    ) -> Result<(), ClusterError> {
+        crate::lease_jump::within_the_lease(by, self.launch.timing.lease_ttl)?;
+        let before = self.redis.registrations(op).await?;
+        let floor = before
+            .iter()
+            .map(|registration| registration.expires_at)
+            .max()
+            .unwrap_or_default()
+            .saturating_add(u64::try_from(by.as_micros()).unwrap_or(u64::MAX));
+        self.advance_clock(by).await?;
+        let seen = std::sync::Mutex::new(String::new());
+        let waited = until("registrations renewing their lease", GRACE, || async {
+            let listed = self.redis.registrations(op).await.ok()?;
+            *seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = format!("{listed:?}");
+            renewed(&listed, floor, registrations).then_some(())
+        })
+        .await;
+        waited.map_err(|stalled| {
+            let seen = seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ClusterError::Io(std::io::Error::other(format!(
+                "{stalled}; the Backend lists the registrations {seen} for {op}, and {registrations} were to end at {floor} or later"
+            )))
+        })
+    }
+
+    /// As [`Cluster::session_serving`], for a responder started after those whose Sessions are `known`.
+    pub async fn session_serving_besides(
+        &self,
+        op: &str,
+        group: &str,
+        known: &[&LiveSession],
+    ) -> Result<LiveSession, ClusterError> {
+        let registered = self
+            .redis
+            .registered_sessions_of(op, |registered_group| registered_group == group)
+            .await?;
+        let mut ended = self.ended_sessions();
+        ended.extend(known.iter().map(|session| session.as_str().to_owned()));
+        the_one_live_session(&registered, &ended).map_err(|live| ClusterError::SessionNotTold {
+            op: op.to_owned(),
+            group: group.to_owned(),
+            live,
+        })
+    }
+
+    /// As [`Cluster::advance_clock_past_the_lease`] for a scenario whose responders that serve `op` also run the
+    /// attempts `surviving`. A heartbeat renews the registrations and then rebinds the leases of the attempts it
+    /// reports, so the wait after each jump also reads each survivor's attempt lease in the Backend and goes on
+    /// once it ends at [`crate::session_fence::rebind_floor`] or later: the clock before the jump, the step and
+    /// the lease ttl, an end that only a rebind made after the jump reaches.
+    ///
+    /// When attempts are `dead`, the second jump also waits for the attempt lease reaper of every node to sleep
+    /// again: the pass the first jump woke may still be inside its claim, and a sleep it creates after the second
+    /// jump is one that no move wakes.
+    pub async fn advance_clock_past_the_lease_keeping(
+        &self,
+        op: &str,
+        registrations: usize,
+        dead: &[Dead<'_>],
+        surviving: &[Surviving<'_>],
+    ) -> Result<(), ClusterError> {
+        let step = self.launch.timing.lease_ttl / 3 * 2;
+        let before = self.redis.registered_sessions(op).await?;
+        self.jump_and_wait_for_the_survivors(step, op, registrations, surviving)
+            .await?;
+        self.lapsing(dead, step).await?;
+        if !dead.is_empty() {
+            self.until_every_node_asleep(
+                &ostrel_core::armed_waits::reaper_label(ExpiryKind::AttemptLease).to_string(),
+            )
+            .await?;
+        }
+        self.jump_and_wait_for_the_survivors(step, op, registrations, surviving)
+            .await?;
+        let after = self.redis.registered_sessions(op).await?;
+        let new = crate::registration_credits::new_sessions(&before, &after);
+        if new.is_empty() {
+            Ok(())
+        } else {
+            Err(ClusterError::RegistrationsLapsed {
+                op: op.to_owned(),
+                new,
+            })
+        }
+    }
+
+    async fn jump_and_wait_for_the_survivors(
+        &self,
+        step: Duration,
+        op: &str,
+        registrations: usize,
+        surviving: &[Surviving<'_>],
+    ) -> Result<(), ClusterError> {
+        let step_micros = u64::try_from(step.as_micros()).unwrap_or(u64::MAX);
+        let lease_ttl_micros =
+            u64::try_from(self.launch.timing.lease_ttl.as_micros()).unwrap_or(u64::MAX);
+        let floor = crate::session_fence::rebind_floor(
+            self.backend_micros()?,
+            step_micros,
+            lease_ttl_micros,
+        );
+        self.advance_clock_renewing(step, op, registrations).await?;
+        for survivor in surviving {
+            let seen = std::sync::Mutex::new(Vec::new());
+            let waited = until("a surviving attempt's lease rebound", GRACE, || async {
+                let ends = self.redis.attempt_lease_ends(survivor.call_id).await.ok()?;
+                let rebound = crate::session_fence::rebound(&ends, floor, survivor.attempts);
+                *seen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = ends;
+                rebound.then_some(())
+            })
+            .await;
+            if waited.is_err() {
+                let ends = seen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                return Err(ClusterError::SurvivorNotRebound {
+                    call_id: survivor.call_id.to_owned(),
+                    ends,
+                    wanted: survivor.attempts,
+                    floor,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn lapsing(&self, dead: &[Dead<'_>], step: Duration) -> Result<(), ClusterError> {
+        let reached = self
+            .backend_micros()?
+            .saturating_add(u64::try_from(step.as_micros()).unwrap_or(u64::MAX));
+        for attempt in dead {
+            let ends = self.redis.attempt_lease_ends(attempt.call_id).await?;
+            if let Some(end) = ends.into_iter().find(|end| *end > reached) {
+                return Err(ClusterError::DeadAttemptRenewed {
+                    call_id: attempt.call_id.to_owned(),
+                    end,
+                    reached,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits until `registrations` registrations serving `op` are listed in the Backend with a lease that is live
+    /// by its clock, and one of them advertises a credit. A responder that served a call advertises the credits it held at its last heartbeat, which is
+    /// zero when that heartbeat followed its claim and not yet the grant that gives the credit back, and a
+    /// dispatch of a call that asked for no wait ends `OVERLOADED` against that zero. No caller can tell the two states apart, so a
+    /// scenario that depends on a responder of one credit waits here after the call that used it and before the
+    /// next dispatch, and one that starts another responder waits until it is listed too.
+    pub async fn until_credits_advertised(
+        &self,
+        op: &str,
+        registrations: usize,
+    ) -> Result<(), ClusterError> {
+        let seen = std::sync::Mutex::new(String::new());
+        let advertised = until("registrations advertising a credit", GRACE, || async {
+            let listed = self.redis.registrations(op).await;
+            let now = self.backend_micros().ok()?;
+            *seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                format!("{listed:?} at {now}");
+            served(&listed.ok()?, registrations, now).then_some(())
+        })
+        .await;
+        advertised.map_err(|stalled| {
+            let seen = seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ClusterError::Io(std::io::Error::other(format!(
+                "{stalled}; the Backend lists the registrations {seen} for {op}, and {registrations} live registrations were to be listed, one advertising a credit"
+            )))
+        })
+    }
+
+    /// Waits until `node` said, after the lines `since` counts, that the claims of every registration of `op`
+    /// settled with `unpromised` credits held by its seat, and answers the lines it said, which the next wait
+    /// starts from. A registration claims only when asked, and holds `unpromised` credits only once its
+    /// responder granted back every credit an ended attempt freed: from that line on no claim of it is in flight
+    /// or owed, and its seat holds every credit, until a call takes one. Needs
+    /// [`ClusterOptions::claiming_only_when_asked`].
+    pub async fn until_claims_settled(
+        &self,
+        node: usize,
+        op: &str,
+        unpromised: u32,
+        since: &ClaimsSettled,
+    ) -> Result<ClaimsSettled, ClusterError> {
+        let mut settled = BTreeMap::new();
+        for reg_id in self.redis.registered_ids(op).await? {
+            let before = since.0.get(&reg_id).copied().unwrap_or(0);
+            let logs = &self.node(node).logs;
+            let said = until("the claims of a registration settling", GRACE, || async {
+                let said = settled_lines(&logs.lines(), &reg_id);
+                said.iter()
+                    .skip(before)
+                    .any(|held| *held == Some(u64::from(unpromised)))
+                    .then_some(said.len())
+            })
+            .await
+            .map_err(|stalled| {
+                let said = settled_lines(&logs.lines(), &reg_id);
+                ClusterError::Io(std::io::Error::other(format!(
+                    "{stalled}; registration {reg_id} of {op} on node {node} settled with {said:?} credits held, the first {before} of them before, and was to settle with {unpromised}"
+                )))
+            })?;
+            settled.insert(reg_id, said);
+        }
+        Ok(ClaimsSettled(settled))
+    }
+
+    /// Waits until a responder that already reported itself ready serves again through the nodes as they are now,
+    /// as after a node died or restarted and the responder resumed or reopened its Session: the ready signal is
+    /// spent once, so only the node's own view shows it. A call of an op nobody serves cannot tell it from a
+    /// responder that has not registered yet: it asks the cheapest op until it is answered, and then
+    /// until the Backend lists a credit for the op again, as [`Cluster::until_credits_advertised`] says.
+    pub async fn until_serving(&self, client: &Client) -> Result<(), ClusterError> {
+        self.until_a_probe_is_answered(client).await?;
+        self.until_credits_advertised(Invoices::ISSUE, 1).await
+    }
+}
+
+impl Drop for Deployment {
     fn drop(&mut self) {
         drop(std::fs::remove_dir_all(&self.launch.dir));
     }
@@ -2067,7 +2139,7 @@ fn io_error(error: impl std::fmt::Display) -> ClusterError {
     ClusterError::Io(std::io::Error::other(error.to_string()))
 }
 
-/// Runs `ostrel migrate` against the cluster's Redis.
+/// Runs `ostrel migrate` against the cluster's Backend.
 async fn migrate(launch: &Launch) -> Result<(), ClusterError> {
     let config = NodeConfig {
         cluster_name: launch.cluster_name.clone(),
@@ -2084,7 +2156,7 @@ async fn migrate(launch: &Launch) -> Result<(), ClusterError> {
         .arg("--config")
         .arg(&path)
         .arg("migrate")
-        .env(REDIS_URL_VAR, &launch.redis_url)
+        .envs(launch.extra.backend.environment(&launch.backend_url))
         .env(SIGNING_KEYS_VAR, launch.extra.options.signing_keys_json());
     if launch.extra.options.manual_clock {
         migrating
@@ -2106,14 +2178,14 @@ async fn migrate(launch: &Launch) -> Result<(), ClusterError> {
 /// Starts `count` nodes at once, which answer in the order they became ready.
 async fn started_together(
     launch: &Launch,
-    redis_url: &str,
+    backend_url: &str,
     count: usize,
 ) -> Result<Vec<Node>, ClusterError> {
     let mut starting = tokio::task::JoinSet::new();
     for _node in 0..count {
         let launch = launch.clone();
-        let redis_url = redis_url.to_owned();
-        starting.spawn(async move { Node::start(&launch, &redis_url).await });
+        let backend_url = backend_url.to_owned();
+        starting.spawn(async move { Node::start(&launch, &backend_url).await });
     }
     let mut nodes = Vec::with_capacity(count);
     while let Some(joined) = starting.join_next().await {

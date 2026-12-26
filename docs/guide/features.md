@@ -46,7 +46,7 @@ What Ostrel does, grouped by concern. Every item links to the section of the [sp
 
 ## Deployment
 
-- One stateless binary, horizontally scalable; all shared state in a pluggable **Backend** (in-memory or Redis in v1). ([§6](../spec/06-deployment-runtime.md), [§19](../spec/19-backend-abstraction.md))
+- One stateless binary, horizontally scalable; all shared state in a pluggable **Backend** (in-memory, Redis or Postgres). ([§6](../spec/06-deployment-runtime.md), [§19](../spec/19-backend-abstraction.md))
 - Kubernetes-native: Deployment + HPA, a `migrate` Job, probes, graceful drain that moves clients elsewhere without failing in-flight unary calls. ([§6](../spec/06-deployment-runtime.md))
 - Two edges: a gRPC listener for SDKs and an HTTP+SSE listener for browsers and external clients — plain `POST`, long-poll, async calls and server-sent events, with JSON transcoding. ([§23](../spec/23-edge-grpc.md), [§24](../spec/24-edge-http.md))
 - `ostrel dev` for a zero-config local node. ([§5](../spec/05-binary-subcommands.md))

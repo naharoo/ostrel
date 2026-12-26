@@ -4,7 +4,7 @@ use ostrel_config::ListenerKind;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{Attachment, Finished};
 use ostrel_core::call_conversation::{
-    Answered, Asked, BranchSink, Cause, Drained, Over, PartyLink, Seams, converse_until_settled,
+    Answered, Asked, BranchSink, Drained, Over, PartyLink, Seams, converse_until_settled,
 };
 pub(crate) use ostrel_core::call_conversation::{BranchFrames, Given, Open, ProgressFrames};
 use ostrel_core::caller_stream::{CallerStream, StreamFrame, Takes};
@@ -178,11 +178,11 @@ impl<F: Send> PartyLink for GrpcLink<'_, F> {
         self.client.stream.is_some()
     }
 
-    async fn forward_stream(&mut self, cause: Cause) -> Open {
+    async fn forward_stream(&mut self) -> Open {
         match self.client.stream.as_mut() {
             Some(stream) => {
                 stream
-                    .forward(&self.service.calls, cause, &mut CallerFrames(self.sink))
+                    .forward(&self.service.calls, &mut CallerFrames(self.sink))
                     .await
             }
             None => Open::Yes,

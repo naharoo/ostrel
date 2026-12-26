@@ -40,6 +40,7 @@ fn probe_of_the_clock() -> Result<Option<Served>, Box<dyn std::error::Error>> {
         .filter(|t| !t.is_empty())
         .ok_or_else(|| format!("{CLOCK_TOKEN_VAR} names no launch"))?;
     let clock = Arc::new(FileClock::new(path.clone())?);
+    ostrel_backend_postgres::install_process_clock(Arc::clone(&clock) as Arc<dyn Clock>);
     ostrel_backend_redis::install_process_clock(Arc::clone(&clock) as Arc<dyn Clock>);
     ostrel_core::node_clock::forced_refresh::install_local_clock(
         Arc::clone(&clock) as Arc<dyn Clock>

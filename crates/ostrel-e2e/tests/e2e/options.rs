@@ -261,7 +261,7 @@ async fn a_request_over_the_payload_limit_a_scenario_sets_is_rejected_payload_to
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn options_that_contradict_each_other_stop_the_cluster_before_anything_starts() -> Test {
+async fn options_that_contradict_each_other_refuse_the_cluster_before_any_node_starts() -> Test {
     let doubled = ClientSpec::with_secret(OTHER_CLIENT, "other-secret")?;
 
     let started = cluster_with(configured(

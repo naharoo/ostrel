@@ -1,4 +1,5 @@
 pub(crate) mod scripted_control;
+pub(crate) mod with_capabilities;
 
 /// An address that refuses every connection for as long as the returned socket lives: it is bound, so no other
 /// process can take its port, and it never listens.

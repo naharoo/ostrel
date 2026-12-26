@@ -35,9 +35,18 @@ account-guard:
 skills:
     cargo xtask skills
 
+# The run of the Postgres Backend's conformance binary: the one set of tests that CI runs apart, in shards
+postgres_conformance := 'package(ostrel-backend-postgres) & binary(conformance)'
+
+# Set by the `ready` job of CI, which leaves that run to the `conformance-postgres` jobs; never set locally, where
+# `just ready` runs everything
+postgres_conformance_elsewhere := env("OSTREL_POSTGRES_CONFORMANCE_IN_SHARDS", "")
+
+test_filter := if postgres_conformance_elsewhere == "" { "all()" } else { "not (" + postgres_conformance + ")" }
+
 # Unit, integration and doc tests, without the end-to-end suite
 test:
-    cargo nextest run --workspace --all-features --locked --exclude ostrel-e2e --no-tests=warn
+    cargo nextest run --workspace --all-features --locked --exclude ostrel-e2e --no-tests=warn -E '{{test_filter}}'
     cargo nextest run --package ostrel --locked --no-tests=warn
     cargo test --doc --workspace --all-features --locked
 
@@ -48,6 +57,10 @@ test-crate crate:
 # Backend conformance tests
 conformance:
     cargo nextest run --workspace --all-features --locked --no-tests=warn -E 'test(/conformance/)'
+
+# One shard of the Postgres Backend's conformance run, which CI plays in parallel, for example: just conformance-postgres-shard 1 4
+conformance-postgres-shard shard shards:
+    cargo nextest run --package ostrel-backend-postgres --all-features --locked --no-tests=fail -E '{{postgres_conformance}}' --partition count:{{shard}}/{{shards}}
 
 # The fixtures every ported SDK plays the cross-language matrix with, built where the matrix looks for them.
 # A run that asks for the matrix (CI, or OSTREL_E2E_POLYGLOT) needs this first; a port adds its recipe here when
@@ -148,7 +161,7 @@ coverage:
     cargo llvm-cov report --lcov --output-path lcov.info
     cargo llvm-cov report --summary-only
 
-# Benchmarks of the ostrel binary (built with its profiling feature, in a build of its own so that no test-only feature of another crate is switched on in it): real nodes limited to 2 CPUs by affinity over the SDK, on a Redis limited to 2 vCPU and 3 GiB and on the memory Backend (needs Docker), each benchmark --runs times (default 5) with median and spread, and --connections; asserts no number
+# Benchmarks of the ostrel binary (built with its profiling feature, in a build of its own so that no test-only feature of another crate is switched on in it): real nodes limited to 2 CPUs by affinity over the SDK, on a Redis and on a Postgres (`--backend postgres`, `all`) each limited to 2 vCPU and 3 GiB and on the memory Backend (needs Docker), each benchmark --runs times (default 5) with median and spread, and --connections; asserts no number
 bench *args:
     cargo build --release --locked --package ostrel --features profiling
     cargo build --release --locked --package ostrel-e2e --bin ostrel-e2e-responder

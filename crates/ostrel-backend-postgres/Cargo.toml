@@ -1,0 +1,46 @@
+[package]
+name = "ostrel-backend-postgres"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Backend time comes from the node's injected clock instead of the database: for the conformance suite and the
+# end-to-end harness, never built into a product.
+test-clock = []
+
+[dependencies]
+async-trait = { workspace = true }
+deadpool-postgres = { workspace = true }
+futures-core = { workspace = true }
+ostrel-backend = { path = "../ostrel-backend" }
+ostrel-config = { path = "../ostrel-config" }
+ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
+ostrel-proto = { path = "../ostrel-proto" }
+ostrel-values = { path = "../ostrel-values" }
+postgres-types = { workspace = true }
+prost = { workspace = true }
+rustls = { workspace = true, features = ["ring"] }
+rustls-native-certs = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio-postgres = { workspace = true }
+tokio-postgres-rustls = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+bytes = { workspace = true }
+ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
+rcgen = { workspace = true }
+testcontainers = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "rt", "macros", "net", "sync", "test-util", "time"] }
+uuid = { workspace = true }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "conformance"
+required-features = ["test-clock"]

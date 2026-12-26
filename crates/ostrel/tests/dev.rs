@@ -1101,11 +1101,12 @@ const KEEPALIVE_OPTIONS_NAME: &str = "socket2::TcpKeepalive";
 
 /// The crates the `ostrel` binary links, directly or through another, which could bind a port. Every crate
 /// the workspace holds is either here or in `NOT_LINKED_BY_THE_NODE`, so a new crate must be placed.
-const LINKED_BY_THE_NODE: [&str; 15] = [
+const LINKED_BY_THE_NODE: [&str; 16] = [
     "ostrel",
     "ostrel-auth",
     "ostrel-backend",
     "ostrel-backend-memory",
+    "ostrel-backend-postgres",
     "ostrel-backend-redis",
     "ostrel-codegen",
     "ostrel-config",

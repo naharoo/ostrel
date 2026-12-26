@@ -127,10 +127,13 @@ resource "aws_iam_role_policy" "bench_host" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = concat(
+      # On Postgres the host also reads the nodes' URL: `bench-cluster bootstrap` sets the serving role's password
+      # from it, and the master role the host already reads may become the serving role anyway (the bootstrap grants
+      # it the membership the schema drops need), so this widens nothing.
       [{
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue"]
-        Resource = [for key in ["bench_admin_url", "bench_runner_url", "client_secret", "admin_client_secret"] : aws_secretsmanager_secret.bench[key].arn]
+        Resource = [for key in concat(["bench_admin_url", "bench_runner_url", "client_secret", "admin_client_secret"], var.rds_enabled ? ["node_backend_url"] : []) : aws_secretsmanager_secret.bench[key].arn]
       }],
       local.ecs_control_statements,
     )
@@ -215,7 +218,7 @@ resource "aws_iam_role_policy" "agent" {
         },
         {
           Effect   = "Allow"
-          Action   = ["elasticache:DescribeReplicationGroups", "elasticache:DescribeCacheClusters"]
+          Action   = ["elasticache:DescribeReplicationGroups", "elasticache:DescribeCacheClusters", "rds:DescribeDBInstances"]
           Resource = "*"
         },
         {

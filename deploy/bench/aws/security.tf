@@ -24,12 +24,31 @@ resource "aws_security_group" "node" {
   tags = merge(local.tags, { Name = "ostrel-bench-node" })
 }
 
+# As the cache resources of valkey.tf: the group gained a count when RDS became an alternative, and on a cell that
+# keeps the cache (valkey_enabled = true) a state applied before that plans a move, never a destroy-and-create.
+moved {
+  from = aws_security_group.valkey
+  to   = aws_security_group.valkey[0]
+}
+
 resource "aws_security_group" "valkey" {
+  count = var.valkey_enabled ? 1 : 0
+
   name        = "ostrel-bench-valkey"
   description = "The cache: the nodes and the bench host on 6379"
   vpc_id      = aws_vpc.bench.id
 
   tags = merge(local.tags, { Name = "ostrel-bench-valkey" })
+}
+
+resource "aws_security_group" "postgres" {
+  count = var.rds_enabled ? 1 : 0
+
+  name        = "ostrel-bench-postgres"
+  description = "The database: the nodes and the bench host on 5432"
+  vpc_id      = aws_vpc.bench.id
+
+  tags = merge(local.tags, { Name = "ostrel-bench-postgres" })
 }
 
 resource "aws_security_group" "endpoints" {
@@ -51,18 +70,38 @@ locals {
       }
     },
     {
-      valkey_from_node = {
-        to     = aws_security_group.valkey.id
-        from   = aws_security_group.node.id
+      for name, rule in {
+        valkey_from_node = {
+          from   = aws_security_group.node.id
+          reason = "The Backend of the nodes"
+        }
+        valkey_from_bench_host = {
+          from   = aws_security_group.bench_host.id
+          reason = "INFO, the in-process benchmarks and the reset"
+        }
+        } : name => {
+        to     = aws_security_group.valkey[0].id
+        from   = rule.from
         port   = 6379
-        reason = "The Backend of the nodes"
-      }
-      valkey_from_bench_host = {
-        to     = aws_security_group.valkey.id
-        from   = aws_security_group.bench_host.id
-        port   = 6379
-        reason = "INFO, the in-process benchmarks and the reset"
-      }
+        reason = rule.reason
+      } if var.valkey_enabled
+    },
+    {
+      for name, rule in {
+        postgres_from_node = {
+          from   = aws_security_group.node.id
+          reason = "The Backend of the nodes"
+        }
+        postgres_from_bench_host = {
+          from   = aws_security_group.bench_host.id
+          reason = "The in-process benchmarks, the bootstrap and the schema drops of the reset"
+        }
+        } : name => {
+        to     = aws_security_group.postgres[0].id
+        from   = rule.from
+        port   = 5432
+        reason = rule.reason
+      } if var.rds_enabled
     },
     {
       for name, group in {

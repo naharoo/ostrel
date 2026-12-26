@@ -126,7 +126,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             with_backend("backend:\n  kind: memory\n  bogus: 1\n"),
-            "unknown field `bogus`, expected one of kind, redis",
+            "unknown field `bogus`, expected one of kind, redis, postgres",
         ),
         (
             with_backend(&format!("{redis}    bogus: 1\n")),
@@ -600,4 +600,57 @@ observability:
 fn secret_references_is_empty_without_secrets() {
     let config = ClusterConfig::from_yaml(MINIMAL_CONFIG).unwrap();
     assert_eq!(config.secret_references(), []);
+}
+
+#[test]
+fn secret_references_name_the_postgres_url_the_listen_url_and_the_client_key() {
+    let config = ClusterConfig::from_yaml(
+        "\
+cluster: { name: t }
+backend:
+  kind: postgres
+  postgres:
+    url_env: OSTREL_POSTGRES_URL
+    tls: { enabled: true, client_cert: { cert_file: /etc/client.pem, key_env: OSTREL_POSTGRES_KEY } }
+    notifications: { url_file: /run/listen-url }
+listeners: []
+",
+    )
+    .unwrap();
+    let listed: Vec<(String, SecretRef)> = config
+        .secret_references()
+        .into_iter()
+        .map(|named| (named.key, named.reference.clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            (
+                "backend.postgres.url".to_owned(),
+                SecretRef::Env("OSTREL_POSTGRES_URL".to_owned())
+            ),
+            (
+                "backend.postgres.tls.client_cert.key".to_owned(),
+                SecretRef::Env("OSTREL_POSTGRES_KEY".to_owned())
+            ),
+            (
+                "backend.postgres.notifications.url".to_owned(),
+                SecretRef::File(PathBuf::from("/run/listen-url"))
+            ),
+        ]
+    );
+}
+
+#[test]
+fn secret_references_hold_no_postgres_listen_url_when_none_is_set() {
+    let config = ClusterConfig::from_yaml(
+        "cluster: { name: t }\nbackend:\n  kind: postgres\n  postgres:\n    url_file: /run/url\nlisteners: []\n",
+    )
+    .unwrap();
+    let keys: Vec<String> = config
+        .secret_references()
+        .into_iter()
+        .map(|named| named.key)
+        .collect();
+    assert_eq!(keys, ["backend.postgres.url"]);
 }

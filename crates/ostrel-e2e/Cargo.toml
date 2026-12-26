@@ -14,6 +14,7 @@ futures-core = { workspace = true }
 ostrel = { path = "../ostrel", features = ["aws-kms"] }
 ostrel-auth = { path = "../ostrel-auth" }
 ostrel-backend = { path = "../ostrel-backend" }
+ostrel-backend-postgres = { path = "../ostrel-backend-postgres", features = ["test-clock"] }
 ostrel-backend-redis = { path = "../ostrel-backend-redis", features = ["test-clock"] }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-core = { path = "../ostrel-core", features = ["test-clock"] }

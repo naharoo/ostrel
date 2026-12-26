@@ -41,7 +41,7 @@ override_resource {
 }
 
 override_resource {
-  target = aws_security_group.valkey
+  target = aws_security_group.valkey[0]
   values = {
     id = "sg-valkey"
   }
@@ -138,6 +138,7 @@ override_data {
 }
 
 variables {
+  valkey_enabled           = true
   agent_trusted_role_arn   = "arn:aws:iam::123456789012:role/example-maintainer"
   signing_keys             = "{\"keys\":[{\"kid\":\"example\"}]}"
   client_secret            = "example-client-secret"
@@ -162,7 +163,7 @@ run "the_hot_path_is_one_zone_chosen_by_its_id" {
     error_message = "no subnet may name its zone by name: a name is not the same physical zone in every account"
   }
   assert {
-    condition     = length(aws_elasticache_replication_group.bench.preferred_cache_cluster_azs) == 1 && aws_elasticache_replication_group.bench.preferred_cache_cluster_azs[0] == "mock-zone-a"
+    condition     = length(aws_elasticache_replication_group.bench[0].preferred_cache_cluster_azs) == 1 && aws_elasticache_replication_group.bench[0].preferred_cache_cluster_azs[0] == "mock-zone-a"
     error_message = "the cache must be placed in the zone the ID resolves to"
   }
   assert {
@@ -214,7 +215,7 @@ run "the_nodes_are_reached_by_the_bench_host_on_four_ports_and_by_nobody_else" {
   assert {
     condition = alltrue([
       for description in concat(
-        [for group in [aws_security_group.bench_host, aws_security_group.node_host, aws_security_group.node, aws_security_group.valkey, aws_security_group.endpoints] : group.description],
+        [for group in [aws_security_group.bench_host, aws_security_group.node_host, aws_security_group.node, aws_security_group.valkey[0], aws_security_group.endpoints] : group.description],
         [for rule in aws_vpc_security_group_ingress_rule.allowed : rule.description],
         [for rule in aws_vpc_security_group_egress_rule.everywhere : rule.description],
       ) : can(regex("^[a-zA-Z0-9. _:/()#,@\\[\\]+=&;{}!$*-]*$", description))
@@ -227,15 +228,15 @@ run "the_backend_is_reached_only_from_the_hot_path_groups_on_6379" {
   command = apply
 
   assert {
-    condition     = toset([for r in values(aws_vpc_security_group_ingress_rule.allowed) : r.referenced_security_group_id if r.security_group_id == aws_security_group.valkey.id]) == toset([aws_security_group.node.id, aws_security_group.bench_host.id])
+    condition     = toset([for r in values(aws_vpc_security_group_ingress_rule.allowed) : r.referenced_security_group_id if r.security_group_id == aws_security_group.valkey[0].id]) == toset([aws_security_group.node.id, aws_security_group.bench_host.id])
     error_message = "the cache must accept the nodes' group and the bench host's group and no other source"
   }
   assert {
-    condition     = alltrue([for r in values(aws_vpc_security_group_ingress_rule.allowed) : r.from_port == 6379 && r.to_port == 6379 && r.ip_protocol == "tcp" if r.security_group_id == aws_security_group.valkey.id])
+    condition     = alltrue([for r in values(aws_vpc_security_group_ingress_rule.allowed) : r.from_port == 6379 && r.to_port == 6379 && r.ip_protocol == "tcp" if r.security_group_id == aws_security_group.valkey[0].id])
     error_message = "the cache must accept 6379 over tcp and nothing else"
   }
   assert {
-    condition     = toset(aws_elasticache_replication_group.bench.security_group_ids) == toset([aws_security_group.valkey.id])
+    condition     = toset(aws_elasticache_replication_group.bench[0].security_group_ids) == toset([aws_security_group.valkey[0].id])
     error_message = "the cache must wear the cache group alone"
   }
 }
@@ -244,51 +245,51 @@ run "the_cache_is_valkey_with_cluster_mode_disabled_tls_rbac_and_noeviction" {
   command = apply
 
   assert {
-    condition     = aws_elasticache_replication_group.bench.engine == "valkey" && startswith(aws_elasticache_replication_group.bench.engine_version, "8.")
+    condition     = aws_elasticache_replication_group.bench[0].engine == "valkey" && startswith(aws_elasticache_replication_group.bench[0].engine_version, "8.")
     error_message = "Valkey 8.x"
   }
   assert {
-    condition     = aws_elasticache_replication_group.bench.cluster_mode == "disabled" && aws_elasticache_replication_group.bench.num_cache_clusters == 1 && !aws_elasticache_replication_group.bench.automatic_failover_enabled
+    condition     = aws_elasticache_replication_group.bench[0].cluster_mode == "disabled" && aws_elasticache_replication_group.bench[0].num_cache_clusters == 1 && !aws_elasticache_replication_group.bench[0].automatic_failover_enabled
     error_message = "cluster mode disabled, one primary and no replica by default"
   }
   assert {
-    condition     = aws_elasticache_replication_group.bench.node_type == "cache.t4g.medium" && var.node_type == "cache.t4g.medium"
+    condition     = aws_elasticache_replication_group.bench[0].node_type == "cache.t4g.medium" && var.node_type == "cache.t4g.medium"
     error_message = "the cache type defaults to the one the spec names"
   }
   assert {
-    condition     = aws_elasticache_replication_group.bench.transit_encryption_enabled && aws_elasticache_replication_group.bench.transit_encryption_mode == "required" && aws_elasticache_replication_group.bench.at_rest_encryption_enabled
+    condition     = aws_elasticache_replication_group.bench[0].transit_encryption_enabled && aws_elasticache_replication_group.bench[0].transit_encryption_mode == "required" && aws_elasticache_replication_group.bench[0].at_rest_encryption_enabled
     error_message = "TLS in transit must be required"
   }
   assert {
-    condition     = aws_elasticache_replication_group.bench.snapshot_retention_limit == 0
+    condition     = aws_elasticache_replication_group.bench[0].snapshot_retention_limit == 0
     error_message = "snapshots are off"
   }
   assert {
-    condition     = aws_elasticache_replication_group.bench.port == 6379
+    condition     = aws_elasticache_replication_group.bench[0].port == 6379
     error_message = "the cache listens on 6379"
   }
   assert {
-    condition     = aws_elasticache_parameter_group.bench.family == "valkey8" && one([for p in aws_elasticache_parameter_group.bench.parameter : p.value if p.name == "maxmemory-policy"]) == "noeviction"
+    condition     = aws_elasticache_parameter_group.bench[0].family == "valkey8" && one([for p in aws_elasticache_parameter_group.bench[0].parameter : p.value if p.name == "maxmemory-policy"]) == "noeviction"
     error_message = "the parameter group must set maxmemory-policy to noeviction: ElastiCache refuses CONFIG, so a node cannot check it"
   }
   assert {
-    condition     = aws_elasticache_replication_group.bench.parameter_group_name == aws_elasticache_parameter_group.bench.name
+    condition     = aws_elasticache_replication_group.bench[0].parameter_group_name == aws_elasticache_parameter_group.bench[0].name
     error_message = "the cache must use that parameter group"
   }
   assert {
-    condition     = toset(aws_elasticache_replication_group.bench.user_group_ids) == toset([aws_elasticache_user_group.bench.user_group_id])
+    condition     = toset(aws_elasticache_replication_group.bench[0].user_group_ids) == toset([aws_elasticache_user_group.bench[0].user_group_id])
     error_message = "the cache must be guarded by the user group"
   }
   assert {
-    condition     = aws_elasticache_user.default.user_name == "default" && aws_elasticache_user.default.access_string == "off ~keys* -@all +get"
+    condition     = aws_elasticache_user.default[0].user_name == "default" && aws_elasticache_user.default[0].access_string == "off ~keys* -@all +get"
     error_message = "the mandatory default user must be switched off, written in the canonical form the API stores"
   }
   assert {
-    condition     = [for mode in aws_elasticache_user.default.authentication_mode : mode.type] == ["password"]
+    condition     = [for mode in aws_elasticache_user.default[0].authentication_mode : mode.type] == ["password"]
     error_message = "Valkey refuses no-password-required: the switched-off default user carries an unused password"
   }
   assert {
-    condition     = toset(aws_elasticache_user_group.bench.user_ids) == toset([aws_elasticache_user.default.user_id, aws_elasticache_user.node.user_id, aws_elasticache_user.bench_admin.user_id, aws_elasticache_user.bench_runner.user_id])
+    condition     = toset(aws_elasticache_user_group.bench[0].user_ids) == toset([aws_elasticache_user.default[0].user_id, aws_elasticache_user.node[0].user_id, aws_elasticache_user.bench_admin[0].user_id, aws_elasticache_user.bench_runner[0].user_id])
     error_message = "the group holds the switched-off default and the three users, and no other"
   }
 }
@@ -297,23 +298,23 @@ run "each_user_has_the_rule_of_its_role_and_no_wider" {
   command = apply
 
   assert {
-    condition     = aws_elasticache_user.node.access_string == "on ~ostrel:* resetchannels &ostrel:* -@all +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get"
+    condition     = aws_elasticache_user.node[0].access_string == "on ~ostrel:* resetchannels &ostrel:* -@all +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get"
     error_message = "the nodes' user must have the operations guide's rule exactly, over the key prefix"
   }
   assert {
-    condition     = aws_elasticache_user.bench_admin.access_string == "on ~ostrel:* ~bench-* -@all +@connection -@dangerous +info +scan +unlink"
+    condition     = aws_elasticache_user.bench_admin[0].access_string == "on ~ostrel:* ~bench-* -@all +@connection -@dangerous +info +scan +unlink"
     error_message = "bench-admin may connect without the dangerous commands (CLIENT KILL and PAUSE), read INFO, scan, and unlink keys of the node prefix and of the harness's own prefix, and nothing else"
   }
   assert {
-    condition     = aws_elasticache_user.bench_runner.access_string == "on ~bench-* resetchannels &bench-* -@all +@read +@write +@scripting +@pubsub +@connection -@dangerous -script|flush -script|kill -function +info +time +config|get"
+    condition     = aws_elasticache_user.bench_runner[0].access_string == "on ~bench-* resetchannels &bench-* -@all +@read +@write +@scripting +@pubsub +@connection -@dangerous -script|flush -script|kill -function +info +time +config|get"
     error_message = "the harness's user has the nodes' rule over the harness's own prefix, which the in-process benchmarks use, minus the commands that reach the nodes' scripts and functions, and cannot touch a node's keys"
   }
   assert {
-    condition     = alltrue([for u in [aws_elasticache_user.node, aws_elasticache_user.bench_admin, aws_elasticache_user.bench_runner] : length(regexall("\\+@connection -@dangerous", u.access_string)) == 1])
+    condition     = alltrue([for u in [aws_elasticache_user.node[0], aws_elasticache_user.bench_admin[0], aws_elasticache_user.bench_runner[0]] : length(regexall("\\+@connection -@dangerous", u.access_string)) == 1])
     error_message = "every user that may connect has the dangerous commands taken away straight after, which is what removes CLIENT KILL, CLIENT PAUSE and CLIENT LIST"
   }
   assert {
-    condition     = alltrue([for u in [aws_elasticache_user.node, aws_elasticache_user.bench_admin, aws_elasticache_user.bench_runner] : u.engine == "valkey" && one(u.authentication_mode).type == "password" && !strcontains(u.access_string, "~*") && !strcontains(u.access_string, "+flush") && !strcontains(u.access_string, "+script|flush") && !strcontains(u.access_string, "+@all") && !strcontains(u.access_string, "+@admin") && !strcontains(u.access_string, "+@dangerous")])
+    condition     = alltrue([for u in [aws_elasticache_user.node[0], aws_elasticache_user.bench_admin[0], aws_elasticache_user.bench_runner[0]] : u.engine == "valkey" && one(u.authentication_mode).type == "password" && !strcontains(u.access_string, "~*") && !strcontains(u.access_string, "+flush") && !strcontains(u.access_string, "+script|flush") && !strcontains(u.access_string, "+@all") && !strcontains(u.access_string, "+@admin") && !strcontains(u.access_string, "+@dangerous")])
     error_message = "each user authenticates by password, on Valkey, and has no all-keys pattern, no flush command granted and no +@all, +@admin or +@dangerous"
   }
 }
@@ -552,6 +553,10 @@ run "the_bench_host_is_x86_64_in_the_private_subnet_with_no_way_in" {
     error_message = "a change to the bench host's cloud-init or scripts replaces it, because cloud-init runs once and a host that kept its first boot would run scripts that are not the repository's"
   }
   assert {
+    condition     = length(aws_instance.bench_host.user_data) < 16384
+    error_message = "EC2 takes 16 KB of user data: the rendered cloud-init must stay under it"
+  }
+  assert {
     condition     = strcontains(aws_instance.bench_host.user_data, "nofile") && strcontains(aws_instance.bench_host.user_data, "1048576") && strcontains(aws_instance.bench_host.user_data, "net.ipv4.ip_local_port_range = 1024 65535") && strcontains(aws_instance.bench_host.user_data, "net.core.somaxconn") && strcontains(aws_instance.bench_host.user_data, "net.ipv4.tcp_mem")
     error_message = "cloud-init raises nofile, the port range, somaxconn and the TCP memory limits"
   }
@@ -586,11 +591,19 @@ run "cloud_init_is_valid_and_writes_the_scripts_that_are_in_the_repository_and_t
     error_message = "cloud-init is YAML that writes these seven files"
   }
   assert {
-    condition     = base64decode(one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/usr/local/lib/ostrel-bench/bench-cluster.sh"])) == file("${path.module}/scripts/bench-cluster.sh") && base64decode(one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/usr/local/lib/ostrel-bench/bench-env.sh"])) == file("${path.module}/scripts/bench-env.sh")
-    error_message = "the scripts on the host are the scripts of the repository, byte for byte"
+    condition     = one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/usr/local/lib/ostrel-bench/bench-cluster.sh"]) == base64gzip(file("${path.module}/scripts/bench-cluster.sh")) && one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/usr/local/lib/ostrel-bench/bench-env.sh"]) == base64gzip(file("${path.module}/scripts/bench-env.sh")) && length([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f if f.path == "/usr/local/lib/ostrel-bench/bench-cluster.sh" && f.encoding == "gz+b64"]) == 1 && length([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f if f.path == "/usr/local/lib/ostrel-bench/bench-env.sh" && f.encoding == "gz+b64"]) == 1
+    error_message = "the scripts on the host are the scripts of the repository, byte for byte, both declared gz+b64 and compressed under EC2's 16 KB of user data"
   }
   assert {
-    condition     = { for line in split("\n", trimspace(one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/etc/ostrel-bench/bench.env"]))) : split("=", line)[0] => trimsuffix(trimprefix(join("=", slice(split("=", line), 1, length(split("=", line)))), "\""), "\"") } == { BENCH_REGION = "us-east-1", BENCH_CLUSTER = "ostrel-bench", BENCH_SERVICE = "ostrel-bench-nodes", BENCH_MIGRATE_FAMILY = "ostrel-bench-migrate", BENCH_SUBNET_ID = "subnet-private", BENCH_SECURITY_GROUP_ID = "sg-node", BENCH_NODE_DESIRED_COUNT = "3", BENCH_UNLINK_PREFIXES = "ostrel: bench-", BENCH_ADMIN_URL_SECRET = "ostrel-bench/bench_admin_url", BENCH_RUNNER_URL_SECRET = "ostrel-bench/bench_runner_url", BENCH_CLIENT_SECRET_SECRET = "ostrel-bench/client_secret", BENCH_ADMIN_CLIENT_SECRET_SECRET = "ostrel-bench/admin_client_secret", BENCH_NODES_NAME = "nodes.ostrel-bench.internal", BENCH_KEY_PREFIX = "ostrel:", BENCH_HARNESS_KEY_PREFIX = "bench-remote:", BENCH_HARNESS = "/home/ec2-user/ostrel/target/release/ostrel-bench" }
+    condition     = length(yamldecode(aws_instance.bench_host.user_data).runcmd) == 1 && yamldecode(aws_instance.bench_host.user_data).runcmd[0][0] == "sh" && yamldecode(aws_instance.bench_host.user_data).runcmd[0][1] == "-ec"
+    error_message = "the host's commands are one sh -e script: a failed step ends it and fails cloud-init status --wait, which up reads"
+  }
+  assert {
+    condition     = endswith(trimspace(yamldecode(aws_instance.bench_host.user_data).runcmd[0][2]), "touch /var/lib/ostrel-bench/ready")
+    error_message = "the ready marker is the script's last command, touched only when every step before it succeeded"
+  }
+  assert {
+    condition     = { for line in split("\n", trimspace(one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/etc/ostrel-bench/bench.env"]))) : split("=", line)[0] => trimsuffix(trimprefix(join("=", slice(split("=", line), 1, length(split("=", line)))), "\""), "\"") } == { BENCH_REGION = "us-east-1", BENCH_CLUSTER = "ostrel-bench", BENCH_SERVICE = "ostrel-bench-nodes", BENCH_MIGRATE_FAMILY = "ostrel-bench-migrate", BENCH_SUBNET_ID = "subnet-private", BENCH_SECURITY_GROUP_ID = "sg-node", BENCH_NODE_DESIRED_COUNT = "3", BENCH_BACKEND = "redis", BENCH_UNLINK_PREFIXES = "ostrel: bench-", BENCH_ADMIN_URL_SECRET = "ostrel-bench/bench_admin_url", BENCH_RUNNER_URL_SECRET = "ostrel-bench/bench_runner_url", BENCH_CLIENT_SECRET_SECRET = "ostrel-bench/client_secret", BENCH_ADMIN_CLIENT_SECRET_SECRET = "ostrel-bench/admin_client_secret", BENCH_NODES_NAME = "nodes.ostrel-bench.internal", BENCH_KEY_PREFIX = "ostrel:", BENCH_HARNESS_KEY_PREFIX = "bench-remote:", BENCH_HARNESS = "/home/ec2-user/ostrel/target/release/ostrel-bench" }
     error_message = "the host's environment is exactly the names the scripts read, by secret name and not by ARN"
   }
 }
@@ -601,16 +614,16 @@ run "the_in_process_benchmarks_keyspace_is_the_runners_to_write_the_resets_to_un
   assert {
     condition = alltrue([for env in [{ for line in split("\n", trimspace(one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/etc/ostrel-bench/bench.env"]))) : split("=", line)[0] => trimsuffix(trimprefix(join("=", slice(split("=", line), 1, length(split("=", line)))), "\""), "\"") }] :
       startswith(env.BENCH_HARNESS_KEY_PREFIX, "bench-") && endswith(env.BENCH_HARNESS_KEY_PREFIX, ":")
-      && length(regexall("~([^ *]+)\\*", aws_elasticache_user.bench_runner.access_string)) == 1
-      && alltrue([for pattern in regexall("~([^ *]+)\\*", aws_elasticache_user.bench_runner.access_string) : startswith(env.BENCH_HARNESS_KEY_PREFIX, pattern[0])])
-      && alltrue([for channel in regexall("&([^ *]+)\\*", aws_elasticache_user.bench_runner.access_string) : startswith(env.BENCH_HARNESS_KEY_PREFIX, channel[0])])
+      && length(regexall("~([^ *]+)\\*", aws_elasticache_user.bench_runner[0].access_string)) == 1
+      && alltrue([for pattern in regexall("~([^ *]+)\\*", aws_elasticache_user.bench_runner[0].access_string) : startswith(env.BENCH_HARNESS_KEY_PREFIX, pattern[0])])
+      && alltrue([for channel in regexall("&([^ *]+)\\*", aws_elasticache_user.bench_runner[0].access_string) : startswith(env.BENCH_HARNESS_KEY_PREFIX, channel[0])])
     ])
     error_message = "the prefix the runbook gives the harness's in-process benchmarks must begin with bench-, end in a colon, and lie under the one key pattern and the one channel pattern of the bench-runner user, which is the user whose url the harness holds"
   }
   assert {
     condition = alltrue([for env in [{ for line in split("\n", trimspace(one([for f in yamldecode(aws_instance.bench_host.user_data).write_files : f.content if f.path == "/etc/ostrel-bench/bench.env"]))) : split("=", line)[0] => trimsuffix(trimprefix(join("=", slice(split("=", line), 1, length(split("=", line)))), "\""), "\"") }] :
       anytrue([for unlinked in split(" ", env.BENCH_UNLINK_PREFIXES) : startswith(env.BENCH_HARNESS_KEY_PREFIX, unlinked)])
-      && anytrue([for pattern in regexall("~([^ *]+)\\*", aws_elasticache_user.bench_admin.access_string) : startswith(env.BENCH_HARNESS_KEY_PREFIX, pattern[0])])
+      && anytrue([for pattern in regexall("~([^ *]+)\\*", aws_elasticache_user.bench_admin[0].access_string) : startswith(env.BENCH_HARNESS_KEY_PREFIX, pattern[0])])
       && !startswith(env.BENCH_HARNESS_KEY_PREFIX, env.BENCH_KEY_PREFIX)
       && !startswith(env.BENCH_KEY_PREFIX, env.BENCH_HARNESS_KEY_PREFIX)
     ])
@@ -634,7 +647,7 @@ run "the_agent_role_trusts_the_variable_and_nothing_wider" {
     error_message = "the trust policy holds no wildcard"
   }
   assert {
-    condition     = toset(flatten([for s in jsondecode(aws_iam_role_policy.agent.policy).Statement : s.Action])) == toset(["ssm:StartSession", "ssm:TerminateSession", "ssm:ResumeSession", "ssm:DescribeSessions", "ssm:GetConnectionStatus", "ec2-instance-connect:SendSSHPublicKey", "ec2:DescribeInstances", "ecs:UpdateService", "ecs:RunTask", "ecs:DescribeServices", "ecs:DescribeClusters", "ecs:DescribeTasks", "ecs:ListTasks", "ecs:ListServices", "ecs:DescribeTaskDefinition", "iam:PassRole", "logs:GetLogEvents", "logs:FilterLogEvents", "logs:DescribeLogStreams", "logs:DescribeLogGroups", "elasticache:DescribeReplicationGroups", "elasticache:DescribeCacheClusters", "cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"])
+    condition     = toset(flatten([for s in jsondecode(aws_iam_role_policy.agent.policy).Statement : s.Action])) == toset(["ssm:StartSession", "ssm:TerminateSession", "ssm:ResumeSession", "ssm:DescribeSessions", "ssm:GetConnectionStatus", "ec2-instance-connect:SendSSHPublicKey", "ec2:DescribeInstances", "ecs:UpdateService", "ecs:RunTask", "ecs:DescribeServices", "ecs:DescribeClusters", "ecs:DescribeTasks", "ecs:ListTasks", "ecs:ListServices", "ecs:DescribeTaskDefinition", "iam:PassRole", "logs:GetLogEvents", "logs:FilterLogEvents", "logs:DescribeLogStreams", "logs:DescribeLogGroups", "elasticache:DescribeReplicationGroups", "elasticache:DescribeCacheClusters", "rds:DescribeDBInstances", "cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"])
     error_message = "the agent may do exactly what the plan lists, and no action more"
   }
   assert {
@@ -667,7 +680,7 @@ run "every_resource_that_takes_tags_is_tagged_with_the_project" {
   command = apply
 
   assert {
-    condition     = alltrue([for t in [aws_vpc.bench.tags, aws_subnet.private.tags, aws_subnet.public.tags, aws_internet_gateway.bench.tags, aws_eip.nat.tags, aws_nat_gateway.bench.tags, aws_route_table.private.tags, aws_route_table.public.tags, aws_security_group.bench_host.tags, aws_security_group.node_host.tags, aws_security_group.node.tags, aws_security_group.valkey.tags, aws_security_group.endpoints.tags, aws_elasticache_replication_group.bench.tags, aws_elasticache_subnet_group.bench.tags, aws_elasticache_parameter_group.bench.tags, aws_elasticache_user_group.bench.tags, aws_elasticache_user.node.tags, aws_elasticache_user.bench_admin.tags, aws_elasticache_user.bench_runner.tags, aws_elasticache_user.default.tags, aws_ecs_cluster.bench.tags, aws_ecs_service.node.tags, aws_ecs_task_definition.node.tags, aws_ecs_task_definition.migrate.tags, aws_cloudwatch_log_group.bench.tags, aws_iam_role.execution.tags, aws_iam_role.container_instance.tags, aws_iam_role.bench_host.tags, aws_iam_role.agent.tags, aws_iam_instance_profile.container_instance.tags, aws_iam_instance_profile.bench_host.tags, aws_instance.bench_host.tags, aws_service_discovery_private_dns_namespace.bench.tags, aws_service_discovery_service.nodes.tags, aws_vpc_endpoint.s3.tags] : t["Project"] == "ostrel-bench"]) && alltrue([for h in aws_instance.node_host : h.tags["Project"] == "ostrel-bench"]) && alltrue([for e in aws_vpc_endpoint.interface : e.tags["Project"] == "ostrel-bench"]) && alltrue([for s in aws_secretsmanager_secret.bench : s.tags["Project"] == "ostrel-bench"])
+    condition     = alltrue([for t in [aws_vpc.bench.tags, aws_subnet.private.tags, aws_subnet.public.tags, aws_internet_gateway.bench.tags, aws_eip.nat.tags, aws_nat_gateway.bench.tags, aws_route_table.private.tags, aws_route_table.public.tags, aws_security_group.bench_host.tags, aws_security_group.node_host.tags, aws_security_group.node.tags, aws_security_group.valkey[0].tags, aws_security_group.endpoints.tags, aws_elasticache_replication_group.bench[0].tags, aws_elasticache_subnet_group.bench[0].tags, aws_elasticache_parameter_group.bench[0].tags, aws_elasticache_user_group.bench[0].tags, aws_elasticache_user.node[0].tags, aws_elasticache_user.bench_admin[0].tags, aws_elasticache_user.bench_runner[0].tags, aws_elasticache_user.default[0].tags, aws_ecs_cluster.bench.tags, aws_ecs_service.node.tags, aws_ecs_task_definition.node.tags, aws_ecs_task_definition.migrate.tags, aws_cloudwatch_log_group.bench.tags, aws_iam_role.execution.tags, aws_iam_role.container_instance.tags, aws_iam_role.bench_host.tags, aws_iam_role.agent.tags, aws_iam_instance_profile.container_instance.tags, aws_iam_instance_profile.bench_host.tags, aws_instance.bench_host.tags, aws_service_discovery_private_dns_namespace.bench.tags, aws_service_discovery_service.nodes.tags, aws_vpc_endpoint.s3.tags] : t["Project"] == "ostrel-bench"]) && alltrue([for h in aws_instance.node_host : h.tags["Project"] == "ostrel-bench"]) && alltrue([for e in aws_vpc_endpoint.interface : e.tags["Project"] == "ostrel-bench"]) && alltrue([for s in aws_secretsmanager_secret.bench : s.tags["Project"] == "ostrel-bench"])
     error_message = "every resource that takes tags carries Project=ostrel-bench"
   }
 }
@@ -682,6 +695,44 @@ run "state_encryption_is_enforced_for_state_and_plan_and_the_passphrase_is_not_i
   assert {
     condition     = length(flatten([for f in fileset(path.module, "**/*.{tf,tftpl,sh}") : regexall("passphrase *=", file("${path.module}/${f}"))])) == 0
     error_message = "no file of the project holds a passphrase: it comes from TF_ENCRYPTION alone"
+  }
+}
+
+run "with_valkey_on_there_is_no_database" {
+  command = apply
+
+  assert {
+    condition     = length(aws_db_instance.bench) == 0 && length(aws_db_subnet_group.bench) == 0 && length(aws_db_parameter_group.bench) == 0 && length(aws_security_group.postgres) == 0 && length(aws_subnet.rds_standby) == 0
+    error_message = "a plan with the cache builds nothing of RDS"
+  }
+  assert {
+    condition     = length([for key, rule in aws_vpc_security_group_ingress_rule.allowed : key if startswith(key, "postgres")]) == 0
+    error_message = "a plan with the cache opens no database port"
+  }
+}
+
+run "every_cache_resource_that_became_counted_carries_a_moved_block" {
+  command = apply
+
+  assert {
+    condition = alltrue(flatten([for address in [
+      "aws_elasticache_subnet_group.bench",
+      "aws_elasticache_parameter_group.bench",
+      "aws_elasticache_user.default",
+      "aws_elasticache_user.node",
+      "aws_elasticache_user.bench_admin",
+      "aws_elasticache_user.bench_runner",
+      "aws_elasticache_user_group.bench",
+      "aws_elasticache_replication_group.bench",
+      ] : [
+      strcontains(file("${path.module}/valkey.tf"), "from = ${address}\n"),
+      strcontains(file("${path.module}/valkey.tf"), "to   = ${address}[0]\n"),
+    ]]))
+    error_message = "every cache resource that gained a count carries a moved block, so a state applied before the count plans a move on a cell that keeps the cache (valkey_enabled = true), never a destroy-and-create"
+  }
+  assert {
+    condition     = strcontains(file("${path.module}/security.tf"), "from = aws_security_group.valkey\n") && strcontains(file("${path.module}/security.tf"), "to   = aws_security_group.valkey[0]\n")
+    error_message = "the cache's security group gained a count too, and moves with the rest"
   }
 }
 

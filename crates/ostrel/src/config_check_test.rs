@@ -752,3 +752,164 @@ fn the_heartbeat_warning_is_the_only_one_of_a_file_that_also_sets_a_section_the_
 
     assert_eq!(warnings(&yaml), [the_interval_is_too_short("1s", "5s")]);
 }
+
+fn with_postgres(heartbeat_interval: &str, command_timeout: &str) -> String {
+    let postgres = format!(
+        "backend:\n  kind: postgres\n  postgres:\n    url_env: OSTREL_POSTGRES_URL\n    command_timeout: {command_timeout}\nresponders:\n  heartbeat_interval: {heartbeat_interval}\n"
+    );
+    OPEN_LISTENERS.replace("backend:\n  kind: memory\n", &postgres)
+}
+
+fn the_interval_is_too_short_for_postgres(interval: &str, timeout: &str) -> String {
+    format!(
+        "responders.heartbeat_interval: HEARTBEAT_NOT_ABOVE_COMMAND_TIMEOUT: the interval {interval} is not greater than `backend.postgres.command_timeout` {timeout}, so a Backend command that times out outlasts the interval and the heartbeat step of a Session is given up at its deadline"
+    )
+}
+
+#[test]
+fn a_heartbeat_interval_no_longer_than_the_postgres_command_timeout_is_a_warning() {
+    assert_eq!(
+        warnings(&with_postgres("1s", "5s")),
+        [the_interval_is_too_short_for_postgres("1s", "5s")]
+    );
+}
+
+#[test]
+fn a_heartbeat_interval_equal_to_the_postgres_command_timeout_is_a_warning() {
+    assert_eq!(
+        warnings(&with_postgres("2s", "2s")),
+        [the_interval_is_too_short_for_postgres("2s", "2s")]
+    );
+}
+
+#[test]
+fn a_heartbeat_interval_one_millisecond_above_the_postgres_command_timeout_raises_no_heartbeat_warning()
+ {
+    assert_eq!(
+        warnings(&with_postgres("2001ms", "2s")),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn the_default_heartbeat_interval_and_postgres_command_timeout_raise_no_heartbeat_warning() {
+    assert_eq!(warnings(&with_postgres("10s", "2s")), Vec::<String>::new());
+}
+
+#[test]
+fn the_redis_warning_still_names_the_redis_key() {
+    assert_eq!(
+        warnings(&with_redis("2s", "2s")),
+        [the_interval_is_too_short("2s", "2s")]
+    );
+}
+
+const POSTGRES_BACKEND: &str = "\
+backend:
+  kind: postgres
+  postgres:
+    url_env: OSTREL_POSTGRES_URL
+    schema: ostrel_prod
+    pool_size: 8
+    command_timeout: 3s
+    tls: { enabled: true, ca_file: /etc/ca.pem, client_cert: { cert_file: /etc/client.pem, key_file: /run/client.key } }
+    notifications: { enabled: true, url_env: OSTREL_POSTGRES_LISTEN_URL, connections: 2 }
+";
+
+fn postgres_cluster() -> String {
+    OPEN_LISTENERS.replace("backend:\n  kind: memory\n", POSTGRES_BACKEND)
+}
+
+#[test]
+fn a_postgres_config_with_every_key_set_checks_clean_without_resolving_secrets() {
+    let checked = CheckedConfig::of(config_of(&postgres_cluster()), Secrets::Skip, &nothing())
+        .expect("a valid Postgres config holds");
+    assert_eq!(
+        checked
+            .warnings
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_postgres_config_resolves_its_url_and_its_listen_url_and_its_client_key() {
+    let source = SecretSource {
+        env_var: &|name| match name {
+            "OSTREL_POSTGRES_URL" | "OSTREL_POSTGRES_LISTEN_URL" | "OSTREL_SIGNING_KEYS" => {
+                Some(OsString::from("x"))
+            }
+            _ => None,
+        },
+        read_file: &|path| {
+            if path == Path::new("/run/client.key") {
+                Ok(b"key".to_vec())
+            } else {
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            }
+        },
+    };
+    let resolved = CheckedConfig::of(config_of(&postgres_cluster()), Secrets::Resolve, &source);
+    assert!(
+        resolved.is_ok(),
+        "every reference resolves: {:?}",
+        resolved.err().map(|p| p.to_string())
+    );
+}
+
+#[test]
+fn an_unresolvable_postgres_url_is_named_by_its_key_and_skipped_with_no_secrets() {
+    let yaml = postgres_cluster();
+    let resolved = CheckedConfig::of(config_of(&yaml), Secrets::Resolve, &nothing());
+    let skipped = CheckedConfig::of(config_of(&yaml), Secrets::Skip, &nothing());
+
+    let message = resolved.err().map(|problems| problems.to_string());
+    let message = message.expect("the references do not resolve");
+    assert!(
+        message.contains(
+            "backend.postgres.url: environment variable `OSTREL_POSTGRES_URL` is not set"
+        ),
+        "{message}"
+    );
+    assert!(
+        message.contains(
+            "backend.postgres.notifications.url: environment variable `OSTREL_POSTGRES_LISTEN_URL` is not set"
+        ),
+        "{message}"
+    );
+    assert!(
+        message.contains(
+            "backend.postgres.tls.client_cert.key: cannot read secret file `/run/client.key`"
+        ),
+        "{message}"
+    );
+    assert!(skipped.is_ok(), "nothing else is wrong with it");
+}
+
+#[test]
+fn a_listen_url_beside_disabled_notifications_is_a_problem_of_the_config() {
+    let yaml = OPEN_LISTENERS.replace(
+        "backend:\n  kind: memory\n",
+        "backend:\n  kind: postgres\n  postgres:\n    url_env: U\n    notifications: { enabled: false, url_env: L }\n",
+    );
+    assert_eq!(
+        problems_without_secrets(&yaml),
+        vec![
+            "`backend.postgres.notifications.url`: not allowed when `backend.postgres.notifications.enabled` is false"
+                .to_owned()
+        ]
+    );
+}
+
+fn problems_without_secrets(yaml: &str) -> Vec<String> {
+    match CheckedConfig::of(config_of(yaml), Secrets::Skip, &nothing()) {
+        Ok(_checked) => Vec::new(),
+        Err(problems) => problems
+            .problems()
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    }
+}

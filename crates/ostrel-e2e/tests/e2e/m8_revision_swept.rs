@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::SweepKind;
 use ostrel_contract_fixtures::forms_contract::{self, Bookings};
-use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::cluster::{Cluster, ClusterOptions, Deployment};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use serde_json::{Value, json};
@@ -52,7 +52,7 @@ const _: () = assert!(
         < ADMITTING_NODES_BOUND.as_secs()
 );
 const ADMIN_TOKEN_LIFETIME: Duration = Duration::from_hours(24 * 30);
-const REVISIONS_PATH: &str = "/contracts/acme.forms.v1/revisions";
+pub(crate) const REVISIONS_PATH: &str = "/contracts/acme.forms.v1/revisions";
 
 fn admitting_options(retention: Option<Duration>) -> ConfigOptions {
     ConfigOptions {
@@ -63,8 +63,8 @@ fn admitting_options(retention: Option<Duration>) -> ConfigOptions {
     }
 }
 
-async fn revisions_held(
-    cluster: &Cluster,
+pub(crate) async fn revisions_held(
+    cluster: &Deployment,
     admin: &str,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let read = cluster
@@ -74,7 +74,7 @@ async fn revisions_held(
     Ok(read.body)
 }
 
-fn held_revisions(listed: &Value) -> Vec<u64> {
+pub(crate) fn held_revisions(listed: &Value) -> Vec<u64> {
     let mut numbers: Vec<u64> = at(listed, "/items")
         .as_array()
         .into_iter()

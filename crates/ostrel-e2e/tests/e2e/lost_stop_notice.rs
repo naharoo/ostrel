@@ -55,7 +55,7 @@ fn subscribes_to_a_node_channel(command: &[u8]) -> bool {
 fn relay(cluster: &Cluster) -> Result<&Proxy, String> {
     cluster
         .node(RESPONDER_NODE)
-        .redis_relay()
+        .backend_relay()
         .ok_or_else(|| "the responder's node has no relay to Redis".to_owned())
 }
 

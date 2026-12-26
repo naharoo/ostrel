@@ -1,5 +1,5 @@
-//! The queue wake, measured in process on Redis: one enqueue with idle registrations of one group holding credits,
-//! woken by the node's own `QueueWakes` as a node wakes the registrations of its Sessions. A registration claims
+//! The queue wake, measured in process against the Backend port: one enqueue with idle registrations of one group
+//! holding credits, woken by the node's own `QueueWakes` as a node wakes the registrations of its Sessions. A registration claims
 //! when its feed wakes it, goes on from each claim's continuation while there is one (as a Session's loop does)
 //! and tells the wake how every claim ended.
 
@@ -17,9 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::costs::{backend_on, claim_of, parsed, queue_for, registration_of, unassigned_for};
-use crate::keyspace::Keyspace;
+use crate::keyspace::{BackendKind, Keyspace};
 use crate::rig::BenchError;
-use ostrel_backend_redis::RedisBackend;
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::{CpuMicros, parse_redis_cpu, section_of};
 use ostrel_bench::samples::{Row, summarize};
@@ -71,7 +70,7 @@ enum Report {
 /// The registrations of one group on one op, each an enrollment in a node's `QueueWakes` with credits, and the
 /// reports of the claims the wake makes them make.
 struct Herd {
-    backend: Arc<RedisBackend>,
+    backend: Arc<dyn Backend>,
     op: OpId,
     group: GroupName,
     reports: mpsc::UnboundedReceiver<Report>,
@@ -199,7 +198,7 @@ impl Herd {
 
 /// One registration: it claims when its feed wakes it, and when it is kicked.
 struct Watcher {
-    backend: Arc<RedisBackend>,
+    backend: Arc<dyn Backend>,
     report: mpsc::UnboundedSender<Report>,
     op: OpId,
     registration: Registration,
@@ -398,7 +397,7 @@ impl Start {
 }
 
 /// Whether the claims of a group stop on their own behind a backlog it cannot take, with nothing takeable
-/// enqueued: after one start, the claim scripts of each interval are counted, and the chains still running at the
+/// enqueued: after one start, the claims of each interval are counted, and the chains still running at the
 /// end.
 async fn watched(
     keys: Keyspace<'_>,
@@ -409,7 +408,7 @@ async fn watched(
     interval: Duration,
 ) -> Result<(), BenchError> {
     let mut herd = Herd::start(keys, registrations, backlog).await?;
-    let before = scripts_of(keys.url).await?;
+    let before = counted_of(keys).await?;
     match start {
         Start::FirstClaim => herd.kick()?,
         Start::EnqueueForAnotherGroup => herd.enqueue_for_another_group().await?,
@@ -428,19 +427,31 @@ async fn watched(
         }
         per_interval.push(round.claims() - before);
     }
-    let ran = scripts_of(keys.url).await?.since(&before)?;
+    let after = counted_of(keys).await?;
     herd.stop();
+    let watched_for = (interval * u32::try_from(intervals)?).as_secs();
+    let counted = match (before, after) {
+        (Some(Counted::Redis(before)), Some(Counted::Redis(after))) => {
+            let ran = after.since(&before)?;
+            format!(
+                "Redis ran {} scripts for {} ms of script time and used {} ms of CPU in {watched_for} s",
+                ran.calls,
+                ran.script_micros / 1_000,
+                ran.cpu_micros / 1_000,
+            )
+        }
+        (Some(Counted::Postgres(before)), Some(Counted::Postgres(after))) => {
+            after.since(&before)?.line(&format!("{watched_for} s"))
+        }
+        _not_read => "the server's own counters are not read for this Backend".to_owned(),
+    };
     writeln!(
         std::io::stdout(),
-        "queue wake, nothing takeable enqueued, {backlog} passed-over invocations, {registrations} registrations, started by {}: claim scripts in each {} s {per_interval:?}, {} chains begun, {} running at the end; Redis ran {} scripts for {} ms of script time and used {} ms of CPU in {} s",
+        "queue wake, nothing takeable enqueued, {backlog} passed-over invocations, {registrations} registrations, started by {}: claims in each {} s {per_interval:?}, {} chains begun, {} running at the end; {counted}",
         start.describe(),
         interval.as_secs(),
         round.chains(),
         round.open_chains(),
-        ran.calls,
-        ran.script_micros / 1_000,
-        ran.cpu_micros / 1_000,
-        (interval * u32::try_from(intervals)?).as_secs()
     )?;
     Ok(())
 }
@@ -474,8 +485,27 @@ impl Scripts {
     }
 }
 
-async fn scripts_of(url: &str) -> Result<Scripts, BenchError> {
-    let report = ostrel_bench::valkey_reading::info_of(url, "everything").await?;
+/// What the server of a keyspace has counted so far.
+enum Counted {
+    Redis(Scripts),
+    Postgres(ostrel_bench::postgres_reading::Reading),
+}
+
+/// What the server of `keys` counted so far; `None` for a Backend the benchmark did not start, whose counters it
+/// does not read.
+async fn counted_of(keys: Keyspace<'_>) -> Result<Option<Counted>, BenchError> {
+    match (keys.kind, keys.server) {
+        (BackendKind::Postgres, Some(server)) => Ok(Some(Counted::Postgres(
+            ostrel_bench::postgres_reading::read(server).await?,
+        ))),
+        (BackendKind::Postgres, None) => Ok(None),
+        (BackendKind::Redis, _server) => Ok(Some(Counted::Redis(scripts_of(keys).await?))),
+    }
+}
+
+/// What Redis counted so far.
+async fn scripts_of(keys: Keyspace<'_>) -> Result<Scripts, BenchError> {
+    let report = ostrel_bench::valkey_reading::info_of(keys.url, "everything").await?;
     let section = |name: &str| {
         section_of(&report, name)
             .ok_or_else(|| format!("the INFO report of Redis has no {name} section"))

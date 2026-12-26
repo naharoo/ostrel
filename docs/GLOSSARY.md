@@ -27,7 +27,7 @@ The allowed uses of "provider" are **Key provider**, the implementation of the `
 | **Ostrel** | The application (gateway). |
 | **Node** | One Ostrel process (one k8s pod). Has a unique `node_id` generated at startup [SD: `n_` + UUIDv7]. |
 | **Cluster** | All nodes sharing one Backend. |
-| **Backend** | The pluggable adapter holding all shared state and moving invocations, results and stream items. One concept; adapters declare **Capabilities**. v1 adapters: `memory`, `redis`. |
+| **Backend** | The pluggable adapter holding all shared state and moving invocations, results and stream items. One concept; adapters declare **Capabilities**. Adapters: `memory`, `redis`, `postgres`. |
 | **Listener** | One edge transport endpoint (a bound port speaking one protocol). Kinds: `grpc`, `http`. |
 | **Edge** | All data-plane listeners together. |
 | **Registry** | Ostrel's built-in store and validator of contracts. |
@@ -266,6 +266,9 @@ The allowed uses of "provider" are **Key provider**, the implementation of the `
 | **Dispatch watchdog** | The `Dispatch` expiry entry created at admission so a call can never stay `ADMITTED` if its node dies. |
 | **Notification** | A hint published by the Backend on a channel when state changes. Never the source of truth; every consumer also polls. |
 | **Notification channel** | Where the Backend publishes notifications: `Contracts`, `Membership`, `Queue{op, group}`, `Call(call_id)` or `Node(node_id)`; `Channel` in code. Not to be confused with a stream channel or the `CHANNEL` exchange pattern. |
+| **Polling-only** | A node on a Backend whose **Capabilities** say `notifications: false`: it never subscribes, every waiting party polls at `poll_interval`, and no poll is ever doubled by delivery. |
+| **Listen URL** | The optional direct URL of `backend.postgres.notifications` that the Postgres adapter's `LISTEN` connections use instead of the main URL, so notifications stay on while the command connections go through a transaction pooler. |
+| **Route** | How the Postgres test and bench harnesses let a node reach the server: direct, through PgBouncer with notifications off, or through PgBouncer with a direct **Listen URL** (`Route` in code). |
 | **Clock** | The port that gives time: Backend time to adapters without a clock of their own (the in-memory Backend), and the instants a node reads and waits on for the durations that decide what it does (`now`, `sleep_until`). `SystemClock` in production, which never reads earlier than its previous reading plus the monotonic time since it, and `ManualClock` in tests, which only moves forward. |
 | **Sleeper** | A wait on an instant of a `Clock`, made by `Clock::sleep_until`: it ends once the clock reads that instant or later, and at once when it already does. A `ManualClock` ends a sleeper only when it is moved to reach the instant, never by real time. |
 | **Stand-still clock** | The clock of a cluster of the end-to-end harness on a manual clock: it reads the time its clock file was made plus the offset a scenario has advanced, and does not move between advances. |

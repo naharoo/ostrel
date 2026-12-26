@@ -1,24 +1,46 @@
 use super::{Condition, Report, ViolationKind};
-use crate::{BackendConfig, BackendKind, RedisConfig, RedisMode};
+use crate::{BackendConfig, BackendKind, PostgresConfig, RedisConfig, RedisMode};
+
+/// The most listen connections of a Postgres deployment: the Postgres channels its notices travel on are sixteen, and
+/// a connection past the last would listen on nothing.
+pub const MAX_POSTGRES_LISTEN_CONNECTIONS: u32 = 16;
 
 pub(super) fn check(backend: &BackendConfig, report: &mut Report) {
-    match (backend.kind, &backend.redis) {
-        (BackendKind::Redis, None) => report.push(
-            "backend.redis",
-            ViolationKind::Required {
-                when: Condition::BackendKindIs(BackendKind::Redis),
-            },
-        ),
-        (BackendKind::Memory, Some(_)) => report.push(
-            "backend.redis",
-            ViolationKind::NotAllowed {
-                when: Condition::BackendKindIs(BackendKind::Memory),
-            },
-        ),
-        (BackendKind::Redis, Some(_)) | (BackendKind::Memory, None) => {}
-    }
+    check_section(
+        backend.kind,
+        BackendKind::Redis,
+        backend.redis.is_some(),
+        "backend.redis",
+        report,
+    );
+    check_section(
+        backend.kind,
+        BackendKind::Postgres,
+        backend.postgres.is_some(),
+        "backend.postgres",
+        report,
+    );
     if let Some(redis) = &backend.redis {
         check_redis(redis, report);
+    }
+    if let Some(postgres) = &backend.postgres {
+        check_postgres(postgres, report);
+    }
+}
+
+/// The section of `section_kind` is required by that kind and allowed under no other.
+fn check_section(
+    kind: BackendKind,
+    section_kind: BackendKind,
+    present: bool,
+    key: &str,
+    report: &mut Report,
+) {
+    let when = Condition::BackendKindIs(kind);
+    match (kind == section_kind, present) {
+        (true, false) => report.push(key, ViolationKind::Required { when }),
+        (false, true) => report.push(key, ViolationKind::NotAllowed { when }),
+        (true, true) | (false, false) => {}
     }
 }
 
@@ -59,6 +81,76 @@ fn check_redis(redis: &RedisConfig, report: &mut Report) {
         }
         if redis.tls.insecure_skip_verify {
             report.push("backend.redis.tls.insecure_skip_verify", tls_disabled);
+        }
+    }
+}
+
+const SCHEMA_MAX_BYTES: usize = 63;
+const RESERVED_SCHEMA_PREFIX: &str = "pg_";
+
+fn is_plain_identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let starts_well = bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase() || first == b'_');
+    starts_well
+        && name.len() <= SCHEMA_MAX_BYTES
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        && !name.starts_with(RESERVED_SCHEMA_PREFIX)
+}
+
+fn check_postgres(postgres: &PostgresConfig, report: &mut Report) {
+    if postgres.schema.is_empty() {
+        report.push("backend.postgres.schema", ViolationKind::Empty);
+    } else if !is_plain_identifier(&postgres.schema) {
+        report.push("backend.postgres.schema", ViolationKind::InvalidIdentifier);
+    }
+    report.positive("backend.postgres.pool_size", postgres.pool_size);
+    report.positive_duration("backend.postgres.command_timeout", postgres.command_timeout);
+    if !postgres.tls.enabled {
+        let tls_disabled = ViolationKind::NotAllowed {
+            when: Condition::PostgresTlsDisabled,
+        };
+        if postgres.tls.ca_file.is_some() {
+            report.push("backend.postgres.tls.ca_file", tls_disabled.clone());
+        }
+        if postgres.tls.client_cert.is_some() {
+            report.push("backend.postgres.tls.client_cert", tls_disabled.clone());
+        }
+        if postgres.tls.insecure_skip_verify {
+            report.push("backend.postgres.tls.insecure_skip_verify", tls_disabled);
+        }
+    }
+    let notifications = &postgres.notifications;
+    if notifications.enabled {
+        if let Some(connections) = notifications.connections {
+            report.positive("backend.postgres.notifications.connections", connections);
+            if connections > MAX_POSTGRES_LISTEN_CONNECTIONS {
+                report.push(
+                    "backend.postgres.notifications.connections",
+                    ViolationKind::TooLarge {
+                        limit: u64::from(MAX_POSTGRES_LISTEN_CONNECTIONS),
+                    },
+                );
+            }
+        }
+    } else {
+        let notifications_disabled = ViolationKind::NotAllowed {
+            when: Condition::PostgresNotificationsDisabled,
+        };
+        if notifications.url.is_some() {
+            report.push(
+                "backend.postgres.notifications.url",
+                notifications_disabled.clone(),
+            );
+        }
+        if notifications.connections.is_some() {
+            report.push(
+                "backend.postgres.notifications.connections",
+                notifications_disabled,
+            );
         }
     }
 }

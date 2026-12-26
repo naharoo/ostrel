@@ -34,6 +34,7 @@ override_data {
 }
 
 variables {
+  valkey_enabled           = true
   agent_trusted_role_arn   = "arn:aws:iam::123456789012:role/example-maintainer"
   signing_keys             = "{\"keys\":[{\"kid\":\"example\"}]}"
   client_secret            = "example-client-secret"
@@ -155,7 +156,7 @@ run "the_comparison_cache_type_is_accepted" {
     node_type = "cache.m7g.large"
   }
   assert {
-    condition     = aws_elasticache_replication_group.bench.node_type == "cache.m7g.large"
+    condition     = aws_elasticache_replication_group.bench[0].node_type == "cache.m7g.large"
     error_message = "the cache type reaches the cache"
   }
 }
@@ -166,7 +167,7 @@ run "a_replica_adds_a_node_and_failover" {
     replica_count = 1
   }
   assert {
-    condition     = aws_elasticache_replication_group.bench.num_cache_clusters == 2 && aws_elasticache_replication_group.bench.automatic_failover_enabled && aws_elasticache_replication_group.bench.multi_az_enabled
+    condition     = aws_elasticache_replication_group.bench[0].num_cache_clusters == 2 && aws_elasticache_replication_group.bench[0].automatic_failover_enabled && aws_elasticache_replication_group.bench[0].multi_az_enabled
     error_message = "one replica means two cache nodes with failover"
   }
 }
@@ -217,7 +218,7 @@ run "another_key_prefix_reaches_the_node_the_user_and_the_reset" {
     key_prefix = "other:"
   }
   assert {
-    condition     = aws_elasticache_user.node.access_string == "on ~other:* resetchannels &other:* -@all +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get" && aws_elasticache_user.bench_admin.access_string == "on ~other:* ~bench-* -@all +@connection -@dangerous +info +scan +unlink"
+    condition     = aws_elasticache_user.node[0].access_string == "on ~other:* resetchannels &other:* -@all +@read +@write +@scripting +@pubsub +@connection -@dangerous +info +time +config|get" && aws_elasticache_user.bench_admin[0].access_string == "on ~other:* ~bench-* -@all +@connection -@dangerous +info +scan +unlink"
     error_message = "the prefix reaches the users' rules"
   }
   assert {
@@ -256,4 +257,75 @@ run "a_connection_limit_below_the_held_connections_is_refused" {
     max_connections = 20000
   }
   expect_failures = [var.max_connections]
+}
+
+run "a_db_class_that_is_not_one_is_refused" {
+  command = plan
+  variables {
+    valkey_enabled    = false
+    rds_enabled       = true
+    db_instance_class = "m7g.large"
+  }
+  expect_failures = [var.db_instance_class]
+}
+
+run "the_comparison_db_class_is_accepted" {
+  command = plan
+  variables {
+    valkey_enabled    = false
+    rds_enabled       = true
+    db_instance_class = "db.m7g.large"
+  }
+  assert {
+    condition     = aws_db_instance.bench[0].instance_class == "db.m7g.large"
+    error_message = "the class reaches the database"
+  }
+}
+
+run "an_engine_that_is_not_the_newest_major_is_refused" {
+  command = plan
+  variables {
+    valkey_enabled          = false
+    rds_enabled             = true
+    postgres_engine_version = "16.4"
+  }
+  expect_failures = [var.postgres_engine_version]
+}
+
+run "a_standby_zone_given_by_name_is_refused" {
+  command = plan
+  variables {
+    valkey_enabled                  = false
+    rds_enabled                     = true
+    rds_second_availability_zone_id = "us-east-1b"
+  }
+  expect_failures = [var.rds_second_availability_zone_id]
+}
+
+run "a_standby_zone_equal_to_the_hot_path_zone_is_refused" {
+  command = plan
+  variables {
+    valkey_enabled                  = false
+    rds_enabled                     = true
+    rds_second_availability_zone_id = "use1-az1"
+  }
+  expect_failures = [aws_subnet.rds_standby]
+}
+
+run "both_backends_at_once_are_refused" {
+  command = plan
+  variables {
+    valkey_enabled = true
+    rds_enabled    = true
+  }
+  expect_failures = [aws_ecs_task_definition.node]
+}
+
+run "a_plan_without_a_backend_is_refused" {
+  command = plan
+  variables {
+    valkey_enabled = false
+    rds_enabled    = false
+  }
+  expect_failures = [aws_ecs_task_definition.node]
 }

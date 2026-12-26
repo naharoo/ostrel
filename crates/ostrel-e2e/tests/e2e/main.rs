@@ -1,4 +1,4 @@
-//! The end-to-end suite: every scenario needs Docker, and runs real node processes on a real Redis.
+//! The end-to-end suite: every scenario needs Docker, and runs real node processes on a real Redis or Postgres.
 
 mod acceptance;
 mod admin_reads;
@@ -99,6 +99,8 @@ mod payload_limits;
 mod polyglot;
 mod polyglot_signals;
 mod polyglot_window;
+mod postgres_backend;
+mod postgres_retention;
 mod process_group;
 mod progress;
 mod protocol;

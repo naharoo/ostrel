@@ -28,8 +28,8 @@ required="admin_client_secret admin_client_secret_hash agent_trusted_role_arn cl
 
 # The runs of `tofu test` in tests/, and the checks each shell test prints. Whoever adds a run or a check changes the
 # number here in the same commit.
-expected_runs=42
-expected_shell_checks="bench-cluster_test:144 bench-env_test:21 bench-aws_test:20"
+expected_runs=62
+expected_shell_checks="bench-cluster_test:257 bench-env_test:21 bench-aws_test:41"
 
 fail() {
     echo "bench-aws-check: $*" >&2
@@ -158,20 +158,25 @@ for entry in $expected_shell_checks; do
     [ "$ran" = "${entry#*:}" ] || fail "the shell test $name passed '$ran' checks, and this script expects exactly ${entry#*:}"
 done
 
-# The config the nodes load is the config Ostrel itself accepts: the fixture is what tofu renders for the test inputs
-# (a run of the test suite compares the two), and the workspace binary checks it, without the secrets it names. A copy
-# with the Backend kind broken must be refused, or the check proves nothing.
-fixture=$project/tests/fixtures/node-config.yaml
+# The configs the nodes load are the configs Ostrel itself accepts: each fixture is what tofu renders for the test
+# inputs of its Backend (a run of the test suite compares the two), and the workspace binary checks it, without the
+# secrets it names. A copy with the Backend kind broken must be refused, or the check proves nothing.
 command -v cargo > /dev/null 2>&1 || fail "cargo is needed to run ostrel config check over the deployed config; no check was run"
-(cd "$root" && cargo run -q -p ostrel -- --config "$fixture" config check --no-secrets) > "$target/bench-aws-check-config.log" 2>&1 || {
-    cat "$target/bench-aws-check-config.log" >&2
-    fail "ostrel config check refused the config the bench environment deploys"
-}
-sed 's/^  kind: redis$/  kind: nonsense/' "$fixture" > "$target/bench-aws-check-broken.yaml"
-if cmp -s "$fixture" "$target/bench-aws-check-broken.yaml"; then
-    fail "the broken copy of the config is not broken"
-fi
-if (cd "$root" && cargo run -q -p ostrel -- --config "$target/bench-aws-check-broken.yaml" config check --no-secrets) > /dev/null 2>&1; then
-    fail "ostrel config check accepted a config whose Backend kind is nonsense"
-fi
-echo "bench-aws-check: OpenTofu $version: fmt, validate, test (mocked providers), the inputs a plan asks for, the shell tests, and ostrel config check over the deployed config passed"
+for kind in redis postgres; do
+    case "$kind" in
+        redis) fixture=$project/tests/fixtures/node-config.yaml ;;
+        postgres) fixture=$project/tests/fixtures/node-config-postgres.yaml ;;
+    esac
+    (cd "$root" && cargo run -q -p ostrel -- --config "$fixture" config check --no-secrets) > "$target/bench-aws-check-config-$kind.log" 2>&1 || {
+        cat "$target/bench-aws-check-config-$kind.log" >&2
+        fail "ostrel config check refused the $kind config the bench environment deploys"
+    }
+    sed "s/^  kind: $kind\$/  kind: nonsense/" "$fixture" > "$target/bench-aws-check-broken.yaml"
+    if cmp -s "$fixture" "$target/bench-aws-check-broken.yaml"; then
+        fail "the broken copy of the $kind config is not broken"
+    fi
+    if (cd "$root" && cargo run -q -p ostrel -- --config "$target/bench-aws-check-broken.yaml" config check --no-secrets) > /dev/null 2>&1; then
+        fail "ostrel config check accepted a config whose Backend kind is nonsense"
+    fi
+done
+echo "bench-aws-check: OpenTofu $version: fmt, validate, test (mocked providers), the inputs a plan asks for, the shell tests, and ostrel config check over both deployed configs passed"

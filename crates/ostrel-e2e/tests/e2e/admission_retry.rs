@@ -53,7 +53,7 @@ fn relays(cluster: &ostrel_e2e::cluster::Cluster) -> Vec<&ostrel_e2e::proxy::Pro
     let relays: Vec<_> = cluster
         .nodes
         .iter()
-        .filter_map(|node| node.redis_relay())
+        .filter_map(|node| node.backend_relay())
         .collect();
     assert_eq!(relays.len(), cluster.nodes.len());
     relays

@@ -5,7 +5,7 @@
 use std::io::Write as _;
 use std::time::Duration;
 
-use ostrel_bench::args::Options;
+use ostrel_bench::args::{Backends, Options};
 use ostrel_bench::connections::capacity_line;
 use ostrel_bench::remote::{ControlAuth, NodeUrls, RemoteInput, resolve, system_lookup, to_run};
 use ostrel_bench::remote_reset::{HttpReadiness, ShellReset};
@@ -37,8 +37,24 @@ const READY_ASK_BOUND: Duration = Duration::from_secs(5);
 /// What the reset command may take: a service taken to zero tasks and back, and a migration between.
 const RESET_BOUND: Duration = Duration::from_mins(30);
 
-/// The label of the rows of the remote rig: the Backend the nodes keep their state in.
-const BACKEND: crate::rig::Backend = crate::rig::Backend::Redis;
+/// The Backend the nodes of the remote rig keep their state in, which labels its rows: Redis unless the run says
+/// Postgres.
+fn backend_of(options: &Options) -> crate::rig::Backend {
+    match options.backends {
+        Backends::Postgres(rig) => crate::rig::Backend::Postgres(rig),
+        Backends::Redis | Backends::Memory | Backends::Both | Backends::All(_) => {
+            crate::rig::Backend::Redis
+        }
+    }
+}
+
+/// Where the in-process benchmarks write on the remote Backend.
+fn keyspace_of<'a>(backend: crate::rig::Backend, url: &'a str, prefix: &'a str) -> Keyspace<'a> {
+    match backend {
+        crate::rig::Backend::Postgres(_) => Keyspace::postgres_under(url, prefix),
+        crate::rig::Backend::Redis | crate::rig::Backend::Memory => Keyspace::under(url, prefix),
+    }
+}
 
 /// What the establishing asks of the real nodes: found again by their name each time, one HTTP client for all asks.
 struct Real<'a> {
@@ -95,6 +111,7 @@ impl Access for Real<'_> {
 struct Fresh<'a> {
     cloud: Cloud<Real<'a>>,
     responder_binary: std::path::PathBuf,
+    backend: crate::rig::Backend,
 }
 
 impl Fleet for Fresh<'_> {
@@ -109,6 +126,7 @@ impl Fleet for Fresh<'_> {
                         connected,
                         self.responder_binary.clone(),
                         self.cloud.access.http.clone(),
+                        self.backend,
                     );
                     match rig.push_contracts().await {
                         Ok(()) => Attempt::Ready(rig),
@@ -143,7 +161,9 @@ pub(crate) async fn run(options: &Options, input: &RemoteInput) -> Result<(), Be
             expected: input.expected_nodes,
         },
         responder_binary: options.responder_binary.clone(),
+        backend: backend_of(options),
     };
+    let backend = cloud.backend;
     let nodes = input.expected_nodes;
     drop(establish(&cloud, ESTABLISH_ATTEMPTS, ESTABLISH_PACE).await?);
     let mut out = std::io::stdout();
@@ -168,21 +188,21 @@ pub(crate) async fn run(options: &Options, input: &RemoteInput) -> Result<(), Be
                 writeln!(
                     std::io::stdout(),
                     "{}",
-                    progress_line(BACKEND.name(), name, run, runs)
+                    progress_line(backend.name(), name, run, runs)
                 )?;
-                Box::pin(measure(rig, name, options, input)).await
+                Box::pin(measure(rig, name, options, input, backend)).await
             },
         )
         .await;
         match measured {
-            Ok(measured) => collect(name, measured, &mut rows, &mut closing_lines)?,
+            Ok(measured) => collect(backend, measured, &mut rows, &mut closing_lines)?,
             Err(CadenceError::Reset(error)) => {
                 return Err(format!("the reset before {name} failed: {error}").into());
             }
             Err(CadenceError::Run { run, error }) => writeln!(
                 out,
                 "[{}] {name}: not measured, run {run} failed: {error}",
-                BACKEND.name()
+                backend.name()
             )?,
         }
     }
@@ -211,7 +231,7 @@ pub(crate) async fn run(options: &Options, input: &RemoteInput) -> Result<(), Be
 }
 
 fn collect(
-    _name: &str,
+    backend: crate::rig::Backend,
     measured: Vec<Measured>,
     rows: &mut Vec<Aggregate>,
     closing_lines: &mut Vec<String>,
@@ -221,13 +241,13 @@ fn collect(
         match run {
             Measured::Rows(measured) => of_runs.push(measured),
             Measured::Held(held) => {
-                closing_lines.push(format!("[{}] {}", BACKEND.name(), capacity_line(&held)));
+                closing_lines.push(format!("[{}] {}", backend.name(), capacity_line(&held)));
             }
             Measured::Told(lines) => closing_lines.extend(lines),
         }
     }
     if !of_runs.is_empty() {
-        rows.extend(aggregates(BACKEND, &of_runs)?);
+        rows.extend(aggregates(backend, &of_runs)?);
     }
     Ok(())
 }
@@ -239,9 +259,10 @@ async fn measure(
     name: &str,
     options: &Options,
     input: &RemoteInput,
+    backend: crate::rig::Backend,
 ) -> Result<Measured, BenchError> {
     rig.begin_run();
-    Box::pin(body(rig, name, options, input)).await
+    Box::pin(body(rig, name, options, input, backend)).await
 }
 
 /// The label of a Backend window that holds every row of a benchmark and what it started, not one row.
@@ -254,6 +275,7 @@ async fn body(
     name: &str,
     options: &Options,
     input: &RemoteInput,
+    backend: crate::rig::Backend,
 ) -> Result<Measured, BenchError> {
     if matches!(name, "claim" | "branches" | "waiters" | "herd") {
         let label = format!("{name} (whole benchmark, seeding included)");
@@ -261,7 +283,10 @@ async fn body(
             Box::pin(windowed(
                 rig,
                 &label,
-                in_process_costs_on(Keyspace::under(rig.backend_url(), &input.key_prefix), name),
+                in_process_costs_on(
+                    keyspace_of(backend, rig.backend_url(), &input.key_prefix),
+                    name,
+                ),
             ))
             .await?,
         ));

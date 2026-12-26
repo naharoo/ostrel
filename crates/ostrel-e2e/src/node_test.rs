@@ -217,7 +217,7 @@ fn node_around(ops: u16, child: Child) -> Node {
         logs: Logs::default(),
         config_path: PathBuf::new(),
         http: reqwest::Client::new(),
-        redis_relay: None,
+        backend_relay: None,
         launch_token: uuid::Uuid::now_v7().to_string(),
     }
 }
@@ -259,7 +259,7 @@ async fn a_node_binary_that_does_not_exist_cannot_be_started() {
         binary: dir.join("there-is-no-such-ostrel"),
         dir,
         cluster_name: "e2e-test".to_owned(),
-        redis_url: "redis://127.0.0.1:1".to_owned(),
+        backend_url: "redis://127.0.0.1:1".to_owned(),
         control_issuer: "http://127.0.0.1:1".to_owned(),
         control_jwks_uri: "http://127.0.0.1:1/jwks".to_owned(),
         timing: Timing::default(),
@@ -479,7 +479,7 @@ fn launch_with(interference: bool) -> Launch {
         binary: PathBuf::from("ostrel"),
         dir: PathBuf::from("/the/dir/of/the/cluster"),
         cluster_name: "e2e-test".to_owned(),
-        redis_url: "redis://127.0.0.1:1".to_owned(),
+        backend_url: "redis://127.0.0.1:1".to_owned(),
         control_issuer: "http://127.0.0.1:1".to_owned(),
         control_jwks_uri: "http://127.0.0.1:1/jwks".to_owned(),
         timing: Timing::default(),
@@ -553,5 +553,50 @@ fn two_launches_of_one_key_service_are_two_callers_of_it() {
     assert_ne!(
         kms_environment_of(&launch, "launch-1"),
         kms_environment_of(&launch, "launch-2")
+    );
+}
+
+fn relay_at(port: u16) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], port))
+}
+
+#[test]
+fn the_relay_of_a_redis_url_replaces_its_host_and_port() {
+    assert_eq!(
+        relayed_url("redis://127.0.0.1:6379", relay_at(4000)).unwrap(),
+        "redis://127.0.0.1:4000"
+    );
+    assert_eq!(
+        backend_authority("redis://127.0.0.1:6379").unwrap(),
+        "127.0.0.1:6379"
+    );
+}
+
+#[test]
+fn the_relay_of_a_postgres_url_keeps_its_credentials_its_database_and_its_options() {
+    let url = "postgres://postgres:ostrel-e2e@127.0.0.1:55001/postgres?sslmode=disable";
+
+    assert_eq!(
+        relayed_url(url, relay_at(4000)).unwrap(),
+        "postgres://postgres:ostrel-e2e@127.0.0.1:4000/postgres?sslmode=disable"
+    );
+    assert_eq!(backend_authority(url).unwrap(), "127.0.0.1:55001");
+}
+
+#[test]
+fn the_relay_of_a_postgres_url_with_no_credentials_and_no_path_has_neither() {
+    assert_eq!(
+        relayed_url("postgres://db.local:5432", relay_at(4000)).unwrap(),
+        "postgres://127.0.0.1:4000"
+    );
+}
+
+#[test]
+fn a_url_that_is_neither_redis_nor_postgres_has_no_relay() {
+    let refused = relayed_url("http://127.0.0.1:80", relay_at(4000)).unwrap_err();
+
+    assert_eq!(
+        refused.to_string(),
+        "`http://127.0.0.1:80` is not a redis:// or postgres:// URL"
     );
 }

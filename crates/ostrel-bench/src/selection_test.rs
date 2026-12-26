@@ -90,3 +90,16 @@ fn only_the_capacity_and_cost_benchmarks_run_once() {
 
     assert_eq!(once, ["connections", "decomposition", "stream-window"]);
 }
+
+#[test]
+fn the_benchmarks_that_call_the_backend_port_in_process_are_five_and_no_node_serves_them() {
+    let in_process: Vec<&str> = BENCHMARKS
+        .into_iter()
+        .filter(|name| runs_in_process(name))
+        .collect();
+
+    assert_eq!(
+        in_process,
+        ["claim", "revision-sweep", "branches", "waiters", "herd"]
+    );
+}

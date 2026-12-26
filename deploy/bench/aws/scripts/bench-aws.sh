@@ -5,7 +5,8 @@
 #                               the gitignored secrets.auto.tfvars. Changes nothing in AWS. Refuses to overwrite.
 #   bench-aws.sh up             tofu apply (the maintainer confirms it), then the migrate task and the service's three tasks
 #   bench-aws.sh migrate        the migrate task alone
-#   bench-aws.sh down           tofu destroy (the maintainer confirms it)
+#   bench-aws.sh down           tofu destroy (the maintainer confirms it), then removes the ssh config, whose
+#                               instance died with the environment
 #   bench-aws.sh ssh            writes ssh_config, with an ephemeral key, for the bench host over Session Manager
 #   bench-aws.sh sync           rsyncs the working tree and a revision file to the bench host
 #   bench-aws.sh pull           rsyncs the bench host's results into bench-results/
@@ -90,6 +91,14 @@ EOF
     echo "bench-aws: wrote $ssh_config; the key is pushed to the host for 60 seconds at each connection: ssh -F $ssh_config ostrel-bench"
 }
 
+# The Backend switches and the cloud-init changes of the runbook replace the bench host, and a config written before
+# that points at a dead instance: the config counts as current only when its HostName is the instance the state names.
+current_ssh_config() {
+    [ -f "$ssh_config" ] || return 1
+    instance=$(output bench_host_instance_id) || fail "no bench host: has the environment been applied?"
+    grep -q "^    HostName $instance\$" "$ssh_config"
+}
+
 # The host is sent the files git tracks and a revision file, and nothing else: an untracked file of the tree may hold a
 # passphrase, a secret or the notes of an agent. A file deleted from git stays on the host until it is removed there.
 sync_tracked() {
@@ -110,13 +119,23 @@ case "${1:-}" in
     up)
         tofu -chdir="$project" apply
         eval "$(export_environment)"
+        # Only the bench host's subnet reaches the database, so the role bootstrap runs there, once cloud-init has
+        # written the script it runs.
+        if [ "${BENCH_BACKEND:-}" = postgres ]; then
+            current_ssh_config || ssh_setup
+            ssh -F "$ssh_config" ostrel-bench 'cloud-init status --wait > /dev/null && /usr/local/bin/bench-cluster bootstrap' \
+                || fail "the bootstrap on the bench host, or the cloud-init before it, failed; once the cause is fixed, run just bench-aws-up again: the migrate task and the service must follow the bootstrap"
+        fi
         "$here/bench-cluster.sh" up
         ;;
     migrate)
         eval "$(export_environment)"
         "$here/bench-cluster.sh" migrate
         ;;
-    down) tofu -chdir="$project" destroy ;;
+    down)
+        tofu -chdir="$project" destroy
+        rm -f "$ssh_config"
+        ;;
     ssh) ssh_setup ;;
     sync)
         [ -f "$ssh_config" ] || fail "run bench-aws.sh ssh first"

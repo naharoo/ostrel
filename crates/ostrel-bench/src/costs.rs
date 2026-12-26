@@ -1,5 +1,5 @@
-//! Costs a node does not show from outside, measured in process against the Backend port on a Redis of the size
-//! the other benchmarks use: a claim under a queue of invocations it must skip, and the read of a Broadcast's
+//! Costs a node does not show from outside, measured in process against the Backend port on a Redis or a
+//! Postgres of the size the other benchmarks use: a claim under a queue of invocations it must skip, and the read of a Broadcast's
 //! branches.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,14 +7,17 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::keyspace::Keyspace;
+use crate::keyspace::{BackendKind, Keyspace};
 use bytes::Bytes;
 use ostrel_backend::Backend;
+use ostrel_backend::types::Retention;
 use ostrel_backend::types::{
     AttemptResult, BranchTarget, ClaimId, ClaimRequest, CollectRule, DispatchSpec, NewCall, Next,
     Registration, SessionId, SpanId, Target,
 };
+use ostrel_backend_postgres::{PostgresBackend, PostgresSettings};
 use ostrel_backend_redis::{KeyPrefix, RedisBackend, RedisSettings, RedisTarget};
+use ostrel_bench::postgres::{SCHEMA_ID_LENGTH, schema_of};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_gateway_proto::ostrel::{Delivery, Dispatch};
@@ -47,17 +50,71 @@ where
     Ok(text.parse::<T>()?)
 }
 
+/// A Backend of the benchmark `name` in a keyspace or a schema of its own, on the Backend `keys` is on.
 pub(crate) async fn backend_on(
     keys: Keyspace<'_>,
     name: &str,
-) -> Result<Arc<RedisBackend>, BenchError> {
-    let settings = RedisSettings::new(
-        RedisTarget::standalone(keys.url)?,
-        KeyPrefix::new(keys.key_prefix(name, &CallId::generate().to_string()))?,
-        NonZeroU32::new(16).ok_or("a pool needs a connection")?,
-        Duration::from_mins(10),
-    )?;
-    Ok(Arc::new(RedisBackend::connect(settings).await?))
+) -> Result<Arc<dyn Backend>, BenchError> {
+    backend_with(keys, name, None).await
+}
+
+/// As [`backend_on`], keeping what `retention` says where it is given.
+async fn backend_with(
+    keys: Keyspace<'_>,
+    name: &str,
+    retention: Option<Retention>,
+) -> Result<Arc<dyn Backend>, BenchError> {
+    let id = CallId::generate().to_string();
+    let pool = NonZeroU32::new(16).ok_or("a pool needs a connection")?;
+    match keys.kind {
+        BackendKind::Redis => {
+            let settings = RedisSettings::new(
+                RedisTarget::standalone(keys.url)?,
+                KeyPrefix::new(keys.key_prefix(name, &id))?,
+                pool,
+                Duration::from_mins(10),
+            )?;
+            let settings = match retention {
+                Some(retention) => settings.with_retention(retention),
+                None => settings,
+            };
+            Ok(Arc::new(RedisBackend::connect(settings).await?))
+        }
+        BackendKind::Postgres => {
+            let schema = schema_of(keys.prefix(), name, &schema_id(&id))?;
+            let settings = || {
+                let settings = PostgresSettings::new(
+                    keys.url,
+                    None,
+                    schema.clone(),
+                    pool,
+                    Duration::from_mins(10),
+                )?;
+                Ok::<_, BenchError>(match retention {
+                    Some(retention) => settings.with_retention(retention),
+                    None => settings,
+                })
+            };
+            let migrating = PostgresBackend::connect_for_migration(settings()?).await?;
+            migrating.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+            drop(migrating);
+            Ok(Arc::new(PostgresBackend::connect(settings()?).await?))
+        }
+    }
+}
+
+/// The last [`SCHEMA_ID_LENGTH`] letters and digits of `id`, lowercase: the end of an id is the part that differs
+/// between ids made in the same millisecond.
+fn schema_id(id: &str) -> String {
+    let mut tail: Vec<char> = id
+        .chars()
+        .rev()
+        .filter(char::is_ascii_alphanumeric)
+        .take(SCHEMA_ID_LENGTH)
+        .map(|letter| letter.to_ascii_lowercase())
+        .collect();
+    tail.reverse();
+    tail.into_iter().collect()
 }
 
 pub(crate) fn micros(at: Ts, by: Duration) -> Result<Ts, BenchError> {
@@ -380,20 +437,18 @@ async fn read_branches(
 pub(crate) const SWEPT_CONTRACTS: [usize; 3] = [1_000, 5_000, 20_000];
 const SWEEPS_OF_NOTHING: usize = 20;
 
-/// A Backend on Redis whose revision sweep keeps two revisions and deletes the ones a millisecond has passed over.
-async fn sweeping_backend(keys: Keyspace<'_>) -> Result<Arc<RedisBackend>, BenchError> {
-    let settings = RedisSettings::new(
-        RedisTarget::standalone(keys.url)?,
-        KeyPrefix::new(keys.key_prefix("sweep", &CallId::generate().to_string()))?,
-        NonZeroU32::new(16).ok_or("a pool needs a connection")?,
-        Duration::from_mins(10),
-    )?
-    .with_retention(ostrel_backend::types::Retention {
-        audit: Duration::from_hours(1),
-        revisions: NonZeroU32::new(2).ok_or("two revisions")?,
-        revision_age: Duration::from_millis(1),
-    });
-    Ok(Arc::new(RedisBackend::connect(settings).await?))
+/// A Backend whose revision sweep keeps two revisions and deletes the ones a millisecond has passed over.
+async fn sweeping_backend(keys: Keyspace<'_>) -> Result<Arc<dyn Backend>, BenchError> {
+    backend_with(
+        keys,
+        "sweep",
+        Some(Retention {
+            audit: Duration::from_hours(1),
+            revisions: NonZeroU32::new(2).ok_or("two revisions")?,
+            revision_age: Duration::from_millis(1),
+        }),
+    )
+    .await
 }
 
 /// The time of `sweep(Revisions)` over registries of `SWEPT_CONTRACTS` contracts of three revisions each: the run

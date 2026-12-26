@@ -21,7 +21,14 @@ case "$*" in *"$FAKE_FAIL"*) [ -n "${FAKE_FAIL:-}" ] && { echo "fake aws failed 
 # below says they stopped; FAKE_STUCK makes that waiter time out, as a task that never stops does.
 case "$*" in *"update-service"*"--desired-count 0"*) : > "$FAKE_LOG.zero" ;; esac
 case "$1 $2" in
-    "secretsmanager get-secret-value") echo "rediss://bench-admin:fake-secret-value@cache:6379" ;;
+    "secretsmanager get-secret-value")
+        case "$*" in
+            *postgres-admin-secret*) echo "${FAKE_PG_ADMIN_URL:-postgres://ostrel_admin:fake-admin-pass@db.example:5432/ostrel?sslmode=require}" ;;
+            *node-secret*) echo "${FAKE_NODE_URL:-postgres://ostrel_node:fake-node-pass@db.example:5432/ostrel}" ;;
+            *runner-secret*) echo "postgres://bench_runner:fake-runner-pass@db.example:5432/ostrel?sslmode=require" ;;
+            *) echo "rediss://bench-admin:fake-secret-value@cache:6379" ;;
+        esac
+        ;;
     "ecs list-tasks") [ -e "$FAKE_LOG.zero" ] || printf '%s\n' "${FAKE_TASKS:-}" ;;
     "ecs wait") case "$3" in tasks-stopped) [ -z "${FAKE_STUCK:-}" ] || { echo "Waiter TasksStopped failed: Max attempts exceeded" >&2; exit 255; } ;; esac ;;
     "ecs run-task") echo "${FAKE_RUN_TASK:-task-1}" ;;
@@ -40,19 +47,60 @@ else
 fi
 exit 0
 FAKE
-chmod +x "$work/bin/aws" "$work/bin/ostrel-bench"
+# The stand-in psql reads its SQL from stdin and its connection from the PG* environment, as the script connects:
+# a URL or a password on its command line would sit in every process listing.
+cat > "$work/bin/psql" << 'FAKE'
+#!/usr/bin/env sh
+echo "psql $*" >> "$FAKE_LOG"
+echo "  pg:${PGHOST:-}:${PGPORT:-}:${PGDATABASE:-}:${PGUSER:-}:${PGPASSWORD:+password-set}:${PGSSLMODE:-}:${PGSSLROOTCERT:-}" >> "$FAKE_LOG"
+sql=$(cat)
+printf '%s\n--sql-end--\n' "$sql" >> "$FAKE_LOG.sql"
+# On an error the real psql echoes the failing statement to stderr, password and all, which is what the
+# bootstrap's masking is for. Its LINE excerpt is clipped to about sixty columns, which can cut the closing
+# quote of a PASSWORD literal, so the mask must catch an unterminated clause too.
+case "$sql" in *"$FAKE_FAIL"*) [ -n "${FAKE_FAIL:-}" ] && { echo "fake psql failed on: $FAKE_FAIL" >&2; printf 'ERROR:  at statement:\n%s\n' "$sql" >&2; printf 'LINE 2: ...ALTER ROLE "ostrel_node" LOGIN PASSWORD '\''fake-node-pass...\n' >&2; exit 2; } ;; esac
+exit 0
+FAKE
+chmod +x "$work/bin/aws" "$work/bin/ostrel-bench" "$work/bin/psql"
 
 # Runs a command with the environment of a bench host, and what the arguments before the command assign in it
 # (NAME=value, which override the defaults below); the log and the output are kept. Nothing is assigned in this
 # shell, so that one case cannot leave a value behind for the next.
 run_script() {
     : > "$work/log"
+    : > "$work/log.sql"
     rm -f "$work/log.zero"
     env -i PATH="$work/bin:/usr/bin:/bin" FAKE_LOG="$work/log" FAKE_FAIL="" FAKE_TASKS="arn-1	arn-2	arn-3" FAKE_STUCK="" FAKE_RUN_TASK=task-1 FAKE_EXIT_CODE=0 \
         BENCH_REGION=r-1 BENCH_CLUSTER=cl BENCH_SERVICE=svc BENCH_MIGRATE_FAMILY=mig BENCH_SUBNET_ID=sn-1 \
-        BENCH_SECURITY_GROUP_ID=sg-1 BENCH_NODE_DESIRED_COUNT=3 BENCH_UNLINK_PREFIXES="ostrel: bench-" \
+        BENCH_SECURITY_GROUP_ID=sg-1 BENCH_NODE_DESIRED_COUNT=3 BENCH_BACKEND=redis BENCH_UNLINK_PREFIXES="ostrel: bench-" \
         BENCH_ADMIN_URL_SECRET=admin-secret \
         "$@" > "$work/out" 2>&1
+    status=$?
+}
+
+# As run_script, with the environment of a bench host whose Backend is Postgres.
+run_postgres() {
+    : > "$work/log"
+    : > "$work/log.sql"
+    rm -f "$work/log.zero"
+    env -i PATH="$work/bin:/usr/bin:/bin" FAKE_LOG="$work/log" FAKE_FAIL="" FAKE_TASKS="arn-1	arn-2	arn-3" FAKE_STUCK="" FAKE_RUN_TASK=task-1 FAKE_EXIT_CODE=0 \
+        BENCH_REGION=r-1 BENCH_CLUSTER=cl BENCH_SERVICE=svc BENCH_MIGRATE_FAMILY=mig BENCH_SUBNET_ID=sn-1 \
+        BENCH_SECURITY_GROUP_ID=sg-1 BENCH_NODE_DESIRED_COUNT=3 BENCH_BACKEND=postgres \
+        BENCH_DROP_SCHEMA_PREFIXES="ostrel bench_" BENCH_NODE_SCHEMA=ostrel BENCH_NODE_ROLE=ostrel_node \
+        BENCH_ADMIN_URL_SECRET=postgres-admin-secret BENCH_NODE_URL_SECRET=node-secret BENCH_RUNNER_URL_SECRET=runner-secret \
+        "$@" > "$work/out" 2>&1
+    status=$?
+}
+
+omit_postgres_var() { # runs the script on Postgres with one variable of its environment unset
+    : > "$work/log"
+    : > "$work/log.sql"
+    env -i PATH="$work/bin:/usr/bin:/bin" FAKE_LOG="$work/log" \
+        BENCH_REGION=r-1 BENCH_CLUSTER=cl BENCH_SERVICE=svc BENCH_MIGRATE_FAMILY=mig BENCH_SUBNET_ID=sn-1 \
+        BENCH_SECURITY_GROUP_ID=sg-1 BENCH_NODE_DESIRED_COUNT=3 BENCH_BACKEND=postgres \
+        BENCH_DROP_SCHEMA_PREFIXES="ostrel bench_" BENCH_NODE_SCHEMA=ostrel BENCH_NODE_ROLE=ostrel_node \
+        BENCH_ADMIN_URL_SECRET=postgres-admin-secret BENCH_NODE_URL_SECRET=node-secret BENCH_RUNNER_URL_SECRET=runner-secret \
+        sh -c "unset $1; exec \"\$0\" \"\$@\"" "$script" "${2:-reset}" > "$work/out" 2>&1
     status=$?
 }
 
@@ -60,7 +108,7 @@ omit_var() { # runs the script with one variable of its environment unset
     : > "$work/log"
     env -i PATH="$work/bin:/usr/bin:/bin" FAKE_LOG="$work/log" \
         BENCH_REGION=r-1 BENCH_CLUSTER=cl BENCH_SERVICE=svc BENCH_MIGRATE_FAMILY=mig BENCH_SUBNET_ID=sn-1 \
-        BENCH_SECURITY_GROUP_ID=sg-1 BENCH_NODE_DESIRED_COUNT=3 BENCH_UNLINK_PREFIXES="ostrel: bench-" \
+        BENCH_SECURITY_GROUP_ID=sg-1 BENCH_NODE_DESIRED_COUNT=3 BENCH_BACKEND=redis BENCH_UNLINK_PREFIXES="ostrel: bench-" \
         BENCH_ADMIN_URL_SECRET=admin-secret \
         sh -c "unset $1; exec \"\$0\" \"\$@\"" "$script" "${2:-reset}" > "$work/out" 2>&1
     status=$?
@@ -77,7 +125,7 @@ check() { # name, expected, actual
 log_of() { cat "$work/log"; }
 # Whether the output of the script has a line that begins "bench-cluster: " and, given a word, names it.
 says() { if grep -q "^bench-cluster: .*$1" "$work/out"; then echo yes; else echo no; fi; }
-without_url_lines() { grep -v '^  url-' "$work/log" || true; }
+without_url_lines() { grep -v '^  ' "$work/log" || true; }
 
 service_down="aws ecs update-service --region r-1 --cluster cl --service svc --desired-count 0 --output text --query service.serviceName"
 down_waited="aws ecs wait services-stable --region r-1 --cluster cl --services svc"
@@ -211,7 +259,7 @@ run_script FAKE_EXIT_CODE=None sh "$script" migrate
 check "migrate fails when the container reports no exit code" "1" "$status"
 
 # --- an input that is missing is named, and nothing runs.
-for name in BENCH_REGION BENCH_CLUSTER BENCH_SERVICE BENCH_MIGRATE_FAMILY BENCH_SUBNET_ID BENCH_SECURITY_GROUP_ID BENCH_NODE_DESIRED_COUNT BENCH_UNLINK_PREFIXES BENCH_ADMIN_URL_SECRET; do
+for name in BENCH_REGION BENCH_CLUSTER BENCH_SERVICE BENCH_MIGRATE_FAMILY BENCH_SUBNET_ID BENCH_SECURITY_GROUP_ID BENCH_NODE_DESIRED_COUNT BENCH_BACKEND BENCH_UNLINK_PREFIXES BENCH_ADMIN_URL_SECRET; do
     omit_var "$name" reset
     check "reset without $name exits 1" "1" "$status"
     check "reset without $name names it" "yes" "$(says "$name")"
@@ -223,6 +271,134 @@ check "an unknown command exits 2" "2" "$status"
 check "an unknown command touches nothing" "" "$(log_of)"
 run_script sh "$script"
 check "no command exits 2" "2" "$status"
+
+run_script BENCH_BACKEND=mysql sh "$script" reset
+check "an unknown Backend exits 1" "1" "$status"
+check "an unknown Backend is named" "yes" "$(says 'mysql')"
+check "an unknown Backend touches nothing" "" "$(log_of)"
+
+# =============================================================== the Backend is Postgres (BENCH_BACKEND=postgres)
+
+pg_secret_read="aws secretsmanager get-secret-value --region r-1 --secret-id postgres-admin-secret --query SecretString --output text"
+node_secret_read="aws secretsmanager get-secret-value --region r-1 --secret-id node-secret --query SecretString --output text"
+runner_secret_read="aws secretsmanager get-secret-value --region r-1 --secret-id runner-secret --query SecretString --output text"
+psql_run="psql -v ON_ERROR_STOP=1 --quiet --no-psqlrc"
+pg_connection="  pg:db.example:5432:ostrel:ostrel_admin:password-set:verify-full:/etc/pki/ca-trust/source/anchors/rds-r-1.pem"
+
+expected_pg_reset=$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$pg_secret_read" "$psql_run" "$psql_run" "$psql_run" "$task_run" "$task_waited" "$task_read" "$service_up" "$up_waited")
+
+# --- the whole reset on Postgres, in its order: nodes down, the schemas under each prefix dropped and the nodes'
+# schema recreated, migrate, nodes back.
+run_postgres sh "$script" reset
+check "pg reset exits 0" 0 "$status"
+check "pg reset runs its steps in order, with one psql per prefix and one for the schema" "$expected_pg_reset" "$(without_url_lines)"
+check "pg reset connects as the admin role through the environment, never the command line, and psql verifies the server against the truststore cloud-init installed" "3" "$(grep -c "^$pg_connection\$" "$work/log")"
+check "pg reset never prints a password" "0" "$(grep -c 'fake-admin-pass' "$work/out")"
+check "pg reset never puts a password or a URL on a command line" "0" "$(grep -cE 'fake-admin-pass|postgres://' "$work/log")"
+check "pg reset drops with one statement per schema found" "2" "$(grep -c "DROP SCHEMA %I CASCADE" "$work/log.sql")"
+check "pg reset drops what begins with the nodes' schema prefix" "1" "$(grep -c "left(nspname, 6) = 'ostrel'" "$work/log.sql")"
+check "pg reset drops what begins with the harness's schema prefix" "1" "$(grep -c "left(nspname, 6) = 'bench_'" "$work/log.sql")"
+check "pg reset never touches the server's own schemas" "2" "$(grep -c "nspname NOT IN ('public', 'information_schema') AND nspname NOT LIKE 'pg\\\\_%'" "$work/log.sql")"
+check "pg reset recreates the nodes' schema owned by the serving role" "1" "$(grep -c 'CREATE SCHEMA IF NOT EXISTS "ostrel" AUTHORIZATION "ostrel_node"' "$work/log.sql")"
+check "pg reset does not touch the roles" "0" "$(grep -cE 'CREATE ROLE|ALTER ROLE' "$work/log.sql")"
+
+# --- the parts alone.
+run_postgres sh "$script" drop-schemas
+check "drop-schemas exits 0" 0 "$status"
+check "drop-schemas reads the admin secret and runs its three psql" "$(printf '%s\n' "$pg_secret_read" "$psql_run" "$psql_run" "$psql_run")" "$(without_url_lines)"
+
+run_postgres sh "$script" bootstrap
+check "bootstrap exits 0" 0 "$status"
+check "bootstrap reads the three URLs and runs one psql as the admin" "$(printf '%s\n' "$pg_secret_read" "$node_secret_read" "$runner_secret_read" "$psql_run")" "$(without_url_lines)"
+check "bootstrap connects as the admin role through the environment" "1" "$(grep -c "^$pg_connection\$" "$work/log")"
+check "bootstrap creates or renews both roles with the passwords of their URLs" "2" "$(grep -c "CREATE ROLE" "$work/log.sql")"
+check "bootstrap renews a role that already exists" "2" "$(grep -c "ALTER ROLE" "$work/log.sql")"
+check "bootstrap hands the serving role's password only to the server, in both branches of its upsert" "2" "$(grep -c "fake-node-pass" "$work/log.sql")"
+check "bootstrap hands the runner's password only to the server, in both branches of its upsert" "2" "$(grep -c "fake-runner-pass" "$work/log.sql")"
+check "bootstrap puts no password on a command line" "0" "$(grep -cE 'fake-node-pass|fake-runner-pass|fake-admin-pass' "$work/log")"
+check "bootstrap prints no password" "0" "$(grep -cE 'fake-node-pass|fake-runner-pass|fake-admin-pass' "$work/out")"
+check "bootstrap lets the admin drop what the two roles own" "1" "$(grep -c 'GRANT "ostrel_node" TO "ostrel_admin"; GRANT "bench_runner" TO "ostrel_admin";' "$work/log.sql")"
+check "bootstrap lets the runner create its prefixed schemas" "1" "$(grep -c 'GRANT CREATE ON DATABASE "ostrel" TO "bench_runner";' "$work/log.sql")"
+check "bootstrap installs pg_stat_statements" "1" "$(grep -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements;' "$work/log.sql")"
+check "bootstrap creates the nodes' schema owned by the serving role" "1" "$(grep -c 'CREATE SCHEMA IF NOT EXISTS "ostrel" AUTHORIZATION "ostrel_node";' "$work/log.sql")"
+check "bootstrap revokes the TEMPORARY every database grants PUBLIC, as the conformance least-privilege harness does" "1" "$(grep -c 'REVOKE TEMPORARY ON DATABASE "ostrel" FROM PUBLIC;' "$work/log.sql")"
+check "bootstrap's last statement empties pg_stat_statements, where its passwords would otherwise stay readable" "SELECT pg_stat_statements_reset();" "$(grep -v '^--sql-end--$' "$work/log.sql" | tail -1)"
+
+# --- a failed bootstrap echoes the failing statement, as psql does, and the passwords in it are masked.
+run_postgres "FAKE_FAIL=CREATE EXTENSION" sh "$script" bootstrap
+check "a failed bootstrap exits 1" "1" "$status"
+check "a failed bootstrap prints no password, though psql echoed the statements" "0" "$(grep -cE 'fake-node-pass|fake-runner-pass|fake-admin-pass' "$work/out")"
+check "a failed bootstrap shows each PASSWORD clause masked" "4" "$(grep -c "PASSWORD '<masked>'" "$work/out")"
+check "a clipped LINE excerpt whose closing quote the clip cut is masked too" "1" "$(grep -c "PASSWORD '<masked>\$" "$work/out")"
+check "a failed bootstrap still says what failed" "yes" "$(says 'the roles could not be bootstrapped')"
+
+run_postgres sh "$script" up
+check "pg up exits 0" 0 "$status"
+check "pg up stops, migrates and starts: the bootstrap runs on the bench host, which alone reaches the database" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$task_run" "$task_waited" "$task_read" "$service_up" "$up_waited")" "$(without_url_lines)"
+check "pg up touches no schema and no role" "" "$(cat "$work/log.sql")"
+
+# --- a command of the other Backend is refused before anything runs.
+run_postgres sh "$script" unlink
+check "unlink on postgres is refused" "1" "$status"
+check "unlink on postgres names the Backend" "yes" "$(says 'postgres')"
+check "unlink on postgres touches nothing" "" "$(log_of)"
+run_script sh "$script" drop-schemas
+check "drop-schemas on redis is refused" "1" "$status"
+check "drop-schemas on redis touches nothing" "" "$(log_of)"
+run_script sh "$script" bootstrap
+check "bootstrap on redis is refused" "1" "$status"
+check "bootstrap on redis touches nothing" "" "$(log_of)"
+
+# --- what a schema prefix may not be: refused before the nodes are touched. A prefix of one or two characters
+# would sweep schemas that are not the bench's, so three characters is the shortest prefix taken.
+for bad in "ab" "a" "ostrel b_"; do
+    run_postgres "BENCH_DROP_SCHEMA_PREFIXES=$bad" sh "$script" reset
+    check "pg reset refuses the short prefix list '$bad'" "1" "$status"
+    check "pg reset says which prefix is shorter than three characters for '$bad'" "yes" "$(says 'shorter than three characters')"
+    check "pg reset touches nothing before refusing the short '$bad'" "" "$(log_of)"
+done
+run_postgres BENCH_DROP_SCHEMA_PREFIXES="ost bench_" sh "$script" drop-schemas
+check "a prefix of exactly three characters is taken" 0 "$status"
+check "the three-character prefix is the one dropped under" "1" "$(grep -c "left(nspname, 3) = 'ost'" "$work/log.sql")"
+
+for bad in "" " " "Bench" "a-b" "a;b" "a*" "pg_x" "ostrel pg_temp" "1abc" 'a"b'; do
+    run_postgres "BENCH_DROP_SCHEMA_PREFIXES=$bad" sh "$script" reset
+    check "pg reset refuses the prefix list '$bad'" "1" "$status"
+    check "pg reset touches nothing before refusing '$bad'" "" "$(log_of)"
+done
+run_postgres BENCH_NODE_SCHEMA="Ostrel" sh "$script" reset
+check "pg reset refuses a schema that is no identifier" "1" "$status"
+check "pg reset touches nothing before refusing the schema" "" "$(log_of)"
+run_postgres BENCH_NODE_ROLE="ostrel;drop" sh "$script" reset
+check "pg reset refuses a role that is no identifier" "1" "$status"
+check "pg reset touches nothing before refusing the role" "" "$(log_of)"
+
+# --- a failing step of the Postgres reset ends it, restores the service, and exits 1.
+run_postgres "FAKE_FAIL=DROP SCHEMA" sh "$script" reset
+check "pg reset fails when a drop fails" "1" "$status"
+check "pg reset restores the service when a drop fails" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$pg_secret_read" "$psql_run" "$service_up" "$up_waited")" "$(without_url_lines)"
+check "pg reset says it restored the service when a drop fails" "yes" "$(says 'the service is back at 3 tasks')"
+check "pg reset says the reset is not complete when a drop fails" "yes" "$(says 'the reset did not complete')"
+run_postgres "FAKE_FAIL=get-secret-value" sh "$script" reset
+check "pg reset fails when the admin URL cannot be read" "1" "$status"
+check "pg reset restores the service when the admin URL cannot be read" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$pg_secret_read" "$service_up" "$up_waited")" "$(without_url_lines)"
+
+# --- a secret that is not a Postgres URL is named and nothing reaches the server.
+run_postgres FAKE_NODE_URL="rediss://bench:x@cache:6379" sh "$script" bootstrap
+check "bootstrap refuses a node secret that is not a postgres URL" "1" "$status"
+check "bootstrap names the secret it refused" "yes" "$(says 'node-secret')"
+check "bootstrap runs no psql on a refused secret" "0" "$(grep -c '^psql' "$work/log")"
+run_postgres FAKE_PG_ADMIN_URL="not-a-url" sh "$script" drop-schemas
+check "drop-schemas refuses an admin secret that is not a postgres URL" "1" "$status"
+check "drop-schemas runs no psql on a refused secret" "0" "$(grep -c '^psql' "$work/log")"
+
+# --- an input that is missing on Postgres is named, and nothing runs.
+for name in BENCH_DROP_SCHEMA_PREFIXES BENCH_NODE_SCHEMA BENCH_NODE_ROLE BENCH_NODE_URL_SECRET BENCH_RUNNER_URL_SECRET BENCH_ADMIN_URL_SECRET; do
+    omit_postgres_var "$name" reset
+    check "pg reset without $name exits 1" "1" "$status"
+    check "pg reset without $name names it" "yes" "$(says "$name")"
+    check "pg reset without $name touches nothing" "" "$(log_of)"
+done
 
 if [ "$failures" -ne 0 ]; then
     printf '%s of %s checks failed\n' "$failures" "$cases"

@@ -53,6 +53,7 @@ pub struct BuildFeatures {
 /// The `test-clock` switch of each crate that owns one, as this build has it; one on makes the binary a test binary.
 const TEST_CLOCK_SWITCHES: &[bool] = &[
     ostrel_core::node_clock::COMPILED_WITH_TEST_CLOCK,
+    ostrel_backend_postgres::COMPILED_WITH_TEST_CLOCK,
     ostrel_backend_redis::COMPILED_WITH_TEST_CLOCK,
 ];
 

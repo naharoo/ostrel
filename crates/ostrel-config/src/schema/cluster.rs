@@ -88,6 +88,18 @@ impl ClusterConfig {
             let client_key = redis.tls.client_cert.as_ref().map(|client| &client.key);
             candidates.push(("backend.redis.tls.client_cert.key".to_owned(), client_key));
         }
+        if let Some(postgres) = &self.backend.postgres {
+            candidates.push(("backend.postgres.url".to_owned(), Some(&postgres.url)));
+            let client_key = postgres.tls.client_cert.as_ref().map(|client| &client.key);
+            candidates.push((
+                "backend.postgres.tls.client_cert.key".to_owned(),
+                client_key,
+            ));
+            candidates.push((
+                "backend.postgres.notifications.url".to_owned(),
+                postgres.notifications.url.as_ref(),
+            ));
+        }
         candidates.push((
             "control.session.cookie_key".to_owned(),
             self.control.session.cookie_key.as_ref(),

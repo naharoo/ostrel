@@ -1,7 +1,53 @@
 # The Backend: ElastiCache for Valkey, cluster mode disabled, one primary in the hot-path zone, TLS in transit and
 # RBAC with the mandatory default user switched off.
+#
+# Every resource here gained a count when RDS became an alternative, and each carries a moved block: on a cell that
+# keeps the cache (valkey_enabled = true) a state applied before that plans a move to the counted address, never a
+# destroy-and-create of a live cache. Switching the cell to RDS destroys the cache, as it must.
+
+moved {
+  from = aws_elasticache_subnet_group.bench
+  to   = aws_elasticache_subnet_group.bench[0]
+}
+
+moved {
+  from = aws_elasticache_parameter_group.bench
+  to   = aws_elasticache_parameter_group.bench[0]
+}
+
+moved {
+  from = aws_elasticache_user.default
+  to   = aws_elasticache_user.default[0]
+}
+
+moved {
+  from = aws_elasticache_user.node
+  to   = aws_elasticache_user.node[0]
+}
+
+moved {
+  from = aws_elasticache_user.bench_admin
+  to   = aws_elasticache_user.bench_admin[0]
+}
+
+moved {
+  from = aws_elasticache_user.bench_runner
+  to   = aws_elasticache_user.bench_runner[0]
+}
+
+moved {
+  from = aws_elasticache_user_group.bench
+  to   = aws_elasticache_user_group.bench[0]
+}
+
+moved {
+  from = aws_elasticache_replication_group.bench
+  to   = aws_elasticache_replication_group.bench[0]
+}
 
 resource "aws_elasticache_subnet_group" "bench" {
+  count = var.valkey_enabled ? 1 : 0
+
   name       = "ostrel-bench"
   subnet_ids = [aws_subnet.private.id]
 
@@ -10,6 +56,8 @@ resource "aws_elasticache_subnet_group" "bench" {
 
 # ElastiCache refuses CONFIG, so a node cannot read the policy and only warns; the default policy is volatile-lru.
 resource "aws_elasticache_parameter_group" "bench" {
+  count = var.valkey_enabled ? 1 : 0
+
   name   = "ostrel-bench"
   family = "valkey8"
 
@@ -23,7 +71,7 @@ resource "aws_elasticache_parameter_group" "bench" {
 
 # Passwords are letters and digits so that they sit in a URL as they are.
 resource "random_password" "user" {
-  for_each = toset(["default", "node", "bench_admin", "bench_runner"])
+  for_each = var.valkey_enabled ? toset(["default", "node", "bench_admin", "bench_runner"]) : toset([])
 
   length  = 40
   special = false
@@ -45,6 +93,8 @@ locals {
 }
 
 resource "aws_elasticache_user" "default" {
+  count = var.valkey_enabled ? 1 : 0
+
   user_id       = "ostrel-bench-default"
   user_name     = "default"
   access_string = "off ~keys* -@all +get"
@@ -60,6 +110,8 @@ resource "aws_elasticache_user" "default" {
 }
 
 resource "aws_elasticache_user" "node" {
+  count = var.valkey_enabled ? 1 : 0
+
   user_id       = "ostrel-bench-node"
   user_name     = "ostrel-node"
   access_string = local.node_rule
@@ -74,6 +126,8 @@ resource "aws_elasticache_user" "node" {
 }
 
 resource "aws_elasticache_user" "bench_admin" {
+  count = var.valkey_enabled ? 1 : 0
+
   user_id       = "ostrel-bench-admin"
   user_name     = "bench-admin"
   access_string = local.admin_rule
@@ -88,6 +142,8 @@ resource "aws_elasticache_user" "bench_admin" {
 }
 
 resource "aws_elasticache_user" "bench_runner" {
+  count = var.valkey_enabled ? 1 : 0
+
   user_id       = "ostrel-bench-runner"
   user_name     = "bench-runner"
   access_string = local.runner_rule
@@ -102,19 +158,23 @@ resource "aws_elasticache_user" "bench_runner" {
 }
 
 resource "aws_elasticache_user_group" "bench" {
+  count = var.valkey_enabled ? 1 : 0
+
   user_group_id = "ostrel-bench"
   engine        = "valkey"
   user_ids = [
-    aws_elasticache_user.default.user_id,
-    aws_elasticache_user.node.user_id,
-    aws_elasticache_user.bench_admin.user_id,
-    aws_elasticache_user.bench_runner.user_id,
+    aws_elasticache_user.default[0].user_id,
+    aws_elasticache_user.node[0].user_id,
+    aws_elasticache_user.bench_admin[0].user_id,
+    aws_elasticache_user.bench_runner[0].user_id,
   ]
 
   tags = local.tags
 }
 
 resource "aws_elasticache_replication_group" "bench" {
+  count = var.valkey_enabled ? 1 : 0
+
   replication_group_id = "ostrel-bench"
   description          = "The Backend of the ostrel bench environment"
 
@@ -122,7 +182,7 @@ resource "aws_elasticache_replication_group" "bench" {
   engine_version       = var.valkey_engine_version
   node_type            = var.node_type
   port                 = 6379
-  parameter_group_name = aws_elasticache_parameter_group.bench.name
+  parameter_group_name = aws_elasticache_parameter_group.bench[0].name
 
   cluster_mode       = "disabled"
   num_cache_clusters = 1 + var.replica_count
@@ -131,13 +191,13 @@ resource "aws_elasticache_replication_group" "bench" {
   automatic_failover_enabled  = var.replica_count > 0
   multi_az_enabled            = var.replica_count > 0
 
-  subnet_group_name  = aws_elasticache_subnet_group.bench.name
-  security_group_ids = [aws_security_group.valkey.id]
+  subnet_group_name  = aws_elasticache_subnet_group.bench[0].name
+  security_group_ids = [aws_security_group.valkey[0].id]
 
   transit_encryption_enabled = true
   transit_encryption_mode    = "required"
   at_rest_encryption_enabled = true
-  user_group_ids             = [aws_elasticache_user_group.bench.user_group_id]
+  user_group_ids             = [aws_elasticache_user_group.bench[0].user_group_id]
 
   snapshot_retention_limit = 0
   apply_immediately        = true

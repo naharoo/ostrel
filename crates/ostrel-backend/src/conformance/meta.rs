@@ -33,7 +33,7 @@ pub async fn f1_now_is_monotonic_non_decreasing<F: BackendFactory>(
 pub async fn f114_migrate_sets_the_layout_version_idempotently<F: BackendFactory>(
     factory: &F,
 ) -> Result<(), ConformanceError> {
-    let fixture = ConformanceFixture::new(factory).await?;
+    let fixture = ConformanceFixture::unmigrated(factory).await?;
     let backend = fixture.backend();
 
     let before = backend.layout_version().await?;

@@ -224,14 +224,23 @@ within about twenty seconds of its last reading.
 
 ## Choosing a Backend
 
-| | `memory` | `redis` |
-|---|---|---|
-| Replicas | exactly 1 | N, horizontally scaled |
-| Survives node restart | no | yes |
-| Survives Backend restart | — | per your Redis durability (AOF/replica) |
-| Use for | dev, tests, single-box installs | production |
+| | `memory` | `redis` | `postgres` |
+|---|---|---|---|
+| Replicas | exactly 1 | N, horizontally scaled | N, horizontally scaled |
+| Survives node restart | no | yes | yes |
+| Survives Backend restart | — | per your Redis durability (AOF/replica) | yes (a durable database) |
+| Use for | dev, tests, single-box installs | production | production, where Postgres already runs or Redis durability is not enough |
 
-Both adapters pass the same conformance suite, so semantics never differ — only durability and multi-node reach do ([§19](../spec/19-backend-abstraction.md)).
+All three adapters pass the same conformance suite, so semantics never differ — only durability and multi-node reach do ([§19](../spec/19-backend-abstraction.md)). A Postgres Backend wants one thing the Redis example does not show: a transaction pooler needs notifications switched off or a direct listen URL, and [the operations page](operations.md#postgres) says which. A minimal Postgres block, in place of the `redis:` one of the cluster config above:
+
+```yaml
+backend:
+  kind: postgres
+  postgres:
+    url_env: OSTREL_POSTGRES_URL   # postgres://user:pass@host-1,host-2:5432/ostrel?target_session_attrs=read-write
+    schema: ostrel
+    tls: { enabled: true, ca_file: /etc/ostrel/postgres-ca.pem }
+```
 
 ## Operating a cluster from the command line
 

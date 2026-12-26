@@ -2,11 +2,22 @@
 # followed by an apply succeed.
 
 locals {
-  backend_endpoint = aws_elasticache_replication_group.bench.primary_endpoint_address
-  backend_url = {
+  valkey_endpoint = try(aws_elasticache_replication_group.bench[0].primary_endpoint_address, "")
+  valkey_url = {
     for user, name in { node = "ostrel-node", bench_admin = "bench-admin", bench_runner = "bench-runner" } :
-    user => "rediss://${name}:${random_password.user[user].result}@${local.backend_endpoint}:6379"
+    user => "rediss://${name}:${try(random_password.user[user].result, "")}@${local.valkey_endpoint}:6379"
   }
+
+  # The nodes' URL names no sslmode: their own tls setting forces TLS. The other two ask for it, so neither libpq nor
+  # the harness ever falls back to plaintext (the server refuses plaintext anyway).
+  rds_address = try(aws_db_instance.bench[0].address, "")
+  postgres_url = {
+    node         = "postgres://${local.node_role}:${try(random_password.role["node"].result, "")}@${local.rds_address}:5432/${local.rds_database}"
+    bench_admin  = "postgres://${local.admin_role}:${try(random_password.role["admin"].result, "")}@${local.rds_address}:5432/${local.rds_database}?sslmode=require"
+    bench_runner = "postgres://${local.runner_role}:${try(random_password.role["runner"].result, "")}@${local.rds_address}:5432/${local.rds_database}?sslmode=require"
+  }
+
+  backend_url = var.rds_enabled ? local.postgres_url : local.valkey_url
 
   secrets = {
     node_backend_url    = { value = local.backend_url["node"], purpose = "The nodes' Backend URL" }
