@@ -4253,3 +4253,47 @@ async fn a_dispatch_and_claim_of_a_call_without_a_group_limit_runs_the_same_comm
         "the step runs the same commands with sixty attempts of the op running in the group as with none"
     );
 }
+
+/// A claim of a call without a group limit keeps the set bounded by live leases with one range removal by score,
+/// and reads no member's call: a member whose lease holds stays, whatever its call, as the count that would drop
+/// it is not asked for.
+#[tokio::test]
+async fn a_claim_without_a_group_limit_drops_the_lapsed_members_by_score_and_reads_no_member() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = registration("default");
+    backend.register(r.clone()).await.unwrap();
+    let now = redis_time_micros(&redis).await;
+    let (lapsed, leased_of_a_gone_call) = (
+        "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f||1",
+        "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e70||1",
+    );
+    let mut admin = redis.admin().await;
+    let _: () = admin.zadd(GINFLIGHT, lapsed, now - 1).await.unwrap();
+    let _: () = admin
+        .zadd(GINFLIGHT, leased_of_a_gone_call, now + 3_600_000_000)
+        .await
+        .unwrap();
+    let call = sample_call();
+    queue_for_default(&redis, &backend, &call).await;
+
+    let claimed = backend
+        .claim_invocations(claim_of(&r, "claim-without-a-limit", 1))
+        .await
+        .unwrap();
+
+    assert_eq!(claimed.invocations.len(), 1);
+    let members: BTreeSet<String> = scored(&redis, GINFLIGHT)
+        .await
+        .into_iter()
+        .map(|(member, _)| member)
+        .collect();
+    assert_eq!(
+        members,
+        BTreeSet::from([
+            format!("{}||1", call.call_id),
+            leased_of_a_gone_call.to_owned()
+        ]),
+        "the lapsed member left, the member whose lease holds stayed though its call is gone, and the new attempt entered"
+    );
+}
