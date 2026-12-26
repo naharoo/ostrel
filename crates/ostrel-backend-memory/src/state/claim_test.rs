@@ -397,6 +397,64 @@ fn the_place_of_an_unlimited_attempt_leaves_the_set_when_a_result_ends_it() {
 }
 
 #[test]
+fn the_place_of_an_unlimited_attempt_leaves_the_set_when_a_final_error_ends_it() {
+    let mut busy = busy();
+    let ended = busy.create_in_default[0].clone();
+
+    busy.state
+        .complete(
+            &ended,
+            crate::state::test_support::app_error_result(false),
+            &Next::Final,
+            ts(50),
+        )
+        .unwrap();
+
+    assert_eq!(running_places(&busy.state, &create(), "default"), 4);
+    assert_eq!(running_places(&busy.state, &blue(), "default"), 3);
+}
+
+#[test]
+fn the_place_of_an_unlimited_attempt_leaves_the_set_when_its_error_schedules_a_retry() {
+    let mut busy = busy();
+    let ended = busy.create_in_default[0].clone();
+
+    busy.state
+        .complete(
+            &ended,
+            crate::state::test_support::app_error_result(true),
+            &Next::RetryAt(ts(60)),
+            ts(50),
+        )
+        .unwrap();
+
+    assert_eq!(
+        running_places(&busy.state, &create(), "default"),
+        4,
+        "a retry is a new attempt that waits for its time: the one that failed runs no more"
+    );
+}
+
+#[test]
+fn the_place_of_an_unlimited_attempt_leaves_the_set_when_its_lost_lease_schedules_a_retry() {
+    let mut busy = busy();
+    let lost = busy.create_in_default[0].clone();
+
+    busy.state
+        .resolve(
+            &Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Attempt(lost),
+                next: Next::RetryAt(ts(300)),
+            },
+            ts(200),
+        )
+        .unwrap();
+
+    assert_eq!(running_places(&busy.state, &create(), "default"), 4);
+}
+
+#[test]
 fn the_place_of_an_unlimited_attempt_whose_lease_lapsed_leaves_the_set_when_the_lease_is_lost() {
     let mut busy = busy();
     let lost = busy.create_in_default[0].clone();
