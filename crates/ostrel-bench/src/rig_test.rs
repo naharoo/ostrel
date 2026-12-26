@@ -197,3 +197,25 @@ fn a_row_behind_a_pooler_says_its_in_process_benchmarks_bypass_it_and_no_other_r
         None
     );
 }
+
+#[test]
+fn a_cluster_on_redis_runs_on_the_bench_engine() {
+    let cluster = cluster_options_of(
+        &options(&["--backend", "redis"]),
+        Backend::Redis,
+        &Settings::default(),
+    );
+
+    assert_eq!(cluster.server, ostrel_e2e::redis::Server::Valkey8);
+}
+
+#[test]
+fn a_cluster_on_postgres_keeps_the_default_server_which_a_postgres_node_may_not_set() {
+    let cluster = cluster_options_of(
+        &options(&["--backend", "postgres"]),
+        backend_of("postgres"),
+        &Settings::default(),
+    );
+
+    assert_eq!(cluster.server, ostrel_e2e::redis::Server::default());
+}
