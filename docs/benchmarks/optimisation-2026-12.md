@@ -12,9 +12,9 @@ Five runs of every benchmark, each on a rig of its own; a number is `median [min
 
 What the baseline tells besides the rows of the table:
 
-- per unary row: the Backend's CPU, commands and scripts per call (`valkey per call over <row>`), and the node's CPU per call (`node CPU per call over <row>`);
+- per unary row: the Backend's CPU, commands and scripts per call (`valkey per call over <row>`), and the node's CPU per call (`node CPU per call over <row>`). The Backend's figures divide the counters of the whole server over the row's window by its calls: they are server-wide, the nodes' background loops included, and not one call's own cost;
 - beside each unary row: `unary added latency, N in flight`, the call's time less the time its handler ran as the Responder reports it;
-- `claim-cost`: the commands, scripts and script time of one claim with 0, 1 000 and 10 000 attempts of an unlimited op running in the claimer's group;
+- `claim-cost`: the commands, scripts and script time of one claim with 0, 1 000 and 10 000 attempts of an unlimited op running in the claimer's group; each claim's window must hold exactly one script, and each measured claim ends before the next, so a row runs with exactly its count. Both this and `members-share` read the counters of the whole server, so they run on the local rig only: the remote rig refuses them;
 - `members-share`: the share of the `members` script in the scripts of an admission with 60 Responders on the op.
 
 ## Baseline (M13-0)

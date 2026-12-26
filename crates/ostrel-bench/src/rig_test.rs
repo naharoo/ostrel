@@ -5,7 +5,10 @@ use ostrel_bench::args::Options;
 
 use ostrel_bench::postgres::{PostgresRig, Route};
 
-use super::{Backend, Settings, cluster_options_of, in_process_note, poll_note};
+use super::{
+    Backend, Settings, cluster_options_of, engine_line_of, in_process_note, poll_note,
+    start_in_process_redis,
+};
 
 fn options(args: &[&str]) -> Options {
     Options::parse(
@@ -218,4 +221,25 @@ fn a_cluster_on_postgres_keeps_the_default_server_which_a_postgres_node_may_not_
     );
 
     assert_eq!(cluster.server, ostrel_e2e::redis::Server::default());
+}
+
+#[tokio::test]
+async fn the_in_process_benchmarks_run_on_the_bench_engine() {
+    let redis = start_in_process_redis().await.expect("a Valkey starts");
+
+    assert_eq!(redis.server(), ostrel_e2e::redis::Server::Valkey8);
+}
+
+#[tokio::test]
+async fn the_header_names_the_image_of_the_server_the_rig_started() {
+    let redis = ostrel_e2e::redis::Redis::start_of(ostrel_e2e::redis::Server::Valkey)
+        .await
+        .expect("a Valkey starts");
+
+    let line = engine_line_of(&redis).await.expect("the engine is told");
+
+    assert!(
+        line.starts_with("backend engine: valkey/valkey:7.2-alpine, valkey_version 7.2."),
+        "{line}"
+    );
 }
