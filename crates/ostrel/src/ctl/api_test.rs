@@ -199,52 +199,52 @@ async fn a_list_whose_cursor_is_the_one_it_just_followed_stops_with_an_error() {
     assert_eq!(control.seen().len(), 2);
 }
 
+async fn listed_within(control: &ScriptedControl, pages_bound: usize) -> Result<Value, String> {
+    let client = client(&control.url);
+    tokio::time::timeout(
+        BOUND,
+        Api::new(&client).list_within("/api/v1/ops", &[], None, pages_bound),
+    )
+    .await
+    .expect("the control plane answers within the bound")
+    .map_err(|error| error.to_string())
+}
+
+fn pages_ending_after(last: usize) -> Vec<Answer> {
+    (1..=last)
+        .map(|page| {
+            let next = if page == last {
+                String::new()
+            } else {
+                format!(",\"next\":\"c{page}\"")
+            };
+            Answer::json(200, &format!("{{\"items\":[{{\"a\":{page}}}]{next}}}"))
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn a_list_that_goes_on_after_the_bound_of_pages_stops_with_an_error() {
-    let control = ScriptedControl::start(
-        (0..=PAGES_BOUND)
-            .map(|page| {
-                Answer::json(
-                    200,
-                    &format!("{{\"items\":[{{\"a\":{page}}}],\"next\":\"c{page}\"}}"),
-                )
-            })
-            .collect(),
-    )
-    .await;
+    let control = ScriptedControl::start(pages_ending_after(4)).await;
 
-    let items = listed(&control, &[], None).await;
+    let items = listed_within(&control, 3).await;
 
     assert_eq!(
         items,
-        Err("the list went on after 10000 pages: stopping instead of reading on".to_owned())
+        Err("the list went on after 3 pages: stopping instead of reading on".to_owned())
     );
-    assert_eq!(control.seen().len(), PAGES_BOUND);
+    assert_eq!(control.seen().len(), 3);
 }
 
 #[tokio::test]
 async fn a_list_of_exactly_the_bound_of_pages_is_read_whole() {
-    let control = ScriptedControl::start(
-        (1..=PAGES_BOUND)
-            .map(|page| {
-                let next = if page == PAGES_BOUND {
-                    String::new()
-                } else {
-                    format!(",\"next\":\"c{page}\"")
-                };
-                Answer::json(200, &format!("{{\"items\":[{{\"a\":{page}}}]{next}}}"))
-            })
-            .collect(),
-    )
-    .await;
+    let control = ScriptedControl::start(pages_ending_after(3)).await;
 
-    let items = listed(&control, &[], None).await;
+    let items = listed_within(&control, 3).await;
 
     assert_eq!(
         items.map(|items| items.as_array().map(Vec::len)),
-        Ok(Some(PAGES_BOUND))
+        Ok(Some(3))
     );
-    assert_eq!(control.seen().len(), PAGES_BOUND);
+    assert_eq!(control.seen().len(), 3);
 }
-
-const PAGES_BOUND: usize = 10_000;
