@@ -49,11 +49,8 @@ pub(crate) enum CtlError {
         terminal::safe(cursor)
     )]
     RepeatedCursor { cursor: String },
-    #[error(
-        "the list went on after {} pages: stopping instead of reading on",
-        super::api::PAGES_BOUND
-    )]
-    TooManyPages,
+    #[error("the list went on after {pages} pages: stopping instead of reading on")]
+    TooManyPages { pages: usize },
     #[error(
         "`{name}` is not accepted as a name: a path resolves it as a dot segment, so the request would go to another route"
     )]
@@ -122,7 +119,7 @@ impl CtlError {
             | Self::Problem { .. }
             | Self::Unexpected { .. }
             | Self::RepeatedCursor { .. }
-            | Self::TooManyPages
+            | Self::TooManyPages { .. }
             | Self::DotSegment { .. }
             | Self::NoItems { .. } => Exit::Failed,
         }

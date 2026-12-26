@@ -10,7 +10,7 @@ use crate::terminal;
 const LARGEST_PAGE: u16 = 500;
 
 /// How many pages a list that follows its cursors reads before it gives up.
-pub(crate) const PAGES_BOUND: usize = 10_000;
+const PAGES_BOUND: usize = 10_000;
 
 pub(crate) struct Api<'a> {
     client: &'a ControlClient,
@@ -60,10 +60,21 @@ impl<'a> Api<'a> {
         query: &[(&str, &str)],
         limit: Option<u16>,
     ) -> Result<Value, CtlError> {
+        self.list_within(path, query, limit, PAGES_BOUND).await
+    }
+
+    /// [`Self::list`] that gives up after `pages_bound` pages.
+    pub(crate) async fn list_within(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        limit: Option<u16>,
+        pages_bound: usize,
+    ) -> Result<Value, CtlError> {
         let size = limit.unwrap_or(LARGEST_PAGE).to_string();
         let mut items = Vec::new();
         let mut cursor: Option<String> = None;
-        for _page in 0..PAGES_BOUND {
+        for _page in 0..pages_bound {
             let mut asked = query.to_vec();
             asked.push(("limit", &size));
             if let Some(cursor) = &cursor {
@@ -92,7 +103,7 @@ impl<'a> Api<'a> {
             }
             cursor = next;
         }
-        Err(CtlError::TooManyPages)
+        Err(CtlError::TooManyPages { pages: pages_bound })
     }
 }
 
