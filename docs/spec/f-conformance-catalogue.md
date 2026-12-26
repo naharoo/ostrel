@@ -327,3 +327,13 @@ F470 an attempt in flight of a registration that was deregistered still complete
 F471 a registration that was deregistered claims nothing, however many invocations its claim says it can take, and the calls it left queued are taken by a live registration of its group, oldest first.
 
 F472 a subscription whose inbox dropped its oldest events keeps the newest, oldest first, and ends them with `Delivery::Resumed`, so that its holder reads again what it waits on.
+
+F473 a call with a group limit counts the running attempts of calls of the same op that carry none: with U unlimited attempts running and a limit of L, a claim takes L minus U of its calls, the next is refused while they run, and an end of either kind frees one place
+
+F474 a call with a group limit that is dispatched and claimed in one step is refused as `GroupAtLimit`, and stays queued, when unlimited and limited attempts of its op fill the limit, and is claimed once one of them ends
+
+F475 parallel claims for calls with a group limit, among running attempts of calls without one, take exactly the places the limit leaves, each invocation once
+
+F476 an attempt of a call without a group limit whose lease has passed counts for nothing, in `members` and for the next limited call, though no reaper has ended it
+
+F477 an attempt of a call without a group limit that ends by a result, by a final error or by a lost lease frees exactly one place for a limited call of its op

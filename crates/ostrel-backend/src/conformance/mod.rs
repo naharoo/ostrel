@@ -79,6 +79,7 @@ mod superseding;
 mod trace_user_attributes;
 mod unclaimed_attempt_ends;
 mod unclaimed_failures;
+mod unlimited_running;
 mod waiting;
 
 use std::num::NonZeroU32;
@@ -433,6 +434,13 @@ pub use subscribing::skips;
 pub use superseded_branch::f385_a_result_that_wins_a_branch_names_the_live_attempts_of_the_branch_it_superseded;
 pub use trace_user_attributes::f387_the_record_keeps_the_user_attributes_the_spans_show_as_they_were_admitted;
 pub use unclaimed_attempt_ends::f386_the_record_dates_the_queueing_of_each_attempt_and_the_end_of_one_nobody_claimed;
+pub use unlimited_running::{
+    f473_a_limited_call_counts_the_unlimited_attempts_of_its_op_and_never_passes_its_limit,
+    f474_a_limited_call_dispatched_and_claimed_counts_the_unlimited_attempts_of_its_op,
+    f475_parallel_claims_for_a_limited_call_among_unlimited_attempts_take_exactly_the_free_places,
+    f476_an_unlimited_attempt_whose_lease_has_passed_counts_for_no_limited_call_and_no_member_count,
+    f477_an_unlimited_attempt_that_ends_frees_exactly_one_place_for_a_limited_call,
+};
 pub use waiting::{
     f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_a_responder_appears,
     f150_wait_moves_an_admitted_call_to_waiting_and_reschedules_a_waiting_one,
@@ -914,6 +922,11 @@ macro_rules! run_conformance {
             f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_slot_and_keeps_its_record_in_flight,
             f28_group_max_in_flight_is_enforced_exactly_across_parallel_claimers,
             f201_members_reports_how_many_attempts_of_the_op_run_in_each_group,
+            f473_a_limited_call_counts_the_unlimited_attempts_of_its_op_and_never_passes_its_limit,
+            f474_a_limited_call_dispatched_and_claimed_counts_the_unlimited_attempts_of_its_op,
+            f475_parallel_claims_for_a_limited_call_among_unlimited_attempts_take_exactly_the_free_places,
+            f476_an_unlimited_attempt_whose_lease_has_passed_counts_for_no_limited_call_and_no_member_count,
+            f477_an_unlimited_attempt_that_ends_frees_exactly_one_place_for_a_limited_call,
             f30_the_unassigned_queue_is_claimable_by_any_group_once,
             f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of_an_attempt,
             f91_two_ops_of_one_registration_are_limited_each_by_its_own_limit,
