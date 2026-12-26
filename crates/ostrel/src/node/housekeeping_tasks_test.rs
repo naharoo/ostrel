@@ -265,7 +265,9 @@ impl World {
     /// at least the difference of the two is left of it.
     async fn advance_keeping_the_node_alive(&self, by: Duration) {
         self.advance(by).await;
-        let needed = LEASE_TTL - HEARTBEAT_INTERVAL;
+        let needed = LEASE_TTL
+            .checked_sub(HEARTBEAT_INTERVAL)
+            .expect("the lease outlasts a heartbeat");
         loop {
             let left = self.own_lease_left().await;
             if left.is_some_and(|left| left >= needed) {
