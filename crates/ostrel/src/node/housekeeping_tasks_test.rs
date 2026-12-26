@@ -428,12 +428,17 @@ async fn a_reaper_pass_that_panics_holding_a_claim_leaves_its_entries_to_come_du
             // A loaded machine shows the panic to the test some clock seconds after the claim was made.
             world.advance(SLIP).await;
             assert_eq!(
-                world.backend_calls("ack_expired"),
-                0.0,
+                world.faulty.faults().acked_at_of(ExpiryKind::NodeLease),
+                None,
                 "nothing was acknowledged by the claim that panicked"
             );
             for _ in 0..CLAIM_TTL_STEPS {
-                if world.backend_calls("ack_expired") > 0.0 {
+                if world
+                    .faulty
+                    .faults()
+                    .acked_at_of(ExpiryKind::NodeLease)
+                    .is_some()
+                {
                     break;
                 }
                 world.advance(SECOND).await;
