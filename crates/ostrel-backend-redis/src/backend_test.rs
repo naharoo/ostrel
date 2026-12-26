@@ -6,8 +6,8 @@ use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AppendResult, AttemptProgress, AttemptState, CallFilter, CallSelector,
     CallState, CallSummary, CancelRequest, CancelResult, Capabilities, Claimed, ClusterCounts,
-    Made, NewCall, Page, Paged, ResolveReason, ResolveTarget, StateFilter, StreamDirection,
-    StreamItem, StreamRef, Transition,
+    DispatchedClaim, LocalClaim, Made, NewCall, Page, Paged, ResolveReason, ResolveTarget,
+    StateFilter, StreamDirection, StreamItem, StreamRef, Transition,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, ManualClock, check_layout};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName};
@@ -4089,17 +4089,14 @@ async fn reset_commands_run(redis: &TestRedis) {
 }
 
 /// The commands the server runs for `step`, which starts from reset statistics.
-async fn commands_of<F: std::future::Future<Output = ()>>(
-    redis: &TestRedis,
-    step: F,
-) -> BTreeMap<String, u64> {
+async fn commands_of<F: Future<Output = ()>>(redis: &TestRedis, step: F) -> BTreeMap<String, u64> {
     reset_commands_run(redis).await;
     step.await;
     commands_run(redis).await
 }
 
-fn local_claim_of(r: &Registration, claim_id: &str) -> ostrel_backend::types::LocalClaim {
-    ostrel_backend::types::LocalClaim {
+fn local_claim_of(r: &Registration, claim_id: &str) -> LocalClaim {
+    LocalClaim {
         claim_id: ClaimId::try_from(claim_id).unwrap(),
         reg_id: r.reg_id,
         session_id: r.session_id.clone(),
@@ -4210,7 +4207,7 @@ async fn a_dispatch_and_claim_of_a_call_without_a_group_limit_runs_the_same_comm
         )
         .await
         .unwrap();
-    let ostrel_backend::types::DispatchedClaim::Claimed { invocation, .. } = claimed else {
+    let DispatchedClaim::Claimed { invocation, .. } = claimed else {
         panic!("the warm-up step claims its call: {claimed:?}");
     };
     backend
@@ -4224,7 +4221,7 @@ async fn a_dispatch_and_claim_of_a_call_without_a_group_limit_runs_the_same_comm
         .await
         .unwrap();
 
-    let mut measure = async |claim_id: &str| {
+    let measure = async |claim_id: &str| {
         let call = sample_call();
         backend.admit(call.clone()).await.unwrap();
         let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
@@ -4237,10 +4234,7 @@ async fn a_dispatch_and_claim_of_a_call_without_a_group_limit_runs_the_same_comm
                 )
                 .await
                 .unwrap();
-            assert!(
-                matches!(step, ostrel_backend::types::DispatchedClaim::Claimed { .. }),
-                "{step:?}"
-            );
+            assert!(matches!(step, DispatchedClaim::Claimed { .. }), "{step:?}");
         })
         .await
     };
