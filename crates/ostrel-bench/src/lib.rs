@@ -22,6 +22,7 @@ pub mod quiet;
 pub mod refusal;
 pub mod remote;
 pub mod remote_reset;
+pub mod remote_route;
 pub mod reset;
 pub mod samples;
 pub mod selection;

@@ -110,6 +110,10 @@ pub enum RemoteRefusal {
         "`revision-sweep` is not run remotely: it changes the configuration of a node for one run, and the remote rig starts no node"
     )]
     RevisionSweep,
+    #[error(
+        "`{0}` is not run remotely: it reads the command counters of the whole Backend server, which on the remote rig the nodes' own loops share, so its figures would not be the benchmark's"
+    )]
+    ServerWideCounters(String),
     #[error("`--profile` is not run remotely: the released image is built without profiling")]
     Profile,
     #[error(
@@ -219,15 +223,13 @@ pub enum RemoteRefusal {
 }
 
 /// The benchmarks the remote rig runs, in the order a run measures them.
-pub const ALLOWED_BENCHMARKS: [&str; 13] = [
+pub const ALLOWED_BENCHMARKS: [&str; 11] = [
     "unary",
     "storm",
     "http",
     "watch",
     "retry",
     "claim",
-    "claim-cost",
-    "members-share",
     "branches",
     "waiters",
     "herd",
@@ -242,6 +244,7 @@ pub fn refused_benchmark(name: &str) -> Option<RemoteRefusal> {
         "slow-backend" => Some(RemoteRefusal::SlowBackend),
         "revision-sweep" => Some(RemoteRefusal::RevisionSweep),
         "stream-window" => Some(RemoteRefusal::StreamWindow),
+        "claim-cost" | "members-share" => Some(RemoteRefusal::ServerWideCounters(name.to_owned())),
         _allowed => None,
     }
 }
