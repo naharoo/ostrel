@@ -138,6 +138,8 @@ pub trait Backend: Send + Sync + 'static {
         // The group in-flight set counts attempts that are live (stopping ones too) and whose lease has not passed;
         // an invocation taken from the unassigned queue counts against the claimer's group; the check and the entry
         // are one step, so parallel claimers take exactly the limit.
+        // The set is counted only where the claimed call names a limit for the claimer's group; a call without one is
+        // claimed without reading the set's members.
         // Idempotent by claim_id (replay returns the same invocations).
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion>;
         // responder-produced result; rules of §13.5 (first-wins, attempt currency, stopping).

@@ -1,6 +1,6 @@
 # 0107. Group concurrency is a set of running attempts, counted at the claim
 
-- Status: Accepted
+- Status: Accepted. Amended by [1406](1406-a-claim-counts-a-groups-running-attempts-only-where-a-limit-asks-for-them.md)
 - Date: 2026-12-05
 
 ## Context
