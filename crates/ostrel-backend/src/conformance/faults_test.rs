@@ -360,7 +360,7 @@ fn entry(name: &str) -> ExpiryId {
     ExpiryId::try_from(name.to_owned()).expect("an id")
 }
 
-fn taken() -> std::collections::BTreeSet<ExpiryId> {
+fn taken() -> BTreeSet<ExpiryId> {
     [entry("taken")].into()
 }
 
