@@ -447,7 +447,6 @@ pub async fn f480_claims_for_unlimited_and_limited_calls_of_one_op_in_parallel_n
 ) -> Result<(), ConformanceError> {
     const CLAIMERS: usize = 20;
     const UNLIMITED_QUEUED: usize = 10;
-    const LIMITED_QUEUED: usize = 10;
     const LIMIT: u32 = 5;
     const RUNNING_BEFORE: u32 = 3;
     let fixture = ConformanceFixture::new(factory).await?;
