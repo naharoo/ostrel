@@ -4059,3 +4059,197 @@ async fn a_revision_sweep_leaves_the_latest_revision_where_one_revision_is_retai
         .collect();
     assert_eq!(kept, vec![3]);
 }
+
+/// How many times the server ran each command since its statistics were reset, less what the test and the
+/// connections' own upkeep run (`INFO`, `CONFIG`, `PING`, `CLIENT`, `HELLO`).
+async fn commands_run(redis: &TestRedis) -> BTreeMap<String, u64> {
+    let stats: String = redis::cmd("INFO")
+        .arg("commandstats")
+        .query_async(&mut redis.admin().await)
+        .await
+        .unwrap();
+    stats
+        .lines()
+        .filter_map(|line| line.strip_prefix("cmdstat_"))
+        .filter_map(|line| {
+            let (name, rest) = line.split_once(':')?;
+            let calls = rest.strip_prefix("calls=")?.split(',').next()?;
+            Some((name.to_owned(), calls.parse().unwrap()))
+        })
+        .filter(|(name, _)| !["info", "config", "ping", "client", "hello"].contains(&name.as_str()))
+        .collect()
+}
+
+async fn reset_commands_run(redis: &TestRedis) {
+    redis::cmd("CONFIG")
+        .arg("RESETSTAT")
+        .query_async::<()>(&mut redis.admin().await)
+        .await
+        .unwrap();
+}
+
+/// The commands the server runs for `step`, which starts from reset statistics.
+async fn commands_of<F: std::future::Future<Output = ()>>(
+    redis: &TestRedis,
+    step: F,
+) -> BTreeMap<String, u64> {
+    reset_commands_run(redis).await;
+    step.await;
+    commands_run(redis).await
+}
+
+fn local_claim_of(r: &Registration, claim_id: &str) -> ostrel_backend::types::LocalClaim {
+    ostrel_backend::types::LocalClaim {
+        claim_id: ClaimId::try_from(claim_id).unwrap(),
+        reg_id: r.reg_id,
+        session_id: r.session_id.clone(),
+        node_id: r.node_id,
+        lease_ttl: Duration::from_secs(30),
+    }
+}
+
+/// A registration of the default group that can claim as many as the tests run.
+fn roomy_registration() -> Registration {
+    Registration {
+        capacity: 200,
+        ..registration("default")
+    }
+}
+
+/// Queues `count` calls without a group limit for the default group and has `r` claim them all.
+async fn run_unlimited(
+    redis: &TestRedis,
+    backend: &RedisBackend,
+    r: &Registration,
+    count: u32,
+    claim_id: &str,
+) -> Vec<AttemptRef> {
+    for _ in 0..count {
+        queue_for_default(redis, backend, &sample_call()).await;
+    }
+    let claimed = backend
+        .claim_invocations(claim_of(r, claim_id, count))
+        .await
+        .unwrap();
+    assert_eq!(claimed.invocations.len(), usize::try_from(count).unwrap());
+    claimed
+        .invocations
+        .into_iter()
+        .map(|invocation| invocation.attempt_ref)
+        .collect()
+}
+
+const RUNNING_ATTEMPTS: u32 = 60;
+
+/// The server runs the same commands for a claim of a call without a group limit whether no attempt of its op runs
+/// in the group or sixty do: the claim reads no member of the group's set, since no limit asks for the count. The
+/// first attempt is claimed and ended before anything is counted, so that loading the scripts is not counted.
+#[tokio::test]
+async fn a_claim_of_a_call_without_a_group_limit_runs_the_same_commands_whatever_runs_in_the_group()
+{
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = roomy_registration();
+    backend.register(r.clone()).await.unwrap();
+    let warm_up = run_unlimited(&redis, &backend, &r, 1, "warm-up").await;
+    backend
+        .complete(
+            &warm_up[0],
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    queue_for_default(&redis, &backend, &sample_call()).await;
+    let with_none = commands_of(&redis, async {
+        let claimed = backend
+            .claim_invocations(claim_of(&r, "claim-with-none", 1))
+            .await
+            .unwrap();
+        assert_eq!(claimed.invocations.len(), 1);
+    })
+    .await;
+
+    run_unlimited(&redis, &backend, &r, RUNNING_ATTEMPTS, "claim-of-many").await;
+    queue_for_default(&redis, &backend, &sample_call()).await;
+    let with_many = commands_of(&redis, async {
+        let claimed = backend
+            .claim_invocations(claim_of(&r, "claim-with-many", 1))
+            .await
+            .unwrap();
+        assert_eq!(claimed.invocations.len(), 1);
+    })
+    .await;
+
+    assert_eq!(
+        with_many, with_none,
+        "a claim runs the same commands with sixty attempts of the op running in the group as with none"
+    );
+}
+
+/// As for a claim: the step that dispatches and claims reads no member of the group's set for a call without a
+/// group limit.
+#[tokio::test]
+async fn a_dispatch_and_claim_of_a_call_without_a_group_limit_runs_the_same_commands_whatever_runs_in_the_group()
+ {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = roomy_registration();
+    backend.register(r.clone()).await.unwrap();
+    let warm_up = sample_call();
+    backend.admit(warm_up.clone()).await.unwrap();
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let claimed = backend
+        .dispatch_and_claim(
+            &warm_up.call_id,
+            to_default(queue_expires_at),
+            local_claim_of(&r, "warm-up"),
+        )
+        .await
+        .unwrap();
+    let ostrel_backend::types::DispatchedClaim::Claimed { invocation, .. } = claimed else {
+        panic!("the warm-up step claims its call: {claimed:?}");
+    };
+    backend
+        .complete(
+            &invocation.attempt_ref,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    let mut measure = async |claim_id: &str| {
+        let call = sample_call();
+        backend.admit(call.clone()).await.unwrap();
+        let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+        commands_of(&redis, async {
+            let step = backend
+                .dispatch_and_claim(
+                    &call.call_id,
+                    to_default(queue_expires_at),
+                    local_claim_of(&r, claim_id),
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(step, ostrel_backend::types::DispatchedClaim::Claimed { .. }),
+                "{step:?}"
+            );
+        })
+        .await
+    };
+    let with_none = measure("step-with-none").await;
+    run_unlimited(&redis, &backend, &r, RUNNING_ATTEMPTS, "claim-of-many").await;
+    let with_many = measure("step-with-many").await;
+
+    assert_eq!(
+        with_many, with_none,
+        "the step runs the same commands with sixty attempts of the op running in the group as with none"
+    );
+}
