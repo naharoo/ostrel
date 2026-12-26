@@ -103,7 +103,7 @@ fn every_script_has_a_distinct_name() {
 }
 
 #[test]
-fn a_script_is_the_time_prelude_the_constants_the_shared_functions_and_its_body() {
+fn a_script_is_the_time_prelude_the_constants_the_shared_declarations_it_reaches_and_its_body() {
     let scripts = Scripts::new(TimeSource::Redis, &KeyPrefix::new("ab").unwrap());
 
     let now = scripts.script(ScriptName::Now);
@@ -111,12 +111,39 @@ fn a_script_is_the_time_prelude_the_constants_the_shared_functions_and_its_body(
     assert_eq!(
         now.source,
         format!(
-            "{}\nlocal P = \"\\97\\98\"\nlocal MAX_EXACT_INTEGER = 9007199254740992\nlocal MAX_REVISION = 4294967295\n\n{}\n{}",
+            "{}\nlocal P = \"\\97\\98\"\nlocal MAX_EXACT_INTEGER = 9007199254740992\nlocal MAX_REVISION = 4294967295\n\n\n{}",
             include_str!("scripts/time_redis.lua"),
-            include_str!("scripts/shared.lua"),
             include_str!("scripts/now.lua")
         )
     );
+}
+
+#[test]
+fn a_script_carries_the_shared_functions_it_calls_and_not_those_it_does_not() {
+    let scripts = Scripts::new(TimeSource::Redis, &prefix());
+
+    let admit = &scripts.script(ScriptName::Admit).source;
+    let call_status = &scripts.script(ScriptName::CallStatus).source;
+
+    assert!(admit.contains("local function purge_call("));
+    assert!(admit.contains("local function reconcile_parties("));
+    assert!(call_status.contains("local function has_expired("));
+    assert!(!call_status.contains("local function purge_call("));
+    assert!(!call_status.contains("local function reconcile_parties("));
+}
+
+#[test]
+fn a_shared_function_a_script_reaches_only_through_another_is_carried() {
+    let scripts = Scripts::new(TimeSource::Redis, &prefix());
+
+    let admit = &scripts.script(ScriptName::Admit).source;
+
+    assert!(
+        admit.contains("local function streams("),
+        "admit calls reconcile_parties, which calls streams"
+    );
+    assert!(admit.contains("local function attempt_field("));
+    assert!(admit.contains("local keys = {"));
 }
 
 #[test]
