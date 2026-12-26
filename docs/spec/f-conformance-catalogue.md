@@ -336,7 +336,7 @@ F475 parallel claims for calls with a group limit, among running attempts of cal
 
 F476 an attempt of a call without a group limit whose lease has passed counts for nothing, in `members` and for the next limited call, though no reaper has ended it
 
-F477 an attempt of a call without a group limit that ends by a result, by a final error or by a lost lease frees exactly one place for a limited call of its op
+F477 an attempt of a call without a group limit that ends by a result or by a final error frees exactly one place for a limited call of its op, and one whose lease has passed and is resolved as lost leaves its place free; that the resolve removes the place itself is read in the adapters' own tests, since the count already ignores a lapsed lease
 
 F478 one claim that takes a call without a group limit and then calls with one, of the same op, counts the attempt it just started: with a limit of L and L minus one attempts running, it takes the unlimited call and no limited one behind it
 

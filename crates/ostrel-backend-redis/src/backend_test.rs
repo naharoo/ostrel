@@ -2332,6 +2332,52 @@ mod test_clock {
         crate::test_support::assert_is_a_wall_clock_reading(reading);
     }
 
+    /// The count of `members` and of a limited claim treat an attempt whose lease has passed as running no more,
+    /// so only the set itself shows that resolving it lost took its place out.
+    #[tokio::test]
+    async fn resolving_a_lost_lease_takes_the_place_of_an_attempt_of_a_call_without_a_limit_out_of_the_set()
+     {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 5_000_000).await;
+        let r = registration("default");
+        backend.register(r.clone()).await.unwrap();
+        let call = sample_call();
+        backend.admit(call.clone()).await.unwrap();
+        let queue_expires_at = Ts::try_from(5_000_000 + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
+        backend
+            .dispatch(&call.call_id, to_default(queue_expires_at))
+            .await
+            .unwrap();
+        let mut request = claim_of(&r, "short-lease", 1);
+        request.lease_ttl = Duration::from_secs(10);
+        let attempt = backend
+            .claim_invocations(request)
+            .await
+            .unwrap()
+            .invocations
+            .pop()
+            .unwrap()
+            .attempt_ref;
+        let member = format!("{}||1", call.call_id);
+        assert_eq!(
+            scored(&redis, GINFLIGHT).await,
+            [(member, 15_000_000)],
+            "the attempt holds a place until its lease ends"
+        );
+
+        clock.advance(Duration::from_secs(10)).unwrap();
+        backend
+            .resolve(Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Attempt(attempt),
+                next: Next::Final,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(scored(&redis, GINFLIGHT).await, []);
+    }
+
     #[tokio::test]
     async fn under_injected_time_nothing_expires_natively() {
         let redis = TestRedis::start().await;

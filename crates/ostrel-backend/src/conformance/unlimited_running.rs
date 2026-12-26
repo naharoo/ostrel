@@ -334,7 +334,7 @@ pub async fn f477_an_unlimited_attempt_that_ends_frees_exactly_one_place_for_a_l
             .await?
             .len(),
         1,
-        "a lost lease frees exactly one place"
+        "the attempt resolved as lost had run out its lease already: its place was free before the resolve, and stays free"
     );
     assert_eq!(
         claim(backend, &prober, "after-them-all", 3).await?,
