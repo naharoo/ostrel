@@ -14,11 +14,24 @@ const PAGES_BOUND: usize = 10_000;
 
 pub(crate) struct Api<'a> {
     client: &'a ControlClient,
+    pages_bound: usize,
 }
 
 impl<'a> Api<'a> {
     pub(crate) fn new(client: &'a ControlClient) -> Self {
-        Self { client }
+        Self {
+            client,
+            pages_bound: PAGES_BOUND,
+        }
+    }
+
+    /// An `Api` whose lists give up after `pages_bound` pages.
+    #[cfg(test)]
+    pub(crate) fn reading_at_most(self, pages_bound: usize) -> Self {
+        Self {
+            pages_bound,
+            ..self
+        }
     }
 
     async fn answer(
@@ -60,21 +73,10 @@ impl<'a> Api<'a> {
         query: &[(&str, &str)],
         limit: Option<u16>,
     ) -> Result<Value, CtlError> {
-        self.list_within(path, query, limit, PAGES_BOUND).await
-    }
-
-    /// [`Self::list`] that gives up after `pages_bound` pages.
-    pub(crate) async fn list_within(
-        &self,
-        path: &str,
-        query: &[(&str, &str)],
-        limit: Option<u16>,
-        pages_bound: usize,
-    ) -> Result<Value, CtlError> {
         let size = limit.unwrap_or(LARGEST_PAGE).to_string();
         let mut items = Vec::new();
         let mut cursor: Option<String> = None;
-        for _page in 0..pages_bound {
+        for _page in 0..self.pages_bound {
             let mut asked = query.to_vec();
             asked.push(("limit", &size));
             if let Some(cursor) = &cursor {
@@ -103,7 +105,7 @@ impl<'a> Api<'a> {
             }
             cursor = next;
         }
-        Err(CtlError::TooManyPages { pages: pages_bound })
+        Err(CtlError::TooManyPages { pages: self.pages_bound })
     }
 }
 
