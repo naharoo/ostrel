@@ -24,7 +24,11 @@ fn a_redis_names_its_redis_version() {
 
 #[test]
 fn a_report_that_names_no_version_is_refused_and_not_told_as_unknown() {
-    for report in ["", "# Server\r\nos:Linux\r\n", "# Server\r\nvalkey_version:\r\n"] {
+    for report in [
+        "",
+        "# Server\r\nos:Linux\r\n",
+        "# Server\r\nvalkey_version:\r\n",
+    ] {
         assert_eq!(
             engine_line(IMAGE, report),
             Err(EngineError::NoVersion),

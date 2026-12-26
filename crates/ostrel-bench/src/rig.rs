@@ -484,6 +484,9 @@ fn cluster_options_of(options: &Options, backend: Backend, settings: &Settings) 
         &options.responder_binary.to_string_lossy(),
         1,
     );
+    if backend == Backend::Redis {
+        cluster_options.server = ostrel_e2e::redis::Server::Valkey8;
+    }
     if let Some((poll, _source)) = poll_of(backend, options) {
         cluster_options.timing.poll_interval = std::time::Duration::from_millis(poll);
     }

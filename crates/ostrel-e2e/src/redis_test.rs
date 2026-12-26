@@ -68,7 +68,10 @@ fn the_bench_server_is_valkey_eight_in_its_own_image() {
     assert_eq!(Server::Valkey8.image(), ("valkey/valkey", "8.0-alpine"));
     assert_eq!(Server::Valkey8.binary(), "valkey-server");
     assert_eq!(Server::Valkey8.cli(), "valkey-cli");
-    assert_eq!(Server::Valkey8.image_reference(), "valkey/valkey:8.0-alpine");
+    assert_eq!(
+        Server::Valkey8.image_reference(),
+        "valkey/valkey:8.0-alpine"
+    );
 }
 
 #[test]
