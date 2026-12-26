@@ -36,8 +36,13 @@ fn report_of(user: &str, system: &str, evalsha: (u64, u64), get: (u64, u64)) -> 
 fn delta_of_a_window() -> super::Delta {
     let before = Reading::parse(&report_of("10.000000", "4.000000", (100, 1_000), (5, 10)))
         .expect("readable");
-    let after = Reading::parse(&report_of("12.500000", "4.250000", (160, 1_900), (305, 610)))
-        .expect("readable");
+    let after = Reading::parse(&report_of(
+        "12.500000",
+        "4.250000",
+        (160, 1_900),
+        (305, 610),
+    ))
+    .expect("readable");
     after.since(&before).expect("the counters moved forward")
 }
 

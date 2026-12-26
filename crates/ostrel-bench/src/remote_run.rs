@@ -306,7 +306,11 @@ async fn body(
     }
     rig.until_quiet().await?;
     let measured = match name {
-        "unary" => Measured::Rows(benches::unary(rig, options.calls).await?),
+        "unary" => {
+            let responders: Vec<&ostrel_e2e::responder_process::ResponderProcess> =
+                std::iter::once(&responder).chain(&more_responders).collect();
+            Measured::Rows(benches::unary(rig, options.calls, &responders).await?)
+        }
         "storm" => Measured::Rows(benches::storm(rig, options.calls).await?),
         "http" => Measured::Rows(benches::http(rig, options.calls).await?),
         "streams" => Measured::Rows(

@@ -4,14 +4,17 @@ use std::io::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ostrel_bench::added_latency::{UNARY_IN_FLIGHT, added_latencies, handler_times, names};
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::ticks_per_second;
+use ostrel_bench::per_call::node_cpu_line;
 use ostrel_bench::valkey_reading::Reading;
 use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
 use ostrel_contract_fixtures::example_contract::{self, Orders};
 use ostrel_e2e::config_options::RetrySpec;
+use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::GRACE;
-use ostrel_e2e::warehouse::Behaviour;
+use ostrel_e2e::warehouse::{Behaviour, timed_order_id};
 use ostrel_gateway_proto::ostrel::Jitter;
 use ostrel_sdk::{Attachment, Call, CallTimeout, Client, Completion};
 use prost::Message as _;
@@ -24,7 +27,7 @@ use ostrel_bench::samples::{Row, summarize};
 const CALL_TIMEOUT: Duration = Duration::from_mins(5);
 const WARM_UP_CALLS: usize = 50;
 const CALLS_IN_FLIGHT: usize = 64;
-/// More than the calls in flight, so that no call waits for a credit.
+/// At least the most calls in flight of any benchmark, so that no call waits for a credit.
 pub(crate) const RESPONDER_CAPACITY: u32 = 256;
 
 /// The backoff of the retry benchmark, which no jitter moves.
@@ -85,8 +88,24 @@ pub(crate) async fn windowed<T>(
     row: &str,
     section: impl Future<Output = Result<T, BenchError>>,
 ) -> Result<T, BenchError> {
+    Box::pin(windowed_over(rig, row, None, section)).await
+}
+
+/// As [`windowed`], and for a section of `calls` calls also what each of them cost: the Backend's CPU, commands and
+/// scripts, and the CPU of the node where the rig started it.
+pub(crate) async fn windowed_over<T>(
+    rig: &impl Rig,
+    row: &str,
+    calls: Option<u64>,
+    section: impl Future<Output = Result<T, BenchError>>,
+) -> Result<T, BenchError> {
     let before = rig.backend_reading().await?;
     let postgres_before = rig.postgres_reading().await?;
+    let process = rig.process()?;
+    let cpu_before = match (calls, process) {
+        (Some(_), Some(process)) => Some(process.cpu_ticks()?),
+        _unread => None,
+    };
     let measured = section.await?;
     let valkey = match (before, rig.backend_reading().await?) {
         (Some(before), Some(after)) => Some((before, after)),
@@ -96,7 +115,18 @@ pub(crate) async fn windowed<T>(
         (Some(before), Some(after)) => Some((before, after)),
         _unread => None,
     };
-    for line in readings_told(row, valkey, postgres)? {
+    let mut told = Vec::new();
+    if let (Some(calls), Some((before, after))) = (calls, &valkey) {
+        told.push(after.since(before)?.per_call_line(row, calls)?);
+    }
+    if let (Some(calls), Some(process), Some(before)) = (calls, process, cpu_before) {
+        let ticks = process.cpu_ticks()?.saturating_sub(before);
+        told.push(node_cpu_line(row, ticks, ticks_per_second()?, calls)?);
+    }
+    for line in readings_told(row, valkey, postgres)?
+        .into_iter()
+        .chain(told)
+    {
         writeln!(std::io::stdout(), "{line}")?;
     }
     Ok(measured)
@@ -122,38 +152,89 @@ fn readings_told(
     Ok(told)
 }
 
-/// Unary calls to a Responder that answers at once: one at a time for the latency a call adds, then with
-/// [`CALLS_IN_FLIGHT`] in flight for the rate a node sustains.
-pub(crate) async fn unary(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
+/// Unary calls to a Responder that answers at once: one at a time for the latency a call adds, then with each of
+/// the larger [`UNARY_IN_FLIGHT`] in flight for the rate a node sustains. Beside the row of each, the row of the
+/// latency the calls were given by everything but their handlers, from the time each handler reported.
+pub(crate) async fn unary(
+    rig: &impl Rig,
+    calls: usize,
+    responders: &[&ResponderProcess],
+) -> Result<Vec<Row>, BenchError> {
     warm_up_every_node(rig).await?;
     let dispatches_before = dispatches_of(rig).await?;
-    let (one_at_a_time, serial_took) = windowed(rig, "unary call, 1 in flight", async {
-        let began = Instant::now();
-        let mut one_at_a_time = Vec::with_capacity(calls);
-        for call in 0..calls {
-            let order = Behaviour::Answer.order_id(&format!("serial-{call}"));
-            one_at_a_time.push(timed(rig.client_for(call), issue_call(&order)?).await?);
-        }
-        Ok((one_at_a_time, began.elapsed()))
-    })
-    .await?;
+    let (serial_name, serial_added) = names(1);
+    let (served_one_at_a_time, serial_took) =
+        windowed_over(rig, &serial_name, Some(u64::try_from(calls)?), async {
+            let began = Instant::now();
+            let mut served = Vec::with_capacity(calls);
+            for call in 0..calls {
+                let order = timed_order_id(&format!("serial-{call}"));
+                let took = timed(rig.client_for(call), issue_call(&order)?).await?;
+                served.push((order, took));
+            }
+            Ok((served, began.elapsed()))
+        })
+        .await?;
     if let (Some(before), Some(after)) = (dispatches_before, dispatches_of(rig).await?) {
         report_dispatches("1 in flight", before, after)?;
     }
-    Ok(vec![
-        summarize("unary call, 1 in flight", &one_at_a_time, Some(serial_took))?
-            .spread_over_nodes(),
-        windowed(rig, "unary call, 64 in flight", calls_in_flight(rig, calls)).await?,
-    ])
+    let mut rows = vec![
+        summarize(
+            &serial_name,
+            &durations_of(&served_one_at_a_time),
+            Some(serial_took),
+        )?
+        .spread_over_nodes(),
+        added_latency_row(&serial_added, &served_one_at_a_time, responders).await?,
+    ];
+    for in_flight in UNARY_IN_FLIGHT
+        .into_iter()
+        .filter(|&in_flight| in_flight > 1)
+    {
+        let (name, added) = names(in_flight);
+        let (row, served) = windowed_over(
+            rig,
+            &name,
+            Some(u64::try_from(calls)?),
+            calls_in_flight(rig, calls, in_flight, timed_order_id),
+        )
+        .await?;
+        rows.push(row);
+        rows.push(added_latency_row(&added, &served, responders).await?);
+    }
+    Ok(rows)
+}
+
+fn durations_of(served: &[(String, Duration)]) -> Vec<Duration> {
+    served.iter().map(|(_order, took)| *took).collect()
+}
+
+/// The row of the latency the `served` calls were given by everything but their handlers, whose own times the
+/// `responders` report.
+async fn added_latency_row(
+    name: &str,
+    served: &[(String, Duration)],
+    responders: &[&ResponderProcess],
+) -> Result<Row, BenchError> {
+    let mut reported = Vec::new();
+    for responder in responders {
+        reported.extend(responder.settled_lines("handled ").await?);
+    }
+    let added = added_latencies(served, &handler_times(&reported)?)?;
+    Ok(summarize(name, &added, None)?)
 }
 
 /// The second half of [`unary`] alone: [`CALLS_IN_FLIGHT`] calls in flight and none before them, so that a profile of
 /// the node is a profile of that load.
 pub(crate) async fn storm(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
     warm_up_every_node(rig).await?;
-    Ok(vec![
-        windowed(rig, "unary call, 64 in flight", calls_in_flight(rig, calls)).await?,
-    ])
+    let (row, _served) = windowed(
+        rig,
+        &format!("unary call, {CALLS_IN_FLIGHT} in flight"),
+        calls_in_flight(rig, calls, CALLS_IN_FLIGHT, plain_order),
+    )
+    .await?;
+    Ok(vec![row])
 }
 
 /// The calls of `storm` over an HTTP Listener, with the CPU the node spent for each of them.
@@ -205,13 +286,15 @@ pub(crate) async fn http(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, Bench
     .await?;
     if let (Some(process), Some(cpu_before)) = (process, cpu_before) {
         let cpu_ticks = process.cpu_ticks()?.saturating_sub(cpu_before);
-        let per_second = u128::from(ticks_per_second()?);
-        let tenths = u128::from(cpu_ticks) * 10_000_000 / (per_second * u128::try_from(calls)?);
         writeln!(
             std::io::stdout(),
-            "node CPU per call over HTTP: {}.{} us ({cpu_ticks} ticks of {per_second} a second over {calls} calls)",
-            tenths / 10,
-            tenths % 10
+            "{}",
+            node_cpu_line(
+                "HTTP",
+                cpu_ticks,
+                ticks_per_second()?,
+                u64::try_from(calls)?
+            )?
         )?;
     }
     Ok(vec![summarize(
@@ -239,8 +322,20 @@ async fn warm_up(client: &Client) -> Result<(), BenchError> {
     Ok(())
 }
 
-async fn calls_in_flight(rig: &impl Rig, calls: usize) -> Result<Row, BenchError> {
-    let in_flight = Arc::new(Semaphore::new(CALLS_IN_FLIGHT));
+/// The order id of a call that answers at once and reports nothing.
+fn plain_order(tag: &str) -> String {
+    Behaviour::Answer.order_id(tag)
+}
+
+/// `calls` calls with at most `limit` of them in flight, each with the order id `order_of` makes of its tag: the row
+/// of their times, and each call's order with the time it took.
+async fn calls_in_flight(
+    rig: &impl Rig,
+    calls: usize,
+    limit: usize,
+    order_of: fn(&str) -> String,
+) -> Result<(Row, Vec<(String, Duration)>), BenchError> {
+    let in_flight = Arc::new(Semaphore::new(limit));
     let mut tasks = JoinSet::new();
     let counters_before = rig.redis_command_stats().await?;
     let dispatches_before = dispatches_of(rig).await?;
@@ -248,10 +343,11 @@ async fn calls_in_flight(rig: &impl Rig, calls: usize) -> Result<Row, BenchError
     for call in 0..calls {
         let permit = Arc::clone(&in_flight).acquire_owned().await?;
         let client = rig.client_for(call).clone();
-        let order = Behaviour::Answer.order_id(&format!("storm-{call}"));
+        let order = order_of(&format!("storm-{limit}-{call}"));
         tasks.spawn(async move {
             let _permit = permit;
-            timed(&client, issue_call(&order)?).await
+            let took = timed(&client, issue_call(&order)?).await?;
+            Ok::<_, BenchError>((order, took))
         });
     }
     let mut stormed = Vec::with_capacity(calls);
@@ -263,14 +359,15 @@ async fn calls_in_flight(rig: &impl Rig, calls: usize) -> Result<Row, BenchError
         report_commands(&before, &after, storm_took)?;
     }
     if let (Some(before), Some(after)) = (dispatches_before, dispatches_of(rig).await?) {
-        report_dispatches("64 in flight", before, after)?;
+        report_dispatches(&format!("{limit} in flight"), before, after)?;
     }
-    Ok(summarize(
-        &format!("unary call, {CALLS_IN_FLIGHT} in flight"),
-        &stormed,
+    let row = summarize(
+        &format!("unary call, {limit} in flight"),
+        &durations_of(&stormed),
         Some(storm_took),
     )?
-    .spread_over_nodes())
+    .spread_over_nodes();
+    Ok((row, stormed))
 }
 
 /// Parties waiting on one call that a Responder holds at a gate: how long each took to attach, and how long
@@ -279,7 +376,7 @@ async fn calls_in_flight(rig: &impl Rig, calls: usize) -> Result<Row, BenchError
 pub(crate) async fn watches(
     client: &Client,
     callers: &[Client],
-    responder: &mut ostrel_e2e::responder_process::ResponderProcess,
+    responder: &mut ResponderProcess,
     parties: &[usize],
     rows: &mut Vec<Row>,
 ) -> Result<(), BenchError> {

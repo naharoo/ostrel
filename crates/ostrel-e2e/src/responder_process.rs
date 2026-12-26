@@ -256,6 +256,18 @@ impl ResponderProcess {
         })
     }
 
+    /// The lines the responder said until now that begin with `prefix`, in the order it said them, read after the
+    /// responder handed back a fence: a line a handler printed before the caller got its answer is among them.
+    pub async fn settled_lines(&self, prefix: &str) -> Result<Vec<String>, CountError> {
+        self.fence().await?;
+        Ok(self
+            .events
+            .lines()
+            .into_iter()
+            .filter(|line| line.starts_with(prefix))
+            .collect())
+    }
+
     /// How many times the responder reported `event` among everything it said until now, which is read after
     /// the responder handed back a fence: a line a handler printed before the caller got its answer is counted.
     pub async fn settled_count(&self, event: &str) -> Result<usize, CountError> {

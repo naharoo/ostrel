@@ -8,9 +8,6 @@ use crate::valkey_reading::ReadingError;
 /// The counts of running attempts the benchmark measures when the command line names none, besides the row with none.
 pub const DEFAULT_RUNNING: [usize; 2] = [1_000, 10_000];
 
-/// The commands that read the counters or start a script and so are not what a script did.
-const BOOKKEEPING: [&str; 3] = ["info", "evalsha", "eval"];
-
 /// Why a claim has no cost to tell.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ClaimCostError {
@@ -46,22 +43,12 @@ impl ClaimWindow {
         let before = CommandStats::parse(before).map_err(ClaimCostError::Commands)?;
         let after = CommandStats::parse(after).map_err(ClaimCostError::Commands)?;
         let ran = after.since(&before).map_err(ClaimCostError::Commands)?;
-        let mut window = Self {
-            scripts: 0,
-            commands: 0,
-            script_usec: 0,
+        let figures = ran.script_figures();
+        let window = Self {
+            scripts: figures.scripts,
+            commands: figures.commands,
+            script_usec: figures.script_usec,
         };
-        for (name, stat) in ran.iter() {
-            if name == "info" {
-                continue;
-            }
-            if matches!(name, "evalsha" | "eval") {
-                window.scripts += stat.calls;
-                window.script_usec += stat.usec;
-            } else if !BOOKKEEPING.contains(&name) {
-                window.commands += stat.calls;
-            }
-        }
         if window.scripts == 0 {
             return Err(ClaimCostError::NoScript);
         }

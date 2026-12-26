@@ -267,7 +267,9 @@ fn the_start_of_a_notice_is_told_from_the_start_of_another() {
     assert_ne!(notice_order(0), notice_order(8));
 }
 
-fn reporting() -> (Warehouse, Arc<Mutex<Vec<(String, String)>>>) {
+type Reports = Arc<Mutex<Vec<(String, String)>>>;
+
+fn reporting() -> (Warehouse, Reports) {
     let reports = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&reports);
     let warehouse = Warehouse {

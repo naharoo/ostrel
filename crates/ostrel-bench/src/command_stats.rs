@@ -23,6 +23,17 @@ pub struct CommandStat {
     pub usec: u64,
 }
 
+/// What the scripts of a window ran: how many started, how many commands they ran and how long they took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptFigures {
+    /// How many scripts were started (`EVALSHA` and `EVAL`).
+    pub scripts: u64,
+    /// How many commands ran besides the starts of scripts and the `INFO` that read the counters.
+    pub commands: u64,
+    /// The microseconds the scripts took in all, the commands they ran included.
+    pub script_usec: u64,
+}
+
 const NEVER: CommandStat = CommandStat { calls: 0, usec: 0 };
 
 /// The counters of every command a report names.
@@ -58,6 +69,27 @@ impl CommandStats {
     /// Every command the report names, with what it did, by name.
     pub fn iter(&self) -> impl Iterator<Item = (&str, CommandStat)> {
         self.0.iter().map(|(name, stat)| (name.as_str(), *stat))
+    }
+
+    /// The figures of the scripts these counters, which are a window's difference, tell of.
+    #[must_use]
+    pub fn script_figures(&self) -> ScriptFigures {
+        let mut figures = ScriptFigures {
+            scripts: 0,
+            commands: 0,
+            script_usec: 0,
+        };
+        for (name, stat) in self.iter() {
+            match name {
+                "evalsha" | "eval" => {
+                    figures.scripts += stat.calls;
+                    figures.script_usec += stat.usec;
+                }
+                "info" => {}
+                _command => figures.commands += stat.calls,
+            }
+        }
+        figures
     }
 
     /// What ran after `earlier` was read, command by command.

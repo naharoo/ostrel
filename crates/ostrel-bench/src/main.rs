@@ -310,6 +310,28 @@ async fn in_process_costs_on(
     Ok(rows)
 }
 
+/// The engine, its version and the limits the rig's Backend container runs under, told once for a rig.
+async fn tell_the_backend(rig: &LocalRig) -> Result<(), BenchError> {
+    let mut out = std::io::stdout();
+    if let Some(report) = rig.redis_info("server").await? {
+        writeln!(
+            out,
+            "{}",
+            ostrel_bench::engine::engine_line(
+                &ostrel_e2e::redis::Server::Valkey8.image_reference(),
+                &report
+            )?
+        )?;
+    }
+    if let Some(limits) = rig.redis_limits().await? {
+        writeln!(out, "redis cgroup (cpu.max, memory.max): {limits}")?;
+    }
+    if let Some(limits) = rig.postgres_limits().await? {
+        writeln!(out, "postgres cgroup (cpu.max, memory.max): {limits}")?;
+    }
+    Ok(())
+}
+
 async fn measure(
     backend: Backend,
     name: &str,
@@ -340,27 +362,8 @@ async fn measure(
     };
     let profiled = settings.profile.is_some();
     let mut rig = LocalRig::start(backend, options, settings, node_cpus).await?;
-    if let (true, Some(limits)) = (first_run, rig.redis_limits().await?) {
-        writeln!(
-            std::io::stdout(),
-            "redis cgroup (cpu.max, memory.max): {limits}"
-        )?;
-    }
-    if let (true, Some(report)) = (first_run, rig.redis_info("server").await?) {
-        writeln!(
-            std::io::stdout(),
-            "{}",
-            ostrel_bench::engine::engine_line(
-                &ostrel_e2e::redis::Server::Valkey8.image_reference(),
-                &report
-            )?
-        )?;
-    }
-    if let (true, Some(limits)) = (first_run, rig.postgres_limits().await?) {
-        writeln!(
-            std::io::stdout(),
-            "postgres cgroup (cpu.max, memory.max): {limits}"
-        )?;
+    if first_run {
+        tell_the_backend(&rig).await?;
     }
     let mut responder = if matches!(name, "streams" | "stream-window" | "slow-backend") {
         rig.feed_responder("bench", benches::RESPONDER_CAPACITY)
@@ -375,7 +378,13 @@ async fn measure(
         }
     }
     let measured = match name {
-        "unary" => Measured::Rows(benches::unary(&rig, options.calls).await?),
+        "unary" => {
+            let responders: Vec<&ostrel_e2e::responder_process::ResponderProcess> =
+                std::iter::once(&responder)
+                    .chain(&more_responders)
+                    .collect();
+            Measured::Rows(benches::unary(&rig, options.calls, &responders).await?)
+        }
         "storm" => Measured::Rows(benches::storm(&rig, options.calls).await?),
         "http" => Measured::Rows(benches::http(&rig, options.calls).await?),
         "streams" => Measured::Rows(stream_benches::streams(&rig).await?),

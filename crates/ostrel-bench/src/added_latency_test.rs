@@ -71,7 +71,11 @@ fn a_line_that_is_no_handler_time_is_refused_naming_the_line() {
     ] {
         let error = handled_of(line).unwrap_err();
 
-        assert_eq!(error, AddedLatencyError::NotHandled(line.to_owned()), "{line:?}");
+        assert_eq!(
+            error,
+            AddedLatencyError::NotHandled(line.to_owned()),
+            "{line:?}"
+        );
     }
     assert_eq!(
         AddedLatencyError::NotHandled("handled timed:a soon".to_owned()).to_string(),
@@ -99,7 +103,8 @@ fn the_handler_times_are_kept_by_order_and_a_second_report_of_one_order_is_an_er
 }
 
 #[test]
-fn each_call_is_given_the_latency_its_own_handler_did_not_account_for_and_extra_reports_are_ignored() {
+fn each_call_is_given_the_latency_its_own_handler_did_not_account_for_and_extra_reports_are_ignored()
+ {
     let times = handler_times(&lines(&[
         "handled timed:a 4000000",
         "handled timed:b 1000000",
@@ -108,7 +113,10 @@ fn each_call_is_given_the_latency_its_own_handler_did_not_account_for_and_extra_
     .unwrap();
 
     let added = added_latencies(
-        &[("timed:b".to_owned(), ms(3)), ("timed:a".to_owned(), ms(10))],
+        &[
+            ("timed:b".to_owned(), ms(3)),
+            ("timed:a".to_owned(), ms(10)),
+        ],
         &times,
     )
     .unwrap();
@@ -122,7 +130,10 @@ fn a_call_whose_handler_reported_no_time_is_an_error_naming_its_order() {
 
     let error = added_latencies(&[("timed:lost".to_owned(), ms(3))], &times).unwrap_err();
 
-    assert_eq!(error, AddedLatencyError::NoHandlerTime("timed:lost".to_owned()));
+    assert_eq!(
+        error,
+        AddedLatencyError::NoHandlerTime("timed:lost".to_owned())
+    );
     assert_eq!(
         error.to_string(),
         "the Responder reported no handler time for `timed:lost`"
@@ -131,7 +142,11 @@ fn a_call_whose_handler_reported_no_time_is_an_error_naming_its_order() {
 
 #[test]
 fn one_call_with_a_negative_added_latency_fails_the_whole_row() {
-    let times = handler_times(&lines(&["handled timed:a 4000000", "handled timed:b 9000000"])).unwrap();
+    let times = handler_times(&lines(&[
+        "handled timed:a 4000000",
+        "handled timed:b 9000000",
+    ]))
+    .unwrap();
 
     let error = added_latencies(
         &[("timed:a".to_owned(), ms(5)), ("timed:b".to_owned(), ms(5))],
@@ -162,9 +177,9 @@ async fn on_a_responder_that_sleeps_a_known_time_the_added_latency_is_the_call_l
     let order = timed_order_id("serial-0");
 
     let began = Instant::now();
-    sleep(Duration::from_micros(1_500)).await;
+    sleep(ms(1)).await;
     warehouse.timed(&order, sleep(ms(7))).await;
-    sleep(Duration::from_micros(1_500)).await;
+    sleep(ms(2)).await;
     let call = began.elapsed();
 
     let handled = handler_times(&said.lock().unwrap()).unwrap();
@@ -172,7 +187,7 @@ async fn on_a_responder_that_sleeps_a_known_time_the_added_latency_is_the_call_l
     assert_eq!(handled.get(&order), Some(&ms(7)));
     assert_eq!(
         added_latencies(&[(order, call)], &handled).unwrap(),
-        [Duration::from_micros(3_000)]
+        [ms(3)]
     );
 }
 

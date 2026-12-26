@@ -2,6 +2,7 @@
 
 use crate::command_stats::{CommandStats, CommandStatsError};
 use crate::decomposition::{CpuError, CpuMicros, RedisCpuError, parse_redis_cpu, section_of};
+use crate::per_call::{PerCallError, tenths};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReadingError {
@@ -63,6 +64,12 @@ pub struct Delta {
     pub cpu: CpuMicros,
     pub calls: u64,
     pub usec: u64,
+    /// How many scripts started.
+    pub scripts: u64,
+    /// How many commands ran besides the starts of scripts and the `INFO` that read the counters.
+    pub commands: u64,
+    /// The microseconds the scripts took in all.
+    pub script_usec: u64,
 }
 
 impl Reading {
@@ -87,15 +94,35 @@ impl Reading {
         let (calls, usec) = ran.iter().fold((0, 0), |(calls, usec), (_name, stat)| {
             (calls + stat.calls, usec + stat.usec)
         });
+        let figures = ran.script_figures();
         Ok(Delta {
             cpu: self.cpu.since(earlier.cpu).map_err(ReadingError::Cpu)?,
             calls,
             usec,
+            scripts: figures.scripts,
+            commands: figures.commands,
+            script_usec: figures.script_usec,
         })
     }
 }
 
 impl Delta {
+    /// The CPU the Backend used, the commands and the scripts it ran and the time they took, for each of `calls` calls
+    /// of the window `over`.
+    ///
+    /// # Errors
+    ///
+    /// A window of no calls.
+    pub fn per_call_line(&self, over: &str, calls: u64) -> Result<String, PerCallError> {
+        Ok(format!(
+            "valkey per call over {over}: {} us engine CPU, {} commands, {} scripts, {} us of script time ({calls} calls)",
+            tenths(self.cpu.total(), calls)?,
+            tenths(self.commands, calls)?,
+            tenths(self.scripts, calls)?,
+            tenths(self.script_usec, calls)?,
+        ))
+    }
+
     pub fn line(&self, over: &str) -> String {
         format!(
             "valkey over {over}: CPU {} ms user, {} ms system; {} commands in {} us",
