@@ -269,17 +269,8 @@ async fn in_process_costs(
             in_process_costs_on(Keyspace::local_postgres(&stack), name, running).await
         }
         Backend::Redis | Backend::Memory => {
-            let server = ostrel_e2e::redis::Server::Valkey8;
-            let redis =
-                ostrel_e2e::redis::Redis::start_limited(server, Some(rig::REDIS_LIMITS)).await?;
-            writeln!(
-                std::io::stdout(),
-                "{}",
-                ostrel_bench::engine::engine_line(
-                    &server.image_reference(),
-                    &redis.info("server").await?
-                )?
-            )?;
+            let redis = rig::start_in_process_redis().await?;
+            writeln!(std::io::stdout(), "{}", rig::engine_line_of(&redis).await?)?;
             in_process_costs_on(Keyspace::local(redis.url()), name, running).await
         }
     }
@@ -313,15 +304,8 @@ async fn in_process_costs_on(
 /// The engine, its version and the limits the rig's Backend container runs under, told once for a rig.
 async fn tell_the_backend(rig: &LocalRig) -> Result<(), BenchError> {
     let mut out = std::io::stdout();
-    if let Some(report) = rig.redis_info("server").await? {
-        writeln!(
-            out,
-            "{}",
-            ostrel_bench::engine::engine_line(
-                &ostrel_e2e::redis::Server::Valkey8.image_reference(),
-                &report
-            )?
-        )?;
+    if let Some(line) = rig.engine_line().await? {
+        writeln!(out, "{line}")?;
     }
     if let Some(limits) = rig.redis_limits().await? {
         writeln!(out, "redis cgroup (cpu.max, memory.max): {limits}")?;
