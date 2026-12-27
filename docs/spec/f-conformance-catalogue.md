@@ -368,5 +368,6 @@ F491 a call that has expired is answered stale with no state, as one that does n
 
 F492 a batch the Backend did not receive fails with no answer for any entry and writes nothing, and sent again is made afresh, each entry as the start of its wait
 
+F493 an attempt whose call is gone counts as a member of its group until its lease lapses
 
 F494 `admit` answers the `admitted_at` and the deadline its own step stamped from its clock, a replay answers those of the first send, and a call whose timeout ends beyond the time range is Invalid and writes nothing
