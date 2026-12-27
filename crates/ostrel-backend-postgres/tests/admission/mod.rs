@@ -209,7 +209,16 @@ async fn a_rate_quota_refuses_the_call_after_its_burst_with_the_time_to_wait_and
             retry_after: Duration::from_millis(600)
         }
     );
-    assert_eq!(admitted, admission_of(&second, Made::New)?);
+    let admitted_at = START + 1_000_000;
+    assert_eq!(
+        admitted,
+        Admission::Admitted {
+            call_id: second.call_id,
+            made: Made::New,
+            admitted_at: at(admitted_at)?,
+            deadline: at(admitted_at + i64::try_from(second.timeout.as_micros())?)?,
+        }
+    );
     Ok(())
 }
 

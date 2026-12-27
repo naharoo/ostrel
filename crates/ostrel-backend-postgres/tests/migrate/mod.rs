@@ -85,7 +85,7 @@ async fn migrate_records_the_layout_in_a_meta_table_of_the_schema_and_creates_no
             ))
             .await
             .unwrap(),
-        "3"
+        "4"
     );
     assert_eq!(
         admin
@@ -236,7 +236,7 @@ async fn a_newer_layout_is_refused_by_the_check_and_never_downgraded() {
             ))
             .await
             .unwrap(),
-        "4",
+        "5",
         "the refused migration changed nothing"
     );
 }
