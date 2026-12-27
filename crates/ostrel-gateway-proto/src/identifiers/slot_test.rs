@@ -1,5 +1,3 @@
-use proptest::prelude::*;
-
 use super::*;
 
 const V7_TEXT: &str = "0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
@@ -92,10 +90,42 @@ fn placing_a_call_id_in_a_slot_changes_only_the_slot_bits() {
         original.as_uuid().into_bytes(),
         placed.as_uuid().into_bytes(),
     );
-    assert_eq!(before[..8].to_vec(), after[..8].to_vec());
-    assert_eq!(before[8] & 0xFC, after[8] & 0xFC);
-    assert_eq!(before[10..].to_vec(), after[10..].to_vec());
+    assert_eq!(before[..14].to_vec(), after[..14].to_vec());
+    assert_eq!(before[14] & 0xFC, after[14] & 0xFC);
+    assert_eq!(after[14] & 0x03, 0b10);
+    assert_eq!(after[15], 0xA5);
     assert_eq!(placed.slot(), slot(0x2A5));
+}
+
+#[test]
+fn the_slot_bits_lie_beyond_the_counter_a_version_seven_generator_fills() {
+    let counted: CallId = "c_0192f8a4-7b3c-7000-8000-000000000001".parse().unwrap();
+    let counted_next: CallId = "c_0192f8a4-7b3c-7000-8001-000000000000".parse().unwrap();
+    assert!(counted < counted_next);
+    assert!(counted.with_slot(slot(1023)) < counted_next.with_slot(slot(0)));
+}
+
+#[test]
+fn the_slot_of_the_first_and_the_last_slot_is_written_to_the_last_two_bytes() {
+    let zero = call_id().with_slot(slot(0)).as_uuid().into_bytes();
+    let last = call_id().with_slot(slot(1023)).as_uuid().into_bytes();
+    assert_eq!((zero[14] & 0x03, zero[15]), (0, 0));
+    assert_eq!((last[14] & 0x03, last[15]), (3, 0xFF));
+}
+
+#[test]
+fn the_slot_of_a_key_is_the_first_ten_bits_of_the_sha256_of_its_bytes() {
+    for (key, expected) in [
+        ("", 944),
+        ("order-1", 943),
+        ("order-2", 350),
+        ("order-3", 236),
+        ("idempotency-key-a", 751),
+        ("k", 596),
+        ("a-key", 650),
+    ] {
+        assert_eq!(Slot::of_key(key.as_bytes()), slot(expected), "{key:?}");
+    }
 }
 
 #[test]
@@ -108,7 +138,7 @@ fn placing_a_call_id_in_a_slot_keeps_the_time_order_of_ids() {
 #[test]
 fn the_slot_of_a_hand_written_id_is_read_from_its_random_bits() {
     let id: CallId = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".parse().unwrap();
-    assert_eq!(id.slot(), slot(0x3_00 | 0x10));
+    assert_eq!(id.slot(), slot(0x26F));
 }
 
 #[test]
@@ -116,16 +146,23 @@ fn a_slot_displays_as_its_number() {
     assert_eq!(slot(42).to_string(), "42");
 }
 
-proptest! {
-    #[test]
-    fn every_slot_round_trips_through_a_call_id(value in 0..SLOT_COUNT) {
+#[test]
+fn every_slot_round_trips_through_a_call_id() {
+    for value in 0..SLOT_COUNT {
         let id = CallId::generate_in(slot(value));
-        prop_assert_eq!(id.slot(), slot(value));
-        prop_assert_eq!(id.to_string().parse::<CallId>().unwrap().slot(), slot(value));
+        assert_eq!(id.slot(), slot(value));
+        assert_eq!(id.to_string().parse::<CallId>().unwrap().slot(), slot(value));
     }
+}
 
-    #[test]
-    fn every_key_hash_lands_in_a_slot(bytes in proptest::array::uniform32(any::<u8>())) {
-        prop_assert!(Slot::of_key_hash(&bytes).get() < SLOT_COUNT);
+#[test]
+fn every_key_hash_lands_in_a_slot() {
+    for first in 0..=u8::MAX {
+        for second in 0..=u8::MAX {
+            let mut hash = [0; 32];
+            hash[0] = first;
+            hash[1] = second;
+            assert!(Slot::of_key_hash(&hash).get() < SLOT_COUNT);
+        }
     }
 }

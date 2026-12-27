@@ -1,5 +1,4 @@
 use ostrel_gateway_proto::identifiers::{SLOT_COUNT, Slot};
-use proptest::prelude::*;
 
 use super::*;
 
@@ -104,34 +103,57 @@ fn a_shard_index_displays_as_its_number() {
     assert_eq!(ShardIndex::new(7).to_string(), "7");
 }
 
-proptest! {
-    #[test]
-    fn the_ranges_partition_the_slots_in_order(shards in 1u16..=1024) {
+#[test]
+fn the_ranges_partition_the_slots_in_order() {
+    for shards in 1u16..=1024 {
         let map = map(shards);
         let mut next = 0u16;
         let (mut smallest, mut largest) = (u16::MAX, 0u16);
         for shard in map.shards() {
             let range = map.slots_of(shard).unwrap();
-            prop_assert_eq!(range.start, next);
-            prop_assert!(range.end > range.start);
+            assert_eq!(range.start, next, "{shards} shards");
+            assert!(range.end > range.start, "{shards} shards");
             let width = range.end - range.start;
             smallest = smallest.min(width);
             largest = largest.max(width);
             next = range.end;
         }
-        prop_assert_eq!(next, SLOT_COUNT);
-        prop_assert!(largest - smallest <= 1);
+        assert_eq!(next, SLOT_COUNT, "{shards} shards");
+        assert!(largest - smallest <= 1, "{shards} shards");
     }
+}
 
-    #[test]
-    fn a_slot_is_in_the_range_of_the_shard_that_holds_it(shards in 1u16..=1024, value in 0..SLOT_COUNT) {
+#[test]
+fn a_slot_is_in_the_range_of_the_shard_that_holds_it() {
+    for shards in 1u16..=1024 {
         let map = map(shards);
-        let range = map.slots_of(map.shard_of(slot(value))).unwrap();
-        prop_assert!(range.contains(&value));
+        for value in 0..SLOT_COUNT {
+            let range = map.slots_of(map.shard_of(slot(value))).unwrap();
+            assert!(range.contains(&value), "{shards} shards, slot {value}");
+        }
     }
+}
 
-    #[test]
-    fn the_map_depends_on_the_shard_count_alone(shards in 1u16..=1024, value in 0..SLOT_COUNT) {
-        prop_assert_eq!(map(shards).shard_of(slot(value)), map(shards).shard_of(slot(value)));
+#[test]
+fn the_map_depends_on_the_shard_count_alone() {
+    for shards in [1u16, 2, 3, 4, 7, 64, 1000, 1024] {
+        let (first, second) = (map(shards), SlotMap::new(ShardCount::new(shards).unwrap()));
+        for value in 0..SLOT_COUNT {
+            assert_eq!(
+                first.shard_of(slot(value)),
+                second.shard_of(slot(value)),
+                "{shards} shards, slot {value}"
+            );
+        }
     }
+}
+
+#[test]
+fn four_shards_hold_the_four_quarters_of_the_slots() {
+    let map = map(4);
+    let held: Vec<_> = map.shards().map(|shard| map.slots_of(shard).unwrap()).collect();
+    assert_eq!(held, vec![0..256, 256..512, 512..768, 768..1024]);
+    assert_eq!(map.shard_of(slot(255)), ShardIndex::new(0));
+    assert_eq!(map.shard_of(slot(256)), ShardIndex::new(1));
+    assert_eq!(map.shard_of(slot(1023)), ShardIndex::new(3));
 }

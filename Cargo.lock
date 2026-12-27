@@ -2853,7 +2853,6 @@ dependencies = [
  "ostrel-gateway-proto",
  "ostrel-proto",
  "ostrel-values",
- "proptest",
  "prost",
  "prost-types",
  "sha2",
