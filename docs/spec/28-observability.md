@@ -68,7 +68,7 @@ Call metrics use **only** the labels `op`, `group`, `exchange_pattern`, `outcome
 | `ostrel_backend_errors_total` | counter | method, kind, node |
 | `ostrel_unconfirmed_admissions_total` | counter | node ([SD]: exposed from the start, at zero) |
 | `ostrel_admission_queue_depth` | gauge | node ([SD]: admissions waiting under the admission cap) |
-| `ostrel_admission_queue_wait_seconds` | histogram | node ([SD]: how long admissions waited, on the node's clock) |
+| `ostrel_admission_queue_wait_seconds` | histogram | node ([SD]: how long admissions that waited were queued, on the node's clock; deadline-refused leavers count, admissions refused at the door and dropped waiters do not) |
 | `ostrel_admission_refusals_total` | counter | reason (`backend_unconfirmed`, `queue_full`, `deadline_passed`), node ([SD]: exposed from the start, at zero) |
 | `ostrel_reaper_claims_total` | counter | kind, node |
 | `ostrel_reaper_passes_total` | counter | kind, node (a pass that handled, or failed and left, every entry it claimed, [ADR 0118](../adr/0118-the-passes-a-nodes-reapers-and-sweepers-make-are-counted.md)) |

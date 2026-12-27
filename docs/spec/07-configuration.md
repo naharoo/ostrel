@@ -54,7 +54,7 @@ node:
   shutdown_grace: duration           # [SD] 5s ; after drain_timeout, how long the cut connections, the housekeeping's stop and the giving up of the node's lease are waited for; > 0
   ready_grace: duration              # [SD] 0s ; after the node marks itself not ready, how long it goes on accepting connections before it stops accepting (§6.5)
   admission_queue_bound: int         # [SD] 8192 ; how many admissions of this node may wait for a place under the cap; one more is refused UNAVAILABLE/ADMISSION_QUEUE_FULL; >= 1 (§11.1)
-  admission_max_in_flight: int       # [SD] 128 ; how many admissions of this node are with the Backend at once; renewals, completions and claims are not counted; >= 1 (§11.1)
+  admission_max_in_flight: int       # [SD] 128 ; how many admission tries of this node are in flight to the Backend; renewals, completions and claims are not counted, nor does it divide the Backend's transport; keep it under the Backend's pool_size; >= 1 (§11.1)
 
 backend:
   kind: memory | redis | postgres    # REQUIRED
