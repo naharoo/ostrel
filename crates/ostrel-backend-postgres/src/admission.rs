@@ -35,11 +35,9 @@ impl From<AdmissionError> for BackendError {
             AdmissionError::Reused { .. } => Self::Conflict {
                 detail: error.to_string(),
             },
-            AdmissionError::DedupWindow { .. } => {
-                Self::Invalid {
-                    detail: error.to_string(),
-                }
-            }
+            AdmissionError::DedupWindow { .. } => Self::Invalid {
+                detail: error.to_string(),
+            },
         }
     }
 }

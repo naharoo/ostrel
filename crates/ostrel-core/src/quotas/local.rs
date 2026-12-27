@@ -640,10 +640,10 @@ impl LocalQuotas {
         self.state().ledger.settle_waited_out(now);
         self.prune_slots_at_their_limit(backend, &demand).await;
         let call_id = call.call_id;
-        let mut reserved = self
-            .state()
-            .ledger
-            .reserve(&demand, call_id, now, local_deadline(now, call.timeout));
+        let mut reserved =
+            self.state()
+                .ledger
+                .reserve(&demand, call_id, now, local_deadline(now, call.timeout));
         let mut let_through = false;
         if let Err(refusal) = &reserved
             && refuses_a_share_of_slots(&demand, refusal)
@@ -655,10 +655,12 @@ impl LocalQuotas {
                 .filter(|wanted| matches!(wanted.share, Share::Rate(_)))
                 .cloned()
                 .collect();
-            reserved = self
-                .state()
-                .ledger
-                .reserve(&rates, call_id, now, local_deadline(now, call.timeout));
+            reserved = self.state().ledger.reserve(
+                &rates,
+                call_id,
+                now,
+                local_deadline(now, call.timeout),
+            );
         }
         if let Err(Refusal { quota, retry_after }) = reserved {
             return Ok(Admission::Throttled { quota, retry_after });

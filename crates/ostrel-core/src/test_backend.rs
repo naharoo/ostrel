@@ -1333,9 +1333,10 @@ impl FakeBackend {
         }
         let call_id = call.call_id;
         let watchdog_due = due_at(admitted_at, call.dispatch_grace);
-        let deadline = expires_at(admitted_at, call.timeout).map_err(|error| BackendError::Invalid {
-            detail: error.to_string(),
-        })?;
+        let deadline =
+            expires_at(admitted_at, call.timeout).map_err(|error| BackendError::Invalid {
+                detail: error.to_string(),
+            })?;
         if let Some(spec) = call.dedup {
             state.claims.insert(
                 (call.op.clone(), spec.scope_hash, spec.key_hash),

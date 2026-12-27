@@ -88,7 +88,10 @@ fn the_slot_is_recovered_from_the_text_of_the_id_alone() {
 fn placing_a_call_id_in_a_slot_changes_only_the_slot_bits() {
     let original = call_id();
     let placed = original.with_slot(slot(0x2A5));
-    let (before, after) = (original.as_uuid().into_bytes(), placed.as_uuid().into_bytes());
+    let (before, after) = (
+        original.as_uuid().into_bytes(),
+        placed.as_uuid().into_bytes(),
+    );
     assert_eq!(before[..8].to_vec(), after[..8].to_vec());
     assert_eq!(before[8] & 0xFC, after[8] & 0xFC);
     assert_eq!(before[10..].to_vec(), after[10..].to_vec());

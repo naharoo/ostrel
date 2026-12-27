@@ -56,10 +56,7 @@ async fn a_call_id_admitted_again_after_its_expiry_leaves_nothing_of_the_first_c
 
     let again = rig.backend.admit(new.clone()).await?;
 
-    assert_eq!(
-        again,
-        crate::admission::admission_of(&new, Made::New)?
-    );
+    assert_eq!(again, crate::admission::admission_of(&new, Made::New)?);
     for table in ["attempts", "dispatched_attempts", "invocations"] {
         assert_eq!(
             rows(&rig, table, &new.call_id).await?,

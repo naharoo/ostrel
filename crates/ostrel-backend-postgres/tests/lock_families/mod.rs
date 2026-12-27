@@ -133,10 +133,7 @@ async fn an_admission_waits_for_the_lock_of_its_call_id_and_is_admitted_once_rel
     )
     .await?;
 
-    assert_eq!(
-        admitted?,
-        crate::admission::admission_of(&new, Made::New)?
-    );
+    assert_eq!(admitted?, crate::admission::admission_of(&new, Made::New)?);
     Ok(())
 }
 
@@ -154,10 +151,7 @@ async fn an_admission_waits_for_the_lock_of_its_dedup_record_and_is_admitted_onc
     })
     .await?;
 
-    assert_eq!(
-        admitted?,
-        crate::admission::admission_of(&new, Made::New)?
-    );
+    assert_eq!(admitted?, crate::admission::admission_of(&new, Made::New)?);
     Ok(())
 }
 
@@ -243,10 +237,7 @@ async fn quota_keys_are_locked_in_the_order_of_their_hashes_whatever_order_the_c
         last_was_free,
         "the admission held the lock of the later hash while it waited for the earlier one"
     );
-    assert_eq!(
-        admitted,
-        crate::admission::admission_of(&new, Made::New)?
-    );
+    assert_eq!(admitted, crate::admission::admission_of(&new, Made::New)?);
     Ok(())
 }
 

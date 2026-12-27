@@ -14,9 +14,9 @@ use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_values::NodeId;
 use tokio::task::JoinSet;
 
-use crate::costs::{admit_for_times, 
-    SETUP_CONCURRENCY, backend_on, call_of, claim_of, finish_one, parsed, queue_for,
-    registration_of, unassigned_for,
+use crate::costs::{
+    SETUP_CONCURRENCY, admit_for_times, backend_on, call_of, claim_of, finish_one, parsed,
+    queue_for, registration_of, unassigned_for,
 };
 use crate::keyspace::{BackendKind, Keyspace};
 use crate::rig::BenchError;

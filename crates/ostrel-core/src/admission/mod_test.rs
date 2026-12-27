@@ -772,7 +772,10 @@ async fn an_admission_the_backend_contradicts_ends_the_call_internal() {
         .script_admits(vec![crate::test_backend::AdmitReply::Answer(
             Admission::Admitted {
                 call_id: CallId::generate(),
-                made: Made::New, admitted_at: Ts::UNIX_EPOCH, deadline: Ts::UNIX_EPOCH },
+                made: Made::New,
+                admitted_at: Ts::UNIX_EPOCH,
+                deadline: Ts::UNIX_EPOCH,
+            },
         )]);
 
     let outcome = pipeline(&fixture)

@@ -116,10 +116,7 @@ async fn an_admitted_call_is_read_back_as_it_was_admitted_in_the_admitted_state_
 
     let admission = rig.backend.admit(admitted.clone()).await?;
 
-    assert_eq!(
-        admission,
-        admission_of(&admitted, Made::New)?
-    );
+    assert_eq!(admission, admission_of(&admitted, Made::New)?);
     assert_eq!(
         rig.backend.call(&admitted.call_id).await?,
         Some(CallRecord {
@@ -169,10 +166,7 @@ async fn a_call_sent_again_is_a_replay_and_another_record_under_its_id_is_refuse
     let replay = rig.backend.admit(admitted.clone()).await?;
     let refused = rig.backend.admit(other).await;
 
-    assert_eq!(
-        replay,
-        admission_of(&admitted, Made::Replay)?
-    );
+    assert_eq!(replay, admission_of(&admitted, Made::Replay)?);
     assert!(
         matches!(&refused, Err(BackendError::Conflict { detail }) if *detail == format!("call {} is already admitted as another call", admitted.call_id)),
         "{refused:?}"
@@ -215,10 +209,7 @@ async fn a_rate_quota_refuses_the_call_after_its_burst_with_the_time_to_wait_and
             retry_after: Duration::from_millis(600)
         }
     );
-    assert_eq!(
-        admitted,
-        admission_of(&second, Made::New)?
-    );
+    assert_eq!(admitted, admission_of(&second, Made::New)?);
     Ok(())
 }
 
@@ -360,10 +351,7 @@ async fn a_dedup_record_in_flight_whose_call_is_gone_is_not_held_and_the_next_ke
 
     let admission = rig.backend.admit(successor.clone()).await?;
 
-    assert_eq!(
-        admission,
-        admission_of(&successor, Made::New)?
-    );
+    assert_eq!(admission, admission_of(&successor, Made::New)?);
     assert_eq!(
         rig.count(&format!(
             "SELECT count(*) FROM \"{}\".dedup_records WHERE call_id = '{}'",

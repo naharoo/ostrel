@@ -8,12 +8,12 @@ use ostrel_backend::types::{
 use crate::state::call_snapshot::CallSnapshotError;
 
 use super::*;
-use ostrel_gateway_proto::identifiers::CallId;
 use crate::state::dedup::RecordKey;
 use crate::state::test_support::{
-    BEFORE_EXPIRY, DEDUP_KEY, DEDUP_SCOPE, DEDUP_WINDOW_MS, attempt, create, deadline_after, due, idempotent_call,
-    new_call, quoted_call, rate_check, run, slots_check, ts,
+    BEFORE_EXPIRY, DEDUP_KEY, DEDUP_SCOPE, DEDUP_WINDOW_MS, attempt, create, deadline_after, due,
+    idempotent_call, new_call, quoted_call, rate_check, run, slots_check, ts,
 };
+use ostrel_gateway_proto::identifiers::CallId;
 
 #[test]
 fn admitting_stores_the_call_with_its_dispatch_watchdog_and_call_deadline_entries() {

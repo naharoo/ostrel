@@ -1,5 +1,5 @@
-use std::num::NonZeroU32;
 use crate::test_support::StartDeadline as _;
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 

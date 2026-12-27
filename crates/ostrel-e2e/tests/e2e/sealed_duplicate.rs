@@ -122,7 +122,10 @@ async fn a_sealed_item_sent_twice_is_taken_once(
 ) -> Test {
     let now = clock.now();
     let call = channel_call()?;
-    let (call_id, deadline) = (call.call_id, ostrel_backend::instant_after(now, call.timeout).ok_or("the test deadline is in range")?);
+    let (call_id, deadline) = (
+        call.call_id,
+        ostrel_backend::instant_after(now, call.timeout).ok_or("the test deadline is in range")?,
+    );
     backend.admit(call).await?;
     let up = StreamRef {
         call_id,

@@ -68,7 +68,10 @@ fn confirmed_ends() -> Vec<(&'static str, Result<Admission, LocalAdmitError>)> {
             "admitted",
             Ok(Admission::Admitted {
                 call_id: CallId::generate(),
-                made: Made::New, admitted_at: Ts::UNIX_EPOCH, deadline: Ts::UNIX_EPOCH }),
+                made: Made::New,
+                admitted_at: Ts::UNIX_EPOCH,
+                deadline: Ts::UNIX_EPOCH,
+            }),
         ),
         (
             "attached",

@@ -12,8 +12,8 @@ use super::*;
 use crate::state::call_effects::{CallEffects, CancelNotice, Enqueue, StoppedAttempt};
 use crate::state::queues::QueuedInvocation;
 use crate::state::test_support::{
-    QUEUE_EXPIRES_AT, RESULT_RETENTION_MS, app_error_result, attempt, create, declared_error,
-    deadline_after, group, new_call, reported, session, ts,
+    QUEUE_EXPIRES_AT, RESULT_RETENTION_MS, app_error_result, attempt, create, deadline_after,
+    declared_error, group, new_call, reported, session, ts,
 };
 
 const REASON: &str = "caller gave up";

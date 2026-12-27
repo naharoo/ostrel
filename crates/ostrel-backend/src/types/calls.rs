@@ -120,10 +120,7 @@ pub enum Admission {
         made: Made,
     },
     /// A Dedup Record with a different request hash exists.
-    Conflict {
-        call_id: CallId,
-        made: Made,
-    },
+    Conflict { call_id: CallId, made: Made },
     Throttled {
         quota: String,
         retry_after: Duration,

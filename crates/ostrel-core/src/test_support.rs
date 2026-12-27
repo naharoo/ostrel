@@ -16,10 +16,10 @@ use ostrel_auth::client::{
     SigningKeySet,
 };
 use ostrel_auth::tenancy::TenantExpression;
-use ostrel_backend::types::{Admission, Made, 
-    BranchRecord, BranchTarget, CallRecord, CallState, ClaimId, ClaimRequest, CollectRule,
-    DispatchSpec, ExpiryId, ExpiryKind, ExpirySubject, NewCall, Registration, Revision,
-    RevisionMeta, RevisionNumber, SessionId, Target,
+use ostrel_backend::types::{
+    Admission, BranchRecord, BranchTarget, CallRecord, CallState, ClaimId, ClaimRequest,
+    CollectRule, DispatchSpec, ExpiryId, ExpiryKind, ExpirySubject, Made, NewCall, Registration,
+    Revision, RevisionMeta, RevisionNumber, SessionId, Target,
 };
 use ostrel_backend::{Backend as _, Clock, ManualClock};
 use ostrel_config::{

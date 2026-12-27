@@ -340,7 +340,10 @@ async fn an_admission_other_than_this_call_admitted_is_a_contradiction() {
     };
     let another = Admission::Admitted {
         call_id: CallId::generate(),
-        made: Made::New, admitted_at: Ts::UNIX_EPOCH, deadline: Ts::UNIX_EPOCH };
+        made: Made::New,
+        admitted_at: Ts::UNIX_EPOCH,
+        deadline: Ts::UNIX_EPOCH,
+    };
     backend.script_admits([
         AdmitReply::Answer(attached.clone()),
         AdmitReply::Answer(another.clone()),
@@ -533,11 +536,7 @@ async fn a_retry_after_that_leaves_exactly_the_time_a_try_needs_is_waited_out_an
 
     assert_eq!(
         (admitted, backend.take_calls(), started.elapsed()),
-        (
-            Ok(new_in(&call)),
-            admits(&call, 2),
-            Duration::from_secs(5)
-        )
+        (Ok(new_in(&call)), admits(&call, 2), Duration::from_secs(5))
     );
 }
 

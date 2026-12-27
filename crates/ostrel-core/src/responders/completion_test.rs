@@ -1,6 +1,6 @@
 use crate::dispatch::retry_timers::RetryTimers;
-use crate::test_support::StartDeadline as _;
 use crate::payload_seal::PayloadSeal;
+use crate::test_support::StartDeadline as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,9 +23,8 @@ use ostrel_backend::{BackendError, ManualClock};
 use super::*;
 use crate::test_backend::{CompleteReply, FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    A_QUARTER_SECOND, BroadcastFixture, CallSettings, SERVED_CONTRACT,
-    UNTOUCHED_BRANCH, a_quarter_second_after, backend_clock, jittered_fully, orders_revision,
-    synced_revisions,
+    A_QUARTER_SECOND, BroadcastFixture, CallSettings, SERVED_CONTRACT, UNTOUCHED_BRANCH,
+    a_quarter_second_after, backend_clock, jittered_fully, orders_revision, synced_revisions,
 };
 use ostrel_backend::types::CallState;
 use ostrel_gateway_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};

@@ -852,7 +852,8 @@ fn a_new_call_is_admitted() {
             Value::Int(7),
             Value::Int(7 + i64::try_from(call.timeout.as_micros()).unwrap()),
         ]),
-    ).unwrap();
+    )
+    .unwrap();
 
     assert_eq!(
         admission,
@@ -871,10 +872,7 @@ fn a_replay_of_the_admitted_call_is_admitted() {
 
     let admission = outcome(&call, stored(&call)).unwrap();
 
-    assert_eq!(
-        admission,
-        replay_of(&call)
-    );
+    assert_eq!(admission, replay_of(&call));
 }
 
 #[test]

@@ -38,11 +38,9 @@ impl From<AdmissionError> for BackendError {
                 detail: error.to_string(),
             },
             AdmissionError::DedupWindow(window) => window.into(),
-            AdmissionError::Timeout(_) | AdmissionError::DispatchGrace(_) => {
-                Self::Invalid {
-                    detail: error.to_string(),
-                }
-            }
+            AdmissionError::Timeout(_) | AdmissionError::DispatchGrace(_) => Self::Invalid {
+                detail: error.to_string(),
+            },
         }
     }
 }

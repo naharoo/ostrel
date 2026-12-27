@@ -114,12 +114,7 @@ impl Effects {
 }
 
 impl StoredBroadcast {
-    pub(crate) fn new(
-        admitted: NewCall,
-        snapshot: CallSnapshot,
-        deadline: Ts,
-        now: Ts,
-    ) -> Self {
+    pub(crate) fn new(admitted: NewCall, snapshot: CallSnapshot, deadline: Ts, now: Ts) -> Self {
         let head = StoredCall::new(admitted.clone(), snapshot.clone(), deadline, now);
         Self {
             deadline,

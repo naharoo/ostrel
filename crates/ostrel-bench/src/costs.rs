@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 
 use crate::keyspace::{BackendKind, Keyspace};
 use bytes::Bytes;
-use ostrel_backend::{Backend, BackendError};
 use ostrel_backend::types::Retention;
 use ostrel_backend::types::{
-    Admission, AttemptResult, BranchTarget, ClaimId, ClaimRequest, CollectRule, DispatchSpec, NewCall, Next,
-    Registration, SessionId, SpanId, Target,
+    Admission, AttemptResult, BranchTarget, ClaimId, ClaimRequest, CollectRule, DispatchSpec,
+    NewCall, Next, Registration, SessionId, SpanId, Target,
 };
+use ostrel_backend::{Backend, BackendError};
 use ostrel_backend_postgres::{PostgresBackend, PostgresSettings};
 use ostrel_backend_redis::{KeyPrefix, RedisBackend, RedisSettings, RedisTarget};
 use ostrel_bench::postgres::{SCHEMA_ID_LENGTH, schema_of};

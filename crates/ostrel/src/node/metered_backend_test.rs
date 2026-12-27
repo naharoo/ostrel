@@ -205,10 +205,7 @@ fn later(at: Ts, by: Duration) -> Ts {
 
 /// A unicast, at-most-once request-response call of the op, admitted at `admitted_at`.
 fn new_call() -> NewCall {
-    new_call_of(
-        ExchangePattern::RequestResponse,
-        Dispatch::Unicast,
-    )
+    new_call_of(ExchangePattern::RequestResponse, Dispatch::Unicast)
 }
 
 fn new_call_of(pattern: ExchangePattern, dispatch: Dispatch) -> NewCall {
@@ -972,9 +969,7 @@ async fn a_resolution_is_counted_under_the_pattern_and_the_group_its_move_names(
         .register(registration)
         .await
         .expect("the registration is written");
-    let call = new_call_of(ExchangePattern::RequestStream,
-        Dispatch::Unicast,
-    );
+    let call = new_call_of(ExchangePattern::RequestStream, Dispatch::Unicast);
     let call_id = call.call_id;
     world
         .metered
@@ -1045,9 +1040,7 @@ async fn each_branch_of_a_broadcast_is_counted_under_its_own_group() {
     let world = world().await;
     let eu = GroupName::try_from("eu").expect("a group name");
     let us = GroupName::try_from("us").expect("a group name");
-    let call = new_call_of(ExchangePattern::StreamRequest,
-        Dispatch::Broadcast,
-    );
+    let call = new_call_of(ExchangePattern::StreamRequest, Dispatch::Broadcast);
     let call_id = call.call_id;
     world
         .metered
@@ -1607,9 +1600,7 @@ async fn a_broadcast_has_an_attempt_span_per_branch_under_the_one_call_span_that
     let world = world().await;
     let eu = GroupName::try_from("eu").expect("a group name");
     let us = GroupName::try_from("us").expect("a group name");
-    let call = new_call_of(ExchangePattern::StreamRequest,
-        Dispatch::Broadcast,
-    );
+    let call = new_call_of(ExchangePattern::StreamRequest, Dispatch::Broadcast);
     let call_id = call.call_id;
     world
         .metered

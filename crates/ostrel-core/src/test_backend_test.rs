@@ -1,7 +1,7 @@
 //! The fake Backend refuses every method the core's use cases do not need, loudly.
 
-use std::collections::{BTreeMap, BTreeSet};
 use crate::test_support::StartDeadline as _;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -291,10 +291,7 @@ async fn the_fake_admits_a_call_once_and_replays_the_admission() {
     let first = backend.admit(call.clone()).await.unwrap();
     let replay = backend.admit(call.clone()).await.unwrap();
 
-    assert_eq!(
-        first,
-        crate::test_support::admission_of(&call, Made::New)
-    );
+    assert_eq!(first, crate::test_support::admission_of(&call, Made::New));
     assert_eq!(
         replay,
         crate::test_support::admission_of(&call, Made::Replay)

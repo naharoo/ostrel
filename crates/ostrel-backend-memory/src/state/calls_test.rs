@@ -17,7 +17,8 @@ use ostrel_gateway_proto::identifiers::AttemptNumber;
 
 use super::*;
 use crate::state::test_support::{
-    BEFORE_EXPIRY, admit_in, attempt, create, dispatch_to, group, idempotent_call, new_call, op, session, ts,
+    BEFORE_EXPIRY, admit_in, attempt, create, dispatch_to, group, idempotent_call, new_call, op,
+    session, ts,
 };
 
 fn admitted(calls: &mut CallsState, deadline: Ts) -> NewCall {
@@ -652,7 +653,10 @@ fn the_call_id_of_an_expired_call_is_admitted_as_a_new_call() {
     let call = completed(&mut calls, 500);
     let expires_at = expiry_of(&calls, &call.call_id);
 
-    assert_eq!(admit_in(&mut calls, call.clone(), expires_at), Ok(Admitted::New));
+    assert_eq!(
+        admit_in(&mut calls, call.clone(), expires_at),
+        Ok(Admitted::New)
+    );
     assert_eq!(
         state_of(&calls, &call.call_id),
         Some((CallState::Admitted, vec![CallState::Admitted]))
@@ -915,7 +919,12 @@ fn a_call_admitted_with_the_same_values_is_a_replay() {
     let mut calls = CallsState::default();
     let call = admitted(&mut calls, ts(500));
 
-    assert_eq!(calls.replayed_times(&call, ts(20)).map(|times| times.is_some()), Ok(true));
+    assert_eq!(
+        calls
+            .replayed_times(&call, ts(20))
+            .map(|times| times.is_some()),
+        Ok(true)
+    );
 }
 
 #[test]

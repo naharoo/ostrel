@@ -1,5 +1,5 @@
-use proptest::prelude::*;
 use ostrel_gateway_proto::identifiers::{SLOT_COUNT, Slot};
+use proptest::prelude::*;
 
 use super::*;
 
