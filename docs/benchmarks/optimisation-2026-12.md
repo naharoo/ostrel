@@ -63,7 +63,7 @@ To be measured at the end of the milestone: the waiter pass's Redis time, comman
 
 The package paces admissions: a bounded queue and an in-flight cap per node, refusing before any Backend command. It claims no throughput row; what it protects is a node offered more admissions than the Backend can take, measured by the overload scenario. To be measured.
 
-## M13-5
+## The members read (added during delivery; M13-5 of the plan is the AWS run)
 
 To be measured at the end of the milestone: the share of the `members` script in an admission with 60 Responders on the op (65.5 % of script time and 62.1 % of commands before the package).
 
