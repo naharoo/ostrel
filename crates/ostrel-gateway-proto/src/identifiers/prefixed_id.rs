@@ -90,6 +90,14 @@ impl<K: IdKind> PrefixedId<K> {
     pub fn as_uuid(&self) -> Uuid {
         self.uuid
     }
+
+    /// An identifier of the same kind over `uuid`, which the caller keeps a version 7, RFC 9562 variant UUID.
+    pub(super) fn with_uuid(uuid: Uuid) -> Self {
+        Self {
+            uuid,
+            kind: PhantomData,
+        }
+    }
 }
 
 impl<K: IdKind> TryFrom<Uuid> for PrefixedId<K> {
