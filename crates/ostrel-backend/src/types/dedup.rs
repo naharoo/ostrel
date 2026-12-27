@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use ostrel_gateway_proto::identifiers::Slot;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_values::Ts;
 use sha2::{Digest as _, Sha256};
@@ -20,6 +21,12 @@ impl DedupSpec {
             key_hash: dedup_hash(key),
             request_hash,
         }
+    }
+
+    /// The slot of the key, which the call that claims it is made in so that the call and its Dedup Record
+    /// share a shard.
+    pub fn slot(&self) -> Slot {
+        Slot::of_key_hash(&self.key_hash)
     }
 }
 

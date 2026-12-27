@@ -711,7 +711,9 @@ impl<'a> AdmissionPipeline<'a> {
         let quotas = self.quotas_of(&op.id, &policy, &context)?;
         let group_limits = group_limits_of(&snapshot)?;
         trail.opening = opening_of(&op, &policy.stream, request);
-        let call_id = CallId::generate();
+        let call_id = claim
+            .as_ref()
+            .map_or_else(CallId::generate, |claim| CallId::generate_in(claim.dedup.slot()));
         let plan = plan_of(call_id, &snapshot)?;
         let mut new_call = self.new_call(
             request,
