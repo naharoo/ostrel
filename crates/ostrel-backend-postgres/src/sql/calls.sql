@@ -691,7 +691,10 @@ END
 $$;
 
 -- Makes the waits of a batch, each entry its own step in the order sent, so that an entry sees what the entries
--- before it left. The answer of an entry is that of wait_call, after its position.
+-- before it left. The answer of an entry is that of wait_call, after its position. The call rows are locked first,
+-- in the order of their ids whatever the order sent, as progress_attempts does, so that a batch never waits for a
+-- row while holding one a batch of another kind waits for; a row whose state refuses the wait is locked too,
+-- because its state can only be read under the lock.
 CREATE OR REPLACE FUNCTION {schema}.wait_calls(p_call_ids text[], p_untils bigint[], p_dues bigint[])
 RETURNS TABLE (
     r_position integer, r_tag text, r_made text, r_left text, r_deadline bigint, r_op text, r_pattern integer,
@@ -701,6 +704,7 @@ LANGUAGE plpgsql AS $$
 DECLARE
     v_position integer;
 BEGIN
+    PERFORM 1 FROM {schema}.calls WHERE call_id = ANY (p_call_ids) ORDER BY call_id FOR UPDATE;
     FOR v_position IN 1..cardinality(p_call_ids) LOOP
         RETURN QUERY SELECT v_position, w.* FROM {schema}.wait_call(
             p_call_ids[v_position], p_untils[v_position], p_dues[v_position]) w;
