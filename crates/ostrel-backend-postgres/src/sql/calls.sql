@@ -138,6 +138,7 @@ CREATE TABLE IF NOT EXISTS {schema}.admit_answers (
     request_hash text NOT NULL,
     expires_at bigint NOT NULL
 );
+ALTER TABLE {schema}.admit_answers ADD COLUMN IF NOT EXISTS admitted_at bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS admit_answers_by_expiry ON {schema}.admit_answers (expires_at);
 
 CREATE TABLE IF NOT EXISTS {schema}.quota_rates (
@@ -294,6 +295,8 @@ BEGIN
     DELETE FROM {schema}.call_branches WHERE call_id = p_call_id;
 END
 $$;
+
+DROP FUNCTION IF EXISTS {schema}.admit(text,text,bytea,bigint,bigint,bigint,bigint,bigint,bigint,text,text,text,text,text,bigint,bigint,bigint,text[],bigint[],boolean,integer,text,bigint,text,text[],text[],text[],bigint[],bigint[],bytea,boolean,text,bigint,boolean);
 
 CREATE OR REPLACE FUNCTION {schema}.admit(
     p_call_id text, p_op text, p_init bytea, p_timeout bigint, p_dispatch_grace bigint,
