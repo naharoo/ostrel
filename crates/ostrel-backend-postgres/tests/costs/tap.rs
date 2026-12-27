@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 const SIMPLE_QUERY: u8 = b'Q';
@@ -18,6 +19,11 @@ const SYNC: u8 = b'S';
 #[derive(Default)]
 struct Counts {
     by_type: Vec<AtomicUsize>,
+    /// Answers are held from the first sync after `armed_at` until `armed_for` syncs were sent after it; zero
+    /// `armed_for` holds nothing.
+    armed_at: AtomicUsize,
+    armed_for: AtomicUsize,
+    changed: Notify,
 }
 
 pub(crate) struct Tap {
@@ -50,6 +56,9 @@ impl Tap {
         let address = listener.local_addr()?;
         let counts = Arc::new(Counts {
             by_type: (0..=u8::MAX).map(|_| AtomicUsize::new(0)).collect(),
+            armed_at: AtomicUsize::new(0),
+            armed_for: AtomicUsize::new(0),
+            changed: Notify::new(),
         });
         let accepting = tokio::spawn(accept(listener, upstream.to_owned(), Arc::clone(&counts)));
         Ok(Self {
@@ -62,6 +71,16 @@ impl Tap {
     /// Where to connect to reach the tap, as `host:port`.
     pub(crate) fn address(&self) -> String {
         self.address.to_string()
+    }
+
+    /// From now on the server's answers are held back once a sync has been sent, until `syncs` syncs have been
+    /// sent: a node that sends its statements one after another, each after the answer of the one before,
+    /// never gets an answer; a node that pipelines them does.
+    pub(crate) fn hold_answers_until(&self, syncs: usize) {
+        self.counts
+            .armed_at
+            .store(self.counts.of(SYNC), Ordering::SeqCst);
+        self.counts.armed_for.store(syncs, Ordering::SeqCst);
     }
 
     pub(crate) fn sent(&self) -> Sent {
@@ -88,6 +107,24 @@ impl Counts {
     fn add(&self, kind: u8) {
         if let Some(count) = self.by_type.get(usize::from(kind)) {
             count.fetch_add(1, Ordering::SeqCst);
+        }
+        self.changed.notify_waiters();
+    }
+
+    /// Until the answers may flow: no hold is armed, no sync was sent since it was, or all it waits for were.
+    async fn until_answers_may_flow(&self) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let wanted = self.armed_for.load(Ordering::SeqCst);
+            let since = self
+                .of(SYNC)
+                .saturating_sub(self.armed_at.load(Ordering::SeqCst));
+            if wanted == 0 || since == 0 || since >= wanted {
+                return;
+            }
+            changed.await;
         }
     }
 }
@@ -132,6 +169,7 @@ async fn forward(mut client: TcpStream, upstream: String, counts: Arc<Counts>) {
             let Some(bytes) = chunk.get(..count) else {
                 return;
             };
+            counts.until_answers_may_flow().await;
             if to_client.write_all(bytes).await.is_err() {
                 return;
             }

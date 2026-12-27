@@ -248,6 +248,33 @@ async fn status_and_result_reads_made_together_share_one_transaction() -> Result
 }
 
 #[tokio::test]
+async fn the_reads_of_a_batch_are_sent_without_waiting_for_one_another_s_answers()
+-> Result<(), BoxError> {
+    let node = tapped().await?;
+    node.backend.cluster_counts().await?;
+    let ids: Vec<CallId> = (0..3).map(|_| CallId::generate()).collect();
+
+    node.tap.hold_answers_until(3);
+    let answered = tokio::time::timeout(
+        Duration::from_secs(30),
+        async {
+            tokio::join!(
+                node.backend.call_status(&ids[0]),
+                node.backend.call_status(&ids[1]),
+                node.backend.call_status(&ids[2]),
+            )
+        },
+    )
+    .await
+    .expect("the answers were held until three reads were sent, and a read sent after the answer of another never was");
+
+    for answer in [answered.0, answered.1, answered.2] {
+        assert_eq!(answer?, None);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_batched_status_read_answers_each_call_as_a_read_of_its_own_does() -> Result<(), BoxError>
 {
     let rig = rig(Duration::from_secs(30)).await?;
