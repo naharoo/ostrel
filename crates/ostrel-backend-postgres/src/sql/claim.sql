@@ -23,6 +23,14 @@ LANGUAGE sql STABLE AS $$
       AND c.state <> 'COMPLETED' AND (c.expires_at IS NULL OR c.expires_at > p_now)
 $$;
 
+-- How many attempts of an op hold a lease in a group, read from the attempts alone: a Responder's choice reads it,
+-- no limit does, so a call whose row is gone counts until its lease lapses.
+CREATE OR REPLACE FUNCTION {schema}.group_leased_attempts(p_op text, p_group text, p_now bigint) RETURNS bigint
+LANGUAGE sql STABLE AS $$
+    SELECT count(*) FROM {schema}.attempts a
+    WHERE a.op = p_op AND a.grp = p_group AND a.ended_at IS NULL AND a.lease_expires_at > p_now
+$$;
+
 -- Whether the policy of the call leaves a group room for one more attempt of its op: the group's own limit, else
 -- the default one, and none at all if the call names neither.
 CREATE OR REPLACE FUNCTION {schema}.group_has_room(p_call {schema}.calls, p_group text, p_now bigint) RETURNS boolean

@@ -29,6 +29,11 @@ LANGUAGE sql STABLE AS $$
     SELECT 0::bigint
 $$;
 
+CREATE OR REPLACE FUNCTION {schema}.group_leased_attempts(p_op text, p_group text, p_now bigint) RETURNS bigint
+LANGUAGE sql STABLE AS $$
+    SELECT 0::bigint
+$$;
+
 CREATE OR REPLACE FUNCTION {schema}.register(
     p_reg_id text, p_client_id text, p_session_id text, p_node_id text, p_group text, p_ops text[],
     p_capacity bigint, p_label_names text[], p_label_values text[], p_lease_ttl bigint, p_sdk text
@@ -143,7 +148,7 @@ RETURNS TABLE (
 )
 LANGUAGE sql STABLE AS $$
     SELECT r.grp, count(*), sum(r.advertised_credits)::bigint,
-           {schema}.group_running_attempts(p_op, r.grp, clock.now),
+           {schema}.group_leased_attempts(p_op, r.grp, clock.now),
            count(*) FILTER (WHERE r.node_id = p_asker),
            coalesce(sum(r.advertised_credits) FILTER (WHERE r.node_id = p_asker), 0)::bigint
     FROM (SELECT {schema}.backend_now() AS now) AS clock
