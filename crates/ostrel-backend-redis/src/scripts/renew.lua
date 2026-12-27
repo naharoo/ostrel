@@ -31,7 +31,7 @@ for i = 1, count do
     index_registration(reg_id, renewal[4], ops, expires_at)
     for _, op in ipairs(ops) do
       redis.call('ZADD', keys.members(op), expires_at, registration_member(renewal[4], reg_id))
-      redis.call('HSET', keys.member_info(op), reg_id, member_info(renewal[2], renewal[6]))
+      redis.call('HSET', keys.member_info(op), reg_id, member_info(renewal[2], renewal[6], expires_at))
     end
     leases[i] = {'ok', expires_at}
   else

@@ -236,7 +236,7 @@ async fn migrate_is_idempotent() {
 async fn migrate_rejects_a_layout_this_node_does_not_support_and_writes_nothing() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
-    for to in [0, 1, 3] {
+    for to in [0, 1, 2, 4] {
         let error = backend.migrate(to).await.unwrap_err();
 
         let BackendError::Invalid { detail } = &error else {
@@ -244,7 +244,7 @@ async fn migrate_rejects_a_layout_this_node_does_not_support_and_writes_nothing(
         };
         assert_eq!(
             detail,
-            &format!("cannot migrate to layout {to}: this node supports layout 2 only")
+            &format!("cannot migrate to layout {to}: this node supports layout 3 only")
         );
     }
     assert_eq!(backend.layout_version().await.unwrap(), None);

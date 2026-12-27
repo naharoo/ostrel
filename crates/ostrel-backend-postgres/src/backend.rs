@@ -283,7 +283,7 @@ impl Backend for PostgresBackend {
                     })
                     .await?;
                 }
-                if action == LayoutAction::Install {
+                if action != LayoutAction::Keep {
                     pool.step(async {
                         transaction
                             .batch_execute(&record_layout(&self.schema, to))

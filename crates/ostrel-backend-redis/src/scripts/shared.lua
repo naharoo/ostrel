@@ -146,8 +146,22 @@ end
 
 -- What the members read reports of a registration besides its group, kept beside the op's members so that the read
 -- fetches one hash and not one registration per member.
-local function member_info(credits, node)
-  return credits .. MEMBER_SEPARATOR .. node
+local function member_info(credits, node, lease_end)
+  return credits .. MEMBER_SEPARATOR .. node .. MEMBER_SEPARATOR .. digits(lease_end)
+end
+
+-- The credits, node and lease end an entry holds, none when the entry is not of that shape.
+local function parse_member_info(entry)
+  local credits, node, lease_end = string.match(entry, '^(%d+)' .. MEMBER_SEPARATOR .. '([^' .. MEMBER_SEPARATOR .. ']+)' .. MEMBER_SEPARATOR .. '(%d+)$')
+  if not credits then
+    return nil
+  end
+  return tonumber(credits), node, tonumber(lease_end)
+end
+
+local function unindex_registration(reg_id)
+  redis.call('ZREM', keys.regs_expiry(), reg_id)
+  redis.call('HDEL', keys.regs_membership(), reg_id)
 end
 
 -- Indexes a registration for the sweep that deletes it once its lease ends, with the group and ops its members
@@ -172,9 +186,16 @@ local function remove_member(op, group, reg_id)
   end
 end
 
-local function unindex_registration(reg_id)
-  redis.call('ZREM', keys.regs_expiry(), reg_id)
-  redis.call('HDEL', keys.regs_membership(), reg_id)
+-- Removes the members entries a registration listed, from the record the sweep keeps of them, so that a registration
+-- whose hash expired natively leaves none behind.
+local function remove_recorded_members(reg_id)
+  local membership = redis.call('HGET', keys.regs_membership(), reg_id)
+  if membership then
+    local group, ops = unpack(cjson.decode(membership))
+    for _, op in ipairs(ops) do
+      remove_member(op, group, reg_id)
+    end
+  end
 end
 
 -- The revision numbers a contract stores, ascending.

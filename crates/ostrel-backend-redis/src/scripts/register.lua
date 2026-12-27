@@ -34,6 +34,8 @@ if stored[1] then
   for _, op in ipairs(cjson.decode(stored[2])) do
     remove_member(op, stored[1], reg_id)
   end
+else
+  remove_recorded_members(reg_id)
 end
 redis.call('HSET', reg, 'client', client, 'session', session, 'node', node_id, 'group', group, 'ops', ops_json,
   'capacity', capacity, 'advertised_credits', advertised_credits, 'claimed', claimed, 'labels', cjson.encode(labels),
@@ -43,7 +45,7 @@ redis.call('ZADD', keys.regs(), 0, reg_id)
 index_registration(reg_id, group, ops, expires_at)
 for _, op in ipairs(ops) do
   redis.call('ZADD', keys.members(op), expires_at, registration_member(group, reg_id))
-  redis.call('HSET', keys.member_info(op), reg_id, member_info(advertised_credits, node_id))
+  redis.call('HSET', keys.member_info(op), reg_id, member_info(advertised_credits, node_id, expires_at))
   publish(channel, {event = 'MembershipChanged', op = op})
 end
 return {'registered'}
