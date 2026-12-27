@@ -1,6 +1,8 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use deadpool_postgres::{
     Client, Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime, TimeoutType,
     Transaction,
@@ -162,31 +164,31 @@ impl CommandPool {
             self.timeout.as_millis().max(1)
         );
         let mut open = Open(Some(connection));
-        let finished = tokio::time::timeout(bound, async {
-            let client = open.client();
-            let outcome = async {
-                client
-                    .batch_execute(&begin)
-                    .await
-                    .map_err(failed_before_any_write)?;
-                let answer = command(client).await?;
-                client.batch_execute("COMMIT").await.map_err(classify)?;
-                Ok(answer)
-            }
-            .await;
-            match outcome {
-                Ok(answer) => {
-                    open.release();
-                    Ok(answer)
-                }
-                Err(error) => {
-                    open.roll_back().await;
-                    Err(error)
-                }
-            }
+        let deadline = Instant::now() + bound;
+        let client = open.client();
+        let outcome = tokio::time::timeout_at(deadline, async {
+            client
+                .batch_execute(&begin)
+                .await
+                .map_err(failed_before_any_write)?;
+            let answer = command(client).await?;
+            client.batch_execute("COMMIT").await.map_err(classify)?;
+            Ok(answer)
         })
         .await;
-        finished.unwrap_or_else(|_elapsed| Err(unanswered(bound)))
+        match outcome {
+            Ok(Ok(answer)) => {
+                open.release();
+                Ok(answer)
+            }
+            Ok(Err(error)) => {
+                // A rollback the server never answers ends with the bound and costs the connection; the
+                // failure it follows is what the call reports, since it says what the call did.
+                drop(tokio::time::timeout_at(deadline, open.roll_back()).await);
+                Err(error)
+            }
+            Err(_elapsed) => Err(unanswered(bound)),
+        }
     }
 
     /// Runs `command` on a connection of the pool that it holds from step to step, as a migration does, with each
