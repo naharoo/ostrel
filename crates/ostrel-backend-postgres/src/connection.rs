@@ -268,15 +268,15 @@ impl CommandPool {
 
     /// Sends `payload` as a notice on the Postgres channel `channel`, which is committed when this returns.
     pub(crate) async fn notify(&self, channel: &str, payload: &str) -> Result<(), BackendError> {
-        self.transact(unanswered_after_send, async |transaction| {
-            transaction
+        self.framed("", unanswered_after_send, command_failed, async |client| {
+            client
                 .query_typed(
                     "SELECT pg_notify($1, $2)",
                     &[(&channel, Type::TEXT), (&payload, Type::TEXT)],
                 )
                 .await
-                .map_err(command_failed)?;
-            transaction.commit().await.map_err(command_failed)
+                .map_err(command_failed)
+                .map(drop)
         })
         .await
     }
