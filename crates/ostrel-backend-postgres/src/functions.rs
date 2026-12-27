@@ -66,7 +66,8 @@ impl PostgresBackend {
 }
 
 /// Calls the reading function `name` once for each of `keys`, all in one transaction and one message to the
-/// server, and answers the rows of each call in the order of the keys. A failure of one fails the batch.
+/// server, and answers the rows of each call in the order of the keys. A failure of one fails the batch, and the batch is bound by
+/// the silence bound of that many statements.
 pub(crate) async fn read_each(
     pool: &CommandPool,
     schema: &SchemaName,
@@ -75,7 +76,8 @@ pub(crate) async fn read_each(
     keys: &[String],
 ) -> Result<Vec<Vec<Row>>> {
     let statement = format!("SELECT * FROM {}.{name}($1)", schema.quoted());
-    pool.framed(
+    pool.framed_batch(
+        keys.len(),
         &time.opening(),
         unanswered_before_any_write,
         failed_before_any_write,

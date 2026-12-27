@@ -274,6 +274,39 @@ async fn a_batched_status_read_answers_each_call_as_a_read_of_its_own_does() -> 
 }
 
 #[tokio::test]
+async fn a_status_read_whose_record_cannot_be_read_fails_alone_in_its_batch() -> Result<(), BoxError>
+{
+    let rig = rig(Duration::from_secs(30)).await?;
+    let good = queued(&rig, 1).await?;
+    let bad = queued(&rig, 2).await?;
+    let other = queued(&rig, 3).await?;
+    support::administer(
+        rig.running.admin_url(),
+        &format!(
+            "UPDATE \"{}\".calls SET state = 'NOT_A_STATE' WHERE call_id = '{bad}'",
+            rig.schema
+        ),
+    )
+    .await?;
+
+    let (first, broken, last) = tokio::join!(
+        rig.backend.call_status(&good),
+        rig.backend.call_status(&bad),
+        rig.backend.call_status(&other),
+    );
+
+    assert!(
+        first?.is_some() && last?.is_some(),
+        "the calls that can be read are answered"
+    );
+    assert!(
+        matches!(broken, Err(ostrel_backend::BackendError::Internal { .. })),
+        "{broken:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn subscriptions_made_together_settle_once_on_the_listen_connection() -> Result<(), BoxError>
 {
     let node = tapped_as(true).await?;
@@ -291,7 +324,16 @@ async fn subscriptions_made_together_settle_once_on_the_listen_connection() -> R
     );
     let sent = node.tap.sent().since(before);
 
-    drop(subscribed.0?);
+    for subscription in [
+        subscribed.0,
+        subscribed.1,
+        subscribed.2,
+        subscribed.3,
+        subscribed.4,
+        subscribed.5,
+    ] {
+        drop(subscription?);
+    }
     assert_eq!(
         sent.simple_queries, 1,
         "six subscriptions made together, one settle of the one listen connection: {sent:?}"

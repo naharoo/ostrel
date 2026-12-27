@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 #[cfg(feature = "test-clock")]
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,6 +50,11 @@ const NOTIFICATIONS_OFF: &str =
     "backend.postgres.notifications.enabled is false, so the Backend holds no subscription";
 
 /// The largest value a `bytea` column holds with room for the rest of a row and the wire message.
+/// How many reads share one transaction of the coalesced reads; the rest wait for the next.
+const READ_BATCH: NonZeroUsize = match NonZeroUsize::new(32) {
+    Some(size) => size,
+    None => NonZeroUsize::MIN,
+};
 const MAX_VALUE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// State survives restarts as far as the server's durability settings allow, all nodes share it, and Postgres
@@ -142,33 +148,35 @@ impl PostgresBackend {
         } else {
             None
         };
-        let statuses = Coalescer::new({
+        let statuses = Coalescer::new(READ_BATCH, {
             let (pool, schema, time) = (pool.clone(), settings.schema.clone(), time.clone());
             move |ids: Vec<CallId>| {
                 let (pool, schema, time) = (pool.clone(), schema.clone(), time.clone());
                 async move {
                     let keys: Vec<String> = ids.iter().map(ToString::to_string).collect();
                     let rows = read_each(&pool, &schema, &time, "call_record", &keys).await?;
-                    ids.iter()
+                    Ok(ids
+                        .iter()
                         .zip(&rows)
                         .map(|(id, rows)| {
                             Ok(record_of(rows, id)?.as_ref().map(CallStatus::of_record))
                         })
-                        .collect()
+                        .collect())
                 }
             }
         });
-        let results = Coalescer::new({
+        let results = Coalescer::new(READ_BATCH, {
             let (pool, schema, time) = (pool.clone(), settings.schema.clone(), time.clone());
             move |ids: Vec<CallId>| {
                 let (pool, schema, time) = (pool.clone(), schema.clone(), time.clone());
                 async move {
                     let keys: Vec<String> = ids.iter().map(ToString::to_string).collect();
                     let rows = read_each(&pool, &schema, &time, "call_result", &keys).await?;
-                    ids.iter()
+                    Ok(ids
+                        .iter()
                         .zip(&rows)
                         .map(|(id, rows)| result_of(rows, id))
-                        .collect()
+                        .collect())
                 }
             }
         });
