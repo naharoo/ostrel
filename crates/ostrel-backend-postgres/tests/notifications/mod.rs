@@ -1027,11 +1027,8 @@ async fn a_coalesced_read_a_server_that_went_silent_never_answers_keeps_its_caus
  {
     let (_running, commands, backend) = node_whose_server_has_gone_silent().await.unwrap();
 
-    let answered = tokio::time::timeout(
-        CONDITION_WITHIN,
-        backend.call_status(&ostrel_gateway_proto::identifiers::CallId::generate()),
-    )
-    .await;
+    let answered =
+        tokio::time::timeout(CONDITION_WITHIN, backend.call_status(&CallId::generate())).await;
 
     let error = answered
         .expect("a read hung on a server that answers nothing")
@@ -1048,19 +1045,15 @@ async fn a_coalesced_read_a_server_that_went_silent_never_answers_keeps_its_caus
 
 /// A write that stops, with the server never seeing the message that holds `marker`, until the silence bound
 /// ends it; the connection it was on is then never lent again.
-async fn a_write_stopped_at(marker: &str) {
-    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
-    let commands = Proxy::start(address_of(running.admin_url()).unwrap())
-        .await
-        .unwrap();
+async fn a_write_stopped_at(marker: &str) -> Result<(), BoxError> {
+    let running = support::start(Variant::Plain, NEWEST).await?;
+    let commands = Proxy::start(address_of(running.admin_url())?).await?;
     let backend = node(
-        settings_commanding_through_pool_of(&running, &commands, &schema_name(), 1)
-            .unwrap()
+        settings_commanding_through_pool_of(&running, &commands, &schema_name(), 1)?
             .without_notifications(),
     )
-    .await
-    .unwrap();
-    backend.now().await.unwrap();
+    .await?;
+    backend.now().await?;
     commands.swallow_from(marker);
 
     let stopped = tokio::time::timeout(
@@ -1068,31 +1061,32 @@ async fn a_write_stopped_at(marker: &str) {
         backend.notify(Channel::Contracts, changed(1)),
     )
     .await
-    .expect("a write hung on a server that answers nothing");
+    .map_err(|_elapsed| "a write hung on a server that answers nothing")?;
     let opened_before = commands.accepted();
     commands.stop_swallowing();
-    backend.now().await.unwrap();
+    backend.now().await?;
 
     assert!(
         matches!(&stopped, Err(BackendError::Ambiguous { .. })),
         "{stopped:?}"
     );
     assert_eq!(commands.accepted(), opened_before + 1);
+    Ok(())
 }
 
 #[tokio::test]
 async fn a_write_stopped_while_its_transaction_opens_never_lends_the_connection_again() {
-    a_write_stopped_at("BEGIN ISOLATION").await;
+    a_write_stopped_at("BEGIN ISOLATION").await.unwrap();
 }
 
 #[tokio::test]
 async fn a_write_stopped_while_its_function_runs_never_lends_the_connection_again() {
-    a_write_stopped_at("SELECT * FROM").await;
+    a_write_stopped_at("SELECT * FROM").await.unwrap();
 }
 
 #[tokio::test]
 async fn a_write_stopped_while_its_transaction_commits_never_lends_the_connection_again() {
-    a_write_stopped_at("COMMIT").await;
+    a_write_stopped_at("COMMIT").await.unwrap();
 }
 
 #[tokio::test]
