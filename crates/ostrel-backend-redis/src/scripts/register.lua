@@ -43,6 +43,7 @@ redis.call('ZADD', keys.regs(), 0, reg_id)
 index_registration(reg_id, group, ops, expires_at)
 for _, op in ipairs(ops) do
   redis.call('ZADD', keys.members(op), expires_at, registration_member(group, reg_id))
+  redis.call('HSET', keys.member_info(op), reg_id, member_info(advertised_credits, node_id))
   publish(channel, {event = 'MembershipChanged', op = op})
 end
 return {'registered'}

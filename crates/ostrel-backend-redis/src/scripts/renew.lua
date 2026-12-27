@@ -6,14 +6,14 @@ local now = backend_now()
 local renewals = {}
 for i = 1, count do
   local reg_id, advertised_credits = ARGV[1 + 2 * i], ARGV[2 + 2 * i]
-  local stored = redis.call('HMGET', keys.reg(reg_id), 'session', 'expires_at', 'lease_ttl', 'group', 'ops')
+  local stored = redis.call('HMGET', keys.reg(reg_id), 'session', 'expires_at', 'lease_ttl', 'group', 'ops', 'node')
   if stored[1] == session and tonumber(stored[2]) > now then
     local lease_ttl = tonumber(stored[3])
     local expires_at = lease_end(now, lease_ttl)
     if not expires_at then
       return {'beyond_time_range', now, lease_ttl}
     end
-    renewals[i] = {reg_id, advertised_credits, expires_at, stored[4], stored[5]}
+    renewals[i] = {reg_id, advertised_credits, expires_at, stored[4], stored[5], stored[6]}
   else
     renewals[i] = false
   end
@@ -31,6 +31,7 @@ for i = 1, count do
     index_registration(reg_id, renewal[4], ops, expires_at)
     for _, op in ipairs(ops) do
       redis.call('ZADD', keys.members(op), expires_at, registration_member(renewal[4], reg_id))
+      redis.call('HSET', keys.member_info(op), reg_id, member_info(renewal[2], renewal[6]))
     end
     leases[i] = {'ok', expires_at}
   else

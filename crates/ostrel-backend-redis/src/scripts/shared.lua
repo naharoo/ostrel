@@ -38,6 +38,7 @@ local keys = {
   reg = function(reg_id) return key('reg:' .. reg_id) end,
   regs = function() return key('regs') end,
   members = function(op) return key('members:' .. op) end,
+  member_info = function(op) return key('member_info:' .. op) end,
   expiry = function(kind) return key('exp:' .. kind) end,
   expiry_held = function(kind) return key('exp:held:' .. kind) end,
   expiry_holders = function(kind) return key('exp:holders:' .. kind) end,
@@ -143,6 +144,12 @@ local function registration_member(group, reg_id)
   return group .. MEMBER_SEPARATOR .. reg_id
 end
 
+-- What the members read reports of a registration besides its group, kept beside the op's members so that the read
+-- fetches one hash and not one registration per member.
+local function member_info(credits, node)
+  return credits .. MEMBER_SEPARATOR .. node
+end
+
 -- Indexes a registration for the sweep that deletes it once its lease ends, with the group and ops its members
 -- entries name: the sweep announces their membership change even when Redis expired the registration itself.
 local function index_registration(reg_id, group, ops, expires_at)
@@ -158,7 +165,9 @@ end
 local function remove_member(op, group, reg_id)
   local members = keys.members(op)
   redis.call('ZREM', members, registration_member(group, reg_id))
+  redis.call('HDEL', keys.member_info(op), reg_id)
   if redis.call('ZCARD', members) == 0 then
+    redis.call('DEL', keys.member_info(op))
     redis.call('SREM', keys.index_member_ops(), op)
   end
 end
