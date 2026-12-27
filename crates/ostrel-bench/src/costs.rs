@@ -128,7 +128,9 @@ pub(crate) async fn admit_for_times(
             deadline,
             ..
         } => Ok((admitted_at, deadline)),
-        other => Err(BackendError::Invalid {
+        other @ (Admission::Attached { .. }
+        | Admission::Conflict { .. }
+        | Admission::Throttled { .. }) => Err(BackendError::Invalid {
             detail: format!("the benchmark call was not admitted: {other:?}"),
         }),
     }
