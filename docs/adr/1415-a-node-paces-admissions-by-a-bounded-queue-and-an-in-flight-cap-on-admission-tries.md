@@ -32,7 +32,7 @@ Not estimating service time means a call that can no longer finish is still sent
 
 ## Alternatives considered
 
-- **Reserved shares of one budget for renewals, completions and claims.** Deferred rather than rejected: reserving transport for them (a pool of their own, or a share of the connections) is the way to bound what the cap leaves open, and is built only if the measurement shows the cap alone does not suffice.
+- **Reserved shares of one budget for renewals, completions and claims.** Deferred rather than rejected ([the deferred issue](https://github.com/naharoo/ostrel/issues/139)): reserving transport for them (a pool of their own, or a share of the connections) is the way to bound what the cap leaves open, and is built only if the measurement shows the cap alone does not suffice.
 - **Refusing at enqueue by an estimate of the time to serve.** Rejected: it needs a throughput model, and a wrong estimate refuses a call the Backend would have served.
 - **Priority between admissions.** Rejected: admissions are peers.
 - **A per-op or per-tenant queue.** Rejected: the scarce thing is the node's share of the Backend, not an op's.
