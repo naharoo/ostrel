@@ -34,6 +34,19 @@ impl PostgresBackend {
         .await
     }
 
+    /// The statement that makes the functions of a call read the injected time, to follow the opening of the
+    /// transaction in the same message; empty when the clock is the server's.
+    fn test_clock_statement(&self) -> String {
+        #[cfg(feature = "test-clock")]
+        if let Some(now) = self.time.injected() {
+            return format!(
+                "; SELECT set_config('ostrel.test_now', '{}', true)",
+                now.unix_micros()
+            );
+        }
+        String::new()
+    }
+
     async fn run(
         &self,
         name: &str,
@@ -50,23 +63,11 @@ impl PostgresBackend {
             self.schema.quoted()
         );
         self.pool
-            .transact(unanswered, async |transaction| {
-                #[cfg(feature = "test-clock")]
-                if let Some(now) = self.time.injected() {
-                    transaction
-                        .batch_execute(&format!(
-                            "SELECT set_config('ostrel.test_now', '{}', true)",
-                            now.unix_micros()
-                        ))
-                        .await
-                        .map_err(failed_before_any_write)?;
-                }
-                let rows = transaction
+            .framed(&self.test_clock_statement(), unanswered, classify, async |client| {
+                client
                     .query_typed(&statement, params)
                     .await
-                    .map_err(classify)?;
-                transaction.commit().await.map_err(classify)?;
-                Ok(rows)
+                    .map_err(classify)
             })
             .await
     }

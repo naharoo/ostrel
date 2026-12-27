@@ -110,6 +110,50 @@ impl CommandPool {
         }
     }
 
+    /// Runs `command` in a transaction that is opened by one message and committed by another, with the
+    /// statements of `opening` sent in the same message as the `BEGIN`: the same framing as
+    /// [`CommandPool::bounded_transaction`] with two messages fewer than a transaction that sends each statement
+    /// by itself. The silence bound and the classification are those of [`CommandPool::transact`]. A connection
+    /// whose transaction is still open when the command ends in any way but its commit is rolled back, or dropped
+    /// from the pool when that cannot be done.
+    pub(crate) async fn framed<T>(
+        &self,
+        opening: &str,
+        unanswered: fn(Duration) -> BackendError,
+        classify: fn(tokio_postgres::Error) -> BackendError,
+        command: impl AsyncFnOnce(&Client) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        let connection = self.connection().await?;
+        let bound = self.silence_bound();
+        let begin = format!(
+            "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL statement_timeout = {}{opening}",
+            self.timeout.as_millis().max(1)
+        );
+        let mut open = Open(Some(connection));
+        let finished = tokio::time::timeout(bound, async {
+            let client = open.client();
+            client
+                .batch_execute(&begin)
+                .await
+                .map_err(failed_before_any_write)?;
+            let answer = command(client).await?;
+            client.batch_execute("COMMIT").await.map_err(classify)?;
+            Ok(answer)
+        })
+        .await;
+        match finished {
+            Ok(Ok(answer)) => {
+                open.release();
+                Ok(answer)
+            }
+            Ok(Err(error)) => {
+                open.roll_back(bound).await;
+                Err(error)
+            }
+            Err(_elapsed) => Err(unanswered(bound)),
+        }
+    }
+
     /// Runs `command` on a connection of the pool that it holds from step to step, as a migration does, with each
     /// step bounded by [`CommandPool::step`] or [`CommandPool::step_through_batch`]: a step that stops because
     /// the server answered nothing fails as `unanswered` says, naming the step's own bound, and the connection is
@@ -204,6 +248,42 @@ impl CommandPool {
     /// connection than for the answer of a command.
     pub(crate) async fn connection(&self) -> Result<Client, BackendError> {
         self.pool.get().await.map_err(connection_unavailable)
+    }
+}
+
+/// A connection of the pool with a transaction open on it: dropped from the pool unless it is released or rolled
+/// back, so that a command that is cancelled never lends a connection on in the middle of a transaction.
+struct Open(Option<Client>);
+
+impl Open {
+    #[expect(
+        clippy::expect_used,
+        reason = "the connection is taken only by release and roll_back, which consume the guard's use"
+    )]
+    fn client(&self) -> &Client {
+        self.0.as_ref().expect("the connection is held until released")
+    }
+
+    fn release(&mut self) {
+        self.0 = None;
+    }
+
+    async fn roll_back(&mut self, within: Duration) {
+        let Some(connection) = self.0.as_ref() else {
+            return;
+        };
+        let rolled = tokio::time::timeout(within, connection.batch_execute("ROLLBACK")).await;
+        if matches!(rolled, Ok(Ok(()))) {
+            self.0 = None;
+        }
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        if let Some(connection) = self.0.take() {
+            drop(Client::take(connection));
+        }
     }
 }
 
