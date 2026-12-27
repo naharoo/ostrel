@@ -69,4 +69,4 @@ To be measured at the end of the milestone: the share of the `members` script in
 
 ## M13-6
 
-To be measured.
+To be measured at the end of the milestone, against the M12 record: unary p50 and the admission rate of the Postgres adapter after the framing of a call went from four messages to three and the members read stopped reading the calls; the post-wake storm of a watch fan-out with its status and result reads batched. The MVCC and autovacuum measurement of the same package (dead tuples and autovacuum runs on `attempts` and `calls` under the benchmark) is taken at the same time and recorded here.
