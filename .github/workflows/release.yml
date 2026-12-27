@@ -4,10 +4,12 @@
 # SDK on PyPI, one version everywhere: every release publishes every target, in ascending order of irreversibility
 # (image, PyPI, npm, crates.io, Maven Central), after a preflight of the credentials.
 #
-# Pushing the tag is the approval: no job waits for a click. The gate is the workflow's own: the `binaries` job refuses
-# a tagged commit that is not on master and a tag that is not the workspace version, and the checks after the fact
-# verify what each registry serves; `just release` is the procedure that makes a correct tag (it refuses anything but
-# a clean, up-to-date master with an unspent tag) but a tag pushed by hand skips it. A bad release is repaired as
+# One manual approval gates the whole publish chain: the `approve` job runs in the environment `release-approval`,
+# the only one with required reviewers, and `preflight`, from which everything that publishes descends, needs it.
+# After that click no job waits for another. The workflow's own checks stay: the `binaries` job refuses a tagged
+# commit that is not on master and a tag that is not the workspace version, and the checks after the fact verify
+# what each registry serves; `just release` is the procedure that makes a correct tag (it refuses anything but a
+# clean, up-to-date master with an unspent tag) but a tag pushed by hand skips it. A bad release is repaired as
 # docs/guide/operations.md describes.
 #
 # A pull request, a push to master and a run by hand (workflow_dispatch) run every build, check and dry run up to the
@@ -15,10 +17,10 @@
 # started and probed and built as an OCI archive, each package is built, its contents checked against what the release
 # promises and installed into a clean consumer. A run by hand also asks each registry, read-only, what the tag would
 # do (`plan`). The jobs that publish run on the push of a tag only, hold the protected environment
-# `release`, which holds only the four secrets of Maven Central: crates.io, npm and PyPI take the OIDC token of
-# the job. Nothing else holds a secret, and a secret reaches the one step that uses it. The workflow's test
-# (cargo xtask workflows, run by every `just test`) refuses a change that lets a job write to a registry without
-# that condition.
+# `release`, which holds only the four secrets of Maven Central and no reviewers: crates.io, npm and PyPI take the
+# OIDC token of the job. Nothing else holds a secret, and a secret reaches the one step that uses it. The workflow's
+# test (cargo xtask workflows, run by every `just test`) refuses a change that lets a job write to a registry
+# without that condition.
 name: release
 
 on:
@@ -249,6 +251,18 @@ jobs:
       - run: scripts/release/publish-pypi.sh plan "$RUNNER_TEMP/artefacts/python"
       - run: scripts/release/publish-image.sh plan
 
+  # The one human gate: this job runs in `release-approval`, the only environment with required reviewers, and
+  # everything that publishes descends from it through `preflight`. It holds no secret and no permission, so the
+  # click grants nothing but the go-ahead; the environment `release` below holds the secrets and has no reviewers.
+  approve:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release-approval
+    permissions: {}
+    steps:
+      - run: echo "this tag is approved, and the publishing jobs run without another click"
+
   # The jobs that follow hold the environment `release` and each needs the one
   # before it: a release publishes in ascending order of irreversibility (an image and a PyPI release can be
   # deleted, an npm package only within 72 hours, a crate only yanked, a Maven Central version never), so that a
@@ -264,7 +278,7 @@ jobs:
   # token and the signing key signs.
   preflight:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [binaries, image-test, package-image, package-crates, package-maven, package-npm, package-python]
+    needs: [approve, binaries, image-test, package-image, package-crates, package-maven, package-npm, package-python]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
