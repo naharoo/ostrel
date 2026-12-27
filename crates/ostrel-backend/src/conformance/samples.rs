@@ -376,7 +376,8 @@ where
 mod samples_test;
 
 /// The time each sample call is meant to be admitted at, which its test sets the clock to before it admits the
-/// call. A call id is never reused, so no two tests read the same entry.
+/// call. Entries are only ever added, under the lock, for a call id `new_call` has just generated, so tests running
+/// in parallel never write or read an entry of another's call; the map is as long as the calls the process makes.
 fn intended_admissions() -> &'static std::sync::Mutex<std::collections::HashMap<CallId, Ts>> {
     static INTENDED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<CallId, Ts>>> =
         std::sync::OnceLock::new();
@@ -385,7 +386,8 @@ fn intended_admissions() -> &'static std::sync::Mutex<std::collections::HashMap<
 
 /// What a test expects of a sample call from the time it was made for.
 pub(crate) trait SampleDeadline {
-    /// The time the call is admitted at: the one its test made it for, the start of the run by default.
+    /// The time the call is admitted at: the one its test made it for. A call that `new_call` did not make has none, and
+    /// asking for it panics.
     fn admitted_at(&self) -> Ts;
 
     /// The deadline the call has when it is admitted at [`Self::admitted_at`].
@@ -393,13 +395,17 @@ pub(crate) trait SampleDeadline {
 }
 
 impl SampleDeadline for NewCall {
+    #[expect(
+        clippy::expect_used,
+        reason = "a call no sample made has no time it was meant for, and a silent default would hide the misuse"
+    )]
     fn admitted_at(&self) -> Ts {
         intended_admissions()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&self.call_id)
             .copied()
-            .unwrap_or_else(conformance_start)
+            .unwrap_or_else(|| panic!("call {} was not made by new_call", self.call_id))
     }
 
     fn deadline(&self) -> Ts {
