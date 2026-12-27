@@ -444,6 +444,7 @@ pub use unlimited_running::{
     f478_one_claim_that_takes_an_unlimited_call_then_limited_ones_counts_what_it_just_started,
     f479_one_claim_that_takes_a_limited_call_an_unlimited_one_and_a_limited_one_counts_all_it_started,
     f480_claims_for_unlimited_and_limited_calls_of_one_op_in_parallel_never_pass_the_limit,
+    f493_an_attempt_whose_call_is_gone_counts_as_a_member_until_its_lease_lapses,
 };
 pub use waiting::{
     f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_a_responder_appears,
@@ -949,6 +950,7 @@ macro_rules! run_conformance {
             f478_one_claim_that_takes_an_unlimited_call_then_limited_ones_counts_what_it_just_started,
             f479_one_claim_that_takes_a_limited_call_an_unlimited_one_and_a_limited_one_counts_all_it_started,
             f480_claims_for_unlimited_and_limited_calls_of_one_op_in_parallel_never_pass_the_limit,
+            f493_an_attempt_whose_call_is_gone_counts_as_a_member_until_its_lease_lapses,
             f481_an_empty_batch_of_waits_is_refused_and_writes_nothing,
             f482_a_batch_of_the_bound_is_answered_whole_and_one_above_it_is_refused_whole,
             f483_an_entry_the_backend_cannot_keep_refuses_the_whole_batch_before_any_write,

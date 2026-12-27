@@ -515,3 +515,37 @@ pub async fn f480_claims_for_unlimited_and_limited_calls_of_one_op_in_parallel_n
     );
     Ok(())
 }
+
+pub async fn f493_an_attempt_whose_call_is_gone_counts_as_a_member_until_its_lease_lapses<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let held = unlimited_running(backend, 2, SHORT_LEASE).await?;
+    let kept = unlimited_running(backend, 1, Duration::from_secs(300)).await?;
+    assert_eq!(running_in_group(backend).await?, 3, "three attempts run");
+
+    for attempt in held.iter().chain(&kept) {
+        factory
+            .lose_call(backend.inner(), &attempt.call_id)
+            .await
+            .map_err(|source| ConformanceError::Factory { source })?;
+    }
+    assert_eq!(
+        running_in_group(backend).await?,
+        3,
+        "a member count reads the leases, not the calls: attempts whose calls are gone count while their leases hold"
+    );
+
+    fixture
+        .clock()
+        .set(later(conformance_start(), SHORT_LEASE + SECOND))?;
+    assert_eq!(
+        running_in_group(backend).await?,
+        1,
+        "the attempts whose leases lapsed count no more, the one whose lease holds still does"
+    );
+    Ok(())
+}
