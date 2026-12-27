@@ -469,6 +469,8 @@ pub use waiting_batch::{
     f488_an_entry_whose_wait_outlasts_its_deadline_is_answered_alone,
     f489_a_call_named_twice_in_a_batch_is_answered_by_each_step_it_made,
     f490_a_batch_executed_twice_answers_every_entry_as_the_replay_of_its_wait,
+    f491_an_expired_call_is_answered_stale_with_no_state_and_the_entries_after_it_still_apply,
+    f492_a_batch_the_backend_did_not_receive_answers_nothing_and_sent_again_is_made_afresh,
 };
 
 pub use admission_codes::{
@@ -957,6 +959,8 @@ macro_rules! run_conformance {
             f488_an_entry_whose_wait_outlasts_its_deadline_is_answered_alone,
             f489_a_call_named_twice_in_a_batch_is_answered_by_each_step_it_made,
             f490_a_batch_executed_twice_answers_every_entry_as_the_replay_of_its_wait,
+            f491_an_expired_call_is_answered_stale_with_no_state_and_the_entries_after_it_still_apply,
+            f492_a_batch_the_backend_did_not_receive_answers_nothing_and_sent_again_is_made_afresh,
             f30_the_unassigned_queue_is_claimable_by_any_group_once,
             f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of_an_attempt,
             f91_two_ops_of_one_registration_are_limited_each_by_its_own_limit,

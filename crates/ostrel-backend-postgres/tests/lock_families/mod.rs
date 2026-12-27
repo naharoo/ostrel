@@ -9,7 +9,9 @@ use std::time::Duration;
 use crate::admission::call;
 use crate::contention::{OP, Rig, done, registration, rig};
 use crate::queues::{claiming, queued};
-use ostrel_backend::types::{Admission, DedupSpec, Made, NewCall, QuotaCheck, quota_key_hash};
+use ostrel_backend::types::{
+    Admission, DedupSpec, Made, NewCall, QuotaCheck, WaitAnswer, WaitEntry, quota_key_hash,
+};
 use ostrel_backend::{Backend, BackendError, BoxError};
 use ostrel_values::NodeId;
 use tokio::task::JoinHandle;
@@ -333,6 +335,66 @@ async fn a_purge_removes_the_stop_grace_entry_of_an_attempt_of_the_call() -> Res
         ))
         .await?,
         0
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_batch_of_waits_takes_its_call_rows_in_the_order_of_their_ids_whatever_the_order_it_was_sent_in()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let mut calls = vec![call(None)?, call(None)?];
+    calls.sort_by_key(|new| new.call_id.to_string());
+    for new in &calls {
+        rig.backend.admit(new.clone()).await?;
+    }
+    let [low, high] = <[_; 2]>::try_from(calls).map_err(|_other| "two calls")?;
+    let entry = |new: &NewCall| WaitEntry {
+        call: new.call_id,
+        until: new.deadline,
+        recheck_at: None,
+    };
+    let sent = [entry(&high), entry(&low)];
+    let holder = rig.gate().await?;
+    let probe = rig.gate().await?;
+    let watcher = rig.watcher().await?;
+    holder
+        .client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".calls WHERE call_id = '{}' FOR UPDATE",
+            rig.schema, high.call_id
+        ))
+        .await?;
+    let mut waiting = {
+        let backend = Arc::clone(&rig.backend);
+        tokio::spawn(async move { backend.wait(&sent).await })
+    };
+    let blocked = rig
+        .until_waiting_in(&watcher, "wait_calls", &mut waiting)
+        .await;
+
+    let low_was_locked = probe
+        .client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".calls WHERE call_id = '{}' FOR UPDATE NOWAIT",
+            rig.schema, low.call_id
+        ))
+        .await
+        .is_err();
+    holder.client.batch_execute("ROLLBACK").await?;
+    probe.client.batch_execute("ROLLBACK").await?;
+    blocked?;
+    let answers = done(waiting).await??;
+
+    assert!(
+        low_was_locked,
+        "the batch locked the lower id first although it was sent second, and waited for the higher one"
+    );
+    assert_eq!(answers.len(), 2);
+    assert!(
+        answers
+            .iter()
+            .all(|answer| matches!(answer, WaitAnswer::Applied(_)))
     );
     Ok(())
 }

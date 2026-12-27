@@ -363,3 +363,7 @@ F488 an entry whose wait ends after its call's deadline is answered with that de
 F489 a call named twice in a batch is answered by each step it made, each seeing the call as the step before left it: a start, the same wait again as a replay, a re-schedule
 
 F490 a batch executed twice, as after a lost answer, answers every entry as the replay of the wait it made, and every call waits once
+
+F491 a call that has expired is answered stale with no state, as one that does not exist, and the entries after it still apply
+
+F492 a batch the Backend did not receive fails with no answer for any entry and writes nothing, and sent again is made afresh, each entry as the start of its wait

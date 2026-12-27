@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ostrel_values::Ts;
 
-use super::samples::{dispatch_to, group, later, new_call};
+use super::samples::{RESULT_RETENTION, dispatch_to, group, later, new_call};
 use super::scenarios::{GROUP, record_of};
 use super::waiting::{
     admitted_call, applied_wait, cancel_request, claimed_waits, create, new_move, replay_move,
@@ -467,5 +467,65 @@ pub async fn f490_a_batch_executed_twice_answers_every_entry_as_the_replay_of_it
             "every call waits once"
         );
     }
+    Ok(())
+}
+
+pub async fn f491_an_expired_call_is_answered_stale_with_no_state_and_the_entries_after_it_still_apply<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let expired = admitted_call(backend).await?;
+    backend
+        .cancel(CallSelector::CallId(expired.call_id), cancel_request())
+        .await?;
+    fixture
+        .clock()
+        .set(later(conformance_start(), RESULT_RETENTION))?;
+    let call = admitted_call(backend).await?;
+
+    let answers = backend.wait(&[entry(&expired), entry(&call)]).await?;
+    assert_eq!(
+        answers.first(),
+        Some(&WaitAnswer::Stale { state: None }),
+        "a call that has expired is as absent as one that does not exist"
+    );
+    assert_eq!(
+        answers.get(1),
+        applied_wait(new_move(&call, CallState::Admitted, CallState::Waiting)).as_ref(),
+        "the entry after it makes its wait"
+    );
+    Ok(())
+}
+
+pub async fn f492_a_batch_the_backend_did_not_receive_answers_nothing_and_sent_again_is_made_afresh<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let calls = admitted_calls(backend, 3).await?;
+    let entries: Vec<WaitEntry> = calls.iter().map(entry).collect();
+
+    fixture.faults().make_unavailable(1);
+    let refused = backend.wait(&entries).await;
+    assert!(
+        matches!(&refused, Err(error) if error.proves_not_executed()),
+        "a batch the Backend did not receive fails with no answer for any entry: {refused:?}"
+    );
+    assert_all_admitted(backend, &calls, "after the batch that was not received").await?;
+
+    let answers = backend.wait(&entries).await?;
+    let expected: Vec<WaitAnswer> = calls
+        .iter()
+        .filter_map(|call| applied_wait(new_move(call, CallState::Admitted, CallState::Waiting)))
+        .collect();
+    assert_eq!(
+        answers, expected,
+        "sent again, the batch is made afresh, each entry as the start of its wait"
+    );
     Ok(())
 }
