@@ -601,12 +601,8 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
     let mut call = new_call(&create, conformance_start());
     "order-42".clone_into(&mut call.record.idempotency_key);
     backend.admit(call.clone()).await?;
-    backend
-        .dispatch(
-            &call.call_id,
-            dispatch_to(&group("default"), call.deadline()),
-        )
-        .await?;
+    let queue = dispatch_to(&group("default"), call.deadline());
+    backend.dispatch(&call.call_id, queue).await?;
     let mut call_events = backend.subscribe(&[Channel::Call(call.call_id)]).await?;
     let claimed_at = fixture.clock().advance(Duration::from_secs(1))?;
     let claim = ClaimRequest {

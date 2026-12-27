@@ -91,7 +91,7 @@ impl SlotMap {
         Some(self.first_slot_of(shard.0)..self.first_slot_of(shard.0 + 1))
     }
 
-    fn first_slot_of(&self, shard: u16) -> u16 {
+    fn first_slot_of(self, shard: u16) -> u16 {
         let shards = u32::from(self.shards.0);
         let first = (u32::from(shard) * u32::from(SLOT_COUNT)).div_ceil(shards);
         u16::try_from(first).unwrap_or(SLOT_COUNT)

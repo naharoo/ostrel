@@ -157,7 +157,7 @@ pub(crate) fn new_call(op: &OpId, admitted_at: Ts) -> NewCall {
     let call_id = CallId::generate();
     intended_admissions()
         .lock()
-        .expect("the registry of intended admissions is never poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(call_id, admitted_at);
     NewCall {
         call_id,
@@ -396,7 +396,7 @@ impl SampleDeadline for NewCall {
     fn admitted_at(&self) -> Ts {
         intended_admissions()
             .lock()
-            .expect("the registry of intended admissions is never poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&self.call_id)
             .copied()
             .unwrap_or_else(conformance_start)

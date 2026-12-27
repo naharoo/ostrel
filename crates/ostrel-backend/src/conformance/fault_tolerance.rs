@@ -284,7 +284,7 @@ async fn assert_a_duplicated_call_lifecycle_takes_effect_once<B: Backend>(
     faults.duplicate(1);
     assert_eq!(
         backend.admit(completed.clone()).await?,
-        admission_of(&completed, Made::Replay, conformance_start()),
+        admission_of(completed, Made::Replay, conformance_start()),
         "a duplicated admit reports that its second execution replayed the first"
     );
     faults.duplicate(1);
