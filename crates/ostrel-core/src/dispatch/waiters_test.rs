@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    CallState, Channel, Event, ExpiryId, ExpiryKind, ExpirySubject, WAIT_BATCH_BOUND,
+    CallState, Channel, Event, ExpiryId, ExpiryKind, ExpirySubject, WAIT_BATCH_BOUND, WaitAnswer,
 };
 use ostrel_backend::{Backend, ManualClock};
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
@@ -1517,4 +1517,93 @@ async fn a_pass_over_no_waiter_sends_no_wait_request() {
 
     assert_eq!(batches, Vec::<usize>::new());
     assert_eq!(renewed, Vec::<CallId>::new());
+}
+
+#[tokio::test]
+async fn waiters_whose_reads_finish_at_different_times_are_renewed_together_while_one_read_is_held()
+{
+    let (fixture, waiters, _) = Box::pin(five_waiters_of_two_ops()).await;
+    let gate = fixture.backend.hold_next_call_read();
+    fixture.backend.take_wait_batches();
+    let dispatcher = dispatcher(&fixture, first()).holding(&waiters);
+
+    let ((), batches_meanwhile) = tokio::join!(dispatcher.renew_waiters(), async {
+        gate.entered().await;
+        let mut batches = Vec::new();
+        for _ in 0..YIELDS_BEFORE_GIVING_UP {
+            batches.extend(fixture.backend.take_wait_batches());
+            if !batches.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        gate.release();
+        batches
+    });
+
+    assert_eq!(
+        batches_meanwhile,
+        vec![5],
+        "the five leases went in one request while a read was held"
+    );
+}
+
+#[tokio::test]
+async fn a_wait_the_backend_answers_beyond_the_deadline_releases_its_waiter() {
+    let (fixture, backend_time) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    backend_time.advance(Duration::from_secs(1)).unwrap();
+    fixture
+        .backend
+        .script_wait_answers([Some(WaitAnswer::BeyondDeadline {
+            deadline: wait_until(&fixture),
+        })]);
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .renew_waiters()
+        .await;
+
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test]
+async fn a_stale_answer_in_the_middle_of_a_batch_releases_only_the_waiter_it_answers() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    for _ in 0..2 {
+        let call_id = another_admitted_call(&fixture).await;
+        hold_call(&fixture, &waiters, call_id).await;
+    }
+    fixture.backend.take_calls();
+    fixture
+        .backend
+        .script_wait_answers([None, Some(WaitAnswer::Stale { state: None }), None]);
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .renew_waiters()
+        .await;
+
+    let sent: Vec<CallId> = fixture
+        .backend
+        .take_calls()
+        .iter()
+        .filter_map(|call| {
+            if let FakeCall::Wait { call_id, .. } = call {
+                Some(*call_id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(sent.len(), 3);
+    let held: Vec<bool> = sent.iter().map(|call| waiters.holds(call)).collect();
+    assert_eq!(
+        held,
+        vec![true, false, true],
+        "only the second entry's waiter is released"
+    );
 }

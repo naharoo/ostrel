@@ -744,6 +744,7 @@ struct FakeState {
     /// The gates the next `dispatch_and_claim` calls wait at, after they were recorded and before they apply.
     dispatch_claim_holds: VecDeque<Arc<AdmitGate>>,
     wait_replies: VecDeque<TransitionReply>,
+    wait_answers: VecDeque<Option<WaitAnswer>>,
     resolve_replies: VecDeque<TransitionReply>,
     complete_replies: VecDeque<CompleteReply>,
     /// The claimable expiry index: the entry of each kind about each subject, and when it is due.
@@ -1081,6 +1082,15 @@ impl FakeBackend {
     /// The next `wait` calls are answered by `replies`, in order; later calls behave normally.
     pub(crate) fn script_waits(&self, replies: impl IntoIterator<Item = TransitionReply>) {
         self.state().wait_replies.extend(replies);
+    }
+
+    /// The next wait entries, one answer each in the order they arrive, are answered by `answers`; a `None` lets
+    /// the entry take its normal step.
+    pub(crate) fn script_wait_answers(
+        &self,
+        answers: impl IntoIterator<Item = Option<WaitAnswer>>,
+    ) {
+        self.state().wait_answers.extend(answers);
     }
 
     /// The next `resolve` calls are answered by `replies`, in order; later calls behave normally.
@@ -1955,11 +1965,14 @@ impl FakeBackend {
         })
     }
 
-    /// `dispatch` of a unicast call: an `ADMITTED` call becomes `QUEUED`, its `Dispatch` watchdog gives way to
-    /// the `Queue` entry of the enqueued invocation.
+    /// One entry of a `wait`: an `ADMITTED` or `WAITING` call waits, any other call answers `Stale`; a scripted
+    /// answer, if one is queued, replaces the step.
     fn wait_entry(&self, entry: &WaitEntry) -> Result<WaitAnswer> {
         let (call, until, recheck_at) = (&entry.call, entry.until, entry.recheck_at);
         let mut state = self.state();
+        if let Some(Some(answer)) = state.wait_answers.pop_front() {
+            return Ok(answer);
+        }
         match state.wait_replies.pop_front() {
             Some(TransitionReply::NotExecuted) => {
                 return scripted(|source| BackendError::NotExecuted { source });
@@ -1989,6 +2002,8 @@ impl FakeBackend {
         Ok(WaitAnswer::Applied(moved(left, CallState::Waiting, None)))
     }
 
+    /// `dispatch` of a unicast call: an `ADMITTED` call becomes `QUEUED`, its `Dispatch` watchdog gives way to
+    /// the `Queue` entry of the enqueued invocation.
     fn apply_dispatch(&self, call_id: CallId, spec: &DispatchSpec) -> Result<Transition> {
         let mut state = self.state();
         match state.dispatch_replies.pop_front() {
