@@ -110,7 +110,7 @@ Measured on `e586c3ce8` with `WAIT_BATCH_BOUND` = 128.
 | Row | Baseline | M13-3 |
 |---|---|---|
 | waiter pass over 100, ms | 19.732 [18.703-21.898] | 8.789 [8.639-9.524] |
-| waiter pass over 1 000, ms | 212.718 [203.859-213.786] | | 89.707 [85.815-93.718] |
+| waiter pass over 1 000, ms | 212.718 [203.859-213.786] | 89.707 [85.815-93.718] |
 | waiter pass over 10 000, ms | 2283.108 [2203.164-2333.779] | 929.115 [903.746-943.041] |
 
 Per waiter, 228 us at the baseline and 93 us here: 59 % less time, the ranges far apart. The pass over 10 000 waiters, 2.3 s against a 2 s interval before, is 0.93 s now, inside it. The pass time includes the node's own work and the in-process Backend client, so it is not the Redis time alone: the tool reports the whole pass.
