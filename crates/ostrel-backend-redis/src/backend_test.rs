@@ -2293,7 +2293,10 @@ mod test_clock {
 
     const LIMIT: i64 = 9_007_199_254_740_992;
 
-    pub(super) async fn connect_at(redis: &TestRedis, now: i64) -> (RedisBackend, Arc<ManualClock>) {
+    pub(super) async fn connect_at(
+        redis: &TestRedis,
+        now: i64,
+    ) -> (RedisBackend, Arc<ManualClock>) {
         let clock = Arc::new(ManualClock::new(Ts::try_from(now).unwrap()));
         let backend = RedisBackend::connect_with_clock(redis.settings(PREFIX), Arc::clone(&clock))
             .await
@@ -4376,7 +4379,8 @@ mod members_read {
     /// The read of the members of an op runs the same commands whether one registration serves it or sixty do:
     /// what it reads of each registration is stored beside the op's members, not fetched from each registration.
     #[tokio::test]
-    async fn the_members_read_runs_the_same_commands_whatever_number_of_registrations_serve_the_op() {
+    async fn the_members_read_runs_the_same_commands_whatever_number_of_registrations_serve_the_op()
+    {
         let redis = TestRedis::start().await;
         let backend = connect(&redis).await;
         let asker = NodeId::generate();
