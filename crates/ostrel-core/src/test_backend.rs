@@ -352,6 +352,7 @@ pub(crate) enum FakeFailure {
 struct StoredCall {
     call: NewCall,
     admitted_at: Ts,
+    deadline: Ts,
     state: CallState,
     current_attempt: AttemptNumber,
     /// The number of the last attempt dispatched or redelivered: a retry that is scheduled and not yet
@@ -1321,6 +1322,8 @@ impl FakeBackend {
                 Ok(Admission::Admitted {
                     call_id: call.call_id,
                     made: Made::Replay,
+                    admitted_at: stored.admitted_at,
+                    deadline: stored.deadline,
                 })
             } else {
                 Err(BackendError::Conflict {
@@ -1330,7 +1333,9 @@ impl FakeBackend {
         }
         let call_id = call.call_id;
         let watchdog_due = due_at(admitted_at, call.dispatch_grace);
-        let deadline = call.deadline;
+        let deadline = expires_at(admitted_at, call.timeout).map_err(|error| BackendError::Invalid {
+            detail: error.to_string(),
+        })?;
         if let Some(spec) = call.dedup {
             state.claims.insert(
                 (call.op.clone(), spec.scope_hash, spec.key_hash),
@@ -1348,6 +1353,7 @@ impl FakeBackend {
             StoredCall {
                 call,
                 admitted_at,
+                deadline,
                 state: CallState::Admitted,
                 current_attempt: AttemptNumber::FIRST,
                 begun: 0,
@@ -1388,6 +1394,8 @@ impl FakeBackend {
         Ok(Admission::Admitted {
             call_id,
             made: Made::New,
+            admitted_at,
+            deadline,
         })
     }
 
@@ -2090,7 +2098,7 @@ impl FakeBackend {
         let Some(stored) = state.admitted.get(&call_id) else {
             return false;
         };
-        if now >= stored.call.deadline {
+        if now >= stored.deadline {
             return true;
         }
         let (branch, backing_off) = match &spec.target {
@@ -2287,7 +2295,7 @@ impl FakeBackend {
             .filter(|stored| {
                 stored.state == CallState::Waiting
                     && stored.wait_until.is_some_and(|until| now >= until)
-                    && now < stored.call.deadline
+                    && now < stored.deadline
             })
             .map(|stored| stored.current_attempt);
         drop(state);
@@ -2433,7 +2441,7 @@ impl FakeBackend {
             init: stored.call.record.clone(),
             dedup: None,
             admitted_at: stored.admitted_at,
-            deadline: stored.call.deadline,
+            deadline: stored.deadline,
             wait_until: stored.wait_until,
             span_id: stored.call.span_id,
             state: stored.state,
@@ -2541,7 +2549,7 @@ fn resolve_deadline(state: &mut FakeState, call_id: CallId, now: Ts) -> Transiti
     let Some(stored) = state.admitted.get_mut(&call_id) else {
         return Transition::Stale;
     };
-    if stored.state.is_terminal() || now < stored.call.deadline {
+    if stored.state.is_terminal() || now < stored.deadline {
         return Transition::Stale;
     }
     if stored.state != CallState::Running && stored.live_attempt().is_none() {
@@ -3188,7 +3196,7 @@ fn complete_by_resolve(
     if let Some(attempt) = queued_attempt {
         let queued = stored.state == CallState::Queued
             && attempt.attempt == stored.current_attempt
-            && now < stored.call.deadline;
+            && now < stored.deadline;
         if !queued {
             return Transition::Stale;
         }
@@ -3370,7 +3378,7 @@ fn reselect_in(
     }) else {
         return Ok(Transition::Stale);
     };
-    let deadline = stored.call.deadline;
+    let deadline = stored.deadline;
     let queued_in = stored.queued_in.clone();
     let expires_at = match &queued_in {
         Some((_, expires_at)) => Some(*expires_at),
@@ -3437,7 +3445,7 @@ fn unclaimed_attempt_is_failable(
         ) && stored.current_attempt == attempt
             && (outcome.code() == OutcomeCode::Incomplete
                 || stored.wait_until.is_none_or(|until| until <= now))
-            && now < stored.call.deadline
+            && now < stored.deadline
             && (stored.state != CallState::Backoff
                 || state
                     .expiry
@@ -3546,7 +3554,7 @@ fn resolve_branch(state: &mut FakeState, named: &NamedBranch, next: &Next, now: 
     let Some(stored) = state
         .admitted
         .get_mut(&named.call_id)
-        .filter(|stored| !stored.state.is_terminal() && now < stored.call.deadline)
+        .filter(|stored| !stored.state.is_terminal() && now < stored.deadline)
     else {
         return Transition::Stale;
     };
@@ -3604,7 +3612,7 @@ fn resolve_retry(state: &mut FakeState, resolve: &Resolve, retry_at: Ts, now: Ts
             state.admitted.get(&attempt.call_id).is_some_and(|stored| {
                 stored.state == CallState::Queued
                     && stored.current_attempt == attempt.attempt
-                    && now < stored.call.deadline
+                    && now < stored.deadline
             }),
         ),
         _ => return Transition::Stale,
@@ -4064,7 +4072,7 @@ fn start_attempt(
             .expect("an admitted call's record never names revision 0"),
         exchange_pattern: ExchangePattern::try_from(record.exchange_pattern)
             .expect("an admitted call's record always names an exchange pattern"),
-        deadline: stored.call.deadline,
+        deadline: stored.deadline,
         idempotency_key: Some(record.idempotency_key.clone()).filter(|key| !key.is_empty()),
         payload: Bytes::from(record.request.clone()),
         metadata: Bytes::from(record.metadata.clone()),
@@ -4980,7 +4988,7 @@ impl Backend for FakeBackend {
                     scope: stored.call.record.scope.clone(),
                     client_id: stored.call.record.client_id.clone(),
                     admitted_at: stored.admitted_at,
-                    deadline: stored.call.deadline,
+                    deadline: stored.deadline,
                     outcome: stored.outcome.clone(),
                 })
             })

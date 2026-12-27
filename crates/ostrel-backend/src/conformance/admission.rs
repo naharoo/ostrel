@@ -1,4 +1,5 @@
 use std::time::Duration;
+use crate::conformance::samples::{SampleDeadline as _, admission_of};
 
 use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
@@ -45,7 +46,7 @@ fn admitted_record(call: &NewCall, admitted_at: Ts) -> CallRecord {
         forwarded_token: call.forwarded_token.clone(),
         dedup: None,
         admitted_at,
-        deadline: call.deadline,
+        deadline: call.deadline(),
         wait_until: None,
         state: CallState::Admitted,
         cancel: None,
@@ -80,10 +81,7 @@ pub async fn f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadl
 
     assert_eq!(
         admission,
-        Admission::Admitted {
-            call_id: call.call_id,
-            made: Made::New,
-        },
+        admission_of(&call, Made::New, conformance_start()),
         "a new call is admitted"
     );
     assert_eq!(
@@ -123,7 +121,7 @@ pub async fn f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadl
 
     fixture
         .clock()
-        .set(earlier(call.deadline, ONE_MICROSECOND))?;
+        .set(earlier(call.deadline(), ONE_MICROSECOND))?;
     assert_eq!(
         subjects(
             &backend
@@ -133,7 +131,7 @@ pub async fn f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadl
         Vec::new(),
         "the CallDeadline entry is not due before the deadline"
     );
-    fixture.clock().set(call.deadline)?;
+    fixture.clock().set(call.deadline())?;
     assert_eq!(
         subjects(
             &backend
@@ -153,16 +151,10 @@ pub async fn f72_admit_replayed_by_call_id_returns_the_same_admission<F: Backend
     let backend = fixture.backend();
     let default = group("default");
     let call = new_call(&op("acme.orders.v1.Orders/Create"), conformance_start());
-    let admitted = Admission::Admitted {
-        call_id: call.call_id,
-        made: Made::Replay,
-    };
+    let admitted = admission_of(&call, Made::Replay, conformance_start());
     assert_eq!(
         backend.admit(call.clone()).await?,
-        Admission::Admitted {
-            call_id: call.call_id,
-            made: Made::New,
-        },
+        admission_of(&call, Made::New, conformance_start()),
         "the first admission made the call"
     );
 
@@ -180,7 +172,7 @@ pub async fn f72_admit_replayed_by_call_id_returns_the_same_admission<F: Backend
     );
 
     backend
-        .dispatch(&call.call_id, dispatch_to(&default, call.deadline))
+        .dispatch(&call.call_id, dispatch_to(&default, call.deadline()))
         .await?;
     let replay_after_dispatch = backend.admit(call.clone()).await?;
 
@@ -201,10 +193,7 @@ pub async fn f72_admit_replayed_by_call_id_returns_the_same_admission<F: Backend
     fixture.faults().duplicate(1);
     assert_eq!(
         backend.admit(duplicated.clone()).await?,
-        Admission::Admitted {
-            call_id: duplicated.call_id,
-            made: Made::Replay,
-        },
+        admission_of(&duplicated, Made::Replay, conformance_start()),
         "an admit executed twice, as after a lost reply, reports the replay"
     );
     fixture.clock().set(later(replayed_at, DISPATCH_GRACE))?;
@@ -236,7 +225,7 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
 
     fixture
         .clock()
-        .set(earlier(call.deadline, ONE_MICROSECOND))?;
+        .set(earlier(call.deadline(), ONE_MICROSECOND))?;
     assert_eq!(
         backend.resolve(deadline_of(call.call_id)).await?,
         Transition::Stale,
@@ -251,7 +240,7 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
         "a stale deadline transition changes nothing"
     );
 
-    fixture.clock().set(call.deadline)?;
+    fixture.clock().set(call.deadline())?;
     let resolved = backend.resolve(deadline_of(call.call_id)).await?;
 
     let deadline_exceeded = Outcome {
@@ -276,7 +265,7 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
                 outcome: Some(deadline_exceeded),
                 ..admitted_branch()
             }],
-            expires_at: Some(later(call.deadline, RESULT_RETENTION)),
+            expires_at: Some(later(call.deadline(), RESULT_RETENTION)),
             ..admitted_record(&call, conformance_start())
         }),
         "an admitted call completes DEADLINE_EXCEEDED, executed NO, after no attempt"
@@ -298,7 +287,7 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
         backend
             .dispatch(
                 &call.call_id,
-                dispatch_to(&group("default"), later(call.deadline, CALL_TIMEOUT))
+                dispatch_to(&group("default"), later(call.deadline(), CALL_TIMEOUT))
             )
             .await?,
         Transition::Stale,
@@ -426,7 +415,7 @@ pub async fn f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_i
     backend.admit(call.clone()).await?;
     let reused = backend
         .admit(NewCall {
-            deadline: later(call.deadline, Duration::from_secs(1)),
+            timeout: call.timeout + Duration::from_secs(1),
             ..call.clone()
         })
         .await;

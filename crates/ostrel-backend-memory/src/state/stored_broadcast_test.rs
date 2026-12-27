@@ -13,7 +13,7 @@ use ostrel_values::NodeId;
 use super::*;
 use crate::state::stored::Seen;
 use crate::state::test_support::{
-    app_error_result, create, group, new_call, reported, session, ts,
+    app_error_result, create, deadline_after, group, new_call, reported, session, ts,
 };
 
 const QUEUE_EXPIRES_AT: i64 = 5_000;
@@ -23,7 +23,7 @@ fn broadcast() -> StoredBroadcast {
     let mut call = new_call(&create(), ts(DEADLINE));
     call.record.policy.as_mut().unwrap().dispatch = Dispatch::Broadcast.into();
     let snapshot = CallSnapshot::parse(&call).unwrap();
-    StoredBroadcast::new(call, snapshot, ts(0))
+    StoredBroadcast::new(call.clone(), snapshot, deadline_after(&call, ts(0)), ts(0))
 }
 
 fn dispatched(rule: CollectRule, names: &[&str]) -> StoredBroadcast {

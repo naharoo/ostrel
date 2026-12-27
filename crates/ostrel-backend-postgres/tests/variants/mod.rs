@@ -242,7 +242,7 @@ async fn use_every_call_method(
     };
     let admitted = || -> Result<_, BoxError> {
         let mut new = call(None)?;
-        new.deadline = later(60)?;
+        new.timeout = Duration::from_secs(60);
         Ok(new)
     };
     let waiting = admitted()?;

@@ -1,4 +1,5 @@
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
@@ -446,7 +447,7 @@ async fn an_ignored_cancel_without_a_stop_grace_never_ends<F: BackendFactory>(
 /// `call` with its deadline 10 s after the start, while a sample attempt's lease still runs.
 fn short(call: NewCall) -> NewCall {
     NewCall {
-        deadline: later(conformance_start(), Duration::from_secs(10)),
+        timeout: Duration::from_secs(10),
         ..call
     }
 }
@@ -484,7 +485,7 @@ async fn a_cancel_after_the_deadline_keeps_deadline_exceeded<F: BackendFactory>(
     let mut node_events = backend
         .subscribe(&[Channel::Node(running.responder.node_id)])
         .await?;
-    let deadline = running.call.deadline;
+    let deadline = running.call.deadline();
     fixture.clock().set(deadline)?;
     backend.resolve(deadline_of(running.call_id())).await?;
     let stopped = record_of(backend, &running.call_id()).await?;
@@ -547,7 +548,7 @@ async fn the_deadline_after_a_cancel_keeps_cancelled<F: BackendFactory>(
         .cancel(by_id(running.call_id()), cancel_request(REASON))
         .await?;
     let cancelled_record = record_of(backend, &running.call_id()).await?;
-    fixture.clock().set(running.call.deadline)?;
+    fixture.clock().set(running.call.deadline())?;
 
     assert!(
         matches!(
@@ -717,7 +718,7 @@ pub async fn f218_a_cancel_at_or_after_the_call_deadline_leaves_deadline_exceede
             let mut node_events = backend
                 .subscribe(&[Channel::Node(running.responder.node_id)])
                 .await?;
-            fixture.clock().set(running.call.deadline)?;
+            fixture.clock().set(running.call.deadline())?;
             let deadline_exceeded = call_outcome(
                 running.call_id(),
                 OutcomeCode::DeadlineExceeded,
@@ -790,7 +791,7 @@ pub async fn f219_a_cancel_before_the_call_deadline_replaces_a_timers_pending_ou
         let running = timed_out(&fixture, reason, &pending).await?;
         fixture
             .clock()
-            .set(earlier(running.call.deadline, ONE_MICROSECOND))?;
+            .set(earlier(running.call.deadline(), ONE_MICROSECOND))?;
         let cancelled = cancelled(running.call_id(), Executed::Unknown, 1);
 
         backend
@@ -802,7 +803,7 @@ pub async fn f219_a_cancel_before_the_call_deadline_replaces_a_timers_pending_ou
             "a cancel one microsecond before the deadline replaces the pending outcome of {what}"
         );
 
-        fixture.clock().set(running.call.deadline)?;
+        fixture.clock().set(running.call.deadline())?;
         backend.resolve(deadline_of(running.call_id())).await?;
         assert_eq!(
             the_pending_outcomes(backend, running.call_id()).await?,
@@ -884,7 +885,7 @@ async fn timed_out_before_its_deadline<B: Backend>(
     let backend = fixture.backend();
     let mut call = call_with_timers(backend, &create(), Some(5_000), Some(5_000)).await?;
     call.record.stop_grace_ms = u64::try_from(STOP_GRACE.as_millis()).unwrap_or(u64::MAX);
-    call.deadline = later(conformance_start(), ATTEMPT_LEASE_TTL);
+    call.timeout = ATTEMPT_LEASE_TTL;
     let running = run(fixture, call).await?;
     fixture
         .clock()
@@ -908,7 +909,7 @@ async fn timed_out_at_its_deadline<B: Backend>(
     pending: &Outcome,
 ) -> Result<super::scenarios::Running, ConformanceError> {
     let running = timed_out_before_its_deadline(fixture, reason, pending).await?;
-    fixture.clock().set(running.call.deadline)?;
+    fixture.clock().set(running.call.deadline())?;
     Ok(running)
 }
 
@@ -968,7 +969,7 @@ pub async fn f226_the_end_of_an_attempt_a_timer_stopped_before_the_call_deadline
             );
             fixture
                 .clock()
-                .set(earlier(running.call.deadline, ONE_MICROSECOND))?;
+                .set(earlier(running.call.deadline(), ONE_MICROSECOND))?;
 
             end.ends(backend, &running.attempt()).await?;
 
@@ -1006,7 +1007,7 @@ pub async fn f227_a_cancel_at_or_after_the_call_deadline_of_a_call_with_no_pendi
         let fixture = ConformanceFixture::new(factory).await?;
         let backend = fixture.backend();
         let running = run(&fixture, short(new_call(&create(), conformance_start()))).await?;
-        fixture.clock().set(running.call.deadline)?;
+        fixture.clock().set(running.call.deadline())?;
         if after_the_deadline {
             fixture.clock().advance(Duration::from_secs(1))?;
         }

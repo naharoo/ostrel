@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{
     Admission, CallRecordError, DedupRecordState, DedupSpec, Made, NewCall, QuotaTerms,
-    ValidatedCall, check_time_range, is_sampled, sampled_trace_id,
+    ValidatedCall, is_sampled, sampled_trace_id,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
@@ -22,8 +22,6 @@ use crate::ttl::{beyond_range, ttl_micros};
 pub(crate) enum AdmissionError {
     #[error(transparent)]
     Record(#[from] CallRecordError),
-    #[error("the deadline {deadline} of call {call_id} is beyond the backend time range")]
-    DeadlineBeyondRange { call_id: CallId, deadline: Ts },
     #[error("call {call_id} is already admitted as another call")]
     Reused { call_id: CallId },
     #[error("the dedup window of call {call_id} from {from} ends beyond the backend time range")]
@@ -37,7 +35,7 @@ impl From<AdmissionError> for BackendError {
             AdmissionError::Reused { .. } => Self::Conflict {
                 detail: error.to_string(),
             },
-            AdmissionError::DeadlineBeyondRange { .. } | AdmissionError::DedupWindow { .. } => {
+            AdmissionError::DedupWindow { .. } => {
                 Self::Invalid {
                     detail: error.to_string(),
                 }
@@ -103,6 +101,7 @@ impl QuotaColumns {
 pub(crate) struct Admitting<'c> {
     call: &'c NewCall,
     validated: ValidatedCall,
+    timeout: i64,
     dispatch_grace: i64,
     dedup: Option<String>,
     request_hash: Option<String>,
@@ -128,10 +127,7 @@ impl<'c> Admitting<'c> {
             .as_ref()
             .ok_or(CallRecordError::NoPolicy { call_id })
             .map_err(AdmissionError::from)?;
-        check_time_range(call.deadline).map_err(|beyond| AdmissionError::DeadlineBeyondRange {
-            call_id,
-            deadline: beyond.at,
-        })?;
+        let timeout = ttl_micros(call.timeout, "admit")?;
         let dispatch_grace = ttl_micros(call.dispatch_grace, "admit")?;
         let claim = call.dedup.zip(validated.dedup);
         let limits = &validated.group_limits;
@@ -141,6 +137,7 @@ impl<'c> Admitting<'c> {
             .unzip();
         Ok(Self {
             call,
+            timeout,
             dispatch_grace,
             dedup: claim.map(|(spec, _terms)| record_name(&call.op, &spec)),
             request_hash: claim.map(|(spec, _terms)| hex(&spec.request_hash)),
@@ -157,7 +154,6 @@ impl<'c> Admitting<'c> {
     pub(crate) async fn run(&self, backend: &PostgresBackend) -> Result<Admission> {
         let call = self.call;
         let init = call.record.encode_to_vec();
-        let deadline = call.deadline.unix_micros();
         let op = call.op.to_string();
         let call_id = call.call_id.to_string();
         let span_id = call.span_id.to_string();
@@ -190,7 +186,7 @@ impl<'c> Admitting<'c> {
                     (&call_id, Type::TEXT),
                     (&op, Type::TEXT),
                     (&init, Type::BYTEA),
-                    (&deadline, Type::INT8),
+                    (&self.timeout, Type::INT8),
                     (&self.dispatch_grace, Type::INT8),
                     (&attempt_timeout, Type::INT8),
                     (&progress_interval, Type::INT8),
@@ -233,6 +229,8 @@ impl<'c> Admitting<'c> {
             "admitted" => Ok(Admission::Admitted {
                 call_id,
                 made: Made::New,
+                admitted_at: ts_from_micros(column(row, 5)?)?,
+                deadline: ts_from_micros(column(row, 7)?)?,
             }),
             "exists" => self.replay(row),
             "attached" => Ok(Admission::Attached {
@@ -258,11 +256,12 @@ impl<'c> Admitting<'c> {
             }
             .into()),
             "beyond_time_range" => Err(beyond_range(column(row, 5)?, self.call.dispatch_grace)?),
+            "timeout_beyond_time_range" => Err(beyond_range(column(row, 5)?, self.call.timeout)?),
             _ => Err(unexpected("admit", "a known outcome")),
         }
     }
 
-    /// A call id admitted already is a replay when it was sent with the same record, deadline, dispatch grace and
+    /// A call id admitted already is a replay when it was sent with the same record, timeout, dispatch grace and
     /// claim, and a conflict otherwise.
     fn replay(&self, row: &tokio_postgres::Row) -> Result<Admission> {
         let claim: Option<String> = column(row, 9)?;
@@ -271,6 +270,8 @@ impl<'c> Admitting<'c> {
             Ok(Admission::Admitted {
                 call_id: self.call.call_id,
                 made: Made::Replay,
+                admitted_at: ts_from_micros(column(row, 5)?)?,
+                deadline: ts_from_micros(column(row, 7)?)?,
             })
         } else {
             Err(AdmissionError::Reused {
@@ -316,10 +317,11 @@ impl<'c> Admitting<'c> {
         let init: Vec<u8> = column(row, 6)?;
         let record = CallRecordInit::decode(init.as_slice())
             .map_err(|_undecodable| unexpected("admit", "a call record that decodes"))?;
-        let deadline = ts_from_micros(column(row, 7)?)?;
+        let admitted_at: i64 = column(row, 5)?;
+        let deadline: i64 = column(row, 7)?;
         let dispatch_grace: i64 = column(row, 8)?;
         Ok(record == self.call.record
-            && deadline == self.call.deadline
+            && deadline.checked_sub(admitted_at) == Some(self.timeout)
             && dispatch_grace == self.dispatch_grace)
     }
 }

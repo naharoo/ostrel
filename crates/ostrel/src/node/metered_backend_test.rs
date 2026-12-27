@@ -204,15 +204,14 @@ fn later(at: Ts, by: Duration) -> Ts {
 }
 
 /// A unicast, at-most-once request-response call of the op, admitted at `admitted_at`.
-fn new_call(admitted_at: Ts) -> NewCall {
+fn new_call() -> NewCall {
     new_call_of(
-        admitted_at,
         ExchangePattern::RequestResponse,
         Dispatch::Unicast,
     )
 }
 
-fn new_call_of(admitted_at: Ts, pattern: ExchangePattern, dispatch: Dispatch) -> NewCall {
+fn new_call_of(pattern: ExchangePattern, dispatch: Dispatch) -> NewCall {
     let call_id = CallId::generate();
     NewCall {
         forwarded_token: None,
@@ -246,7 +245,7 @@ fn new_call_of(admitted_at: Ts, pattern: ExchangePattern, dispatch: Dispatch) ->
             }),
             ..CallRecordInit::default()
         },
-        deadline: later(admitted_at, CALL_TIMEOUT),
+        timeout: CALL_TIMEOUT,
         dispatch_grace: DISPATCH_GRACE,
         dedup: None,
         quotas: Vec::new(),
@@ -261,7 +260,7 @@ async fn admitted(world: &World) -> CallId {
 }
 
 async fn admitted_with_trace(world: &World, traceparent: &str) -> CallId {
-    let mut call = new_call(world.backend_time());
+    let mut call = new_call();
     if let Some(trace) = call.record.trace.as_mut() {
         traceparent.clone_into(&mut trace.traceparent);
     }
@@ -973,9 +972,7 @@ async fn a_resolution_is_counted_under_the_pattern_and_the_group_its_move_names(
         .register(registration)
         .await
         .expect("the registration is written");
-    let call = new_call_of(
-        world.backend_time(),
-        ExchangePattern::RequestStream,
+    let call = new_call_of(ExchangePattern::RequestStream,
         Dispatch::Unicast,
     );
     let call_id = call.call_id;
@@ -1048,9 +1045,7 @@ async fn each_branch_of_a_broadcast_is_counted_under_its_own_group() {
     let world = world().await;
     let eu = GroupName::try_from("eu").expect("a group name");
     let us = GroupName::try_from("us").expect("a group name");
-    let call = new_call_of(
-        world.backend_time(),
-        ExchangePattern::StreamRequest,
+    let call = new_call_of(ExchangePattern::StreamRequest,
         Dispatch::Broadcast,
     );
     let call_id = call.call_id;
@@ -1612,9 +1607,7 @@ async fn a_broadcast_has_an_attempt_span_per_branch_under_the_one_call_span_that
     let world = world().await;
     let eu = GroupName::try_from("eu").expect("a group name");
     let us = GroupName::try_from("us").expect("a group name");
-    let call = new_call_of(
-        world.backend_time(),
-        ExchangePattern::StreamRequest,
+    let call = new_call_of(ExchangePattern::StreamRequest,
         Dispatch::Broadcast,
     );
     let call_id = call.call_id;
@@ -1689,7 +1682,7 @@ async fn a_result_that_wins_describes_the_live_attempt_it_superseded_with_its_ow
         .register(registration.clone())
         .await
         .expect("the registration is written");
-    let mut call = new_call(world.backend_time());
+    let mut call = new_call();
     call.record
         .policy
         .as_mut()
@@ -1946,7 +1939,7 @@ async fn the_call_and_attempt_spans_show_the_stored_attributes_of_the_user_that_
         .register(registration.clone())
         .await
         .expect("the registration is written");
-    let mut call = new_call(world.backend_time());
+    let mut call = new_call();
     call.record.trace_user_attributes = Some(TraceUserAttributes {
         entries: vec![
             stored_attribute("plan", Value::Text("gold".to_owned())),
@@ -2474,7 +2467,7 @@ async fn a_stop_grace_that_expired_describes_the_stopping_attempt_and_the_call_i
         .register(registration.clone())
         .await
         .expect("the registration is written");
-    let mut call = new_call(world.backend_time());
+    let mut call = new_call();
     call.record.stop_grace_ms = 5_000;
     let call_id = call.call_id;
     world

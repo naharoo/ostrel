@@ -77,7 +77,7 @@ async fn the_capabilities_of_a_connected_backend_follow_its_notification_setting
     assert_eq!(off.capabilities(), &capabilities(false));
 }
 
-fn a_call(op: &OpId, now: Ts) -> NewCall {
+fn a_call(op: &OpId) -> NewCall {
     let call_id = CallId::generate();
     NewCall {
         call_id,
@@ -97,7 +97,7 @@ fn a_call(op: &OpId, now: Ts) -> NewCall {
             ..CallRecordInit::default()
         },
         forwarded_token: None,
-        deadline: Ts::try_from(now.unix_micros() + 60_000_000).unwrap(),
+        timeout: Duration::from_secs(60),
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
@@ -166,7 +166,7 @@ async fn use_every_group_built(backend: &PostgresBackend) {
         .delete_contract(&package, Seq::from(1), &BTreeSet::from([op.clone()]))
         .await
         .unwrap();
-    let admitted = a_call(&op, backend.now().await.unwrap());
+    let admitted = a_call(&op);
     backend.admit(admitted.clone()).await.unwrap();
     backend.call(&admitted.call_id).await.unwrap();
     backend
@@ -217,7 +217,7 @@ async fn use_results_streams_keys_and_audit(
         .await
         .unwrap();
     backend.call_status(admitted).await.unwrap();
-    let mut streaming = a_call(op, now);
+    let mut streaming = a_call(op);
     streaming.record.exchange_pattern = ExchangePattern::Channel.into();
     backend.admit(streaming.clone()).await.unwrap();
     let up = StreamRef {
@@ -308,7 +308,7 @@ async fn use_the_call_path(backend: &PostgresBackend, op: &OpId) {
         collect: None,
         prefer: None,
     };
-    let waiting = a_call(op, now);
+    let waiting = a_call(op);
     backend.admit(waiting.clone()).await.unwrap();
     backend
         .wait_one(
@@ -318,7 +318,7 @@ async fn use_the_call_path(backend: &PostgresBackend, op: &OpId) {
         )
         .await
         .unwrap();
-    let queued = a_call(op, now);
+    let queued = a_call(op);
     backend.admit(queued.clone()).await.unwrap();
     backend
         .dispatch(&queued.call_id, to_group(2))
@@ -336,7 +336,7 @@ async fn use_the_call_path(backend: &PostgresBackend, op: &OpId) {
         })
         .await
         .unwrap();
-    let stepped = a_call(op, now);
+    let stepped = a_call(op);
     backend.admit(stepped.clone()).await.unwrap();
     backend
         .dispatch_and_claim(

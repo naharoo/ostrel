@@ -2,6 +2,7 @@
 //! response of each `OK`, in the order of the dispatch, until the decision fixes the snapshot `Final` carries.
 
 use crate::conformance::samples::redelivery_until;
+use crate::conformance::samples::SampleDeadline as _;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -203,7 +204,7 @@ pub async fn f233_a_branch_that_retried_is_read_once_with_its_final_outcome_and_
 
     fixture.clock().set(retry_at)?;
     backend
-        .dispatch(&id, retry_branch("eu", 2, fleet.call.deadline))
+        .dispatch(&id, retry_branch("eu", 2, fleet.call.deadline()))
         .await?;
     claim_one(
         backend,
@@ -304,7 +305,7 @@ async fn f233_a_redelivered_branch_is_not_read_while_it_is_queued_again<F: Backe
         .complete(
             &fleet.attempt("us", 1),
             app_error(true),
-            redelivery_until(fleet.call.deadline),
+            redelivery_until(fleet.call.deadline()),
         )
         .await?;
     assert_eq!(
@@ -430,7 +431,7 @@ pub async fn f235_a_call_that_is_not_a_dispatched_broadcast_has_no_ended_branch_
     backend
         .dispatch(
             &unicast.call_id,
-            dispatch_to(&group("eu"), unicast.deadline),
+            dispatch_to(&group("eu"), unicast.deadline()),
         )
         .await?;
     let claimed = backend
@@ -813,7 +814,7 @@ pub async fn f237_the_step_that_decides_a_broadcast_announces_the_call_once_whet
     let fleet = alone_and_running(&fixture, &["eu"], CollectRule::All).await?;
     let id = fleet.call_id();
     let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
-    fixture.clock().set(fleet.call.deadline)?;
+    fixture.clock().set(fleet.call.deadline())?;
     backend.resolve(deadline_of(id)).await?;
     let record = fleet.record(backend).await?;
     assert_eq!(
@@ -881,7 +882,7 @@ pub async fn f237_the_step_that_decides_a_broadcast_announces_the_call_once_whet
     let id = fleet.call_id();
     fleet.claim_all(backend, &["eu"]).await?;
     let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
-    fixture.clock().set(fleet.call.deadline)?;
+    fixture.clock().set(fleet.call.deadline())?;
     backend.resolve(deadline_of(id)).await?;
     announced_running(
         &mut events,

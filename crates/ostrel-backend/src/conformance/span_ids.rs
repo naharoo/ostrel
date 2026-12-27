@@ -1,6 +1,7 @@
 //! The span ids a Backend stores: one on each call and one on each attempt, drawn by the node and kept as given.
 
 use ostrel_values::NodeId;
+use crate::conformance::samples::{SampleDeadline as _, admission_of};
 
 use super::dedup::{concurrently, idempotent};
 use super::samples::{
@@ -31,7 +32,7 @@ async fn queued_with_span<B: Backend>(
                     group: group(GROUP),
                     span_id: span_id(span_seed),
                 },
-                ..dispatch_to(&group(GROUP), call.deadline)
+                ..dispatch_to(&group(GROUP), call.deadline())
             },
         )
         .await?;
@@ -106,17 +107,11 @@ pub async fn f253_an_admission_that_replays_or_joins_a_call_leaves_the_span_id_s
 
     assert_eq!(
         admitted,
-        Admission::Admitted {
-            call_id: first.call_id,
-            made: Made::New
-        }
+        admission_of(&first, Made::New, conformance_start())
     );
     assert_eq!(
         replayed,
-        Admission::Admitted {
-            call_id: first.call_id,
-            made: Made::Replay
-        },
+        admission_of(&first, Made::Replay, conformance_start()),
         "the repeat made nothing"
     );
     assert_eq!(

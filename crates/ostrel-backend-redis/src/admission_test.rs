@@ -51,15 +51,30 @@ fn internal(error: &BackendError) -> &RedisBackendError {
     source.downcast_ref::<RedisBackendError>().unwrap()
 }
 
-/// The reply of `admit` for a call id admitted already with `call`'s record, deadline and dispatch grace.
+/// The time the replies of `admit` for a call admitted already say it was admitted at.
+const STORED_AT_MICROS: i64 = 1_000_000;
+
+/// What a replay of `call` is answered, with the times of its first admission.
+fn replay_of(call: &NewCall) -> Admission {
+    Admission::Admitted {
+        call_id: call.call_id,
+        made: Made::Replay,
+        admitted_at: ts(STORED_AT_MICROS),
+        deadline: ts(STORED_AT_MICROS + i64::try_from(call.timeout.as_micros()).unwrap()),
+    }
+}
+
+/// The reply of `admit` for a call id admitted already with `call`'s record, timeout and dispatch grace.
 fn stored(call: &NewCall) -> Value {
     Value::Array(vec![
         text("exists"),
         Value::BulkString(call.record.encode_to_vec()),
-        Value::Int(call.deadline.unix_micros()),
+        Value::Int(i64::try_from(call.timeout.as_micros()).unwrap()),
         Value::Int(i64::try_from(call.dispatch_grace.as_micros()).unwrap()),
         text(""),
         text(""),
+        Value::Int(STORED_AT_MICROS),
+        Value::Int(STORED_AT_MICROS + i64::try_from(call.timeout.as_micros()).unwrap()),
     ])
 }
 
@@ -79,7 +94,7 @@ fn admit_sends_the_call_its_encoded_record_its_deadline_and_its_grace_in_microse
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text("")
             .text("")
@@ -125,7 +140,7 @@ fn admit_sends_the_exchange_pattern_of_the_call_as_its_number() {
                 .text(call.call_id)
                 .text(crate::test_support::CREATE)
                 .bytes(&call.record.encode_to_vec())
-                .text(61_000_000)
+                .text(60_000_000)
                 .text(5_000_000)
                 .text("")
                 .text("")
@@ -175,7 +190,7 @@ fn admit_sends_the_idle_timeout_of_a_streaming_policy_in_microseconds_and_none_f
             .text(streaming.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&streaming.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text("")
             .text("")
@@ -207,7 +222,7 @@ fn admit_sends_the_idle_timeout_of_a_streaming_policy_in_microseconds_and_none_f
             .text(idle_less.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&idle_less.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text("")
             .text("")
@@ -248,7 +263,7 @@ fn admit_sends_the_node_of_the_callers_stream_before_the_quotas() {
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text("")
             .text("")
@@ -291,7 +306,7 @@ fn admit_sends_the_attempt_timers_in_microseconds() {
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text(20_000)
             .text(10_000)
@@ -332,7 +347,7 @@ fn admit_sends_the_stop_grace_in_microseconds() {
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text("")
             .text("")
@@ -460,7 +475,7 @@ fn an_attempt_timer_of_any_length_is_accepted_as_it_merely_never_comes_due() {
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text(u128::from(u64::MAX) * 1_000)
             .text("")
@@ -501,7 +516,7 @@ fn a_stop_grace_of_any_length_is_accepted_as_it_merely_never_ends() {
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text("")
             .text("")
@@ -541,7 +556,7 @@ fn a_broadcast_call_is_sent_with_its_dispatch() {
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text("")
             .text("")
@@ -586,7 +601,7 @@ fn the_group_limits_of_a_call_are_sent_for_the_claims_that_look_them_up() {
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(call.deadline)
+            .text(call.timeout.as_micros())
             .text(5_000_000)
             .text("")
             .text("")
@@ -638,7 +653,7 @@ fn group_limits_without_a_limit_are_no_limit() {
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(call.deadline)
+            .text(call.timeout.as_micros())
             .text(5_000_000)
             .text("")
             .text("")
@@ -693,9 +708,9 @@ fn a_dispatch_grace_the_backend_cannot_represent_is_rejected() {
 }
 
 #[test]
-fn a_deadline_beyond_the_backend_time_range_is_rejected() {
+fn a_timeout_beyond_the_backend_time_range_is_rejected() {
     let at_limit = NewCall {
-        deadline: ts(MAX_EXACT_INTEGER),
+        timeout: Duration::from_micros(MAX_EXACT_INTEGER.unsigned_abs()),
         ..sample_call()
     };
     assert_eq!(
@@ -704,7 +719,7 @@ fn a_deadline_beyond_the_backend_time_range_is_rejected() {
             .text(at_limit.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&at_limit.record.encode_to_vec())
-            .text(at_limit.deadline)
+            .text(at_limit.timeout.as_micros())
             .text(5_000_000)
             .text("")
             .text("")
@@ -732,15 +747,14 @@ fn a_deadline_beyond_the_backend_time_range_is_rejected() {
     );
 
     let beyond = NewCall {
-        deadline: ts(MAX_EXACT_INTEGER + 1),
+        timeout: Duration::from_micros(MAX_EXACT_INTEGER.unsigned_abs() + 1),
         ..sample_call()
     };
     assert_eq!(
         rejection(&beyond),
-        AdmissionError::DeadlineBeyondRange {
-            call_id: beyond.call_id,
-            deadline: beyond.deadline,
-        }
+        AdmissionError::Timeout(TtlError::TooLong {
+            ttl: beyond.timeout
+        })
     );
 }
 
@@ -790,12 +804,12 @@ fn a_rejected_call_is_an_invalid_request_saying_why() {
             format!("the policy snapshot of call {call_id} has a zero progress interval"),
         ),
         (
-            AdmissionError::DeadlineBeyondRange {
-                call_id,
-                deadline: ts(MAX_EXACT_INTEGER + 1),
-            },
+            AdmissionError::Timeout(TtlError::TooLong {
+                ttl: Duration::from_micros(MAX_EXACT_INTEGER.unsigned_abs() + 1),
+            }),
             format!(
-                "the deadline 9007199254740993 of call {call_id} is beyond the backend time range"
+                "the timeout of the call is unusable: a ttl of {:?} is longer than the backend time range",
+                Duration::from_micros(MAX_EXACT_INTEGER.unsigned_abs() + 1)
             ),
         ),
         (
@@ -831,13 +845,22 @@ fn a_call_id_admitted_as_another_call_is_a_conflict() {
 fn a_new_call_is_admitted() {
     let call = sample_call();
 
-    let admission = outcome(&call, Value::Array(vec![text("admitted")])).unwrap();
+    let admission = outcome(
+        &call,
+        Value::Array(vec![
+            text("admitted"),
+            Value::Int(7),
+            Value::Int(7 + i64::try_from(call.timeout.as_micros()).unwrap()),
+        ]),
+    ).unwrap();
 
     assert_eq!(
         admission,
         Admission::Admitted {
             call_id: call.call_id,
-            made: Made::New
+            made: Made::New,
+            admitted_at: ts(7),
+            deadline: ts(7 + i64::try_from(call.timeout.as_micros()).unwrap()),
         }
     );
 }
@@ -850,10 +873,7 @@ fn a_replay_of_the_admitted_call_is_admitted() {
 
     assert_eq!(
         admission,
-        Admission::Admitted {
-            call_id: call.call_id,
-            made: Made::Replay
-        }
+        replay_of(&call)
     );
 }
 
@@ -869,7 +889,7 @@ fn a_call_id_admitted_with_another_record_deadline_or_grace_is_a_conflict() {
             ..call.clone()
         },
         NewCall {
-            deadline: ts(62_000_000),
+            timeout: Duration::from_secs(61),
             ..call.clone()
         },
         NewCall {
@@ -895,7 +915,7 @@ fn an_admitted_call_whose_stored_record_does_not_decode_is_unexpected() {
     let reply = Value::Array(vec![
         text("exists"),
         Value::BulkString(vec![0xff]),
-        Value::Int(61_000_000),
+        Value::Int(60_000_000),
         Value::Int(5_000_000),
     ]);
 
@@ -955,7 +975,7 @@ fn admit_sends_the_result_retention_in_microseconds() {
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text("")
             .text("")
@@ -995,7 +1015,7 @@ fn a_result_retention_of_any_length_is_accepted_as_it_merely_never_ends() {
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text("")
             .text("")
@@ -1038,7 +1058,7 @@ fn admit_sends_the_tenant_scope_and_client_the_calls_listing_filters_on() {
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text("")
             .text("")
@@ -1099,7 +1119,7 @@ fn admit_sends_the_key_the_request_hash_the_window_and_the_cache_limit_of_a_dedu
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text("")
             .text("")
@@ -1175,7 +1195,7 @@ fn stored_claiming(call: &NewCall) -> Value {
     Value::Array(vec![
         text("exists"),
         Value::BulkString(call.record.encode_to_vec()),
-        Value::Int(call.deadline.unix_micros()),
+        Value::Int(i64::try_from(call.timeout.as_micros()).unwrap()),
         Value::Int(i64::try_from(call.dispatch_grace.as_micros()).unwrap()),
         text(&format!(
             "{}:{}:{}",
@@ -1184,6 +1204,8 @@ fn stored_claiming(call: &NewCall) -> Value {
             hash_text(KEY)
         )),
         text(&crate::dedup::hex(&spec.request_hash)),
+        Value::Int(STORED_AT_MICROS),
+        Value::Int(STORED_AT_MICROS + i64::try_from(call.timeout.as_micros()).unwrap()),
     ])
 }
 
@@ -1193,10 +1215,7 @@ fn a_call_that_claims_a_key_and_is_sent_again_is_a_replay_only_with_the_same_cla
 
     assert_eq!(
         outcome(&call, stored_claiming(&call)).unwrap(),
-        Admission::Admitted {
-            call_id: call.call_id,
-            made: Made::Replay
-        }
+        replay_of(&call)
     );
     let other_request = NewCall {
         dedup: idempotent_call(8).dedup,
@@ -1391,7 +1410,7 @@ fn admit_sends_each_quota_of_the_call_after_the_dedup_claim() {
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text("")
             .text("")
@@ -1494,7 +1513,7 @@ fn admit_sends_the_span_id_of_the_call_as_sixteen_hex_digits_before_the_quotas()
             .text(call.call_id)
             .text(crate::test_support::CREATE)
             .bytes(&call.record.encode_to_vec())
-            .text(61_000_000)
+            .text(60_000_000)
             .text(5_000_000)
             .text("")
             .text("")

@@ -135,10 +135,7 @@ async fn an_admission_waits_for_the_lock_of_its_call_id_and_is_admitted_once_rel
 
     assert_eq!(
         admitted?,
-        Admission::Admitted {
-            call_id: new.call_id,
-            made: Made::New
-        }
+        crate::admission::admission_of(&new, Made::New)?
     );
     Ok(())
 }
@@ -159,10 +156,7 @@ async fn an_admission_waits_for_the_lock_of_its_dedup_record_and_is_admitted_onc
 
     assert_eq!(
         admitted?,
-        Admission::Admitted {
-            call_id: new.call_id,
-            made: Made::New
-        }
+        crate::admission::admission_of(&new, Made::New)?
     );
     Ok(())
 }
@@ -189,10 +183,7 @@ async fn an_admission_waits_for_the_lock_of_each_kind_of_quota_key_and_is_admitt
 
         assert_eq!(
             admitted?,
-            Admission::Admitted {
-                call_id: new.call_id,
-                made: Made::New
-            },
+            crate::admission::admission_of(&new, Made::New)?,
             "{kind}"
         );
     }
@@ -254,10 +245,7 @@ async fn quota_keys_are_locked_in_the_order_of_their_hashes_whatever_order_the_c
     );
     assert_eq!(
         admitted,
-        Admission::Admitted {
-            call_id: new.call_id,
-            made: Made::New
-        }
+        crate::admission::admission_of(&new, Made::New)?
     );
     Ok(())
 }
@@ -351,7 +339,7 @@ async fn a_batch_of_waits_takes_its_call_rows_in_the_order_of_their_ids_whatever
     let [low, high] = <[_; 2]>::try_from(calls).map_err(|_other| "two calls")?;
     let entry = |new: &NewCall| WaitEntry {
         call: new.call_id,
-        until: new.deadline,
+        until: crate::admission::deadline_of(new).expect("a deadline in range"),
         recheck_at: None,
     };
     let sent = [entry(&high), entry(&low)];
@@ -409,7 +397,7 @@ async fn a_batch_of_waits_locks_only_the_rows_that_were_there_when_it_took_its_l
     rig.backend.admit(low.clone()).await?;
     let entry = |new: &NewCall| WaitEntry {
         call: new.call_id,
-        until: new.deadline,
+        until: crate::admission::deadline_of(new).expect("a deadline in range"),
         recheck_at: None,
     };
     let sent = [entry(&low), entry(&high)];

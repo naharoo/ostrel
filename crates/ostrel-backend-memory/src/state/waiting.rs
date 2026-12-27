@@ -68,7 +68,7 @@ impl State {
         else {
             return Ok(Transition::Stale);
         };
-        let deadline = stored.admitted().deadline;
+        let deadline = stored.deadline();
         if until > deadline {
             return Err(WaitError::BeyondDeadline {
                 call_id: *call_id,

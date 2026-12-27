@@ -153,7 +153,7 @@ pub(crate) const ATTEMPT_LEASE_TTL: Duration = Duration::from_secs(30);
 /// [`CALL_TIMEOUT`] later, it keeps its result for [`RESULT_RETENTION`], it has no attempt timeout, progress
 /// interval or idempotency key, and its request,
 /// metadata, forward blob and trace name the call, so every call's are its own.
-pub(crate) fn new_call(op: &OpId, admitted_at: Ts) -> NewCall {
+pub(crate) fn new_call(op: &OpId, _admitted_at: Ts) -> NewCall {
     let call_id = CallId::generate();
     NewCall {
         call_id,
@@ -187,7 +187,7 @@ pub(crate) fn new_call(op: &OpId, admitted_at: Ts) -> NewCall {
             ..CallRecordInit::default()
         },
         forwarded_token: None,
-        deadline: later(admitted_at, CALL_TIMEOUT),
+        timeout: CALL_TIMEOUT,
         dispatch_grace: DISPATCH_GRACE,
         dedup: None,
         quotas: Vec::new(),
@@ -370,3 +370,39 @@ where
 #[cfg(test)]
 #[path = "samples_test.rs"]
 mod samples_test;
+
+/// The deadline a sample call has when it is admitted at the start of a conformance run, where every sample call
+/// is admitted unless its test moves the clock first.
+pub(crate) trait SampleDeadline {
+    fn deadline(&self) -> Ts;
+}
+
+impl SampleDeadline for NewCall {
+    fn deadline(&self) -> Ts {
+        later(conformance_start(), self.timeout)
+    }
+}
+
+/// What `admit` answers for `call` made at `admitted_at`, the time of the step that admitted it.
+pub(crate) fn admission_of(
+    call: &NewCall,
+    made: crate::types::Made,
+    admitted_at: Ts,
+) -> crate::types::Admission {
+    crate::types::Admission::Admitted {
+        call_id: call.call_id,
+        made,
+        admitted_at,
+        deadline: later(admitted_at, call.timeout),
+    }
+}
+
+/// The timeout that puts the deadline of a call admitted at the start of a conformance run at `deadline`.
+pub(crate) fn timeout_from_start_to(deadline: Ts) -> Duration {
+    Duration::from_micros(
+        deadline
+            .unix_micros()
+            .saturating_sub(conformance_start().unix_micros())
+            .unsigned_abs(),
+    )
+}

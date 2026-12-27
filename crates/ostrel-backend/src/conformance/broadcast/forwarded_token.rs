@@ -1,6 +1,7 @@
 //! The forwarded token of a Broadcast reaches every branch and is deleted when the call becomes terminal.
 
 use super::{Fleet, broadcast_call, start_call};
+use crate::conformance::samples::SampleDeadline as _;
 use crate::Backend;
 use crate::conformance::forwarded_token::{
     assert_ended_without_it, assert_held, assert_replay_carries_none, assert_replay_carries_token,
@@ -171,7 +172,7 @@ pub async fn f353_a_broadcast_hands_its_token_to_every_branch_and_deletes_it_whe
     let backend = undispatched.backend();
     let call = with_token(broadcast_call(conformance_start()));
     backend.admit(call.clone()).await?;
-    undispatched.clock().set(call.deadline)?;
+    undispatched.clock().set(call.deadline())?;
     let ending = backend.resolve(deadline_of(call.call_id)).await?;
     assert!(
         matches!(ending, Transition::Applied(_)),

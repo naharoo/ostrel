@@ -2,6 +2,7 @@
 //! every claimed invocation of the call, and deleted when the call becomes terminal, whatever the ending.
 
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use bytes::Bytes;
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
@@ -361,7 +362,7 @@ pub async fn f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelive
         .complete(
             &running.attempt(),
             app_error(true),
-            redelivery_until(running.call.deadline),
+            redelivery_until(running.call.deadline()),
         )
         .await?;
     assert_eq!(
@@ -506,7 +507,7 @@ async fn a_deadline_ends_a_call_nobody_claimed<F: BackendFactory>(
     let backend = fixture.backend();
     let call = token_call(conformance_start());
     super::scenarios::queue(backend, &call).await?;
-    fixture.clock().set(call.deadline)?;
+    fixture.clock().set(call.deadline())?;
 
     applied(
         &backend.resolve(deadline_of(call.call_id)).await?,
@@ -685,7 +686,7 @@ async fn a_deadline_stops_the_attempt_and_its_end_ends_the_call<F: BackendFactor
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let running = run(&fixture, token_call(conformance_start())).await?;
-    fixture.clock().set(running.call.deadline)?;
+    fixture.clock().set(running.call.deadline())?;
 
     applied(
         &backend.resolve(deadline_of(running.call_id())).await?,

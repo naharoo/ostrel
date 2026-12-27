@@ -2,6 +2,7 @@
 //! a queue with nothing for anyone.
 
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use ostrel_gateway_proto::identifiers::AttemptRef;
 
@@ -49,7 +50,7 @@ async fn queue_avoiding<B: Backend>(
             &call.call_id,
             DispatchSpec {
                 avoid_session: Some(session(avoided)),
-                ..dispatch_to(&group(GROUP), call.deadline)
+                ..dispatch_to(&group(GROUP), call.deadline())
             },
         )
         .await?;

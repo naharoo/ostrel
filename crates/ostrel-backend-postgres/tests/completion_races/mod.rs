@@ -13,7 +13,7 @@ use crate::contention::{CONDITION_WITHIN, Gate, Rig, done, registration, rig};
 use crate::queues::{claiming, lock_call, to_group};
 use bytes::Bytes;
 use ostrel_backend::types::{
-    Admission, AttemptProgress, AttemptResult, AttemptState, CallSelector, CallState,
+    AttemptProgress, AttemptResult, AttemptState, CallSelector, CallState,
     CancelRequest, CancelResult, CollectRule, Completion, DedupSpec, DispatchSpec, Made, Next,
     Registration, Resolve, ResolveReason, ResolveTarget, SpanId, Target, Transition,
 };
@@ -1127,10 +1127,7 @@ async fn a_completion_of_an_expired_call_answers_gone_without_waiting_for_the_ad
         );
         assert_eq!(
             admitted,
-            Admission::Admitted {
-                call_id: new.call_id,
-                made: Made::New
-            }
+            crate::admission::admission_of(&new, Made::New)?
         );
         assert_eq!(attempts_of(&rig, &new.call_id).await?, 0);
         assert_eq!(
@@ -1210,10 +1207,7 @@ async fn a_completion_of_an_expired_call_answers_gone_while_the_admission_that_p
     );
     assert_eq!(
         admitted,
-        Admission::Admitted {
-            call_id: new.call_id,
-            made: Made::New
-        }
+        crate::admission::admission_of(&new, Made::New)?
     );
     assert_eq!(attempts_of(&rig, &new.call_id).await?, 0);
     assert_eq!(

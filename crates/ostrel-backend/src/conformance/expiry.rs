@@ -1,4 +1,5 @@
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
@@ -271,7 +272,7 @@ pub async fn f61_ack_expired_removes_entries_without_acting_on_their_subjects<F:
     let gone = node("1.0.0");
     backend.node_heartbeat(&gone, NODE_TTL).await?;
     let call = NewCall {
-        deadline: later(conformance_start(), NODE_TTL),
+        timeout: NODE_TTL,
         ..new_call(&create(), conformance_start())
     };
     backend.admit(call.clone()).await?;
@@ -547,12 +548,10 @@ pub async fn f63_every_record_is_absent_once_expired_without_a_sweep<F: BackendF
         vec![crate::types::AttemptState::Gone],
         "an attempt of an expired call is gone"
     );
+    let readmitted_at = backend.now().await?;
     assert_eq!(
         backend.admit(running.call.clone()).await?,
-        crate::types::Admission::Admitted {
-            call_id: running.call_id(),
-            made: crate::types::Made::New,
-        },
+        super::samples::admission_of(&running.call, crate::types::Made::New, readmitted_at),
         "the call id of an expired call is free to admit again"
     );
     assert_eq!(
@@ -607,7 +606,7 @@ pub async fn f73_the_dispatch_watchdog_dispatches_a_call_its_admitting_node_left
         vec![(ExpiryKind::Dispatch, ExpirySubject::Call(call.call_id))],
         "another reaper claims the watchdog once the dead reaper's claim ends"
     );
-    let spec = dispatch_to(&group(GROUP), call.deadline);
+    let spec = dispatch_to(&group(GROUP), call.deadline());
     assert!(
         matches!(
             backend.dispatch(&call.call_id, spec.clone()).await?,
@@ -721,7 +720,7 @@ pub async fn f99_a_queue_expiry_at_the_deadline_defers_to_deadline_handling<F: B
     let call = new_call(&create(), conformance_start());
     queue(backend, &call).await?;
 
-    fixture.clock().set(call.deadline)?;
+    fixture.clock().set(call.deadline())?;
 
     assert_queue_expiry_defers_to_the_deadline(
         &fixture,
@@ -757,7 +756,7 @@ pub async fn f103_a_queue_expiry_handled_after_the_deadline_defers_to_deadline_h
 
     fixture
         .clock()
-        .set(earlier(in_time.deadline, ONE_MICROSECOND))?;
+        .set(earlier(in_time.deadline(), ONE_MICROSECOND))?;
     assert!(
         matches!(
             backend
@@ -771,7 +770,7 @@ pub async fn f103_a_queue_expiry_handled_after_the_deadline_defers_to_deadline_h
         "a queue expiry handled just before the deadline applies"
     );
 
-    fixture.clock().set(late.deadline)?;
+    fixture.clock().set(late.deadline())?;
     assert_queue_expiry_defers_to_the_deadline(
         &fixture,
         &late,

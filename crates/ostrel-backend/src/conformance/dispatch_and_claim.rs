@@ -3,6 +3,7 @@
 //! and says why.
 
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
@@ -66,7 +67,7 @@ pub(super) async fn combined<B: Backend>(
     Ok(backend
         .dispatch_and_claim(
             &call.call_id,
-            dispatch_to(&r.group, call.deadline),
+            dispatch_to(&r.group, call.deadline()),
             local_claim(r, claim_id),
         )
         .await?)
@@ -126,7 +127,7 @@ pub async fn f432_dispatch_and_claim_leaves_what_a_dispatch_and_a_claim_leave<F:
     let r = responder(backend, "s1", GROUP_NAME, std::slice::from_ref(&create), 3).await?;
     let twin = admitted(backend, &create).await?;
     backend
-        .dispatch(&twin.call_id, dispatch_to(&r.group, twin.deadline))
+        .dispatch(&twin.call_id, dispatch_to(&r.group, twin.deadline()))
         .await?;
     backend
         .claim_invocations(super::samples::claim_request(&r, "twin-claim", 1))
@@ -257,7 +258,7 @@ pub async fn f433_dispatch_and_claim_uses_one_credit_and_wakes_nobody_with_a_que
     );
     let later = admitted(backend, &create).await?;
     backend
-        .dispatch(&later.call_id, dispatch_to(&r.group, later.deadline))
+        .dispatch(&later.call_id, dispatch_to(&r.group, later.deadline()))
         .await?;
     assert_eq!(
         next_event(&mut queue).await?,
@@ -304,7 +305,7 @@ pub async fn f434_dispatch_and_claim_is_idempotent_by_its_claim_id<F: BackendFac
     let for_another_registration = backend
         .dispatch_and_claim(
             &call.call_id,
-            dispatch_to(&other.group, call.deadline),
+            dispatch_to(&other.group, call.deadline()),
             local_claim(&other, "claim-1"),
         )
         .await;
@@ -316,7 +317,7 @@ pub async fn f434_dispatch_and_claim_is_idempotent_by_its_claim_id<F: BackendFac
     let for_another_call = backend
         .dispatch_and_claim(
             &second_call.call_id,
-            dispatch_to(&r.group, second_call.deadline),
+            dispatch_to(&r.group, second_call.deadline()),
             local_claim(&r, "claim-1"),
         )
         .await;
@@ -484,7 +485,7 @@ pub async fn f439_a_call_does_not_jump_an_older_invocation_the_registration_may_
     let r = responder(backend, "s1", GROUP_NAME, std::slice::from_ref(&create), 5).await?;
     let older = admitted(backend, &create).await?;
     backend
-        .dispatch(&older.call_id, dispatch_to(&r.group, older.deadline))
+        .dispatch(&older.call_id, dispatch_to(&r.group, older.deadline()))
         .await?;
     let newer = admitted(backend, &create).await?;
 
@@ -518,7 +519,7 @@ pub async fn f439_a_call_does_not_jump_an_older_invocation_the_registration_may_
                     allowed_groups: None,
                     span_id: super::samples::attempt_span_id(),
                 },
-                ..dispatch_to(&other_group.group, in_unassigned.deadline)
+                ..dispatch_to(&other_group.group, in_unassigned.deadline())
             },
         )
         .await?;
@@ -548,7 +549,7 @@ pub async fn f440_an_older_invocation_the_registration_may_not_claim_does_not_ho
             &avoiding.call_id,
             crate::types::DispatchSpec {
                 avoid_session: Some(r.session_id.clone()),
-                ..dispatch_to(&r.group, avoiding.deadline)
+                ..dispatch_to(&r.group, avoiding.deadline())
             },
         )
         .await?;
@@ -561,7 +562,7 @@ pub async fn f440_an_older_invocation_the_registration_may_not_claim_does_not_ho
                     allowed_groups: Some(vec![group("elsewhere")]),
                     span_id: super::samples::attempt_span_id(),
                 },
-                ..dispatch_to(&r.group, for_another_group.deadline)
+                ..dispatch_to(&r.group, for_another_group.deadline())
             },
         )
         .await?;
@@ -591,7 +592,7 @@ pub async fn f441_a_call_the_registration_is_kept_from_is_only_dispatched<F: Bac
                 &avoiding.call_id,
                 crate::types::DispatchSpec {
                     avoid_session: Some(r.session_id.clone()),
-                    ..dispatch_to(&r.group, avoiding.deadline)
+                    ..dispatch_to(&r.group, avoiding.deadline())
                 },
                 local_claim(&r, "claim-1"),
             )
@@ -609,7 +610,7 @@ pub async fn f441_a_call_the_registration_is_kept_from_is_only_dispatched<F: Bac
             labels: [("zone".to_owned(), "b".to_owned())].into(),
             wait: Duration::from_secs(10),
         }),
-        ..dispatch_to(&r.group, preferring.deadline)
+        ..dispatch_to(&r.group, preferring.deadline())
     };
     let (_, because) = only_dispatched(
         backend
@@ -627,7 +628,7 @@ pub async fn f441_a_call_the_registration_is_kept_from_is_only_dispatched<F: Bac
             labels: [("zone".to_owned(), "a".to_owned())].into(),
             wait: Duration::from_secs(10),
         }),
-        ..dispatch_to(&r.group, matching.deadline)
+        ..dispatch_to(&r.group, matching.deadline())
     };
     let older_in_queue = backend
         .claim_invocations(super::samples::claim_request(&r, "drain", 10))
@@ -659,7 +660,7 @@ async fn refuse_a_broadcast_call<B: Backend>(
     let refused = backend
         .dispatch_and_claim(
             &broadcast.call_id,
-            dispatch_to(&r.group, broadcast.deadline),
+            dispatch_to(&r.group, broadcast.deadline()),
             local_claim(r, "claim-4"),
         )
         .await;
@@ -691,23 +692,23 @@ pub async fn f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing<F: B
             }],
         },
         collect: Some(crate::types::CollectRule::All),
-        ..dispatch_to(&r.group, call.deadline)
+        ..dispatch_to(&r.group, call.deadline())
     };
     let to_the_unassigned_queue = crate::types::DispatchSpec {
         target: Target::Unassigned {
             allowed_groups: None,
             span_id: super::samples::attempt_span_id(),
         },
-        ..dispatch_to(&r.group, call.deadline)
+        ..dispatch_to(&r.group, call.deadline())
     };
-    let to_another_group = dispatch_to(&group("another"), call.deadline);
+    let to_another_group = dispatch_to(&group("another"), call.deadline());
     let beyond_range = crate::types::DispatchSpec {
         queue_expires_at: Ts::try_from(MAX_BACKEND_TIME_MICROS + 1).map_err(
             |_unrepresentable| ConformanceError::Setup {
                 what: "an instant beyond Backend time is representable",
             },
         )?,
-        ..dispatch_to(&r.group, call.deadline)
+        ..dispatch_to(&r.group, call.deadline())
     };
     for (what, spec) in [
         ("a Broadcast", to_every_group),
@@ -728,7 +729,7 @@ pub async fn f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing<F: B
     let refused = backend
         .dispatch_and_claim(
             &call.call_id,
-            dispatch_to(&r.group, call.deadline),
+            dispatch_to(&r.group, call.deadline()),
             zero_lease,
         )
         .await;
@@ -746,7 +747,7 @@ pub async fn f442_a_step_that_cannot_be_meant_is_invalid_and_writes_nothing<F: B
     let refused = backend
         .dispatch_and_claim(
             &another_op.call_id,
-            dispatch_to(&r.group, another_op.deadline),
+            dispatch_to(&r.group, another_op.deadline()),
             local_claim(&r, "claim-3"),
         )
         .await;
@@ -785,7 +786,7 @@ pub async fn f443_parallel_steps_for_one_group_hold_its_limit_exactly<F: Backend
             .map(|(number, call)| {
                 backend.dispatch_and_claim(
                     &call.call_id,
-                    dispatch_to(&r.group, call.deadline),
+                    dispatch_to(&r.group, call.deadline()),
                     local_claim(&r, &format!("claim-{number}")),
                 )
             })

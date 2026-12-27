@@ -2,6 +2,7 @@
 //! its id, atomically with the lookup, and a cancel sent again reports a replay.
 
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::Dispatch;
@@ -344,7 +345,7 @@ async fn a_broadcast_is_cancelled_as_by_its_id<F: BackendFactory>(
                     branches: branches_to(vec![group("eu"), group("us")]),
                 },
                 collect: Some(CollectRule::All),
-                ..dispatch_to(&group("unused"), call.deadline)
+                ..dispatch_to(&group("unused"), call.deadline())
             },
         )
         .await?;

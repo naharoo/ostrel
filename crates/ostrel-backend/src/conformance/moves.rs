@@ -1,4 +1,5 @@
 use std::time::Duration;
+use crate::conformance::samples::{SampleDeadline as _, admission_of};
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
@@ -12,7 +13,7 @@ use super::scenarios::{
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::Backend;
 use crate::types::{
-    Admission, AttemptMove, AttemptPhase, AttemptResult, CallMove, CallSelector, CallState,
+    AttemptMove, AttemptPhase, AttemptResult, CallMove, CallSelector, CallState,
     CancelRequest, CancelResult, Completion, Made, Moved, Next, Resolve, ResolveReason,
     ResolveTarget, Transition,
 };
@@ -97,27 +98,18 @@ pub async fn f132_admit_says_whether_it_made_the_call_or_replayed_its_admission<
 
     assert_eq!(
         backend.admit(call.clone()).await?,
-        Admission::Admitted {
-            call_id: call.call_id,
-            made: Made::New
-        },
+        admission_of(&call, Made::New, conformance_start()),
         "the first admit made the call"
     );
     assert_eq!(
         backend.admit(call.clone()).await?,
-        Admission::Admitted {
-            call_id: call.call_id,
-            made: Made::Replay
-        },
+        admission_of(&call, Made::Replay, conformance_start()),
         "the same call id sent again replayed the admission"
     );
     queue(backend, &new_call(&create(), conformance_start())).await?;
     assert_eq!(
         backend.admit(call.clone()).await?,
-        Admission::Admitted {
-            call_id: call.call_id,
-            made: Made::Replay
-        },
+        admission_of(&call, Made::Replay, conformance_start()),
         "a replay stays a replay while other calls are made"
     );
 
@@ -125,10 +117,7 @@ pub async fn f132_admit_says_whether_it_made_the_call_or_replayed_its_admission<
     fixture.faults().duplicate(1);
     assert_eq!(
         backend.admit(lost_answer.clone()).await?,
-        Admission::Admitted {
-            call_id: lost_answer.call_id,
-            made: Made::Replay
-        },
+        admission_of(&lost_answer, Made::Replay, conformance_start()),
         "an admit whose answer was lost and which was sent again reports a replay, not a second making"
     );
     assert_eq!(
@@ -146,7 +135,7 @@ pub async fn f133_dispatch_reports_the_call_moving_from_admitted_to_queued<F: Ba
     let backend = fixture.backend();
     let call = new_call(&create(), conformance_start());
     backend.admit(call.clone()).await?;
-    let spec = super::samples::dispatch_to(&super::samples::group(GROUP), call.deadline);
+    let spec = super::samples::dispatch_to(&super::samples::group(GROUP), call.deadline());
 
     assert_eq!(
         backend.dispatch(&call.call_id, spec.clone()).await?,
@@ -503,7 +492,7 @@ async fn the_deadline_ends_a_call_nobody_claimed_and_stops_a_running_one<F: Back
     let backend = fixture.backend();
     let unclaimed = new_call(&create(), conformance_start());
     backend.admit(unclaimed.clone()).await?;
-    fixture.clock().set(unclaimed.deadline)?;
+    fixture.clock().set(unclaimed.deadline())?;
 
     assert_eq!(
         backend
@@ -532,7 +521,7 @@ async fn the_deadline_ends_a_call_nobody_claimed_and_stops_a_running_one<F: Back
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let running = run(&fixture, new_call(&create(), conformance_start())).await?;
-    fixture.clock().set(running.call.deadline)?;
+    fixture.clock().set(running.call.deadline())?;
     assert_eq!(
         backend
             .resolve(of_call(

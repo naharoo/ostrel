@@ -26,6 +26,21 @@ pub(crate) fn at(micros: i64) -> Result<Ts, BoxError> {
     Ok(Ts::try_from(micros)?)
 }
 
+/// The deadline of `call` when it is admitted at [`START`], the time the rigs start at.
+pub(crate) fn deadline_of(call: &NewCall) -> Result<Ts, BoxError> {
+    at(START + i64::try_from(call.timeout.as_micros())?)
+}
+
+/// What the Backend answers to `call` made at [`START`], the time the rigs start at.
+pub(crate) fn admission_of(call: &NewCall, made: Made) -> Result<Admission, BoxError> {
+    Ok(Admission::Admitted {
+        call_id: call.call_id,
+        made,
+        admitted_at: at(START)?,
+        deadline: deadline_of(call)?,
+    })
+}
+
 pub(crate) fn call(token: Option<&'static [u8]>) -> Result<NewCall, BoxError> {
     let call_id = CallId::generate();
     let op: OpId = OP.parse()?;
@@ -60,7 +75,7 @@ pub(crate) fn call(token: Option<&'static [u8]>) -> Result<NewCall, BoxError> {
             ..CallRecordInit::default()
         },
         forwarded_token: token.map(|token| ForwardedToken::new(Bytes::from_static(token))),
-        deadline: at(START + 60_000_000)?,
+        timeout: Duration::from_secs(60),
         dispatch_grace: GRACE,
         dedup: None,
         quotas: Vec::new(),
@@ -103,10 +118,7 @@ async fn an_admitted_call_is_read_back_as_it_was_admitted_in_the_admitted_state_
 
     assert_eq!(
         admission,
-        Admission::Admitted {
-            call_id: admitted.call_id,
-            made: Made::New
-        }
+        admission_of(&admitted, Made::New)?
     );
     assert_eq!(
         rig.backend.call(&admitted.call_id).await?,
@@ -115,7 +127,7 @@ async fn an_admitted_call_is_read_back_as_it_was_admitted_in_the_admitted_state_
             forwarded_token: admitted.forwarded_token.clone(),
             dedup: None,
             admitted_at: at(START)?,
-            deadline: admitted.deadline,
+            deadline: deadline_of(&admitted)?,
             wait_until: None,
             state: CallState::Admitted,
             cancel: None,
@@ -159,10 +171,7 @@ async fn a_call_sent_again_is_a_replay_and_another_record_under_its_id_is_refuse
 
     assert_eq!(
         replay,
-        Admission::Admitted {
-            call_id: admitted.call_id,
-            made: Made::Replay
-        }
+        admission_of(&admitted, Made::Replay)?
     );
     assert!(
         matches!(&refused, Err(BackendError::Conflict { detail }) if *detail == format!("call {} is already admitted as another call", admitted.call_id)),
@@ -208,10 +217,7 @@ async fn a_rate_quota_refuses_the_call_after_its_burst_with_the_time_to_wait_and
     );
     assert_eq!(
         admitted,
-        Admission::Admitted {
-            call_id: second.call_id,
-            made: Made::New
-        }
+        admission_of(&second, Made::New)?
     );
     Ok(())
 }
@@ -322,7 +328,9 @@ async fn a_deadline_beyond_the_time_range_is_refused_as_invalid_and_writes_nothi
 -> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(30)).await?;
     let mut beyond = call(None)?;
-    beyond.deadline = at(ostrel_backend::types::MAX_BACKEND_TIME_MICROS + 1)?;
+    beyond.timeout = Duration::from_micros(
+        (ostrel_backend::types::MAX_BACKEND_TIME_MICROS + 1 - START).unsigned_abs(),
+    );
 
     let refused = rig.backend.admit(beyond.clone()).await;
 
@@ -354,10 +362,7 @@ async fn a_dedup_record_in_flight_whose_call_is_gone_is_not_held_and_the_next_ke
 
     assert_eq!(
         admission,
-        Admission::Admitted {
-            call_id: successor.call_id,
-            made: Made::New
-        }
+        admission_of(&successor, Made::New)?
     );
     assert_eq!(
         rig.count(&format!(
@@ -508,7 +513,7 @@ async fn a_wait_for_a_call_that_is_unknown_is_stale_and_one_the_call_cannot_keep
     assert_eq!(unknown, Transition::Stale);
     assert!(
         matches!(&late, Err(BackendError::Invalid { detail }) if *detail == format!(
-            "the wait of call {} ends at {beyond_deadline}, after its deadline {}", admitted.call_id, admitted.deadline)),
+            "the wait of call {} ends at {beyond_deadline}, after its deadline {}", admitted.call_id, deadline_of(&admitted)?)),
         "{late:?}"
     );
     assert!(
@@ -538,7 +543,7 @@ async fn a_wait_that_ends_exactly_at_the_deadline_of_its_call_is_applied() -> Re
 
     let waited = rig
         .backend
-        .wait_one(&admitted.call_id, admitted.deadline, None)
+        .wait_one(&admitted.call_id, deadline_of(&admitted)?, None)
         .await?;
 
     assert_eq!(

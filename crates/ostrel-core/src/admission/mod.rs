@@ -712,7 +712,7 @@ impl<'a> AdmissionPipeline<'a> {
             &metadata,
             scope,
             call_id,
-            deadline,
+            tightened.timeout,
             &selection,
             claim.as_ref(),
         );
@@ -723,6 +723,13 @@ impl<'a> AdmissionPipeline<'a> {
             .admit_with_retries(&op, &quotas, &new_call, &snapshot, deadline)
             .await?;
         self.dedup_observed(&op.id, answer, claim.is_some());
+        let (admitted_at, deadline) = match answer {
+            AdmitAnswer::New {
+                admitted_at,
+                deadline,
+            } => (admitted_at, deadline),
+            AdmitAnswer::Attached { .. } | AdmitAnswer::Conflict { .. } => (admitted_at, deadline),
+        };
         let waits_on = self.joined(answer, call_id, &op).await?;
         if snapshot.log_payloads && !matches!(waits_on, WaitsOn::Joined(_)) {
             log_request_payload(&op, &caller, request, &payload, call_id, new_call.span_id);
@@ -851,7 +858,7 @@ impl<'a> AdmissionPipeline<'a> {
         op: &ResolvedOp,
     ) -> Result<WaitsOn, AdmissionError> {
         match answer {
-            AdmitAnswer::New => Ok(WaitsOn::Own(own)),
+            AdmitAnswer::New { .. } => Ok(WaitsOn::Own(own)),
             AdmitAnswer::Attached {
                 call_id,
                 record_state,
@@ -1136,7 +1143,7 @@ impl<'a> AdmissionPipeline<'a> {
         metadata: &CallMetadata,
         scope: String,
         call_id: CallId,
-        deadline: Ts,
+        timeout: Duration,
         selection: &GroupSelection,
         claim: Option<&Claim>,
     ) -> NewCall {
@@ -1193,7 +1200,7 @@ impl<'a> AdmissionPipeline<'a> {
             op: op.id.clone(),
             record,
             forwarded_token: forwarded_token(snapshot, request),
-            deadline,
+            timeout,
             dispatch_grace: self.housekeeping.dispatch_grace.as_duration(),
             dedup: claim.map(|claim| claim.dedup),
             quotas: Vec::new(),
@@ -1408,7 +1415,7 @@ impl OpLabels {
 /// key, as a call without one creates no record; none for it otherwise.
 fn dedup_result(answer: AdmitAnswer, claims_key: bool) -> Option<DedupResult> {
     match answer {
-        AdmitAnswer::New => claims_key.then_some(DedupResult::New),
+        AdmitAnswer::New { .. } => claims_key.then_some(DedupResult::New),
         AdmitAnswer::Attached { record_state, .. } => Some(match record_state {
             DedupRecordState::InFlight => DedupResult::Attached,
             DedupRecordState::Completed { cached: true } => DedupResult::Cached,

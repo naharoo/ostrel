@@ -17,12 +17,12 @@ use ostrel_gateway_proto::identifiers::AttemptNumber;
 
 use super::*;
 use crate::state::test_support::{
-    BEFORE_EXPIRY, attempt, create, dispatch_to, group, idempotent_call, new_call, op, session, ts,
+    BEFORE_EXPIRY, admit_in, attempt, create, dispatch_to, group, idempotent_call, new_call, op, session, ts,
 };
 
 fn admitted(calls: &mut CallsState, deadline: Ts) -> NewCall {
     let call = new_call(&create(), deadline);
-    calls.admit(call.clone(), ts(0)).unwrap();
+    admit_in(calls, call.clone(), ts(0)).unwrap();
     call
 }
 
@@ -71,7 +71,7 @@ fn an_admitted_call_is_stored_admitted_with_one_undispatched_unicast_branch() {
     let mut calls = CallsState::default();
     let call = new_call(&create(), ts(500));
 
-    let admitted = calls.admit(call.clone(), ts(10)).unwrap();
+    let admitted = admit_in(&mut calls, call.clone(), ts(10)).unwrap();
 
     assert_eq!(admitted, Admitted::New);
     assert_eq!(
@@ -81,7 +81,7 @@ fn an_admitted_call_is_stored_admitted_with_one_undispatched_unicast_branch() {
             init: call.record.clone(),
             dedup: None,
             admitted_at: ts(10),
-            deadline: ts(500),
+            deadline: ts(510),
             wait_until: None,
             state: CallState::Admitted,
             cancel: None,
@@ -123,7 +123,7 @@ fn admitting_the_same_call_again_is_a_replay_that_changes_nothing() {
     let call = admitted(&mut calls, ts(500));
     let before = calls.record(&call.call_id, BEFORE_EXPIRY);
 
-    let replayed = calls.admit(call.clone(), ts(20)).unwrap();
+    let replayed = admit_in(&mut calls, call.clone(), ts(20)).unwrap();
 
     assert_eq!(replayed, Admitted::Replayed);
     assert_eq!(calls.record(&call.call_id, BEFORE_EXPIRY), before);
@@ -134,11 +134,11 @@ fn admitting_another_call_under_an_admitted_call_id_is_rejected_naming_it() {
     let mut calls = CallsState::default();
     let call = admitted(&mut calls, ts(500));
     let other = NewCall {
-        deadline: ts(600),
+        timeout: Duration::from_micros(600),
         ..call.clone()
     };
 
-    let error = calls.admit(other, ts(20)).unwrap_err();
+    let error = admit_in(&mut calls, other, ts(20)).unwrap_err();
 
     assert_eq!(
         error,
@@ -164,7 +164,7 @@ fn a_call_whose_record_does_not_parse_is_rejected_and_not_stored() {
     let mut call = new_call(&create(), ts(500));
     call.record.revision = 0;
 
-    let error = calls.admit(call.clone(), ts(0)).unwrap_err();
+    let error = admit_in(&mut calls, call.clone(), ts(0)).unwrap_err();
 
     assert_eq!(
         error,
@@ -375,7 +375,7 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
         policy.attempt_timeout_ms = Some(20);
         policy.progress_interval_ms = Some(10);
     }
-    calls.admit(call.clone(), ts(0)).unwrap();
+    admit_in(&mut calls, call.clone(), ts(0)).unwrap();
     calls
         .queue(&call.call_id, &dispatch_to("default", ts(300)), ts(0))
         .unwrap();
@@ -430,7 +430,7 @@ fn a_call_without_a_trace_is_delivered_with_an_empty_trace_context() {
     let mut calls = CallsState::default();
     let mut call = new_call(&create(), ts(500));
     call.record.trace = None;
-    calls.admit(call.clone(), ts(0)).unwrap();
+    admit_in(&mut calls, call.clone(), ts(0)).unwrap();
     calls
         .queue(&call.call_id, &dispatch_to("default", ts(300)), ts(0))
         .unwrap();
@@ -475,7 +475,7 @@ fn a_call_is_in_flight_by_its_op_from_admission_until_it_is_terminal_or_expired(
     let first = admitted(&mut calls, ts(500));
     admitted(&mut calls, ts(500));
     let other = new_call(&op("acme.orders.v1.Orders/Ship"), ts(500));
-    calls.admit(other, ts(0)).unwrap();
+    admit_in(&mut calls, other, ts(0)).unwrap();
     calls.complete_at_deadline(&first.call_id, ts(500));
 
     assert_eq!(
@@ -652,7 +652,7 @@ fn the_call_id_of_an_expired_call_is_admitted_as_a_new_call() {
     let call = completed(&mut calls, 500);
     let expires_at = expiry_of(&calls, &call.call_id);
 
-    assert_eq!(calls.admit(call.clone(), expires_at), Ok(Admitted::New));
+    assert_eq!(admit_in(&mut calls, call.clone(), expires_at), Ok(Admitted::New));
     assert_eq!(
         state_of(&calls, &call.call_id),
         Some((CallState::Admitted, vec![CallState::Admitted]))
@@ -734,7 +734,7 @@ fn a_listing_matches_every_field_of_its_filter() {
     let mut other = new_call(&op("acme.billing.v1.Billing/Refund"), ts(500));
     other.record.client_id = "client-b".to_owned();
     other.record.tenant = "tenant-b".to_owned();
-    calls.admit(other.clone(), ts(0)).unwrap();
+    admit_in(&mut calls, other.clone(), ts(0)).unwrap();
     let all = page(None, 100);
     let of_create = |state| CallFilter {
         op: Some(create()),
@@ -905,8 +905,8 @@ fn a_call_not_admitted_yet_is_no_replay() {
     let calls = CallsState::default();
 
     assert_eq!(
-        calls.is_replay(&new_call(&create(), ts(500)), ts(0)),
-        Ok(false)
+        calls.replayed_times(&new_call(&create(), ts(500)), ts(0)),
+        Ok(None)
     );
 }
 
@@ -915,7 +915,7 @@ fn a_call_admitted_with_the_same_values_is_a_replay() {
     let mut calls = CallsState::default();
     let call = admitted(&mut calls, ts(500));
 
-    assert_eq!(calls.is_replay(&call, ts(20)), Ok(true));
+    assert_eq!(calls.replayed_times(&call, ts(20)).map(|times| times.is_some()), Ok(true));
 }
 
 #[test]
@@ -923,12 +923,12 @@ fn a_call_id_admitted_with_other_values_is_reused() {
     let mut calls = CallsState::default();
     let call = admitted(&mut calls, ts(500));
     let other = NewCall {
-        deadline: ts(600),
+        timeout: Duration::from_micros(600),
         ..call.clone()
     };
 
     assert_eq!(
-        calls.is_replay(&other, ts(20)),
+        calls.replayed_times(&other, ts(20)),
         Err(AdmitCallError::Reused {
             call_id: call.call_id
         })
@@ -953,14 +953,14 @@ fn an_expired_call_is_no_replay() {
         .expires_at
         .unwrap();
 
-    assert_eq!(calls.is_replay(&call, expired), Ok(false));
+    assert_eq!(calls.replayed_times(&call, expired), Ok(None));
 }
 
 #[test]
 fn the_settlement_of_a_call_is_read_whether_or_not_it_expired() {
     let mut calls = CallsState::default();
     let call = idempotent_call(&create(), ts(500), 1);
-    calls.admit(call.clone(), ts(0)).unwrap();
+    admit_in(&mut calls, call.clone(), ts(0)).unwrap();
     calls.get_mut(&call.call_id, ts(20)).unwrap().cancel(
         CancelMark {
             requested_at: ts(30),

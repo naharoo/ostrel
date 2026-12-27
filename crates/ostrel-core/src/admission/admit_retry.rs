@@ -122,8 +122,8 @@ impl AdmitRetryBudget {
 /// How the Backend answered the admission of a call it accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmitAnswer {
-    /// The call was admitted, now or by an earlier try of the same call id.
-    New,
+    /// The call was admitted, now or by an earlier try of the same call id, at the time its shard stamped.
+    New { admitted_at: Ts, deadline: Ts },
     /// The key the call claims is held by `call_id`, by a request equal to this one.
     Attached {
         call_id: CallId,
@@ -224,8 +224,16 @@ where
         let answer = answer.await;
         observed(&TryEnd::of(answer.as_ref()));
         let wake_at = match answer {
-            Some(Ok(Admission::Admitted { call_id, .. })) if call_id == call.call_id => {
-                return Ok(AdmitAnswer::New);
+            Some(Ok(Admission::Admitted {
+                call_id,
+                admitted_at,
+                deadline,
+                ..
+            })) if call_id == call.call_id => {
+                return Ok(AdmitAnswer::New {
+                    admitted_at,
+                    deadline,
+                });
             }
             Some(Ok(Admission::Attached {
                 call_id,

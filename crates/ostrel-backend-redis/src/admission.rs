@@ -8,21 +8,20 @@ use ostrel_backend::{BackendError, Result};
 use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_values::Ts;
 use redis::Value;
 
 use crate::dedup::{DedupClaim, DedupWindow, hash, record_state};
 use crate::quotas::{push_args, throttled};
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
-use crate::ttl::{Ttl, TtlError, is_within_time_range};
+use crate::ttl::{Ttl, TtlError};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum AdmissionError {
     #[error(transparent)]
     Record(#[from] CallRecordError),
-    #[error("the deadline {deadline} of call {call_id} is beyond the backend time range")]
-    DeadlineBeyondRange { call_id: CallId, deadline: Ts },
+    #[error("the timeout of the call is unusable: {0}")]
+    Timeout(TtlError),
     #[error("the dispatch grace is unusable: {0}")]
     DispatchGrace(TtlError),
     #[error("call {call_id} is already admitted as another call")]
@@ -39,7 +38,7 @@ impl From<AdmissionError> for BackendError {
                 detail: error.to_string(),
             },
             AdmissionError::DedupWindow(window) => window.into(),
-            AdmissionError::DeadlineBeyondRange { .. } | AdmissionError::DispatchGrace(_) => {
+            AdmissionError::Timeout(_) | AdmissionError::DispatchGrace(_) => {
                 Self::Invalid {
                     detail: error.to_string(),
                 }
@@ -53,6 +52,7 @@ impl From<AdmissionError> for BackendError {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Admitting<'c> {
     call: &'c NewCall,
+    timeout: Ttl,
     dispatch_grace: Ttl,
     attempt_timeout: Option<Duration>,
     progress_interval: Option<Duration>,
@@ -87,12 +87,7 @@ impl<'c> Admitting<'c> {
             .policy
             .as_ref()
             .ok_or(CallRecordError::NoPolicy { call_id })?;
-        if !is_within_time_range(call.deadline) {
-            return Err(AdmissionError::DeadlineBeyondRange {
-                call_id,
-                deadline: call.deadline,
-            });
-        }
+        let timeout = crate::ttl::ttl(call.timeout).map_err(AdmissionError::Timeout)?;
         let dispatch_grace =
             crate::ttl::ttl(call.dispatch_grace).map_err(AdmissionError::DispatchGrace)?;
         let dedup = call
@@ -101,6 +96,7 @@ impl<'c> Admitting<'c> {
             .map(|(spec, terms)| DedupClaim::of(&call.op, &spec, terms));
         Ok(Self {
             call,
+            timeout,
             dispatch_grace,
             attempt_timeout: validated.attempt_timeout,
             progress_interval: validated.progress_interval,
@@ -117,7 +113,7 @@ impl<'c> Admitting<'c> {
         })
     }
 
-    /// The call, its encoded record, its deadline, and its dispatch grace, attempt timers, stop grace and result
+    /// The call, its encoded record, its timeout, and its dispatch grace, attempt timers, stop grace and result
     /// retention in microseconds, an absent timer as empty text, then the tenant, scope and client id the calls
     /// listing filters on, which scripts cannot read from the encoded record. A stop grace or retention of any length
     /// is kept: one that would end beyond the time range never ends.
@@ -128,7 +124,7 @@ impl<'c> Admitting<'c> {
             .text(self.call.call_id)
             .text(&self.call.op)
             .bytes(&prost::Message::encode_to_vec(&self.call.record))
-            .text(self.call.deadline)
+            .text(self.timeout.micros())
             .text(self.dispatch_grace.micros())
             .text(micros(self.attempt_timeout))
             .text(micros(self.progress_interval))
@@ -175,16 +171,22 @@ impl<'c> Admitting<'c> {
         let tag = reply.text()?;
         match tag.as_str() {
             "admitted" => {
+                let admitted_at = reply.ts()?;
+                let deadline = reply.ts()?;
                 reply.finish()?;
                 Ok(Admission::Admitted {
                     call_id,
                     made: Made::New,
+                    admitted_at,
+                    deadline,
                 })
             }
             "exists" => {
                 let sent = self.sent(&mut reply)?;
                 let claim = reply.text()?;
                 let request_hash = reply.text()?;
+                let admitted_at = reply.ts()?;
+                let deadline = reply.ts()?;
                 reply.finish()?;
                 let claimed = self.dedup.as_ref().map_or(("", String::new()), |claim| {
                     (claim.record(), claim.request_hash_text())
@@ -193,6 +195,8 @@ impl<'c> Admitting<'c> {
                     Ok(Admission::Admitted {
                         call_id,
                         made: Made::Replay,
+                        admitted_at,
+                        deadline,
                     })
                 } else {
                     Err(AdmissionError::Reused { call_id }.into())
@@ -227,6 +231,7 @@ impl<'c> Admitting<'c> {
                 Err(DedupWindow { call_id, from }.into())
             }
             "beyond_time_range" => Err(crate::ttl::beyond_range(self.dispatch_grace, &mut reply)),
+            "timeout_beyond_time_range" => Err(crate::ttl::beyond_range(self.timeout, &mut reply)),
             _ => Err(reply.unknown_tag(&tag)),
         }
     }
@@ -267,14 +272,14 @@ impl<'c> Admitting<'c> {
         }
     }
 
-    /// Reads the record, deadline and dispatch grace a call id was sent with before, and whether they are this
+    /// Reads the record, timeout and dispatch grace a call id was sent with before, and whether they are this
     /// call's.
     fn sent(&self, reply: &mut Fields) -> Result<bool> {
         let record = reply.call_record_init()?;
-        let deadline = reply.ts()?;
+        let timeout = Duration::from_micros(reply.number()?);
         let dispatch_grace = Duration::from_micros(reply.number()?);
         Ok(record == self.call.record
-            && deadline == self.call.deadline
+            && timeout == self.call.timeout
             && dispatch_grace == self.call.dispatch_grace)
     }
 }

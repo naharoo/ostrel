@@ -78,7 +78,7 @@ fn seal(clock: &Arc<ManualClock>) -> Result<PayloadSeal, Box<dyn std::error::Err
     ))
 }
 
-fn channel_call(now: Ts) -> Result<NewCall, Box<dyn std::error::Error>> {
+fn channel_call() -> Result<NewCall, Box<dyn std::error::Error>> {
     let call_id = CallId::generate();
     let op: OpId = OP.parse()?;
     Ok(NewCall {
@@ -108,7 +108,7 @@ fn channel_call(now: Ts) -> Result<NewCall, Box<dyn std::error::Error>> {
             }),
             ..CallRecordInit::default()
         },
-        deadline: Ts::try_from(now.unix_micros() + i64::try_from(TIMEOUT.as_micros())?)?,
+        timeout: TIMEOUT,
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
@@ -121,8 +121,8 @@ async fn a_sealed_item_sent_twice_is_taken_once(
     clock: Arc<ManualClock>,
 ) -> Test {
     let now = clock.now();
-    let call = channel_call(now)?;
-    let (call_id, deadline) = (call.call_id, call.deadline);
+    let call = channel_call()?;
+    let (call_id, deadline) = (call.call_id, ostrel_backend::instant_after(now, call.timeout).ok_or("the test deadline is in range")?);
     backend.admit(call).await?;
     let up = StreamRef {
         call_id,

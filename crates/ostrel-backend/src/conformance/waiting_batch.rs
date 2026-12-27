@@ -2,6 +2,7 @@
 //! step whose answer is the state after that step.
 
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use ostrel_values::Ts;
 
@@ -301,7 +302,7 @@ pub async fn f486_a_call_another_node_took_over_is_answered_in_its_state_and_not
     assert!(
         matches!(
             backend
-                .dispatch(&taken.call_id, dispatch_to(&group(GROUP), taken.deadline))
+                .dispatch(&taken.call_id, dispatch_to(&group(GROUP), taken.deadline()))
                 .await?,
             Transition::Applied(_)
         ),
@@ -372,7 +373,7 @@ pub async fn f488_an_entry_whose_wait_outlasts_its_deadline_is_answered_alone<F:
     let backend = fixture.backend();
     let late = admitted_call(backend).await?;
     let fine = admitted_call(backend).await?;
-    let beyond_deadline = later(late.deadline, ONE_MICROSECOND);
+    let beyond_deadline = later(late.deadline(), ONE_MICROSECOND);
 
     let answers = backend
         .wait(&[
@@ -386,7 +387,7 @@ pub async fn f488_an_entry_whose_wait_outlasts_its_deadline_is_answered_alone<F:
     assert_eq!(
         answers.first(),
         Some(&WaitAnswer::BeyondDeadline {
-            deadline: late.deadline
+            deadline: late.deadline()
         }),
         "a wait that ends after the call's deadline is answered with that deadline"
     );

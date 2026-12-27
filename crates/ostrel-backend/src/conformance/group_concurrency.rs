@@ -3,6 +3,7 @@
 //! running attempts that returns to what is truly running whenever an attempt ends.
 
 use std::collections::HashSet;
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, GroupName, OpId};
@@ -17,7 +18,7 @@ use super::retrying::{
     SHORT_LEASE, TimedOut, attempt_of, attempt_of_moved, branch_of, by_id, cancel_request, fail,
     lost, of_attempt, queue_expired, run_leased, timed_out_for_retry,
 };
-use super::samples::{
+use super::samples::{timeout_from_start_to, 
     ATTEMPT_LEASE_TTL, attempt_span_id, claim_request, dispatch_to, group, later, new_call, nobody,
     op, redelivery_until, registration, session, unicast_attempt,
 };
@@ -94,7 +95,7 @@ pub(super) async fn queued_in<B: Backend>(
     let queued = backend
         .dispatch(
             &call.call_id,
-            dispatch_to(&group(group_name), call.deadline),
+            dispatch_to(&group(group_name), call.deadline()),
         )
         .await?;
     assert!(
@@ -119,7 +120,7 @@ pub(super) async fn queued_unassigned<B: Backend>(
                     span_id: attempt_span_id(),
                     allowed_groups,
                 },
-                ..dispatch_to(&group(GROUP), call.deadline)
+                ..dispatch_to(&group(GROUP), call.deadline())
             },
         )
         .await?;
@@ -467,7 +468,7 @@ async fn f71_after_a_redelivery<F: BackendFactory>(factory: &F) -> Result<(), Co
         .complete(
             &full.attempt(),
             app_error(true),
-            redelivery_until(call.deadline),
+            redelivery_until(call.deadline()),
         )
         .await?;
     let taken = claim(backend, &full.prober, "after-redelivery", 5).await?;
@@ -891,7 +892,7 @@ async fn f165_avoiding_a_session<F: BackendFactory>(factory: &F) -> Result<(), C
                     allowed_groups: None,
                 },
                 avoid_session: Some(session("avoided-session")),
-                ..dispatch_to(&group(GROUP), call.deadline)
+                ..dispatch_to(&group(GROUP), call.deadline())
             },
         )
         .await?;
@@ -927,7 +928,7 @@ async fn f165_avoiding_a_session_for_a_second<F: BackendFactory>(
                     allowed_groups: None,
                 },
                 avoid_session: Some(session("avoided-session")),
-                ..dispatch_to(&group(GROUP), call.deadline)
+                ..dispatch_to(&group(GROUP), call.deadline())
             },
         )
         .await?;
@@ -1261,7 +1262,7 @@ pub async fn f170_a_time_beyond_the_backend_time_range_is_invalid_and_writes_not
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let mut late = new_call(&place(), conformance_start());
-    late.deadline = beyond;
+    late.timeout = timeout_from_start_to(beyond);
     let answer = backend.admit(late.clone()).await;
     assert!(
         matches!(answer, Err(BackendError::Invalid { .. })),
@@ -1274,7 +1275,7 @@ pub async fn f170_a_time_beyond_the_backend_time_range_is_invalid_and_writes_not
     );
 
     let mut last = new_call(&place(), conformance_start());
-    last.deadline = limit;
+    last.timeout = timeout_from_start_to(limit);
     assert!(
         matches!(
             backend.admit(last.clone()).await?,
@@ -1349,7 +1350,7 @@ async fn f171_case<F: BackendFactory>(
     let call_id = stopped.call_id();
     let now = backend.now().await?;
     let next = if redeliver {
-        redelivery_until(stopped.running.call.deadline)
+        redelivery_until(stopped.running.call.deadline())
     } else {
         Next::RetryAt(later(now, Duration::from_secs(2)))
     };

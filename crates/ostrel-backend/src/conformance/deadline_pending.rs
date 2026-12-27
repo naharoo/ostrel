@@ -2,6 +2,7 @@
 //! one terminal outcome, and a result a responder produced is never thrown away for `DEADLINE_EXCEEDED`.
 
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
@@ -156,7 +157,7 @@ impl Standing {
     }
 
     fn deadline(&self) -> ostrel_values::Ts {
-        self.stopped.running.call.deadline
+        self.stopped.running.call.deadline()
     }
 
     /// What the party of the call deadline is told.

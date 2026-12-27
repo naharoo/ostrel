@@ -1,4 +1,5 @@
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_values::Ts;
@@ -186,7 +187,7 @@ async fn end_call<F: BackendFactory>(
         }
         End::DeadlineBeforeClaim => {
             backend.admit(call.clone()).await?;
-            fixture.clock().set(call.deadline)?;
+            fixture.clock().set(call.deadline())?;
             backend
                 .resolve(Resolve {
                     reason: ResolveReason::Deadline,
@@ -309,7 +310,7 @@ pub async fn f20_a_concurrency_slot_of_a_missing_or_terminal_call_is_pruned_and_
     .await?;
     fixture
         .clock()
-        .set(later(running.call.deadline, RESULT_RETENTION * 3))?;
+        .set(later(running.call.deadline(), RESULT_RETENTION * 3))?;
     let (_, late) = admit_under(backend, at_most_one()).await?;
     assert_eq!(
         late,
@@ -399,7 +400,7 @@ pub async fn f21_a_throttled_admit_writes_nothing_and_a_later_refusal_leaves_the
         (None, None),
         "a throttled admit wrote no call and no Dedup Record"
     );
-    fixture.clock().set(keyed.deadline)?;
+    fixture.clock().set(keyed.deadline())?;
     let due = backend
         .claim_expired(
             ClaimId::generate(),

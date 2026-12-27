@@ -1,4 +1,5 @@
 use std::future::Future;
+use crate::conformance::samples::SampleDeadline as _;
 use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::task::Poll;
@@ -96,10 +97,7 @@ pub(super) fn idempotent(at: Ts, request: &str) -> NewCall {
 }
 
 pub(super) fn admitted(call: &NewCall) -> Admission {
-    Admission::Admitted {
-        call_id: call.call_id,
-        made: Made::New,
-    }
+    super::samples::admission_of(call, Made::New, conformance_start())
 }
 
 pub(super) fn attached(original: &NewCall, record_state: DedupRecordState) -> Admission {
@@ -119,9 +117,16 @@ pub(super) fn conflicting(original: &NewCall) -> Admission {
 
 pub(super) fn replayed(admission: Admission) -> Admission {
     match admission {
-        Admission::Admitted { call_id, .. } => Admission::Admitted {
+        Admission::Admitted {
+            call_id,
+            admitted_at,
+            deadline,
+            ..
+        } => Admission::Admitted {
             call_id,
             made: Made::Replay,
+            admitted_at,
+            deadline,
         },
         Admission::Attached {
             call_id,
@@ -328,7 +333,7 @@ async fn assert_separate_records<B: Backend>(
     );
     fixture
         .clock()
-        .set(earlier(original.deadline, ONE_MICROSECOND))?;
+        .set(earlier(original.deadline(), ONE_MICROSECOND))?;
     fixture.clock().advance(ONE_MICROSECOND)?;
     let due = backend
         .claim_expired(
@@ -608,7 +613,7 @@ async fn end<F: BackendFactory>(
         }
         Ending::Deadline => {
             backend.admit(call.clone()).await?;
-            fixture.clock().set(call.deadline)?;
+            fixture.clock().set(call.deadline())?;
             backend
                 .resolve(Resolve {
                     reason: ResolveReason::Deadline,
@@ -723,7 +728,7 @@ async fn stopped_call<F: BackendFactory>(
     let running = run(&fixture, call.clone()).await?;
     match how {
         Stop::Deadline => {
-            fixture.clock().set(call.deadline)?;
+            fixture.clock().set(call.deadline())?;
             backend
                 .resolve(Resolve {
                     reason: ResolveReason::Deadline,
@@ -816,7 +821,7 @@ pub async fn f49_the_deadline_of_a_running_call_keeps_the_dedup_record_in_flight
     let backend = fixture.backend();
     fixture
         .clock()
-        .set(later(call.deadline, Duration::from_secs(60)))?;
+        .set(later(call.deadline(), Duration::from_secs(60)))?;
     backend
         .resolve(Resolve {
             reason: ResolveReason::AttemptLost,

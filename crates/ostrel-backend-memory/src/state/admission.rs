@@ -1,6 +1,5 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{Admission, DedupSpec, ExpiryKind, Made, NewCall, check_time_range};
-use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_backend::types::{Admission, DedupSpec, ExpiryKind, Made, NewCall};
 use ostrel_values::Ts;
 
 use super::State;
@@ -14,8 +13,8 @@ use super::time::{TtlError, expires_at};
 pub(crate) enum AdmitError {
     #[error(transparent)]
     Call(#[from] AdmitCallError),
-    #[error("the deadline {deadline} of call {call_id} is beyond the backend time range")]
-    DeadlineBeyondRange { call_id: CallId, deadline: Ts },
+    #[error("the timeout of the call is unusable: {0}")]
+    Timeout(TtlError),
     #[error("the dispatch grace is unusable: {0}")]
     DispatchGrace(#[from] TtlError),
     #[error("the dedup window is unusable: {0}")]
@@ -26,7 +25,7 @@ impl From<AdmitError> for BackendError {
     fn from(error: AdmitError) -> Self {
         match error {
             AdmitError::Call(call) => call.into(),
-            AdmitError::DeadlineBeyondRange { .. }
+            AdmitError::Timeout(_)
             | AdmitError::DispatchGrace(_)
             | AdmitError::DedupWindow(_) => Self::Invalid {
                 detail: error.to_string(),
@@ -46,15 +45,14 @@ impl State {
     /// refused by any quota, consumes none of them and is stored nowhere.
     pub(crate) fn admit(&mut self, call: NewCall, now: Ts) -> Result<Admission, AdmitError> {
         let call_id = call.call_id;
-        check_time_range(call.deadline).map_err(|beyond| AdmitError::DeadlineBeyondRange {
-            call_id,
-            deadline: beyond.at,
-        })?;
+        let deadline = expires_at(now, call.timeout).map_err(AdmitError::Timeout)?;
         let dispatch_due = expires_at(now, call.dispatch_grace)?;
-        if self.calls.is_replay(&call, now)? {
+        if let Some((admitted_at, deadline)) = self.calls.replayed_times(&call, now)? {
             return Ok(Admission::Admitted {
                 call_id,
                 made: Made::Replay,
+                admitted_at,
+                deadline,
             });
         }
         if let Some(answer) = self.dedup.answer(&call, now)? {
@@ -68,7 +66,7 @@ impl State {
         let claim = match self.claim_of(&call, &snapshot, now)? {
             Claim::Answered(admission) => {
                 self.quotas.consume_rates(rates);
-                self.dedup.remember(&call, &admission);
+                self.dedup.remember(&call, &admission, deadline);
                 return Ok(admission);
             }
             claim @ (Claim::Holds(_) | Claim::None) => claim,
@@ -81,8 +79,7 @@ impl State {
             return Ok(throttle.into());
         }
         let op = call.op.clone();
-        let deadline = call.deadline;
-        self.calls.admit(call, now)?;
+        self.calls.admit(call, deadline, now)?;
         self.quotas.consume_rates(rates);
         self.quotas.take_slots(&snapshot.quotas, call_id);
         self.expiry
@@ -96,6 +93,8 @@ impl State {
         Ok(Admission::Admitted {
             call_id,
             made: Made::New,
+            admitted_at: now,
+            deadline,
         })
     }
 

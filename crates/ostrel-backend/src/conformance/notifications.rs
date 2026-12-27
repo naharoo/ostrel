@@ -1,4 +1,5 @@
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode, Progress};
@@ -51,7 +52,7 @@ async fn assert_call_events_are_published<B: Backend>(
     } = events;
     backend.admit(call.clone()).await?;
     backend
-        .dispatch(&call.call_id, dispatch_to(&group(GROUP), call.deadline))
+        .dispatch(&call.call_id, dispatch_to(&group(GROUP), call.deadline()))
         .await?;
     assert_eq!(
         next_event(queue_events).await?,
@@ -253,7 +254,7 @@ pub async fn f65_a_call_completes_end_to_end_by_polling_with_notifications_dropp
 
     backend.admit(call.clone()).await?;
     backend
-        .dispatch(&call.call_id, dispatch_to(&group(GROUP), call.deadline))
+        .dispatch(&call.call_id, dispatch_to(&group(GROUP), call.deadline()))
         .await?;
     let mut claimed = Vec::new();
     for poll in 1..=3 {

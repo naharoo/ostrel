@@ -3,6 +3,7 @@
 //! Broadcast added.
 
 use std::num::NonZeroU32;
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, OpId};
@@ -156,7 +157,7 @@ impl Cause {
             .expect("a sample call always has a policy snapshot");
         policy.attempt_timeout_ms = Some(5_000);
         policy.progress_interval_ms = Some(5_000);
-        call.deadline = later(at, TIMER);
+        call.timeout = TIMER;
         call
     }
 
@@ -500,7 +501,7 @@ async fn a_retry_publishes_backoff_and_its_dispatch<F: BackendFactory>(
         "the reaper claims the RetryDue entry"
     );
     let dispatched = backend
-        .dispatch(&call_id, dispatch_attempt(2, running.call.deadline))
+        .dispatch(&call_id, dispatch_attempt(2, running.call.deadline()))
         .await?;
     assert!(
         matches!(dispatched, Transition::Applied(_)),
@@ -559,7 +560,7 @@ async fn a_redelivery_publishes_the_queue_it_returns_to<F: BackendFactory>(
         .complete(
             &running.attempt(),
             super::scenarios::app_error(true),
-            redelivery_until(running.call.deadline),
+            redelivery_until(running.call.deadline()),
         )
         .await?;
     assert_queued_again(
@@ -684,7 +685,7 @@ async fn a_responder_that_appears_takes_a_waiting_call<F: BackendFactory>(
     )
     .await?;
     let dispatched = backend
-        .dispatch(&waiting_id, dispatch_to(&group(GROUP), waiting.deadline))
+        .dispatch(&waiting_id, dispatch_to(&group(GROUP), waiting.deadline()))
         .await?;
     assert!(
         matches!(dispatched, Transition::Applied(_)),
@@ -760,7 +761,7 @@ async fn the_unassigned_queue_announces_its_invocation<F: BackendFactory>(
                     span_id: attempt_span_id(),
                     allowed_groups: None,
                 },
-                ..dispatch_to(&group(GROUP), assigned.deadline)
+                ..dispatch_to(&group(GROUP), assigned.deadline())
             },
         )
         .await?;
@@ -843,7 +844,7 @@ pub async fn f189_a_broadcast_publishes_its_dispatch_its_decision_and_the_cancel
                     branches: branches_to(vec![group("eu"), group("us")]),
                 },
                 collect: Some(CollectRule::Quorum(NonZeroU32::MIN)),
-                ..dispatch_to(&group("unused"), call.deadline)
+                ..dispatch_to(&group("unused"), call.deadline())
             },
         )
         .await?;

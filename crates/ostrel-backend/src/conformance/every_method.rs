@@ -319,7 +319,7 @@ impl Samples {
             op: self.op.clone(),
             record: CallRecordInit::default(),
             forwarded_token: None,
-            deadline: self.at,
+            timeout: Duration::ZERO,
             dispatch_grace: self.ttl,
             dedup: None,
             quotas: Vec::new(),

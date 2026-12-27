@@ -32,7 +32,10 @@ pub struct NewCall {
     /// terminal. It is not part of what makes two sends the same admission: a send of a call that ended does not
     /// bring it back.
     pub forwarded_token: Option<ForwardedToken>,
-    pub deadline: Ts,
+    /// How long after its admission the call's deadline falls. The Backend stamps the admission time and the
+    /// deadline from the clock of the step that admits the call, and answers both, so that every later time the
+    /// call is given is counted from a time its own shard returned.
+    pub timeout: Duration,
     /// How long after admission the call's `Dispatch` watchdog is due (`housekeeping.dispatch_grace`).
     pub dispatch_grace: Duration,
     /// Absent when the op is not idempotent or the call carries no idempotency key.
@@ -53,7 +56,7 @@ impl NewCall {
             op,
             record,
             forwarded_token: _,
-            deadline,
+            timeout,
             dispatch_grace,
             dedup,
             quotas,
@@ -62,7 +65,7 @@ impl NewCall {
         *call_id == other.call_id
             && *op == other.op
             && *record == other.record
-            && *deadline == other.deadline
+            && *timeout == other.timeout
             && *dispatch_grace == other.dispatch_grace
             && *dedup == other.dedup
             && *quotas == other.quotas
@@ -95,7 +98,8 @@ pub enum QuotaCheck {
 }
 
 /// The result of `admit`. A replay with the same `call_id` returns the original `Admitted`, `Attached` or
-/// `Conflict` with `made` set to [`Made::Replay`]; `Throttled` changed nothing and is evaluated afresh.
+/// `Conflict` with `made` set to [`Made::Replay`], an `Admitted` with the times its first send was stamped with;
+/// `Throttled` changed nothing and is evaluated afresh.
 ///
 /// Every variant is a way an admission ends, so a node counts each admit it makes once by its variant and, for
 /// the ones with `made`, only while `made` is [`Made::New`].
@@ -104,6 +108,10 @@ pub enum Admission {
     Admitted {
         call_id: CallId,
         made: Made,
+        /// The time of the admission, read from the clock of the shard that holds the call.
+        admitted_at: Ts,
+        /// `admitted_at` plus the call's timeout.
+        deadline: Ts,
     },
     /// A Dedup Record with an equal request hash exists: the caller becomes an attachment of its call.
     Attached {

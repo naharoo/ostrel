@@ -114,7 +114,7 @@ fn a_sample_call_is_a_unicast_at_most_once_request_response_call_whose_record_na
     assert_eq!(policy.timeout_ms, 60_000);
     assert_eq!(policy.attempt_timeout_ms, None);
     assert_eq!(policy.progress_interval_ms, None);
-    assert_eq!(call.deadline, later(admitted_at, CALL_TIMEOUT));
+    assert_eq!(call.timeout, CALL_TIMEOUT);
     assert_eq!(call.dispatch_grace, DISPATCH_GRACE);
     assert_eq!(call.dedup, None);
     assert_eq!(call.quotas, Vec::new());

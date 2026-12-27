@@ -2,6 +2,7 @@
 //! call is in a state that has no attempt running or queued and Backend time is before the deadline.
 
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use ostrel_gateway_proto::identifiers::{Branch, CallId, GroupName};
 use ostrel_gateway_proto::ostrel::Delivery;
@@ -208,7 +209,7 @@ pub async fn f192_a_failure_at_or_after_the_deadline_is_stale<F: BackendFactory>
     let call = admitted(backend).await?;
     fixture
         .clock()
-        .set(earlier(call.deadline, ONE_MICROSECOND))?;
+        .set(earlier(call.deadline(), ONE_MICROSECOND))?;
     assert_eq!(
         backend
             .resolve(unclaimed_failure(
@@ -235,7 +236,7 @@ pub async fn f192_a_failure_at_or_after_the_deadline_is_stale<F: BackendFactory>
     );
 
     for waiting in [false, true] {
-        for at in [call.deadline, later(call.deadline, A_WHILE)] {
+        for at in [call.deadline(), later(call.deadline(), A_WHILE)] {
             let fixture = ConformanceFixture::new(factory).await?;
             let backend = fixture.backend();
             let call = admitted(backend).await?;
@@ -243,7 +244,7 @@ pub async fn f192_a_failure_at_or_after_the_deadline_is_stale<F: BackendFactory>
                 backend
                     .wait_one(
                         &call.call_id,
-                        earlier(call.deadline, Duration::from_secs(1)),
+                        earlier(call.deadline(), Duration::from_secs(1)),
                         None,
                     )
                     .await?;
@@ -262,7 +263,7 @@ pub async fn f192_a_failure_at_or_after_the_deadline_is_stale<F: BackendFactory>
                         .await?,
                     Transition::Stale,
                     "a failure at {at:?} of a call (waiting: {waiting}) with its deadline at {:?} is left to the deadline handling",
-                    call.deadline
+                    call.deadline()
                 );
             }
             assert_eq!(
@@ -554,12 +555,12 @@ pub async fn f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_o
             Next::RetryAt(retry_at),
         ))
         .await?;
-    fixture.clock().set(backing_off.deadline)?;
+    fixture.clock().set(backing_off.deadline())?;
     assert_failures_stale(
         backend,
         backing_off.call_id,
         2,
-        later(backing_off.deadline, BACKOFF),
+        later(backing_off.deadline(), BACKOFF),
         "a failure of the attempt a call backs off for, at its deadline, is left to the deadline handling",
     )
     .await?;
@@ -653,7 +654,7 @@ pub async fn f203_an_undispatched_broadcast_backs_off_for_a_retry_that_dispatche
             &id,
             DispatchSpec {
                 attempt: number(2),
-                ..broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline)
+                ..broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline())
             },
         )
         .await?
@@ -714,7 +715,7 @@ pub async fn f205_the_retries_a_broadcast_spent_finding_a_group_count_against_ev
             &id,
             DispatchSpec {
                 attempt: number(2),
-                ..broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline)
+                ..broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline())
             },
         )
         .await?;
@@ -875,7 +876,7 @@ pub async fn f214_a_failure_of_a_branch_with_a_queued_or_claimed_attempt_is_stal
                     group: group("eu"),
                 },
                 attempt: number(2),
-                ..dispatch_to(&group("eu"), backed_off.call.deadline)
+                ..dispatch_to(&group("eu"), backed_off.call.deadline())
             },
         )
         .await?;
@@ -901,7 +902,7 @@ pub async fn f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale<F: Bac
         let backed_off = eu_backed_off(&fixture).await?;
         let id = backed_off.call.call_id;
         let before = record_of(backend, &id).await?;
-        fixture.clock().set(later(backed_off.call.deadline, past))?;
+        fixture.clock().set(later(backed_off.call.deadline(), past))?;
         assert_eq!(
             backend
                 .resolve(branch_failure(id, "eu", 2, Next::Final))
@@ -946,7 +947,7 @@ pub async fn f216_a_branch_names_the_group_whose_queue_holds_its_invocation_unti
     backend
         .dispatch(
             &admitted_call.call_id,
-            dispatch_to(&group("eu"), admitted_call.deadline),
+            dispatch_to(&group("eu"), admitted_call.deadline()),
         )
         .await?;
     assert_eq!(
@@ -1017,7 +1018,7 @@ async fn a_retry_names_the_group_it_is_dispatched_to<B: Backend>(
             &expiring.call_id,
             DispatchSpec {
                 attempt: number(2),
-                ..dispatch_to(&group("us"), expiring.deadline)
+                ..dispatch_to(&group("us"), expiring.deadline())
             },
         )
         .await?;
@@ -1049,7 +1050,7 @@ async fn a_redelivery_names_the_group_of_the_attempt_that_was_lost<B: Backend>(
         .complete(
             &running.attempt(),
             super::scenarios::app_error(true),
-            redelivery_until(running.call.deadline),
+            redelivery_until(running.call.deadline()),
         )
         .await?;
 
@@ -1078,7 +1079,7 @@ async fn an_invocation_of_the_unassigned_queue_names_no_group<B: Backend>(
                     span_id: attempt_span_id(),
                     allowed_groups: Some(vec![group("eu"), group("us")]),
                 },
-                ..dispatch_to(&group("eu"), unassigned.deadline)
+                ..dispatch_to(&group("eu"), unassigned.deadline())
             },
         )
         .await?;

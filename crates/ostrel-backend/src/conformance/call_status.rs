@@ -2,6 +2,7 @@
 //! state, and it carries the facts a wait needs without the rest of the record.
 
 use ostrel_gateway_proto::identifiers::CallId;
+use crate::conformance::samples::SampleDeadline as _;
 use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
 use ostrel_values::Ts;
@@ -86,7 +87,7 @@ pub async fn f455_the_status_of_an_unknown_call_is_none_and_of_an_admitted_call_
                 encrypt_payloads: true,
             }),
             state: CallState::Admitted,
-            deadline: call.deadline,
+            deadline: call.deadline(),
             cancel_requested: false,
             progress: None,
             outcome: None,
@@ -136,7 +137,7 @@ async fn a_call_that_waits_and_one_that_is_queued_and_not_claimed<F: BackendFact
     backend
         .dispatch(
             &queued.call_id,
-            dispatch_to(&group(GROUP_NAME), queued.deadline),
+            dispatch_to(&group(GROUP_NAME), queued.deadline()),
         )
         .await?;
     let status =
@@ -412,7 +413,7 @@ async fn a_broadcast_branch_that_retried_has_its_attempts_counted_once_dispatche
 
     fixture.clock().set(retry_at)?;
     backend
-        .dispatch(&call.call_id, retry_branch("eu", 2, call.deadline))
+        .dispatch(&call.call_id, retry_branch("eu", 2, call.deadline()))
         .await?;
     let retrying = responder_in(backend, "eu-again", "eu").await?;
     backend

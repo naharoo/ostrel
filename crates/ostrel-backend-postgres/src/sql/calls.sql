@@ -132,11 +132,13 @@ CREATE TABLE IF NOT EXISTS {schema}.admit_answers (
     state text NOT NULL,
     cached boolean NOT NULL,
     init bytea NOT NULL,
+    admitted_at bigint NOT NULL DEFAULT 0,
     deadline bigint NOT NULL,
     dispatch_grace bigint NOT NULL,
     request_hash text NOT NULL,
     expires_at bigint NOT NULL
 );
+ALTER TABLE {schema}.admit_answers ADD COLUMN IF NOT EXISTS admitted_at bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS admit_answers_by_expiry ON {schema}.admit_answers (expires_at);
 
 CREATE TABLE IF NOT EXISTS {schema}.quota_rates (
@@ -295,7 +297,7 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION {schema}.admit(
-    p_call_id text, p_op text, p_init bytea, p_deadline bigint, p_dispatch_grace bigint,
+    p_call_id text, p_op text, p_init bytea, p_timeout bigint, p_dispatch_grace bigint,
     p_attempt_timeout bigint, p_progress_interval bigint, p_stop_grace bigint, p_result_retention bigint,
     p_tenant text, p_scope text, p_client_id text,
     p_dedup text, p_request_hash text, p_dedup_window bigint, p_max_cached bigint,
@@ -315,6 +317,7 @@ DECLARE
     v_held {schema}.dedup_records%ROWTYPE;
     v_throttle record;
     v_due bigint;
+    v_deadline bigint;
     v_kind text;
     v_intervals bigint[];
     v_tolerances bigint[];
@@ -330,15 +333,22 @@ BEGIN
 
     SELECT * INTO v_stored FROM {schema}.calls WHERE call_id = p_call_id;
     IF FOUND AND (v_stored.expires_at IS NULL OR v_stored.expires_at > v_now) THEN
-        RETURN QUERY SELECT 'exists'::text, NULL::text, NULL::text, NULL::boolean, NULL::text, NULL::bigint,
+        RETURN QUERY SELECT 'exists'::text, NULL::text, NULL::text, NULL::boolean, NULL::text, v_stored.admitted_at,
             v_stored.init, v_stored.deadline, v_stored.dispatch_grace, v_stored.dedup, v_stored.request_hash;
         RETURN;
     END IF;
     SELECT * INTO v_answer FROM {schema}.admit_answers WHERE call_id = p_call_id;
     IF FOUND AND v_answer.expires_at > v_now THEN
         RETURN QUERY SELECT 'answered'::text, v_answer.original_call_id, v_answer.state, v_answer.cached,
-            v_answer.kind, NULL::bigint, v_answer.init, v_answer.deadline, v_answer.dispatch_grace, NULL::text,
+            v_answer.kind, v_answer.admitted_at, v_answer.init, v_answer.deadline, v_answer.dispatch_grace, NULL::text,
             v_answer.request_hash;
+        RETURN;
+    END IF;
+
+    v_deadline := {schema}.lease_end(v_now, p_timeout);
+    IF v_deadline IS NULL THEN
+        RETURN QUERY SELECT 'timeout_beyond_time_range'::text, NULL::text, NULL::text, NULL::boolean, NULL::text,
+            v_now, NULL::bytea, NULL::bigint, NULL::bigint, NULL::text, NULL::text;
         RETURN;
     END IF;
 
@@ -364,13 +374,15 @@ BEGIN
         IF FOUND THEN
             v_kind := CASE WHEN v_held.request_hash = p_request_hash THEN 'attached' ELSE 'conflict' END;
             INSERT INTO {schema}.admit_answers (
-                call_id, kind, original_call_id, state, cached, init, deadline, dispatch_grace, request_hash, expires_at
+                call_id, kind, original_call_id, state, cached, init, admitted_at, deadline, dispatch_grace,
+                request_hash, expires_at
             ) VALUES (
-                p_call_id, v_kind, v_held.call_id, v_held.state, v_held.cached, p_init, p_deadline, p_dispatch_grace,
-                p_request_hash, p_deadline
+                p_call_id, v_kind, v_held.call_id, v_held.state, v_held.cached, p_init, v_now, v_deadline,
+                p_dispatch_grace, p_request_hash, v_deadline
             ) ON CONFLICT (call_id) DO UPDATE SET
                 kind = EXCLUDED.kind, original_call_id = EXCLUDED.original_call_id, state = EXCLUDED.state,
-                cached = EXCLUDED.cached, init = EXCLUDED.init, deadline = EXCLUDED.deadline,
+                cached = EXCLUDED.cached, init = EXCLUDED.init, admitted_at = EXCLUDED.admitted_at,
+                deadline = EXCLUDED.deadline,
                 dispatch_grace = EXCLUDED.dispatch_grace, request_hash = EXCLUDED.request_hash,
                 expires_at = EXCLUDED.expires_at;
             PERFORM {schema}.consume_rates(v_now, p_quota_kinds, p_quota_keys, v_intervals);
@@ -409,7 +421,7 @@ BEGIN
         progress_interval, stop_grace, stream_idle, result_retention, caller_node, broadcast,
         group_limit_default, group_limit_groups, group_limit_values, dedup, request_hash, dedup_window, max_cached, sampled, trace_id
     ) VALUES (
-        p_call_id, p_op, p_init, p_forwarded_token, v_now, p_deadline, p_dispatch_grace, 'ADMITTED', NULL, p_span_id,
+        p_call_id, p_op, p_init, p_forwarded_token, v_now, v_deadline, p_dispatch_grace, 'ADMITTED', NULL, p_span_id,
         p_tenant, p_scope, p_client_id, p_exchange_pattern, p_timeout_ms, p_encrypt, p_attempt_timeout,
         p_progress_interval, p_stop_grace, p_stream_idle, p_result_retention, p_caller_node, p_broadcast,
         p_group_limit_default, p_group_limit_groups, p_group_limit_values, p_dedup, p_request_hash, p_dedup_window, p_max_cached, p_sampled, p_trace_id
@@ -426,14 +438,14 @@ BEGIN
     END IF;
     INSERT INTO {schema}.expiry (kind, subject, due_at) VALUES ('Dispatch', p_call_id, v_due)
     ON CONFLICT (kind, subject) DO UPDATE SET due_at = EXCLUDED.due_at, claim_id = NULL, held_until = NULL;
-    INSERT INTO {schema}.expiry (kind, subject, due_at) VALUES ('CallDeadline', p_call_id, p_deadline)
+    INSERT INTO {schema}.expiry (kind, subject, due_at) VALUES ('CallDeadline', p_call_id, v_deadline)
     ON CONFLICT (kind, subject) DO UPDATE SET due_at = EXCLUDED.due_at, claim_id = NULL, held_until = NULL;
     PERFORM {schema}.consume_rates(v_now, p_quota_kinds, p_quota_keys, v_intervals);
     INSERT INTO {schema}.quota_slots (key, call_id, taken_at)
     SELECT q.key, p_call_id, v_now FROM unnest(p_quota_kinds, p_quota_keys) AS q(kind, key) WHERE q.kind = 'slots'
     ON CONFLICT (key, call_id) DO NOTHING;
-    RETURN QUERY SELECT 'admitted'::text, NULL::text, NULL::text, NULL::boolean, NULL::text, NULL::bigint,
-        NULL::bytea, NULL::bigint, NULL::bigint, NULL::text, NULL::text;
+    RETURN QUERY SELECT 'admitted'::text, NULL::text, NULL::text, NULL::boolean, NULL::text, v_now,
+        NULL::bytea, v_deadline, NULL::bigint, NULL::text, NULL::text;
 END
 $$;
 

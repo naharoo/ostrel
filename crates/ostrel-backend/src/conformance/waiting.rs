@@ -1,4 +1,5 @@
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::Delivery;
@@ -37,7 +38,7 @@ pub(super) fn create() -> OpId {
 
 /// When a call admitted at the start of a test stops waiting for a responder: well before its deadline.
 pub(super) fn until(call: &NewCall) -> Ts {
-    earlier(call.deadline, CALL_TIMEOUT.saturating_sub(WAIT))
+    earlier(call.deadline(), CALL_TIMEOUT.saturating_sub(WAIT))
 }
 
 pub(super) fn new_move(call: &NewCall, left: CallState, entered: CallState) -> Transition {
@@ -51,7 +52,7 @@ pub(super) fn replay_move(call: &NewCall, left: CallState, entered: CallState) -
 /// The time `call` was admitted at: the time the test set before it admitted the call, which its deadline is
 /// [`CALL_TIMEOUT`] after.
 fn admitted_at(call: &NewCall) -> Ts {
-    earlier(call.deadline, CALL_TIMEOUT)
+    earlier(call.deadline(), CALL_TIMEOUT)
 }
 
 /// What a transition of `call` that made no attempt move says, the call having been admitted at the time the
@@ -198,7 +199,7 @@ pub async fn f150_wait_moves_an_admitted_call_to_waiting_and_reschedules_a_waiti
     assert!(
         matches!(
             backend
-                .wait_one(&call.call_id, later(call.deadline, ONE_MICROSECOND), None)
+                .wait_one(&call.call_id, later(call.deadline(), ONE_MICROSECOND), None)
                 .await,
             Err(BackendError::Invalid { .. })
         ),
@@ -403,7 +404,7 @@ pub async fn f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_
     );
     assert_eq!(
         backend
-            .dispatch(&call.call_id, dispatch_to(&group(GROUP), call.deadline))
+            .dispatch(&call.call_id, dispatch_to(&group(GROUP), call.deadline()))
             .await?,
         new_move(&call, CallState::Waiting, CallState::Queued),
         "a responder exists: the reaper dispatches the call"
@@ -446,7 +447,7 @@ pub async fn f151_a_responder_that_appears_takes_the_waiting_call_exactly_once<
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = waiting_call(backend).await?;
-    let spec = dispatch_to(&group(GROUP), call.deadline);
+    let spec = dispatch_to(&group(GROUP), call.deadline());
     let mut queue_events = backend
         .subscribe(&[Channel::Queue {
             op: call.op.clone(),
@@ -703,8 +704,8 @@ pub async fn f153_the_deadline_cancel_and_failure_outrank_the_wait_and_remove_it
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = admitted_call(backend).await?;
-    backend.wait_one(&call.call_id, call.deadline, None).await?;
-    fixture.clock().set(call.deadline)?;
+    backend.wait_one(&call.call_id, call.deadline(), None).await?;
+    fixture.clock().set(call.deadline())?;
     assert_eq!(
         backend.resolve(wait_expired(call.call_id)).await?,
         Transition::Stale,
@@ -731,7 +732,7 @@ pub async fn f153_the_deadline_cancel_and_failure_outrank_the_wait_and_remove_it
     let late = waiting_call(backend).await?;
     fixture
         .clock()
-        .set(later(late.deadline, Duration::from_secs(1)))?;
+        .set(later(late.deadline(), Duration::from_secs(1)))?;
     assert_eq!(
         backend.resolve(wait_expired(late.call_id)).await?,
         Transition::Stale,
@@ -1073,7 +1074,7 @@ pub async fn f158_a_dispatch_or_claim_of_a_waiting_call_whose_answer_was_lost_ta
     fixture.faults().duplicate(1);
     assert_eq!(
         backend
-            .dispatch(&call.call_id, dispatch_to(&group(GROUP), call.deadline))
+            .dispatch(&call.call_id, dispatch_to(&group(GROUP), call.deadline()))
             .await?,
         Transition::Stale,
         "a dispatch executed twice finds its precondition gone the second time"

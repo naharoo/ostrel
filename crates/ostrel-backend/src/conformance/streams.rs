@@ -6,6 +6,7 @@ mod forwarded_token;
 pub use self::forwarded_token::f352_a_forwarded_token_is_deleted_when_a_stream_resolution_ends_the_call;
 
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use bytes::Bytes;
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
@@ -58,7 +59,7 @@ fn chat() -> OpId {
 )]
 fn streaming_call(pattern: ExchangePattern, admitted_at: ostrel_values::Ts) -> NewCall {
     let mut call = new_call(&chat(), admitted_at);
-    call.deadline = later(admitted_at, CALL_DEADLINE);
+    call.timeout = CALL_DEADLINE;
     call.record.exchange_pattern = pattern.into();
     call.record
         .policy
@@ -1195,7 +1196,7 @@ pub async fn f94_the_streaming_calls_of_a_node_are_those_whose_caller_or_attempt
     backend
         .dispatch(
             &streaming.call_id,
-            dispatch_to(&group(GROUP), streaming.deadline),
+            dispatch_to(&group(GROUP), streaming.deadline()),
         )
         .await?;
     let claimed = backend

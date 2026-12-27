@@ -1,6 +1,7 @@
 //! The fake Backend refuses every method the core's use cases do not need, loudly.
 
 use std::collections::{BTreeMap, BTreeSet};
+use crate::test_support::StartDeadline as _;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -274,7 +275,7 @@ fn admitted_call() -> NewCall {
             }),
             ..CallRecordInit::default()
         },
-        deadline: Ts::UNIX_EPOCH,
+        timeout: Duration::from_secs(60),
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
@@ -292,17 +293,11 @@ async fn the_fake_admits_a_call_once_and_replays_the_admission() {
 
     assert_eq!(
         first,
-        Admission::Admitted {
-            call_id: call.call_id,
-            made: Made::New
-        }
+        crate::test_support::admission_of(&call, Made::New)
     );
     assert_eq!(
         replay,
-        Admission::Admitted {
-            call_id: call.call_id,
-            made: Made::Replay
-        }
+        crate::test_support::admission_of(&call, Made::Replay)
     );
     assert_eq!(backend.admitted().len(), 1);
 }
@@ -327,10 +322,7 @@ async fn a_held_admission_writes_nothing_until_its_gate_is_released_and_then_ans
     assert_eq!(written_while_held, 0);
     assert_eq!(
         answer.unwrap(),
-        Admission::Admitted {
-            call_id: call.call_id,
-            made: Made::New
-        }
+        crate::test_support::admission_of(&call, Made::New)
     );
     assert_eq!(backend.admitted().len(), 1);
 }
@@ -458,14 +450,8 @@ async fn the_fake_admits_calls_that_carry_quotas_and_keeps_them_without_enforcin
     assert_eq!(
         answers,
         [
-            Admission::Admitted {
-                call_id: first.call_id,
-                made: Made::New
-            },
-            Admission::Admitted {
-                call_id: second.call_id,
-                made: Made::New
-            },
+            crate::test_support::admission_of(&first, Made::New),
+            crate::test_support::admission_of(&second, Made::New),
         ]
     );
     assert_eq!(
@@ -505,7 +491,7 @@ async fn the_fake_refuses_a_call_id_another_call_was_admitted_for() {
 
     let reused = backend
         .admit(NewCall {
-            deadline: Ts::try_from(1_000_000).unwrap(),
+            timeout: Duration::from_secs(1),
             ..call
         })
         .await;
@@ -627,7 +613,7 @@ async fn the_fake_refuses_a_call_with_a_dispatch_grace_of_no_microsecond() {
 fn dispatchable_call() -> NewCall {
     let call = admitted_call();
     NewCall {
-        deadline: Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).unwrap(),
+        timeout: Duration::from_secs(3_600),
         ..call
     }
 }
@@ -785,7 +771,7 @@ async fn the_fake_arms_the_dispatch_watchdog_at_the_dispatch_grace() {
         backend
             .expiry_entry(ExpiryKind::CallDeadline, &ExpirySubject::Call(call.call_id))
             .map(|(_, due_at)| due_at),
-        Some(call.deadline)
+        Some(call.deadline())
     );
 }
 
@@ -827,7 +813,7 @@ async fn the_fake_refuses_a_dispatch_to_anything_but_a_group_or_the_unassigned_q
                 target: Target::Broadcast {
                     branches: crate::test_support::branch_targets(vec!["eu".parse().unwrap()]),
                 },
-                ..spec("eu", call.deadline)
+                ..spec("eu", call.deadline())
             },
         )
         .await;
@@ -853,7 +839,7 @@ async fn the_fake_refuses_a_broadcast_dispatch_with_a_collect_rule_of_a_unicast_
                     branches: crate::test_support::branch_targets(vec!["eu".parse().unwrap()]),
                 },
                 collect: Some(CollectRule::All),
-                ..spec("eu", call.deadline)
+                ..spec("eu", call.deadline())
             },
         )
         .await;
@@ -961,7 +947,7 @@ async fn the_fake_answers_stale_to_a_failure_at_or_after_the_deadline() {
         let call = dispatchable_call();
         backend.admit(call.clone()).await.unwrap();
         let until_deadline =
-            u64::try_from(call.deadline.unix_micros() - backend_now().unix_micros()).unwrap()
+            u64::try_from(call.deadline().unix_micros() - backend_now().unix_micros()).unwrap()
                 + past_deadline;
         time.advance(Duration::from_micros(until_deadline)).unwrap();
 
@@ -983,7 +969,7 @@ async fn the_fake_answers_stale_to_a_failure_of_a_queued_attempt() {
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
     backend
-        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .dispatch(&call.call_id, spec("eu", call.deadline()))
         .await
         .unwrap();
 
@@ -1264,7 +1250,7 @@ async fn the_fake_expires_a_queued_invocation_only_before_the_deadline() {
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
     backend
-        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .dispatch(&call.call_id, spec("eu", call.deadline()))
         .await
         .unwrap();
 
@@ -1300,7 +1286,7 @@ async fn the_fake_refuses_a_resolution_of_something_other_than_a_pre_claim_outco
                     call_id: call.call_id,
                     attempt: AttemptNumber::FIRST,
                 },
-                next: Next::StopAndRetryAt(call.deadline),
+                next: Next::StopAndRetryAt(call.deadline()),
             },
         ),
         (
@@ -1778,11 +1764,11 @@ async fn the_fake_answers_the_transitions_a_test_scripts() {
     backend.script_resolves([TransitionReply::Stale]);
 
     let stale = backend
-        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .dispatch(&call.call_id, spec("eu", call.deadline()))
         .await
         .unwrap();
     let failed = backend
-        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .dispatch(&call.call_id, spec("eu", call.deadline()))
         .await;
     let unresolved = backend
         .resolve(Resolve {
@@ -1811,7 +1797,7 @@ async fn the_fake_answers_the_transitions_a_test_scripts() {
 async fn the_fake_acknowledges_the_entries_a_reaper_names() {
     let clock = backend_clock();
     let backend = FakeBackend::new(Arc::clone(&clock));
-    let call = with_a_minute(&clock);
+    let call = with_a_minute();
     backend.admit(call.clone()).await.unwrap();
     let (watchdog, due_at) = backend
         .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id))
@@ -1882,7 +1868,7 @@ async fn the_fake_reads_the_record_of_a_call_it_admitted() {
     let unknown = backend.call(&call_id()).await.unwrap();
 
     assert_eq!(record.init, call.record);
-    assert_eq!(record.deadline, call.deadline);
+    assert_eq!(record.deadline, call.deadline());
     assert_eq!(record.state, CallState::Admitted);
     assert_eq!(record.branches.len(), 1);
     assert_eq!(record.branches[0].branch, Branch::Unicast);
@@ -1981,7 +1967,7 @@ async fn queued(backend: &FakeBackend, group: &str) -> (NewCall, Registration) {
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
     backend
-        .dispatch(&call.call_id, spec(group, call.deadline))
+        .dispatch(&call.call_id, spec(group, call.deadline()))
         .await
         .unwrap();
     (call, registration)
@@ -2320,7 +2306,7 @@ async fn the_fake_claims_a_queued_invocation_of_the_registrations_group() {
             op: call.op.clone(),
             revision: RevisionNumber::try_from(1).unwrap(),
             exchange_pattern: ExchangePattern::RequestResponse,
-            deadline: call.deadline,
+            deadline: call.deadline(),
             idempotency_key: None,
             payload: Bytes::new(),
             metadata: Bytes::new(),
@@ -2537,7 +2523,7 @@ async fn queued_avoiding(backend: &FakeBackend, group: &str) -> (NewCall, Regist
             &call.call_id,
             DispatchSpec {
                 avoid_session: Some(session),
-                ..spec(group, call.deadline)
+                ..spec(group, call.deadline())
             },
         )
         .await
@@ -2776,7 +2762,7 @@ async fn the_fake_refuses_a_completion_with_a_continuation_that_stops_an_attempt
         .complete(
             &attempt,
             AttemptResult::Cancelled,
-            Next::StopAndRetryAt(call.deadline),
+            Next::StopAndRetryAt(call.deadline()),
         )
         .await;
 
@@ -2927,7 +2913,7 @@ async fn the_fake_claims_an_invocation_with_the_policy_fields_the_real_backends_
     policy.attempt_timeout_ms = Some(20_000);
     backend.admit(call.clone()).await.unwrap();
     backend
-        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .dispatch(&call.call_id, spec("eu", call.deadline()))
         .await
         .unwrap();
 
@@ -2960,7 +2946,7 @@ async fn running_with_a_progress_interval(backend: &FakeBackend) -> (NewCall, At
     call.record.policy.as_mut().unwrap().progress_interval_ms = Some(10_000);
     backend.admit(call.clone()).await.unwrap();
     backend
-        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .dispatch(&call.call_id, spec("eu", call.deadline()))
         .await
         .unwrap();
     let invocations = backend
@@ -3056,7 +3042,7 @@ async fn the_fake_records_the_same_report_id_on_the_next_attempt_of_a_branch_as_
     call.record.policy.as_mut().unwrap().progress_interval_ms = Some(10_000);
     backend.admit(call.clone()).await.unwrap();
     backend
-        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .dispatch(&call.call_id, spec("eu", call.deadline()))
         .await
         .unwrap();
     let first = backend
@@ -3077,7 +3063,7 @@ async fn the_fake_records_the_same_report_id_on_the_next_attempt_of_a_branch_as_
             target: ResolveTarget::Attempt(first.clone()),
             next: Next::Redeliver {
                 span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
-                queue_expires_at: call.deadline,
+                queue_expires_at: call.deadline(),
             },
         })
         .await
@@ -3571,10 +3557,7 @@ async fn the_fake_admits_a_call_that_claims_a_key_and_keeps_the_claim_it_was_mad
 
     assert_eq!(
         admission,
-        Admission::Admitted {
-            call_id: call.call_id,
-            made: Made::New,
-        }
+        crate::test_support::admission_of(&call, Made::New)
     );
     assert_eq!(backend.admitted(), vec![(call, backend_now())]);
 }
@@ -3675,7 +3658,7 @@ async fn running_with_an_attempt_timeout(backend: &FakeBackend) -> (NewCall, Att
     call.record.policy.as_mut().unwrap().attempt_timeout_ms = Some(20_000);
     backend.admit(call.clone()).await.unwrap();
     backend
-        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .dispatch(&call.call_id, spec("eu", call.deadline()))
         .await
         .unwrap();
     let invocations = backend
@@ -3844,7 +3827,7 @@ async fn the_fake_makes_a_call_wait_and_dispatches_a_waiting_call_to_the_unassig
     let backend = FakeBackend::new(backend_clock());
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
-    let until = call.deadline;
+    let until = call.deadline();
 
     let waiting = backend.wait_one(&call.call_id, until, None).await.unwrap();
 
@@ -3883,7 +3866,7 @@ async fn the_fake_makes_a_call_wait_and_dispatches_a_waiting_call_to_the_unassig
                     span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     allowed_groups: None,
                 },
-                ..spec("eu", call.deadline)
+                ..spec("eu", call.deadline())
             },
         )
         .await
@@ -4089,7 +4072,7 @@ async fn the_fake_ends_alone_the_lost_lease_of_an_attempt_that_is_no_longer_the_
             target: ResolveTarget::Attempt(attempt),
             next: Next::Redeliver {
                 span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
-                queue_expires_at: call.deadline,
+                queue_expires_at: call.deadline(),
             },
         })
         .await
@@ -4139,12 +4122,12 @@ async fn the_fake_settles_the_dedup_record_of_a_call_with_the_end_it_had() {
         ),
     ] {
         let call = NewCall {
-            deadline: dispatchable_call().deadline,
+            timeout: dispatchable_call().timeout,
             ..keyed_call("tenant:acme", key)
         };
         backend.admit(call.clone()).await.unwrap();
         backend
-            .dispatch(&call.call_id, spec("eu", call.deadline))
+            .dispatch(&call.call_id, spec("eu", call.deadline()))
             .await
             .unwrap();
         let claim_id = format!("claim-{key}");
@@ -4251,7 +4234,7 @@ async fn broadcast_with_eu_backing_off(backend: &FakeBackend, retry_at: Ts) -> N
     let call = broadcast_call();
     backend.admit(call.clone()).await.unwrap();
     backend
-        .dispatch(&call.call_id, broadcast_spec(call.deadline))
+        .dispatch(&call.call_id, broadcast_spec(call.deadline()))
         .await
         .unwrap();
     let retried = backend
@@ -4275,7 +4258,7 @@ async fn the_fake_queues_a_broadcast_as_one_branch_per_group_each_with_its_own_q
     backend.admit(call.clone()).await.unwrap();
 
     let applied = backend
-        .dispatch(&call.call_id, broadcast_spec(call.deadline))
+        .dispatch(&call.call_id, broadcast_spec(call.deadline()))
         .await
         .unwrap();
 
@@ -4320,11 +4303,11 @@ async fn the_fake_queues_a_broadcast_as_one_branch_per_group_each_with_its_own_q
     );
     assert_eq!(
         queue_entry(&backend, &branch_ref(call.call_id, &eu(), 1)),
-        Some(call.deadline)
+        Some(call.deadline())
     );
     assert_eq!(
         queue_entry(&backend, &branch_ref(call.call_id, &us(), 1)),
-        Some(call.deadline)
+        Some(call.deadline())
     );
     assert_eq!(
         backend.expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id)),
@@ -4343,17 +4326,17 @@ async fn the_fake_refuses_a_broadcast_dispatch_without_groups_without_a_collect_
             target: Target::Broadcast {
                 branches: Vec::new(),
             },
-            ..broadcast_spec(call.deadline)
+            ..broadcast_spec(call.deadline())
         },
         DispatchSpec {
             collect: None,
-            ..broadcast_spec(call.deadline)
+            ..broadcast_spec(call.deadline())
         },
         DispatchSpec {
             target: Target::Broadcast {
                 branches: crate::test_support::branch_targets(vec![eu(), eu()]),
             },
-            ..broadcast_spec(call.deadline)
+            ..broadcast_spec(call.deadline())
         },
     ];
 
@@ -4374,12 +4357,12 @@ async fn the_fake_dispatches_a_broadcast_once_and_answers_stale_to_a_second_disp
     let call = broadcast_call();
     backend.admit(call.clone()).await.unwrap();
     backend
-        .dispatch(&call.call_id, broadcast_spec(call.deadline))
+        .dispatch(&call.call_id, broadcast_spec(call.deadline()))
         .await
         .unwrap();
 
     let second = backend
-        .dispatch(&call.call_id, broadcast_spec(call.deadline))
+        .dispatch(&call.call_id, broadcast_spec(call.deadline()))
         .await
         .unwrap();
 
@@ -4414,7 +4397,7 @@ async fn the_fake_dispatches_a_backed_off_broadcast_at_the_attempt_it_backed_off
     clock.set(retry_at).unwrap();
 
     let first_again = backend
-        .dispatch(&call.call_id, broadcast_spec(call.deadline))
+        .dispatch(&call.call_id, broadcast_spec(call.deadline()))
         .await
         .unwrap();
     let retried = backend
@@ -4422,7 +4405,7 @@ async fn the_fake_dispatches_a_backed_off_broadcast_at_the_attempt_it_backed_off
             &call.call_id,
             DispatchSpec {
                 attempt: second,
-                ..broadcast_spec(call.deadline)
+                ..broadcast_spec(call.deadline())
             },
         )
         .await
@@ -4473,7 +4456,7 @@ async fn the_fake_refuses_the_dispatch_to_the_group_of_a_branch_of_a_call_that_i
                     branch: Branch::Group(eu()),
                     group: eu(),
                 },
-                ..spec("eu", call.deadline)
+                ..spec("eu", call.deadline())
             },
         )
         .await;
@@ -4517,7 +4500,7 @@ async fn the_fake_backs_off_the_branch_whose_queued_attempt_expired_and_no_other
     );
     assert_eq!(
         queue_entry(&backend, &branch_ref(call.call_id, &us(), 1)),
-        Some(call.deadline)
+        Some(call.deadline())
     );
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Queued));
 }
@@ -4596,7 +4579,7 @@ async fn the_fake_dispatches_the_branch_that_backed_off_to_its_own_group_and_no_
     );
     assert_eq!(
         queue_entry(&backend, &branch_ref(call.call_id, &us(), 1)),
-        Some(call.deadline),
+        Some(call.deadline()),
         "the other branch keeps its queue entry"
     );
 }
@@ -4616,7 +4599,7 @@ async fn the_fake_answers_stale_to_a_branch_dispatch_of_another_attempt_or_of_a_
             },
             attempt: AttemptNumber::try_from(attempt).unwrap(),
             collect: None,
-            ..spec("eu", call.deadline)
+            ..spec("eu", call.deadline())
         };
 
     let wrong_attempt = backend
@@ -4653,7 +4636,7 @@ async fn the_fake_refuses_a_branch_dispatch_to_a_group_other_than_the_branchs_ow
                 },
                 attempt: AttemptNumber::try_from(2).unwrap(),
                 collect: None,
-                ..spec("eu", call.deadline)
+                ..spec("eu", call.deadline())
             },
         )
         .await;
@@ -5001,7 +4984,7 @@ async fn claimed_broadcast(tweak: impl FnOnce(&mut PolicySnapshot)) -> ClaimedBr
     }
     backend.admit(call.clone()).await.unwrap();
     backend
-        .dispatch(&call.call_id, broadcast_spec(call.deadline))
+        .dispatch(&call.call_id, broadcast_spec(call.deadline()))
         .await
         .unwrap();
     for group in ["eu", "us"] {
@@ -5420,7 +5403,7 @@ async fn the_fake_redelivers_the_branch_whose_lease_ran_out_and_no_other_branch(
             &fleet.attempt(&eu(), 1),
             Next::Redeliver {
                 span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
-                queue_expires_at: fleet.call.deadline,
+                queue_expires_at: fleet.call.deadline(),
             },
         ))
         .await
@@ -5439,7 +5422,7 @@ async fn the_fake_redelivers_the_branch_whose_lease_ran_out_and_no_other_branch(
     );
     assert_eq!(
         queue_entry(&fleet.backend, &fleet.attempt(&eu_group(), 2)),
-        Some(fleet.call.deadline),
+        Some(fleet.call.deadline()),
         "the next attempt of the branch waits in the queue of its group"
     );
     fleet.assert_us_untouched().await;
@@ -5500,7 +5483,7 @@ async fn the_fake_leaves_a_branch_attempt_whose_lease_has_not_run_out_alone() {
             &fleet.attempt(&eu(), 1),
             Next::Redeliver {
                 span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
-                queue_expires_at: fleet.call.deadline,
+                queue_expires_at: fleet.call.deadline(),
             },
         ))
         .await
@@ -5638,9 +5621,9 @@ async fn the_fake_stops_the_branch_attempt_that_reported_no_progress_and_backs_i
     fleet.assert_us_untouched().await;
 }
 
-fn with_a_minute(clock: &ManualClock) -> NewCall {
+fn with_a_minute() -> NewCall {
     NewCall {
-        deadline: Ts::try_from(clock.now().unix_micros() + 60_000_000).unwrap(),
+        timeout: Duration::from_secs(60),
         ..admitted_call()
     }
 }
@@ -5650,14 +5633,14 @@ async fn the_fake_does_not_dispatch_a_call_at_or_past_its_deadline() {
     for past in [0, 1] {
         let clock = backend_clock();
         let backend = FakeBackend::new(Arc::clone(&clock));
-        let call = with_a_minute(&clock);
+        let call = with_a_minute();
         backend.admit(call.clone()).await.unwrap();
         clock
-            .set(Ts::try_from(call.deadline.unix_micros() + past).unwrap())
+            .set(Ts::try_from(call.deadline().unix_micros() + past).unwrap())
             .unwrap();
 
         let dispatched = backend
-            .dispatch(&call.call_id, spec("eu", call.deadline))
+            .dispatch(&call.call_id, spec("eu", call.deadline()))
             .await
             .unwrap();
 
@@ -5670,7 +5653,7 @@ async fn the_fake_does_not_dispatch_a_call_at_or_past_its_deadline() {
 async fn the_fake_does_not_dispatch_a_retry_before_its_time_even_while_a_claim_hides_its_entry() {
     let clock = backend_clock();
     let backend = FakeBackend::new(Arc::clone(&clock));
-    let call = with_a_minute(&clock);
+    let call = with_a_minute();
     backend.admit(call.clone()).await.unwrap();
     let retry_at = Ts::try_from(clock.now().unix_micros() + 1_000_000).unwrap();
     backend
@@ -5688,7 +5671,7 @@ async fn the_fake_does_not_dispatch_a_retry_before_its_time_even_while_a_claim_h
         .unwrap();
     let second = DispatchSpec {
         attempt: AttemptNumber::try_from(2).unwrap(),
-        ..spec("eu", call.deadline)
+        ..spec("eu", call.deadline())
     };
 
     clock
@@ -5718,7 +5701,7 @@ async fn the_fake_does_not_dispatch_a_retry_before_its_time_even_while_a_claim_h
 async fn the_fake_leaves_an_entry_moved_after_its_claim_when_it_is_acknowledged() {
     let clock = backend_clock();
     let backend = FakeBackend::new(Arc::clone(&clock));
-    let call = with_a_minute(&clock);
+    let call = with_a_minute();
     backend.admit(call.clone()).await.unwrap();
     let subject = ExpirySubject::Call(call.call_id);
     let (id, due_at) = backend
@@ -5873,7 +5856,7 @@ async fn the_fake_reads_no_branch_of_a_broadcast_before_its_dispatch_or_while_no
     );
 
     backend
-        .dispatch(&call.call_id, broadcast_spec(call.deadline))
+        .dispatch(&call.call_id, broadcast_spec(call.deadline()))
         .await
         .unwrap();
     assert_eq!(
@@ -6019,7 +6002,7 @@ async fn the_fake_does_not_read_a_branch_that_backs_off_for_a_retry_or_waits_que
                 },
                 attempt: AttemptNumber::try_from(2).unwrap(),
                 collect: None,
-                ..spec("eu", fleet.call.deadline)
+                ..spec("eu", fleet.call.deadline())
             },
         )
         .await
@@ -6430,7 +6413,7 @@ async fn the_fake_answers_the_waits_a_test_scripts_and_then_waits_as_it_does_uns
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
     backend.script_waits([TransitionReply::Stale, TransitionReply::NotExecuted]);
-    let until = call.deadline;
+    let until = call.deadline();
 
     let stale = backend.wait_one(&call.call_id, until, None).await.unwrap();
     let failed = backend.wait_one(&call.call_id, until, None).await;
@@ -6485,10 +6468,7 @@ async fn the_fake_replays_an_admission_whatever_span_id_the_repeat_carries_and_a
 
     assert_eq!(
         replayed,
-        Admission::Admitted {
-            call_id: call.call_id,
-            made: Made::Replay
-        }
+        crate::test_support::admission_of(&call, Made::Replay)
     );
     assert_eq!(
         backend.call(&call.call_id).await.unwrap().unwrap().span_id,
@@ -6516,7 +6496,7 @@ async fn the_fake_gives_the_attempt_the_span_id_its_dispatch_carried_in_the_clai
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
     backend
-        .dispatch(&call.call_id, span_spec("eu", call.deadline, span(7)))
+        .dispatch(&call.call_id, span_spec("eu", call.deadline(), span(7)))
         .await
         .unwrap();
 
@@ -6576,7 +6556,7 @@ async fn the_fake_gives_each_branch_of_a_broadcast_the_span_id_its_own_dispatch_
                 },
             ],
         },
-        ..broadcast_spec(call.deadline)
+        ..broadcast_spec(call.deadline())
     };
     backend.dispatch(&call.call_id, spec).await.unwrap();
     let mut claimed = Vec::new();
@@ -6628,7 +6608,7 @@ async fn the_fake_gives_a_redelivered_attempt_the_span_id_of_its_redelivery_and_
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
     backend
-        .dispatch(&call.call_id, span_spec("eu", call.deadline, span(7)))
+        .dispatch(&call.call_id, span_spec("eu", call.deadline(), span(7)))
         .await
         .unwrap();
     let first = backend
@@ -6645,7 +6625,7 @@ async fn the_fake_gives_a_redelivered_attempt_the_span_id_of_its_redelivery_and_
         lost_lease(
             &first.invocations[0].attempt_ref,
             Next::Redeliver {
-                queue_expires_at: call.deadline,
+                queue_expires_at: call.deadline(),
                 span_id: id,
             },
         )
@@ -6720,7 +6700,7 @@ async fn junk_ahead_of_one_claimable(
     let claimable = dispatchable_call();
     backend.admit(claimable.clone()).await.unwrap();
     backend
-        .dispatch(&claimable.call_id, spec("eu", claimable.deadline))
+        .dispatch(&claimable.call_id, spec("eu", claimable.deadline()))
         .await
         .unwrap();
     clock.advance(Duration::from_secs(2)).unwrap();
@@ -7377,7 +7357,7 @@ async fn the_fake_moves_the_idle_entry_of_a_claimed_call_with_each_item() {
     let responder = registration(RegId::generate(), &session, "eu", vec![create()], 4);
     backend.register(responder.clone()).await.unwrap();
     backend
-        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .dispatch(&call.call_id, spec("eu", call.deadline()))
         .await
         .unwrap();
     backend
@@ -7471,7 +7451,7 @@ async fn the_fake_names_the_streaming_calls_of_the_node_of_a_caller_and_of_a_cla
     let responder = registration(RegId::generate(), &session, "eu", vec![create()], 4);
     backend.register(responder.clone()).await.unwrap();
     backend
-        .dispatch(&streaming.call_id, spec("eu", streaming.deadline))
+        .dispatch(&streaming.call_id, spec("eu", streaming.deadline()))
         .await
         .unwrap();
     let home = NodeId::generate();
@@ -7558,7 +7538,7 @@ async fn the_fake_interrupts_a_running_stream_by_stopping_its_attempt_with_the_o
     let responder = registration(RegId::generate(), &session, "eu", vec![create()], 4);
     backend.register(responder.clone()).await.unwrap();
     backend
-        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .dispatch(&call.call_id, spec("eu", call.deadline()))
         .await
         .unwrap();
     let home = NodeId::generate();
@@ -7882,7 +7862,7 @@ async fn queued_preferring(
                         .collect(),
                     wait: Duration::from_secs(3),
                 }),
-                ..spec(group, call.deadline)
+                ..spec(group, call.deadline())
             },
         )
         .await
@@ -7966,7 +7946,7 @@ async fn the_fake_dispatches_and_claims_a_call_for_a_live_registration() {
     let answered = backend
         .dispatch_and_claim(
             &call.call_id,
-            spec("eu", call.deadline),
+            spec("eu", call.deadline()),
             local_claim(&registration, "claim-1"),
         )
         .await
@@ -7991,7 +7971,7 @@ async fn the_fake_only_dispatches_for_a_registration_that_is_not_live_for_the_se
     let answered = backend
         .dispatch_and_claim(
             &call.call_id,
-            spec("eu", call.deadline),
+            spec("eu", call.deadline()),
             local_claim(&registration, "claim-1"),
         )
         .await
@@ -8018,7 +7998,7 @@ async fn the_fake_only_dispatches_while_an_older_invocation_of_the_registration_
     let answered = backend
         .dispatch_and_claim(
             &call.call_id,
-            spec("eu", call.deadline),
+            spec("eu", call.deadline()),
             local_claim(&registration, "claim-1"),
         )
         .await

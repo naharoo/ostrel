@@ -417,7 +417,7 @@ pub async fn f296_claims_of_one_id_in_two_kinds_are_two_claims<F: BackendFactory
     let backend = fixture.backend();
     let deadline = later(conformance_start(), Duration::from_secs(5));
     let call = NewCall {
-        deadline,
+        timeout: Duration::from_secs(5),
         ..new_call(&create(), conformance_start())
     };
     backend.admit(call.clone()).await?;

@@ -31,6 +31,7 @@ use super::time::retained_until;
 #[derive(Debug)]
 pub(crate) struct StoredBroadcast {
     admitted: NewCall,
+    deadline: Ts,
     snapshot: CallSnapshot,
     phase: Phase,
 }
@@ -113,9 +114,15 @@ impl Effects {
 }
 
 impl StoredBroadcast {
-    pub(crate) fn new(admitted: NewCall, snapshot: CallSnapshot, now: Ts) -> Self {
-        let head = StoredCall::new(admitted.clone(), snapshot.clone(), now);
+    pub(crate) fn new(
+        admitted: NewCall,
+        snapshot: CallSnapshot,
+        deadline: Ts,
+        now: Ts,
+    ) -> Self {
+        let head = StoredCall::new(admitted.clone(), snapshot.clone(), deadline, now);
         Self {
+            deadline,
             admitted: NewCall {
                 forwarded_token: None,
                 ..admitted
@@ -123,6 +130,10 @@ impl StoredBroadcast {
             snapshot,
             phase: Phase::Head(Box::new(head)),
         }
+    }
+
+    pub(crate) fn deadline(&self) -> Ts {
+        self.deadline
     }
 
     pub(crate) fn admitted(&self) -> &NewCall {
@@ -321,6 +332,7 @@ impl StoredBroadcast {
                     self.snapshot.clone(),
                     Branch::Group(group.clone()),
                     attempt.get() - 1,
+                    self.deadline,
                     base.admitted_at,
                 );
                 if index == 0 {
@@ -341,7 +353,7 @@ impl StoredBroadcast {
             op: self.admitted.op.clone(),
             exchange_pattern: self.snapshot.exchange_pattern,
             admitted_at: base.admitted_at,
-            deadline: self.admitted.deadline,
+            deadline: self.deadline,
             retention: self.snapshot.result_retention,
             dedup: self.admitted.dedup.zip(self.snapshot.dedup),
             base,

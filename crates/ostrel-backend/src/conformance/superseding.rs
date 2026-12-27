@@ -2,6 +2,7 @@
 //! ends only itself; a pending outcome waits for it, and the call holds its slots until it ends.
 
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
@@ -214,7 +215,7 @@ async fn f97_lease_expiry<F: BackendFactory>(factory: &F) -> Result<(), Conforma
         backend
             .resolve(lost(
                 &stopped.first(),
-                redelivery_until(stopped.running.call.deadline)
+                redelivery_until(stopped.running.call.deadline())
             ))
             .await?,
         applied(
@@ -485,7 +486,7 @@ pub async fn f87_a_non_current_stopping_attempt_answers_cancel_requested_can_win
         "it can still win while the retry waits in BACKOFF"
     );
     assert_eq!(
-        entries_due_for(&fixture, call_id, stopped.running.call.deadline).await?,
+        entries_due_for(&fixture, call_id, stopped.running.call.deadline()).await?,
         Vec::new(),
         "the win removed the RetryDue entry with the rest"
     );
@@ -694,7 +695,7 @@ async fn f88_deadline_with_the_next_queued<F: BackendFactory>(
     .await?;
     let call_id = stopped.call_id();
     stopped.second_attempt_queued(&fixture).await?;
-    fixture.clock().set(stopped.running.call.deadline)?;
+    fixture.clock().set(stopped.running.call.deadline())?;
     assert_eq!(
         backend.resolve(deadline_of(call_id)).await?,
         applied(
@@ -771,7 +772,7 @@ async fn f96_at_the_deadline<F: BackendFactory>(
     .await?;
     let call_id = stopped.call_id();
     let second = stopped.second_attempt_claimed(&fixture).await?;
-    fixture.clock().set(stopped.running.call.deadline)?;
+    fixture.clock().set(stopped.running.call.deadline())?;
 
     assert_eq!(
         backend.resolve(deadline_of(call_id)).await?,
@@ -1142,7 +1143,7 @@ async fn f162_with_the_stopping_attempt_untouched<F: BackendFactory>(
         backend
             .resolve(lost(
                 &stopped.first(),
-                redelivery_until(stopped.running.call.deadline)
+                redelivery_until(stopped.running.call.deadline())
             ))
             .await?,
         Transition::Stale,

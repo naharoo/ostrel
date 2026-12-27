@@ -5,6 +5,7 @@ use std::time::Duration;
 use ostrel_auth::user_auth::{REFUSAL_LOG_INTERVAL, RefusalLog};
 use ostrel_backend::types::{Admission, DedupRecordState, Made};
 use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_values::Ts;
 
 use super::*;
 use crate::admission::admit_retry::ADMIT_TRY_FLOOR;
@@ -67,8 +68,7 @@ fn confirmed_ends() -> Vec<(&'static str, Result<Admission, LocalAdmitError>)> {
             "admitted",
             Ok(Admission::Admitted {
                 call_id: CallId::generate(),
-                made: Made::New,
-            }),
+                made: Made::New, admitted_at: Ts::UNIX_EPOCH, deadline: Ts::UNIX_EPOCH }),
         ),
         (
             "attached",

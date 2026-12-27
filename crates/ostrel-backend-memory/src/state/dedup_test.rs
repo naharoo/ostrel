@@ -5,7 +5,7 @@ use ostrel_backend::types::{DedupRecordState, ForwardedToken, Made};
 use ostrel_gateway_proto::identifiers::CallId;
 
 use super::*;
-use crate::state::test_support::{DEDUP_KEY, DEDUP_SCOPE, create, idempotent_call, op, ts};
+use crate::state::test_support::{DEDUP_KEY, DEDUP_SCOPE, create, deadline_after, idempotent_call, op, ts};
 
 /// Every call lives.
 fn alive(_call_id: &CallId) -> bool {
@@ -223,7 +223,7 @@ fn an_answer_sent_again_is_replayed_as_it_was_given() {
     let call = idempotent_call(&create(), ts(500), 1);
     let original = CallId::generate();
     let answer = attached(original);
-    state.remember(&call, &answer);
+    state.remember(&call, &answer, deadline_after(&call, ts(0)));
 
     let replay = state.answer(&call, ts(100)).unwrap();
 
@@ -244,7 +244,7 @@ fn an_answer_keeps_no_forwarded_token_of_a_call_that_was_never_stored() {
         forwarded_token: Some(ForwardedToken::new(Bytes::from_static(b"the user token"))),
         ..idempotent_call(&create(), ts(500), 1)
     };
-    state.remember(&call, &attached(CallId::generate()));
+    state.remember(&call, &attached(CallId::generate()), deadline_after(&call, ts(0)));
 
     let kept = &state.answers[&call.call_id].call;
 
@@ -266,6 +266,7 @@ fn a_conflict_sent_again_is_replayed_as_a_conflict() {
             call_id: original,
             made: Made::New,
         },
+        deadline_after(&call, ts(0)),
     );
 
     assert_eq!(
@@ -291,7 +292,7 @@ fn a_call_id_nobody_answered_has_no_answer() {
 fn a_call_id_answered_for_another_request_is_reused() {
     let mut state = DedupState::default();
     let call = idempotent_call(&create(), ts(500), 1);
-    state.remember(&call, &attached(CallId::generate()));
+    state.remember(&call, &attached(CallId::generate()), deadline_after(&call, ts(0)));
     let other = NewCall {
         dedup: idempotent_call(&create(), ts(500), 2).dedup,
         ..call.clone()
@@ -309,7 +310,7 @@ fn a_call_id_answered_for_another_request_is_reused() {
 fn an_answer_is_kept_until_the_deadline_of_the_call_it_answered() {
     let mut state = DedupState::default();
     let call = idempotent_call(&create(), ts(500), 1);
-    state.remember(&call, &attached(CallId::generate()));
+    state.remember(&call, &attached(CallId::generate()), deadline_after(&call, ts(0)));
 
     assert!(state.answer(&call, ts(499)).unwrap().is_some());
     assert_eq!(state.answer(&call, ts(500)), Ok(None));
@@ -325,7 +326,7 @@ fn sweeping_deletes_expired_completed_records_and_expired_answers_up_to_the_batc
         500,
     ));
     let call = idempotent_call(&create(), ts(400), 1);
-    state.remember(&call, &attached(call_id));
+    state.remember(&call, &attached(call_id), deadline_after(&call, ts(0)));
 
     assert_eq!(
         state.sweep(ts(399), batch(10), alive),

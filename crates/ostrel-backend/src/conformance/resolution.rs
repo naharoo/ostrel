@@ -1,4 +1,5 @@
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
@@ -79,7 +80,7 @@ async fn short_call<B: Backend>(
 ) -> Result<NewCall, ConformanceError> {
     let call = call_with_stop_grace(backend, &create(), stop_grace).await?;
     Ok(NewCall {
-        deadline: later(conformance_start(), SHORT_TIMEOUT),
+        timeout: SHORT_TIMEOUT,
         ..call
     })
 }
@@ -246,12 +247,12 @@ pub async fn f78_a_stopping_attempt_ends_by_its_result_a_cancel_ack_its_lease_or
         let fixture = ConformanceFixture::new(factory).await?;
         let backend = fixture.backend();
         let running = run(&fixture, short_call(backend, STOP_GRACE).await?).await?;
-        fixture.clock().set(running.call.deadline)?;
+        fixture.clock().set(running.call.deadline())?;
         backend.resolve(deadline_of(running.call_id())).await?;
         let stopping = record_of(backend, &running.call_id()).await?;
 
         let ended_at = end
-            .apply(&fixture, &running.attempt(), running.call.deadline)
+            .apply(&fixture, &running.attempt(), running.call.deadline())
             .await?;
 
         assert_eq!(
@@ -596,7 +597,7 @@ pub async fn f121_the_deadline_of_a_running_call_stops_its_attempt_with_deadline
     let mut call_events = backend
         .subscribe(&[Channel::Call(running.call_id())])
         .await?;
-    let deadline = running.call.deadline;
+    let deadline = running.call.deadline();
     fixture.clock().set(deadline)?;
 
     assert!(

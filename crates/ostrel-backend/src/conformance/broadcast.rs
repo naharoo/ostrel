@@ -37,6 +37,7 @@ pub use self::progress::{
 };
 
 use std::collections::{HashMap, HashSet};
+use crate::conformance::samples::SampleDeadline as _;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -257,7 +258,7 @@ async fn start_call<B: Backend>(
     names: &[&str],
     rule: CollectRule,
 ) -> Result<Fleet, ConformanceError> {
-    let queue_until = call.deadline;
+    let queue_until = call.deadline();
     start_call_until(fixture, call, names, rule, queue_until).await
 }
 
@@ -739,7 +740,7 @@ pub async fn f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_i
     let dispatched = backend
         .dispatch(
             &call.call_id,
-            broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline),
+            broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline()),
         )
         .await?;
     let Transition::Applied(moved) = dispatched else {
@@ -789,7 +790,7 @@ async fn f172_queue_entries<F: BackendFactory>(factory: &F) -> Result<(), Confor
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let fleet = start(&fixture, &["eu", "us"], CollectRule::All).await?;
-    fixture.clock().set(fleet.call.deadline)?;
+    fixture.clock().set(fleet.call.deadline())?;
     assert_eq!(
         set(claimed_of(backend, ExpiryKind::Queue).await?),
         set(vec![
@@ -874,7 +875,7 @@ pub(super) async fn retry_of_a_branch_answers<F: BackendFactory>(
         )
         .await?;
     fixture.clock().set(retry_at)?;
-    let retry = retry_branch("eu", 2, fleet.call.deadline);
+    let retry = retry_branch("eu", 2, fleet.call.deadline());
     let with = backend
         .dispatch(
             &fleet.call_id(),
@@ -956,13 +957,13 @@ pub async fn f173_a_branch_retries_redelivers_and_stops_alone<F: BackendFactory>
     );
     assert!(matches!(
         backend
-            .dispatch(&fleet.call_id(), retry_branch("eu", 2, fleet.call.deadline))
+            .dispatch(&fleet.call_id(), retry_branch("eu", 2, fleet.call.deadline()))
             .await?,
         Transition::Applied(_)
     ));
     assert_eq!(
         backend
-            .dispatch(&fleet.call_id(), retry_branch("eu", 2, fleet.call.deadline))
+            .dispatch(&fleet.call_id(), retry_branch("eu", 2, fleet.call.deadline()))
             .await?,
         Transition::Stale,
         "the branch is queued already"
@@ -997,7 +998,7 @@ async fn f173_redelivers<B: Backend>(
         .complete(
             &fleet.attempt("us", 1),
             app_error(true),
-            redelivery_until(fleet.call.deadline),
+            redelivery_until(fleet.call.deadline()),
         )
         .await?;
     assert!(matches!(
@@ -1227,7 +1228,7 @@ async fn f95_with_a_branch_running<F: BackendFactory>(factory: &F) -> Result<(),
     fleet.claim_all(backend, &["eu", "ap"]).await?;
     fleet.finish(backend, "ap", ok_result("a")).await?;
 
-    fixture.clock().set(fleet.call.deadline)?;
+    fixture.clock().set(fleet.call.deadline())?;
     let applied = backend.resolve(deadline_of(id)).await?;
     let Transition::Applied(moved) = applied else {
         return Err(ConformanceError::Setup {
@@ -1293,7 +1294,7 @@ async fn f95_with_every_branch_queued<F: BackendFactory>(
     let backend = fixture.backend();
     let fleet = start(&fixture, &["eu", "us"], CollectRule::FirstOk).await?;
     let id = fleet.call_id();
-    fixture.clock().set(fleet.call.deadline)?;
+    fixture.clock().set(fleet.call.deadline())?;
     let Transition::Applied(moved) = backend.resolve(deadline_of(id)).await? else {
         return Err(ConformanceError::Setup {
             what: "the deadline applies to a queued Broadcast",
@@ -1318,7 +1319,7 @@ async fn f95_after_the_policy_was_satisfied<F: BackendFactory>(
     fleet.claim_all(backend, &["eu", "us"]).await?;
     fleet.finish(backend, "eu", ok_result("e")).await?;
     let decided = fleet.record(backend).await?.decided_outcome;
-    fixture.clock().set(fleet.call.deadline)?;
+    fixture.clock().set(fleet.call.deadline())?;
     backend.resolve(deadline_of(id)).await?;
     assert_eq!(
         fleet.record(backend).await?.decided_outcome,
@@ -1465,7 +1466,7 @@ async fn probe<B: Backend>(
     backend
         .dispatch(
             &waiting.call_id,
-            dispatch_to(&group(name), waiting.deadline),
+            dispatch_to(&group(name), waiting.deadline()),
         )
         .await?;
     let prober = registration(
@@ -1492,7 +1493,7 @@ pub async fn f176_dispatch_rejects_the_targets_a_broadcast_cannot_take<F: Backen
     let backend = fixture.backend();
     let call = broadcast_call(conformance_start());
     backend.admit(call.clone()).await?;
-    let deadline = call.deadline;
+    let deadline = call.deadline();
     let unicast_to_eu = dispatch_to(&group("eu"), deadline);
     let invalid = [
         (
@@ -1572,7 +1573,7 @@ async fn f176_after_a_dispatch<B: Backend>(
     backend: &FaultyBackend<B>,
     call: &NewCall,
 ) -> Result<(), ConformanceError> {
-    let deadline = call.deadline;
+    let deadline = call.deadline();
     let unicast_to_eu = dispatch_to(&group("eu"), deadline);
     let registered = registration(
         &session("eu-session"),
@@ -1690,7 +1691,7 @@ pub async fn f177_a_collect_decision_or_dispatch_sent_again_or_raced_takes_effec
     let again = backend
         .dispatch(
             &fleet.call_id(),
-            broadcast_to(&["eu", "us"], Some(CollectRule::All), fleet.call.deadline),
+            broadcast_to(&["eu", "us"], Some(CollectRule::All), fleet.call.deadline()),
         )
         .await?;
     assert_eq!(
@@ -1922,7 +1923,7 @@ pub async fn f83_a_broadcast_waits_backend_driven_and_a_reaper_dispatches_it_whe
     let Transition::Applied(moved) = backend
         .dispatch(
             &id,
-            broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline),
+            broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline()),
         )
         .await?
     else {
@@ -2108,7 +2109,7 @@ pub async fn f181_an_incomplete_broadcast_completes_its_dedup_record_when_its_la
     let backend = fixture.backend();
     let fleet = start_call(&fixture, keyed(), &["eu", "us"], CollectRule::All).await?;
     fleet.claim_all(backend, &["eu", "us"]).await?;
-    fixture.clock().set(fleet.call.deadline)?;
+    fixture.clock().set(fleet.call.deadline())?;
     backend.resolve(deadline_of(fleet.call_id())).await?;
     assert_eq!(
         keyed_record_state(backend).await?,
@@ -2240,7 +2241,7 @@ pub async fn f224_a_broadcast_whose_deadline_comes_before_its_dispatch_ends_inco
         let fixture = ConformanceFixture::new(factory).await?;
         let backend = fixture.backend();
         let call = undispatched(backend, keyed).await?;
-        fixture.clock().set(call.deadline)?;
+        fixture.clock().set(call.deadline())?;
 
         let Transition::Applied(moved) = backend.resolve(deadline_of(call.call_id)).await? else {
             return Err(ConformanceError::Setup {
@@ -2272,7 +2273,7 @@ async fn timed_out_branch<B: Backend>(
 ) -> Result<Fleet, ConformanceError> {
     let backend = fixture.backend();
     let mut call = broadcast_call(backend.now().await?);
-    call.deadline = later(conformance_start(), Duration::from_secs(20));
+    call.timeout = Duration::from_secs(20);
     if let Some(policy) = call.record.policy.as_mut() {
         policy.attempt_timeout_ms = Some(5_000);
         policy.progress_interval_ms = Some(5_000);
@@ -2316,7 +2317,7 @@ pub async fn f228_the_deadline_makes_the_branch_of_a_broadcast_a_timer_stopped_d
         let backend = fixture.backend();
         let fleet = timed_out_branch(&fixture, reason, &pending).await?;
         let id = fleet.call_id();
-        fixture.clock().set(fleet.call.deadline)?;
+        fixture.clock().set(fleet.call.deadline())?;
 
         backend.resolve(deadline_of(id)).await?;
 
@@ -2348,7 +2349,7 @@ pub async fn f229_a_cancel_before_the_deadline_replaces_the_pending_outcome_a_ti
         let id = fleet.call_id();
         fixture
             .clock()
-            .set(earlier(fleet.call.deadline, Duration::from_micros(1)))?;
+            .set(earlier(fleet.call.deadline(), Duration::from_micros(1)))?;
 
         backend.cancel(by_id(id), cancel_request()).await?;
 
@@ -2379,7 +2380,7 @@ pub async fn f230_a_cancel_at_or_after_the_deadline_leaves_a_branch_a_timer_stop
             let backend = fixture.backend();
             let fleet = timed_out_branch(&fixture, reason.clone(), &pending).await?;
             let id = fleet.call_id();
-            fixture.clock().set(fleet.call.deadline)?;
+            fixture.clock().set(fleet.call.deadline())?;
             if after_the_deadline {
                 fixture.clock().advance(SECOND)?;
             }

@@ -13,7 +13,7 @@ use crate::state::call_effects::{CallEffects, CancelNotice, Enqueue, StoppedAtte
 use crate::state::queues::QueuedInvocation;
 use crate::state::test_support::{
     QUEUE_EXPIRES_AT, RESULT_RETENTION_MS, app_error_result, attempt, create, declared_error,
-    group, new_call, reported, session, ts,
+    deadline_after, group, new_call, reported, session, ts,
 };
 
 const REASON: &str = "caller gave up";
@@ -22,7 +22,7 @@ fn admitted(change: impl FnOnce(&mut NewCall)) -> StoredCall {
     let mut call = new_call(&create(), ts(10_000));
     change(&mut call);
     let snapshot = CallSnapshot::parse(&call).unwrap();
-    StoredCall::new(call, snapshot, ts(0))
+    StoredCall::new(call.clone(), snapshot, deadline_after(&call, ts(0)), ts(0))
 }
 
 fn queued() -> StoredCall {
@@ -1577,7 +1577,7 @@ fn a_queue_expiry_before_the_invocations_queue_expiry_changes_nothing() {
 fn a_queue_expiry_once_the_deadline_has_come_changes_nothing() {
     let mut stored = queued();
     let attempt_ref = first(&stored);
-    let deadline = stored.admitted().deadline;
+    let deadline = stored.deadline();
 
     let effects = stored.expire_queued(
         &attempt_ref,

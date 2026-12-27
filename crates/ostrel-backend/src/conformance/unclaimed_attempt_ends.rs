@@ -3,6 +3,7 @@
 //! own record dates it.
 
 use std::time::Duration;
+use crate::conformance::samples::SampleDeadline as _;
 
 use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
@@ -371,7 +372,7 @@ async fn a_cancel_of_a_broadcast_ends_the_queued_attempt_of_each_branch<F: Backe
         backend
             .dispatch(
                 &call.call_id,
-                broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline),
+                broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline()),
             )
             .await?,
     )?;
@@ -470,7 +471,7 @@ async fn a_result_that_wins_a_branch_ends_the_retry_waiting_unclaimed_behind_it_
         backend
             .dispatch(
                 &call.call_id,
-                broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline),
+                broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline()),
             )
             .await?,
     )?;
@@ -539,7 +540,7 @@ async fn the_deadline_of_a_queued_call_ends_its_attempt<F: BackendFactory>(
     let backend = fixture.backend();
     let queued_at = conformance_start();
     let call = crate::types::NewCall {
-        deadline: later(queued_at, Duration::from_secs(10)),
+        timeout: Duration::from_secs(10),
         ..new_call(
             &super::samples::op("acme.orders.v1.Orders/Create"),
             queued_at,
@@ -555,7 +556,7 @@ async fn the_deadline_of_a_queued_call_ends_its_attempt<F: BackendFactory>(
             )
             .await?,
     )?;
-    fixture.clock().set(call.deadline)?;
+    fixture.clock().set(call.deadline())?;
     applied(
         backend
             .resolve(of_call(ResolveReason::Deadline, call.call_id, Next::Final))
@@ -572,7 +573,7 @@ async fn the_deadline_of_a_queued_call_ends_its_attempt<F: BackendFactory>(
             number(1),
             queued_at,
             Some((
-                call.deadline,
+                call.deadline(),
                 OutcomeCode::DeadlineExceeded,
                 Executed::No,
                 Some(group(super::scenarios::GROUP))
@@ -599,7 +600,7 @@ async fn a_collect_policy_that_is_satisfied_ends_the_branch_still_queued_as_canc
         backend
             .dispatch(
                 &call.call_id,
-                broadcast_to(&["eu", "us"], Some(CollectRule::FirstOk), call.deadline),
+                broadcast_to(&["eu", "us"], Some(CollectRule::FirstOk), call.deadline()),
             )
             .await?,
     )?;

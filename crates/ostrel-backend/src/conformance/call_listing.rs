@@ -1,4 +1,5 @@
 use std::num::NonZeroU32;
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
@@ -85,7 +86,7 @@ fn summary_of(
         scope: call.record.scope.clone(),
         client_id: call.record.client_id.clone(),
         admitted_at,
-        deadline: call.deadline,
+        deadline: call.deadline(),
         outcome,
     }
 }

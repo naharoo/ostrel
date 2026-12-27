@@ -1,4 +1,5 @@
 use crate::dispatch::retry_timers::RetryTimers;
+use crate::test_support::StartDeadline as _;
 use crate::payload_seal::PayloadSeal;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,7 +23,7 @@ use ostrel_backend::{BackendError, ManualClock};
 use super::*;
 use crate::test_backend::{CompleteReply, FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    A_QUARTER_SECOND, BroadcastFixture, CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT,
+    A_QUARTER_SECOND, BroadcastFixture, CallSettings, SERVED_CONTRACT,
     UNTOUCHED_BRANCH, a_quarter_second_after, backend_clock, jittered_fully, orders_revision,
     synced_revisions,
 };
@@ -74,7 +75,7 @@ fn new_call(max_attempts: u32, max_response_bytes: u64) -> NewCall {
             }),
             ..CallRecordInit::default()
         },
-        deadline: Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).expect("the deadline is valid"),
+        timeout: Duration::from_secs(3_600),
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
@@ -109,7 +110,7 @@ async fn fixture_of(call: NewCall) -> Fixture {
         .await
         .expect("the test registration is accepted");
     let call_id = call.call_id;
-    let deadline = call.deadline;
+    let deadline = call.deadline();
     backend
         .admit(call)
         .await

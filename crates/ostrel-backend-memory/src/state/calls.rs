@@ -152,12 +152,19 @@ pub(crate) enum DeadlineCompletion {
 }
 
 impl CallsState {
-    /// Whether `call` was admitted already, with the same values; an error if its call id was admitted for another
-    /// call. An expired call no longer holds its call id.
-    pub(crate) fn is_replay(&self, call: &NewCall, now: Ts) -> Result<bool, AdmitCallError> {
+    /// The admission time and the deadline of `call` if it was admitted already, with the same values; an error if
+    /// its call id was admitted for another call. An expired call no longer holds its call id.
+    pub(crate) fn replayed_times(
+        &self,
+        call: &NewCall,
+        now: Ts,
+    ) -> Result<Option<(Ts, Ts)>, AdmitCallError> {
         match self.live(&call.call_id, now) {
-            None => Ok(false),
-            Some(stored) if stored.admitted().is_the_same_call_as(call) => Ok(true),
+            None => Ok(None),
+            Some(stored) if stored.admitted().is_the_same_call_as(call) => {
+                let record = stored.record();
+                Ok(Some((record.admitted_at, record.deadline)))
+            }
             Some(_) => Err(AdmitCallError::Reused {
                 call_id: call.call_id,
             }),
@@ -215,13 +222,18 @@ impl CallsState {
     }
 
     /// An expired call no longer holds its call id, which is admitted as a new call.
-    pub(crate) fn admit(&mut self, call: NewCall, now: Ts) -> Result<Admitted, AdmitCallError> {
-        if self.is_replay(&call, now)? {
+    pub(crate) fn admit(
+        &mut self,
+        call: NewCall,
+        deadline: Ts,
+        now: Ts,
+    ) -> Result<Admitted, AdmitCallError> {
+        if self.replayed_times(&call, now)?.is_some() {
             return Ok(Admitted::Replayed);
         }
         let snapshot = CallSnapshot::parse(&call)?;
         self.calls
-            .insert(call.call_id, Stored::admit(call, snapshot, now));
+            .insert(call.call_id, Stored::admit(call, snapshot, deadline, now));
         Ok(Admitted::New)
     }
 
@@ -379,7 +391,7 @@ impl CallsState {
         let Some(stored) = self.calls.get_mut(call_id) else {
             return false;
         };
-        if now >= stored.admitted().deadline {
+        if now >= stored.deadline() {
             return true;
         }
         let branch = match &spec.target {
@@ -470,7 +482,7 @@ impl CallsState {
     pub(crate) fn complete_at_deadline(&mut self, call_id: &CallId, now: Ts) -> DeadlineCompletion {
         let Some(stored) = self
             .get_mut(call_id, now)
-            .filter(|stored| now >= stored.admitted().deadline)
+            .filter(|stored| now >= stored.deadline())
         else {
             return DeadlineCompletion::Stale;
         };
@@ -700,7 +712,7 @@ fn invocation(
         op: admitted.op.clone(),
         revision: snapshot.revision,
         exchange_pattern: snapshot.exchange_pattern,
-        deadline: admitted.deadline,
+        deadline: stored.deadline(),
         idempotency_key: snapshot.idempotency_key.clone(),
         payload: Bytes::from(record.request.clone()),
         metadata: Bytes::from(record.metadata.clone()),
