@@ -326,6 +326,14 @@ impl CallsState {
         self.calls.remove(call_id);
     }
 
+    /// The end of the lease of an attempt that has not ended, whether or not its call has expired.
+    pub(crate) fn live_lease(&self, attempt_ref: &AttemptRef) -> Option<Ts> {
+        self.calls
+            .get(&attempt_ref.call_id)?
+            .engine(&attempt_ref.branch)?
+            .live_lease(attempt_ref)
+    }
+
     /// Removes up to `batch` calls that have expired by `now`; how many it removed.
     pub(crate) fn sweep(&mut self, now: Ts, batch: NonZeroU32) -> u64 {
         let expired: Vec<CallId> = self

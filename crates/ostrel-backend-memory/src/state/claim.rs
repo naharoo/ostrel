@@ -7,7 +7,7 @@ use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     AttemptRecord, CallState, ClaimRequest, Claimed, ExpiryKind, Invocation, Registration,
 };
-use ostrel_gateway_proto::identifiers::{AttemptRef, GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, GroupName, OpId};
 use ostrel_values::Ts;
 
 use super::State;
@@ -69,6 +69,24 @@ pub(super) fn group_has_room<'a>(
 }
 
 impl State {
+    /// Drops the record of `call_id` as a failover that lost it would: the attempts it had keep their places,
+    /// which a member count reads by their leases.
+    pub(crate) fn lose_call(&mut self, call_id: &CallId) {
+        let leases: Vec<_> = self
+            .places
+            .attempts_of(call_id)
+            .into_iter()
+            .filter_map(|attempt| {
+                let lease = self.calls.live_lease(&attempt)?;
+                Some((attempt, lease))
+            })
+            .collect();
+        self.calls.lose(call_id);
+        for (attempt, lease) in leases {
+            self.places.orphan(attempt, lease);
+        }
+    }
+
     /// Claims up to `max` queued invocations for the claimer's registration, if its Session holds it, and starts
     /// their attempts. A replay by claim id returns the same invocations.
     pub(crate) fn claim(&mut self, request: ClaimRequest, now: Ts) -> Result<Claimed, ClaimError> {

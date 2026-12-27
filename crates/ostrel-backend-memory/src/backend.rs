@@ -64,7 +64,7 @@ impl MemoryBackend {
     /// When the state is unusable after a panic.
     #[doc(hidden)]
     pub fn lose_call(&self, call_id: &CallId) -> Result<()> {
-        self.lock()?.calls.lose(call_id);
+        self.lock()?.lose_call(call_id);
         Ok(())
     }
 
@@ -245,7 +245,7 @@ impl Backend for MemoryBackend {
         let (state, now) = self.lock_at_now()?;
         let mut groups = state.membership.members(op, asker, now);
         for info in &mut groups {
-            info.running_attempts = state.places.running(op, &info.group, |held| {
+            info.running_attempts = state.places.leased(op, &info.group, now, |held| {
                 state.calls.holds_group_place(held, now)
             }) as u64;
         }
