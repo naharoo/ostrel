@@ -2106,6 +2106,31 @@ async fn a_call_of_an_op_that_reads_its_key_from_a_field_claims_the_key_in_the_c
 }
 
 #[tokio::test]
+async fn a_call_with_a_key_is_made_in_the_slot_of_its_key_so_that_it_and_its_dedup_record_share_a_shard() {
+    let fixture = keyed_fixture("Reserve", reservation("res-1")).await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(stored_call(&fixture).call_id.slot().get(), 317);
+}
+
+#[tokio::test]
+async fn a_call_whose_key_is_in_the_header_is_made_in_the_slot_of_that_key() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(stored_call(&fixture).call_id.slot().get(), 112);
+}
+
+#[tokio::test]
 async fn a_call_of_an_op_that_reads_its_key_from_the_header_claims_the_key_the_caller_sent() {
     let mut fixture = keyed_fixture("Stamp", stamped()).await;
     header_key(&mut fixture, "stamp-1");
