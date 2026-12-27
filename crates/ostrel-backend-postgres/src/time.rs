@@ -55,14 +55,14 @@ impl TimeSource {
     /// The statement, with the `;` that joins it to the transaction's opening, that makes the functions of a call
     /// read the injected time; empty when the clock is the database's.
     pub(crate) fn opening(&self) -> String {
-        #[cfg(feature = "test-clock")]
-        if let Some(now) = self.injected() {
-            return format!(
+        match self {
+            Self::Database => String::new(),
+            #[cfg(feature = "test-clock")]
+            Self::Injected(clock) => format!(
                 "; SELECT set_config('ostrel.test_now', '{}', true)",
-                now.unix_micros()
-            );
+                clock.now().unix_micros()
+            ),
         }
-        String::new()
     }
 
     /// The injected clock's reading, if that is the source.
