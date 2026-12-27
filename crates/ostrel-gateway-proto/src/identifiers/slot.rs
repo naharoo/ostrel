@@ -11,8 +11,8 @@ pub const SLOT_COUNT: u16 = 1 << SLOT_BITS;
 const SLOT_BITS: u32 = 10;
 const SLOT_MASK: u16 = SLOT_COUNT - 1;
 const SLOT_HIGH_BITS_MASK: u8 = 0b11;
-const VARIANT_BYTE: usize = 8;
-const SLOT_LOW_BYTE: usize = 9;
+const SLOT_HIGH_BYTE: usize = 14;
+const SLOT_LOW_BYTE: usize = 15;
 
 /// One of [`SLOT_COUNT`] places a call lives in. A call's slot is fixed by its idempotency key when it has one and
 /// by its call id otherwise, and every record of the call is stored where its slot is.
@@ -58,8 +58,10 @@ impl fmt::Display for Slot {
     }
 }
 
-/// The slot lives in the ten leading bits of the UUID's second random field, which follows the variant bits, so the
-/// identifier stays a version 7 UUID that orders by creation time.
+/// The slot lives in the last ten bits of the UUID: the low two bits of byte 14 and all of byte 15. A version 7
+/// generator fills the random tail from its start with a counter of 42 bits that orders the ids of one millisecond,
+/// which ends in byte 12, so the slot bits take none of it and the identifier stays a version 7 UUID that orders by
+/// creation time.
 impl CallId {
     /// A new identifier, from the system clock, that belongs to `slot`.
     pub fn generate_in(slot: Slot) -> Self {
@@ -71,7 +73,7 @@ impl CallId {
     pub fn with_slot(self, slot: Slot) -> Self {
         let mut bytes = self.as_uuid().into_bytes();
         let [high, low] = slot.0.to_be_bytes();
-        bytes[VARIANT_BYTE] = (bytes[VARIANT_BYTE] & !SLOT_HIGH_BITS_MASK) | high;
+        bytes[SLOT_HIGH_BYTE] = (bytes[SLOT_HIGH_BYTE] & !SLOT_HIGH_BITS_MASK) | high;
         bytes[SLOT_LOW_BYTE] = low;
         Self::with_uuid(Uuid::from_bytes(bytes))
     }
@@ -79,7 +81,7 @@ impl CallId {
     /// The slot the identifier was made in, which every parse of its text recovers.
     pub fn slot(&self) -> Slot {
         let bytes = self.as_uuid().into_bytes();
-        let high = u16::from(bytes[VARIANT_BYTE] & SLOT_HIGH_BITS_MASK);
+        let high = u16::from(bytes[SLOT_HIGH_BYTE] & SLOT_HIGH_BITS_MASK);
         Slot((high << 8) | u16::from(bytes[SLOT_LOW_BYTE]))
     }
 }
