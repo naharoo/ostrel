@@ -711,9 +711,7 @@ impl<'a> AdmissionPipeline<'a> {
         let quotas = self.quotas_of(&op.id, &policy, &context)?;
         let group_limits = group_limits_of(&snapshot)?;
         trail.opening = opening_of(&op, &policy.stream, request);
-        let call_id = claim
-            .as_ref()
-            .map_or_else(CallId::generate, |claim| CallId::generate_in(claim.dedup.slot()));
+        let call_id = call_id_for(claim.as_ref());
         let plan = plan_of(call_id, &snapshot)?;
         let mut new_call = self.new_call(
             request,
@@ -1250,6 +1248,13 @@ impl Claim {
         let dedup = DedupSpec::of(scope, key.as_str(), request_hash(request));
         Ok(Some(Self { key, dedup }))
     }
+}
+
+/// A new call id, in the slot of the key the call claims, if it claims one.
+fn call_id_for(claim: Option<&Claim>) -> CallId {
+    claim.map_or_else(CallId::generate, |claim| {
+        CallId::generate_in(claim.dedup.slot())
+    })
 }
 
 /// The key the call claims, from where its op reads it.

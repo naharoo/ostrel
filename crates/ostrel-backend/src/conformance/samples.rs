@@ -396,7 +396,7 @@ pub(crate) trait SampleDeadline {
 
 impl SampleDeadline for NewCall {
     #[expect(
-        clippy::expect_used,
+        clippy::panic,
         reason = "a call no sample made has no time it was meant for, and a silent default would hide the misuse"
     )]
     fn admitted_at(&self) -> Ts {
