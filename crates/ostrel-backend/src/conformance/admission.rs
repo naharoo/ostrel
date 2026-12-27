@@ -442,3 +442,57 @@ pub async fn f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_i
     );
     Ok(())
 }
+
+pub async fn f494_admit_answers_the_times_it_stamped_from_the_clock_of_its_own_step<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let first = new_call(&op("acme.orders.v1.Orders/Create"), conformance_start());
+
+    assert_eq!(
+        backend.admit(first.clone()).await?,
+        Admission::Admitted {
+            call_id: first.call_id,
+            made: Made::New,
+            admitted_at: conformance_start(),
+            deadline: later(conformance_start(), CALL_TIMEOUT),
+        },
+        "a new call answers the time its admission was stamped at and the deadline that is its timeout later"
+    );
+
+    let second_at = fixture.clock().advance(Duration::from_secs(5))?;
+    assert_eq!(
+        backend.admit(first.clone()).await?,
+        Admission::Admitted {
+            call_id: first.call_id,
+            made: Made::Replay,
+            admitted_at: conformance_start(),
+            deadline: later(conformance_start(), CALL_TIMEOUT),
+        },
+        "a replay answers the times the first send was stamped with, not the time of the replay"
+    );
+
+    let second = new_call(&op("acme.orders.v1.Orders/Create"), second_at);
+    assert_eq!(
+        backend.admit(second.clone()).await?,
+        Admission::Admitted {
+            call_id: second.call_id,
+            made: Made::New,
+            admitted_at: second_at,
+            deadline: later(second_at, CALL_TIMEOUT),
+        },
+        "a call admitted later is stamped with the time of its own admission"
+    );
+    assert_eq!(
+        backend
+            .call(&second.call_id)
+            .await?
+            .map(|record| (record.admitted_at, record.deadline)),
+        Some((second_at, later(second_at, CALL_TIMEOUT))),
+        "the record holds the times the admission answered"
+    );
+    Ok(())
+}

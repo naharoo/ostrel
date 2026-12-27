@@ -89,6 +89,7 @@ use std::time::Duration;
 pub use admission::{
     f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadline_entries,
     f72_admit_replayed_by_call_id_returns_the_same_admission,
+    f494_admit_answers_the_times_it_stamped_from_the_clock_of_its_own_step,
     f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
     f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
 };
@@ -798,6 +799,7 @@ macro_rules! run_conformance {
             f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_lease,
             f68_duplicated_method_invocations_have_no_double_effect,
             f72_admit_replayed_by_call_id_returns_the_same_admission,
+            f494_admit_answers_the_times_it_stamped_from_the_clock_of_its_own_step,
             f73_the_dispatch_watchdog_dispatches_a_call_its_admitting_node_left_admitted,
             f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
             f76_claim_never_hands_out_an_invocation_of_a_terminal_call,
