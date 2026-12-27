@@ -247,6 +247,7 @@ impl State {
             self.expiry
                 .schedule(call_entry(ExpiryKind::StreamIdle, attempt_ref.call_id), due);
         }
+        self.places.forget_lapsed_orphans(claimer.now);
         self.places.enter(
             queued.op,
             claimer.registration.group.clone(),

@@ -69,6 +69,19 @@ impl GroupPlacesState {
         }
     }
 
+    /// Forgets the orphaned attempts whose lease has passed at `now`, which no count reads any more.
+    pub(crate) fn forget_lapsed_orphans(&mut self, now: Ts) {
+        let lapsed: Vec<AttemptRef> = self
+            .orphaned
+            .iter()
+            .filter(|(_, lease)| **lease <= now)
+            .map(|(attempt, _)| attempt.clone())
+            .collect();
+        for attempt in &lapsed {
+            self.leave(attempt);
+        }
+    }
+
     /// How many attempts of `op` hold a lease in `group` at `now`: those whose call says so, and those whose
     /// call is gone and whose lease, as it stood then, has not passed.
     pub(crate) fn leased(

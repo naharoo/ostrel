@@ -23,8 +23,9 @@ use crate::node_clock::instant_after;
 /// How many waiters one node holds before a call that starts waiting is left to the `Wait` reaper alone.
 pub const WAITER_CAP: usize = 10_000;
 
-/// How many waiters a pass or a wake serves at once. It bounds the Backend calls one pass has in flight, so a
-/// pass does not flood the Backend, and it is high enough that a pass over a full node takes a few hundred
+/// How many Backend calls each lane of a pass has in flight: the lane that serves waiters and the lane that renews
+/// leases each run this many at once, so a pass has at most twice this in flight, and a wake one lane's worth. It
+/// bounds what a pass floods the Backend with, and is high enough that a pass over a full node takes a few hundred
 /// round trips of time instead of twenty thousand, well inside the lease it renews.
 const SERVING_CONCURRENCY: usize = 32;
 
