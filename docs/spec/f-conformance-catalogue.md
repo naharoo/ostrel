@@ -367,3 +367,6 @@ F490 a batch executed twice, as after a lost answer, answers every entry as the 
 F491 a call that has expired is answered stale with no state, as one that does not exist, and the entries after it still apply
 
 F492 a batch the Backend did not receive fails with no answer for any entry and writes nothing, and sent again is made afresh, each entry as the start of its wait
+
+
+F494 `admit` answers the `admitted_at` and the deadline its own step stamped from its clock, a replay answers those of the first send, and a call whose timeout ends beyond the time range is Invalid and writes nothing
