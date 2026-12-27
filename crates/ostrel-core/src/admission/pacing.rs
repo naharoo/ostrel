@@ -90,7 +90,8 @@ impl State {
         Some(gone)
     }
 
-    /// Hands a place that is free under `cap` to the admission that has waited longest.
+    /// Hands a place that is free under `cap` to the admission that has waited longest. The scan passes over the
+    /// waiters already handed a place and not yet run, which are the oldest and never more than `cap`.
     fn hand_over(&mut self, cap: usize) {
         if self.in_flight >= cap || self.queued == 0 {
             return;

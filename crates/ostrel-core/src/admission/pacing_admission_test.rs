@@ -437,6 +437,68 @@ async fn an_admission_queued_while_the_backend_confirmed_is_refused_cleanly_once
     assert_eq!((pacing.in_flight(), pacing.queued()), (0, 0));
 }
 
+#[tokio::test(start_paused = true)]
+async fn of_the_admissions_queued_when_the_backend_stops_confirming_the_first_to_get_a_place_probes_and_the_rest_are_refused()
+ {
+    let (fixture, _clock) = manual_fixture().await;
+    let metrics = metrics_of(&fixture);
+    let confirmation = confirmation_on(&clock_of_the_confirmation());
+    let pacing = paced(4, 1).measured_by(Arc::clone(&metrics));
+    let pipeline = pipeline(&fixture)
+        .refusing_while_unconfirmed_by(confirmation.clone())
+        .paced_by(pacing.clone())
+        .measured_by(Arc::clone(&metrics));
+    let gate = held_in_the_backend(&fixture);
+    let mut running = admitting(&pipeline, &fixture);
+    let mut first = admitting(&pipeline, &fixture);
+    let mut second = admitting(&pipeline, &fixture);
+    assert!(poll_once(&mut running).await.is_pending());
+    assert!(poll_once(&mut first).await.is_pending());
+    assert!(poll_once(&mut second).await.is_pending());
+    assert_eq!(pacing.queued(), 2);
+    assert_eq!(
+        admits_made(&fixture).len(),
+        1,
+        "the first is in the Backend"
+    );
+    for _ in 0..3 {
+        confirmation.unconfirmed();
+    }
+    let probe_gate = held_in_the_backend(&fixture);
+    drop(running);
+    drop(gate);
+
+    let probing = poll_once(&mut first).await;
+    assert_eq!(
+        pacing.queued(),
+        1,
+        "the other waits for the place of the probe"
+    );
+    let reached = admits_made(&fixture).len();
+    drop(first);
+    let refused = poll_once(&mut second).await;
+
+    assert!(
+        probing.is_pending(),
+        "the first to get a place is the probe, and it is in the Backend: {probing:?}"
+    );
+    assert_eq!(
+        reached, 1,
+        "the probe is the one admission that reached the Backend"
+    );
+    assert!(
+        matches!(
+            refused,
+            Poll::Ready(Err(AdmissionError::BackendNotConfirming))
+        ),
+        "the probe is spent, so the next to get a place is refused ahead of the Backend: {refused:?}"
+    );
+    assert_eq!(admits_made(&fixture), Vec::<CallId>::new());
+    assert_eq!(refusals(&metrics, "backend_unconfirmed"), Some(1.0));
+    drop(probe_gate);
+    assert_eq!((pacing.in_flight(), pacing.queued()), (0, 0));
+}
+
 #[tokio::test]
 async fn the_probe_to_a_backend_that_does_not_confirm_goes_past_a_full_queue_and_is_not_refused_for_it()
  {
