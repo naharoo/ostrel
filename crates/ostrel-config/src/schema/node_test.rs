@@ -10,6 +10,34 @@ fn node_defaults_match_the_spec() {
     assert_eq!(node.stream_drain_grace, ConfigDuration::from_secs(5));
     assert_eq!(node.shutdown_grace, ConfigDuration::from_secs(5));
     assert_eq!(node.ready_grace, ConfigDuration::from_secs(0));
+    assert_eq!(node.admission_queue_bound, 8192);
+    assert_eq!(node.admission_max_in_flight, 128);
+}
+
+#[test]
+fn the_admission_pacing_keys_are_read_and_leave_each_other_alone() {
+    let bound: NodeConfig = parse_section("admission_queue_bound: 10\n");
+    assert_eq!(bound.admission_queue_bound, 10);
+    assert_eq!(bound.admission_max_in_flight, 128);
+
+    let cap: NodeConfig = parse_section("admission_max_in_flight: 4\n");
+    assert_eq!(cap.admission_max_in_flight, 4);
+    assert_eq!(cap.admission_queue_bound, 8192);
+}
+
+#[test]
+fn a_negative_admission_pacing_key_is_refused_by_the_parser() {
+    for key in ["admission_queue_bound", "admission_max_in_flight"] {
+        let error = crate::test_support::section_error::<NodeConfig>(&format!("{key}: -1\n"));
+        assert_eq!(
+            error.location(),
+            Some(crate::Location {
+                line: 1,
+                column: u64::try_from(key.len() + 3).expect("a key is short")
+            }),
+            "{key}"
+        );
+    }
 }
 
 #[test]

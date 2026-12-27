@@ -16,6 +16,12 @@ pub struct NodeConfig {
     /// Service or a load balancer that withdraws it later than the mark does not send connections to a node
     /// that refuses them. Zero stops accepting at once.
     pub ready_grace: ConfigDuration,
+    /// How many admissions of this node may wait for a place under `admission_max_in_flight`; one more is
+    /// refused before any Backend command.
+    pub admission_queue_bound: u32,
+    /// How many admissions of this node are with the Backend at once. Renewals, completions and claims are not
+    /// counted.
+    pub admission_max_in_flight: u32,
 }
 
 impl Default for NodeConfig {
@@ -25,6 +31,8 @@ impl Default for NodeConfig {
             stream_drain_grace: ConfigDuration::from_secs(5),
             shutdown_grace: ConfigDuration::from_secs(5),
             ready_grace: ConfigDuration::from_secs(0),
+            admission_queue_bound: 8192,
+            admission_max_in_flight: 128,
         }
     }
 }
