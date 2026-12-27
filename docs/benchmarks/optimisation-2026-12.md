@@ -61,7 +61,7 @@ To be measured at the end of the milestone: the waiter pass's Redis time, comman
 
 ## M13-4
 
-To be measured.
+The package paces admissions: a bounded queue and an in-flight cap per node, refusing before any Backend command. It claims no throughput row; what it protects is a node offered more admissions than the Backend can take, measured by the overload scenario. To be measured.
 
 ## M13-5
 
