@@ -12,15 +12,31 @@ fn shards(count: u16) -> ShardCount {
 
 #[test]
 fn a_claim_starts_at_the_shard_its_sha256_names() {
-    for (id, of_four, of_three) in [("claim-a", 2, 0), ("claim-b", 0, 1), ("claim-c", 1, 2), ("claim-d", 1, 1)] {
-        assert_eq!(start_shard(&claim(id), shards(4)), ShardIndex::new(of_four), "{id} of 4");
-        assert_eq!(start_shard(&claim(id), shards(3)), ShardIndex::new(of_three), "{id} of 3");
+    for (id, of_four, of_three) in [
+        ("claim-a", 2, 0),
+        ("claim-b", 0, 1),
+        ("claim-c", 1, 2),
+        ("claim-d", 1, 1),
+    ] {
+        assert_eq!(
+            start_shard(&claim(id), shards(4)),
+            ShardIndex::new(of_four),
+            "{id} of 4"
+        );
+        assert_eq!(
+            start_shard(&claim(id), shards(3)),
+            ShardIndex::new(of_three),
+            "{id} of 3"
+        );
     }
 }
 
 #[test]
 fn a_claim_of_one_shard_starts_at_it() {
-    assert_eq!(start_shard(&claim("claim-a"), shards(1)), ShardIndex::new(0));
+    assert_eq!(
+        start_shard(&claim("claim-a"), shards(1)),
+        ShardIndex::new(0)
+    );
 }
 
 #[test]

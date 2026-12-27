@@ -1,0 +1,617 @@
+use std::collections::BTreeSet;
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
+use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
+use ostrel_values::{DekId, NodeId, Ts};
+
+use super::ShardedBackend;
+use super::claim_start::start_shard;
+use super::counts::merge_counts;
+use super::events::MergedEvents;
+use super::layout_agreement::agreed_layout;
+use super::listing::{Fetched, merge};
+use super::routes::{
+    all_placed, notify_shard, place, positions_by_shard, slot_of_key, slot_of_selector,
+    subscribe_shards,
+};
+use super::tagged::{tag, untag};
+use crate::types::{
+    Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
+    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
+    SweepKind, Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
+};
+use crate::{Backend, BackendError, Result, ShardIndex};
+
+const CALLS_SCANNED_PER_PAGE: u32 = 256;
+
+fn refused(detail: impl Into<String>) -> BackendError {
+    BackendError::Invalid {
+        detail: detail.into(),
+    }
+}
+
+fn resolve_call(target: &ResolveTarget) -> CallId {
+    match target {
+        ResolveTarget::Attempt(attempt) => attempt.call_id,
+        ResolveTarget::Branch { call_id, .. }
+        | ResolveTarget::Unclaimed { call_id, .. }
+        | ResolveTarget::Call(call_id) => *call_id,
+    }
+}
+
+impl<B: Backend> ShardedBackend<B> {
+    /// The shards in the order a call of `claim_id` visits them.
+    fn visit_order(&self, claim_id: &ClaimId) -> Vec<ShardIndex> {
+        let first = usize::from(start_shard(claim_id, self.map.shard_count()).get());
+        let all: Vec<ShardIndex> = self.map.shards().collect();
+        all.iter()
+            .cycle()
+            .skip(first)
+            .take(all.len())
+            .copied()
+            .collect()
+    }
+
+    /// The ops of `ops` that have a call, on any shard, that is not terminal.
+    async fn ops_with_live_calls(&self, ops: &BTreeSet<OpId>) -> Result<BTreeSet<OpId>> {
+        let mut busy = BTreeSet::new();
+        for op in ops {
+            let filter = CallFilter {
+                op: Some(op.clone()),
+                ..CallFilter::default()
+            };
+            let mut after = None;
+            loop {
+                let page = Page {
+                    after: after.take(),
+                    limit: NonZeroU32::MIN.saturating_add(CALLS_SCANNED_PER_PAGE - 1),
+                };
+                let listed = self.calls(filter.clone(), page).await?;
+                if listed.items.iter().any(|call| !call.state.is_terminal()) {
+                    busy.insert(op.clone());
+                    break;
+                }
+                match listed.next {
+                    Some(next) => after = Some(next),
+                    None => break,
+                }
+            }
+        }
+        Ok(busy)
+    }
+
+    async fn claim_from(&self, first: ShardIndex, mut request: ClaimRequest) -> Result<Claimed> {
+        let mut passed_over = false;
+        let mut order: Vec<ShardIndex> = self.map.shards().collect();
+        let at = order.iter().position(|shard| *shard == first).unwrap_or(0);
+        order.rotate_left(at);
+        for shard in order {
+            let mut claimed = self.at(shard)?.claim_invocations(request.clone()).await?;
+            passed_over |= claimed.passed_over;
+            if !claimed.invocations.is_empty() || claimed.continuation.is_some() {
+                claimed.passed_over = passed_over;
+                claimed.continuation = claimed
+                    .continuation
+                    .map(|inner| tagged_continuation(shard, inner.as_str()))
+                    .transpose()?;
+                return Ok(claimed);
+            }
+            request.continuation = None;
+        }
+        Ok(Claimed {
+            invocations: Vec::new(),
+            continuation: None,
+            passed_over,
+        })
+    }
+
+    fn subscribe_by_shard(&self, channels: &[Channel]) -> Vec<(ShardIndex, Vec<Channel>)> {
+        let mut per_shard: std::collections::BTreeMap<ShardIndex, Vec<Channel>> =
+            std::collections::BTreeMap::new();
+        for channel in channels {
+            for shard in subscribe_shards(self.map, channel) {
+                per_shard.entry(shard).or_default().push(channel.clone());
+            }
+        }
+        per_shard.into_iter().collect()
+    }
+}
+
+fn tagged_continuation(shard: ShardIndex, inner: &str) -> Result<crate::types::ClaimContinuation> {
+    crate::types::ClaimContinuation::try_from(tag(shard, inner)).map_err(|error| {
+        BackendError::Internal {
+            source: error.into(),
+        }
+    })
+}
+
+#[async_trait::async_trait]
+impl<B: Backend> Backend for ShardedBackend<B> {
+    fn capabilities(&self) -> &Capabilities {
+        &self.capabilities
+    }
+
+    async fn now(&self) -> Result<Ts> {
+        self.home()?.now().await
+    }
+
+    async fn layout_version(&self) -> Result<Option<u32>> {
+        let mut found = Vec::with_capacity(self.shards.len());
+        for shard in &self.shards {
+            found.push(shard.layout_version().await?);
+        }
+        agreed_layout(&found)
+    }
+
+    async fn migrate(&self, to: u32) -> Result<()> {
+        for shard in &self.shards {
+            shard.migrate(to).await?;
+        }
+        Ok(())
+    }
+
+    async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {
+        self.home()?.put_revision(w, expect_seq).await
+    }
+
+    async fn delete_contract(
+        &self,
+        package: &ContractPackage,
+        expect_seq: Seq,
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
+        if !self.only_shard() {
+            let busy = self.ops_with_live_calls(ops).await?;
+            if !busy.is_empty() && self.home()?.contracts(expect_seq).await?.seq == expect_seq {
+                return Ok(ContractDeletion::InUse { ops: busy });
+            }
+        }
+        self.home()?.delete_contract(package, expect_seq, ops).await
+    }
+
+    async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
+        self.home()?.contracts(since).await
+    }
+
+    async fn revision(
+        &self,
+        package: &ContractPackage,
+        rev: RevisionNumber,
+    ) -> Result<Option<Revision>> {
+        self.home()?.revision(package, rev).await
+    }
+
+    async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
+        self.home()?.revisions(package).await
+    }
+
+    async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()> {
+        self.home()?.node_heartbeat(node, ttl).await
+    }
+
+    async fn node_leave(&self, node_id: &NodeId) -> Result<()> {
+        self.home()?.node_leave(node_id).await
+    }
+
+    async fn nodes(&self) -> Result<Vec<NodeInfo>> {
+        self.home()?.nodes().await
+    }
+
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
+        self.home()?.acquire_sampler(node, ttl).await
+    }
+
+    async fn release_sampler(&self, node: &NodeId) -> Result<()> {
+        self.home()?.release_sampler(node).await
+    }
+
+    async fn cluster_counts(&self) -> Result<ClusterCounts> {
+        let mut per_shard = Vec::with_capacity(self.shards.len());
+        for shard in &self.shards {
+            per_shard.push(shard.cluster_counts().await?);
+        }
+        Ok(merge_counts(per_shard))
+    }
+
+    async fn register(&self, r: Registration) -> Result<RegId> {
+        let mut reg_id = None;
+        for shard in &self.shards {
+            let made = shard.register(r.clone()).await?;
+            reg_id.get_or_insert(made);
+        }
+        reg_id.ok_or_else(|| BackendError::Internal {
+            source: "the router has no shard".into(),
+        })
+    }
+
+    async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
+        let mut renewed: Vec<LeaseState> = Vec::new();
+        for (at, shard) in self.shards.iter().enumerate() {
+            let states = shard.renew(session, regs).await?;
+            if at == 0 {
+                renewed = states;
+                continue;
+            }
+            if states.len() != renewed.len() {
+                return Err(BackendError::Internal {
+                    source: "shards renewed different numbers of registrations".into(),
+                });
+            }
+            for (held, state) in renewed.iter_mut().zip(states) {
+                *held = match (*held, state) {
+                    (LeaseState::Ok { expires_at: a }, LeaseState::Ok { expires_at: b }) => {
+                        LeaseState::Ok {
+                            expires_at: a.min(b),
+                        }
+                    }
+                    _ => LeaseState::Gone,
+                };
+            }
+        }
+        Ok(renewed)
+    }
+
+    async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration> {
+        let mut outcome = Deregistration::Absent;
+        for shard in &self.shards {
+            if shard.deregister(reg_id).await? == Deregistration::Removed {
+                outcome = Deregistration::Removed;
+            }
+        }
+        Ok(outcome)
+    }
+
+    async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
+        let home = self.map.home_shard();
+        let mut groups = self.home()?.members(op, asker).await?;
+        for shard in self.map.shards().filter(|shard| *shard != home) {
+            for info in self.at(shard)?.members(op, asker).await? {
+                if let Some(group) = groups.iter_mut().find(|held| held.group == info.group) {
+                    group.running_attempts += info.running_attempts;
+                }
+            }
+        }
+        Ok(groups)
+    }
+
+    async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
+        self.home()?.registrations(f, page).await
+    }
+
+    async fn admit(&self, c: NewCall) -> Result<Admission> {
+        self.of_call(&c.call_id)?.admit(c).await
+    }
+
+    async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
+        check_wait_batch(entries)?;
+        let mut answers: Vec<Option<WaitAnswer>> = entries.iter().map(|_| None).collect();
+        for (shard, positions) in positions_by_shard(self.map, entries, |entry| entry.call) {
+            let asked: Vec<WaitEntry> = positions
+                .iter()
+                .filter_map(|position| entries.get(*position).cloned())
+                .collect();
+            let given = self.at(shard)?.wait(&asked).await?;
+            place(&mut answers, &positions, given)?;
+        }
+        all_placed(answers)
+    }
+
+    async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
+        self.of_call(call)?.dispatch(call, d).await
+    }
+
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
+        if self.only_shard() {
+            return self.home()?.claim_invocations(c).await;
+        }
+        let mut request = c;
+        let first = match request.continuation.take() {
+            None => start_shard(&request.claim_id, self.map.shard_count()),
+            Some(continuation) => {
+                let (shard, inner) = untag(continuation.as_str())
+                    .ok_or_else(|| refused("the claim continuation is not one a claim gave"))?;
+                request.continuation = Some(
+                    crate::types::ClaimContinuation::try_from(inner).map_err(|error| {
+                        refused(format!(
+                            "the claim continuation is not one a claim gave: {error}"
+                        ))
+                    })?,
+                );
+                self.at(shard).map_err(|error| {
+                    refused(format!(
+                        "the claim continuation names a shard there is not: {error}"
+                    ))
+                })?;
+                shard
+            }
+        };
+        self.claim_from(first, request).await
+    }
+
+    async fn dispatch_and_claim(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        self.of_call(call)?.dispatch_and_claim(call, d, claim).await
+    }
+
+    async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
+        self.of_call(&a.call_id)?.complete(a, r, next).await
+    }
+
+    async fn resolve(&self, r: Resolve) -> Result<Transition> {
+        self.of_call(&resolve_call(&r.target))?.resolve(r).await
+    }
+
+    async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
+        if p.is_empty() {
+            return self.home()?.progress(p).await;
+        }
+        let mut answers: Vec<Option<AttemptState>> = p.iter().map(|_| None).collect();
+        for (shard, positions) in positions_by_shard(self.map, p, |item| item.attempt_ref.call_id) {
+            let reported: Vec<AttemptProgress> = positions
+                .iter()
+                .filter_map(|position| p.get(*position).cloned())
+                .collect();
+            let given = self.at(shard)?.progress(&reported).await?;
+            place(&mut answers, &positions, given)?;
+        }
+        all_placed(answers)
+    }
+
+    async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult> {
+        self.of_slot(slot_of_selector(&s))?.cancel(s, c).await
+    }
+
+    async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
+        self.of_call(id)?.call(id).await
+    }
+
+    async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
+        self.of_call(id)?.call_status(id).await
+    }
+
+    async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
+        if self.only_shard() {
+            return self.home()?.calls(f, page).await;
+        }
+        let mut fetched = Vec::with_capacity(self.shards.len());
+        for shard in &self.shards {
+            let paged = shard.calls(f.clone(), page.clone()).await?;
+            fetched.push(Fetched {
+                items: paged.items,
+                more: paged.next.is_some(),
+            });
+        }
+        let limit = usize::try_from(page.limit.get()).unwrap_or(usize::MAX);
+        let merged = merge(fetched, limit, |call: &CallSummary| call.call_id);
+        let next = match merged.items.last() {
+            Some(last) if merged.more => Some(
+                crate::types::Cursor::try_from(last.call_id.to_string()).map_err(|error| {
+                    BackendError::Internal {
+                        source: error.into(),
+                    }
+                })?,
+            ),
+            _ => None,
+        };
+        Ok(Paged {
+            items: merged.items,
+            next,
+        })
+    }
+
+    async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
+        self.of_call(id)?.result(id).await
+    }
+
+    async fn branch_results(
+        &self,
+        id: &CallId,
+        excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>> {
+        self.of_call(id)?.branch_results(id, excluded).await
+    }
+
+    async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {
+        self.of_slot(slot_of_key(key))?
+            .dedup_record(op, scope, key)
+            .await
+    }
+
+    async fn grant(&self, s: &StreamRef, granted_seq: u64, granted_bytes: u64) -> Result<()> {
+        self.of_call(&s.call_id)?
+            .grant(s, granted_seq, granted_bytes)
+            .await
+    }
+
+    async fn stream_state(&self, s: &StreamRef) -> Result<StreamState> {
+        self.of_call(&s.call_id)?.stream_state(s).await
+    }
+
+    async fn append(&self, s: &StreamRef, item: StreamItem) -> Result<AppendResult> {
+        self.of_call(&s.call_id)?.append(s, item).await
+    }
+
+    async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>> {
+        self.of_call(&s.call_id)?.read(s, from_seq, max).await
+    }
+
+    async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>> {
+        let mut calls = BTreeSet::new();
+        for shard in &self.shards {
+            calls.extend(shard.streaming_calls_of(node_id).await?);
+        }
+        Ok(calls.into_iter().collect())
+    }
+
+    async fn claim_expired(
+        &self,
+        claim_id: ClaimId,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Vec<Expired>> {
+        if self.only_shard() {
+            return self
+                .home()?
+                .claim_expired(claim_id, kind, batch, claim_ttl)
+                .await;
+        }
+        for shard in self.visit_order(&claim_id) {
+            let due = self
+                .at(shard)?
+                .claim_expired(claim_id.clone(), kind, batch, claim_ttl)
+                .await?;
+            if due.is_empty() {
+                continue;
+            }
+            let mut claimed = Vec::with_capacity(due.len());
+            for expired in due {
+                let id =
+                    ExpiryId::try_from(tag(shard, expired.id().as_str())).map_err(|error| {
+                        BackendError::Internal {
+                            source: error.into(),
+                        }
+                    })?;
+                claimed.push(
+                    Expired::new(id, expired.kind(), expired.subject().clone()).map_err(
+                        |error| BackendError::Internal {
+                            source: error.into(),
+                        },
+                    )?,
+                );
+            }
+            return Ok(claimed);
+        }
+        Ok(Vec::new())
+    }
+
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
+        for shard in &self.shards {
+            shard.release_expired(kind, claim_id).await?;
+        }
+        Ok(())
+    }
+
+    async fn ack_expired(
+        &self,
+        kind: ExpiryKind,
+        claim_id: &ClaimId,
+        ids: &[ExpiryId],
+    ) -> Result<()> {
+        if self.only_shard() {
+            return self.home()?.ack_expired(kind, claim_id, ids).await;
+        }
+        let mut per_shard: std::collections::BTreeMap<ShardIndex, Vec<ExpiryId>> =
+            std::collections::BTreeMap::new();
+        for id in ids {
+            let (shard, inner) = untag(id.as_str())
+                .ok_or_else(|| refused(format!("the expiry id {id} is not one a claim gave")))?;
+            let inner = ExpiryId::try_from(inner).map_err(|error| {
+                refused(format!(
+                    "the expiry id {id} is not one a claim gave: {error}"
+                ))
+            })?;
+            self.at(shard).map_err(|error| {
+                refused(format!(
+                    "the expiry id {id} names a shard there is not: {error}"
+                ))
+            })?;
+            per_shard.entry(shard).or_default().push(inner);
+        }
+        for (shard, inner_ids) in per_shard {
+            self.at(shard)?
+                .ack_expired(kind, claim_id, &inner_ids)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
+        if batch == 0 {
+            return self.home()?.sweep(kind, batch).await;
+        }
+        let mut deleted = 0_u64;
+        let mut at_home = 0_u64;
+        for (index, shard) in self.shards.iter().enumerate() {
+            let left = u64::from(batch).saturating_sub(deleted);
+            if left == 0 {
+                break;
+            }
+            let swept = shard
+                .sweep(kind, u32::try_from(left).unwrap_or(u32::MAX))
+                .await?;
+            if index == usize::from(self.map.home_shard().get()) {
+                at_home = swept;
+            }
+            deleted += swept;
+        }
+        Ok(if matches!(kind, SweepKind::Registrations) {
+            at_home
+        } else {
+            deleted
+        })
+    }
+
+    async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
+        if self.only_shard() {
+            return self.home()?.subscribe(channels).await;
+        }
+        let per_shard = self.subscribe_by_shard(channels);
+        if per_shard.is_empty() {
+            return self.home()?.subscribe(channels).await;
+        }
+        let mut streams = Vec::with_capacity(per_shard.len());
+        for (shard, wanted) in per_shard {
+            streams.push(self.at(shard)?.subscribe(&wanted).await?);
+        }
+        Ok(Box::pin(MergedEvents::new(streams)))
+    }
+
+    async fn unsubscribe(&self, channels: &[Channel]) -> Result<()> {
+        if self.only_shard() {
+            return self.home()?.unsubscribe(channels).await;
+        }
+        let per_shard = self.subscribe_by_shard(channels);
+        if per_shard.is_empty() {
+            return self.home()?.unsubscribe(channels).await;
+        }
+        for (shard, wanted) in per_shard {
+            self.at(shard)?.unsubscribe(&wanted).await?;
+        }
+        Ok(())
+    }
+
+    async fn notify(&self, channel: Channel, event: Event) -> Result<()> {
+        self.at(notify_shard(self.map, &channel))?
+            .notify(channel, event)
+            .await
+    }
+
+    async fn put_dek(&self, dek: WrappedDek) -> Result<()> {
+        self.home()?.put_dek(dek).await
+    }
+
+    async fn dek(&self, id: &DekId) -> Result<Option<WrappedDek>> {
+        self.home()?.dek(id).await
+    }
+
+    async fn append_audit(&self, e: AuditEvent) -> Result<()> {
+        self.home()?.append_audit(e).await
+    }
+
+    async fn audit(&self, f: AuditFilter, page: Page) -> Result<Paged<AuditEvent>> {
+        self.home()?.audit(f, page).await
+    }
+}

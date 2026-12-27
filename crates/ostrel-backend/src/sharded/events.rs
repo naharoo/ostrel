@@ -24,7 +24,10 @@ impl Stream for MergedEvents {
         let mut asked = 0;
         while asked < this.streams.len() {
             let index = this.turn % this.streams.len();
-            match this.streams[index].as_mut().poll_next(cx) {
+            let Some(stream) = this.streams.get_mut(index) else {
+                break;
+            };
+            match stream.as_mut().poll_next(cx) {
                 Poll::Ready(Some(event)) => {
                     this.turn = index + 1;
                     return Poll::Ready(Some(event));

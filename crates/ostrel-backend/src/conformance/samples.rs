@@ -154,7 +154,7 @@ pub(crate) const ATTEMPT_LEASE_TTL: Duration = Duration::from_secs(30);
 /// interval or idempotency key, and its request,
 /// metadata, forward blob and trace name the call, so every call's are its own.
 pub(crate) fn new_call(op: &OpId, admitted_at: Ts) -> NewCall {
-    let call_id = CallId::generate();
+    let call_id = CallId::generate_in(sample_slot());
     intended_admissions()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -411,6 +411,29 @@ impl SampleDeadline for NewCall {
     fn deadline(&self) -> Ts {
         later(self.admitted_at(), self.timeout)
     }
+}
+
+/// The slot every sample call is made in, so that the calls of one test share one shard and a Backend of
+/// several shards answers the single queue, the group limits and the quotas that tests read as one. It is the
+/// last slot: the shard of a Backend of several that the home shard, which holds what belongs to no call, is not.
+pub(crate) fn sample_slot() -> ostrel_gateway_proto::identifiers::Slot {
+    ostrel_gateway_proto::identifiers::Slot::new(ostrel_gateway_proto::identifiers::SLOT_COUNT - 1)
+        .unwrap_or(ostrel_gateway_proto::identifiers::Slot::HOME)
+}
+
+/// `call` made in `slot`: the same call with a call id of that slot, admitted when it was meant to be.
+pub(crate) fn remade_in(
+    mut call: NewCall,
+    slot: ostrel_gateway_proto::identifiers::Slot,
+) -> NewCall {
+    let admitted_at = call.admitted_at();
+    call.call_id = call.call_id.with_slot(slot);
+    call.record.call_id = call.call_id.to_string();
+    intended_admissions()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(call.call_id, admitted_at);
+    call
 }
 
 /// What `admit` answers for `call` made at `admitted_at`, the time of the step that admitted it.

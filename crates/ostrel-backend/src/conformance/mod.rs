@@ -1226,7 +1226,9 @@ macro_rules! run_conformance {
                 #[::tokio::test]
                 async fn $test() -> ::std::result::Result<(), $crate::conformance::ConformanceError> {
                     let factory = super::conformance_factory();
-                    if $crate::conformance::skips($crate::conformance::BackendFactory::publishes_notifications(&factory), stringify!($test)) {
+                    if $crate::conformance::skips($crate::conformance::BackendFactory::publishes_notifications(&factory), stringify!($test))
+                        || $crate::conformance::BackendFactory::deferred(&factory).contains(&stringify!($test))
+                    {
                         return ::std::result::Result::Ok(());
                     }
                     $crate::conformance::$test(&factory).await

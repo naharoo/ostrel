@@ -151,7 +151,10 @@ fn the_map_depends_on_the_shard_count_alone() {
 #[test]
 fn four_shards_hold_the_four_quarters_of_the_slots() {
     let map = map(4);
-    let held: Vec<_> = map.shards().map(|shard| map.slots_of(shard).unwrap()).collect();
+    let held: Vec<_> = map
+        .shards()
+        .map(|shard| map.slots_of(shard).unwrap())
+        .collect();
     assert_eq!(held, vec![0..256, 256..512, 512..768, 768..1024]);
     assert_eq!(map.shard_of(slot(255)), ShardIndex::new(0));
     assert_eq!(map.shard_of(slot(256)), ShardIndex::new(1));

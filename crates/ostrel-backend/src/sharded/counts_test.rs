@@ -25,8 +25,14 @@ fn counts(
             .iter()
             .map(|(o, g, n)| ((op(o), QueueGroup::Group(group(g))), *n))
             .collect(),
-        registrations: registrations.iter().map(|(o, g, n)| ((op(o), group(g)), *n)).collect(),
-        free_credits: credits.iter().map(|(o, g, n)| ((op(o), group(g)), *n)).collect(),
+        registrations: registrations
+            .iter()
+            .map(|(o, g, n)| ((op(o), group(g)), *n))
+            .collect(),
+        free_credits: credits
+            .iter()
+            .map(|(o, g, n)| ((op(o), group(g)), *n))
+            .collect(),
     }
 }
 
@@ -37,10 +43,18 @@ const BILLS: &str = "acme.orders.v1.Orders/Bill";
 fn the_calls_in_flight_and_the_queue_depth_of_the_shards_add_up() {
     let merged = merge_counts(vec![
         counts(&[(ORDERS, 2)], &[(ORDERS, "workers", 1)], &[], &[]),
-        counts(&[(ORDERS, 3), (BILLS, 1)], &[(ORDERS, "workers", 4)], &[], &[]),
+        counts(
+            &[(ORDERS, 3), (BILLS, 1)],
+            &[(ORDERS, "workers", 4)],
+            &[],
+            &[],
+        ),
     ]);
 
-    assert_eq!(merged.calls_in_flight, BTreeMap::from([(op(ORDERS), 5), (op(BILLS), 1)]));
+    assert_eq!(
+        merged.calls_in_flight,
+        BTreeMap::from([(op(ORDERS), 5), (op(BILLS), 1)])
+    );
     assert_eq!(
         merged.queue_depth,
         BTreeMap::from([((op(ORDERS), QueueGroup::Group(group("workers"))), 5)])
@@ -55,19 +69,30 @@ fn the_registrations_are_those_every_shard_holds_not_their_sum() {
         counts(&[], &[], &[(ORDERS, "workers", 2)], &[]),
     ]);
 
-    assert_eq!(merged.registrations, BTreeMap::from([((op(ORDERS), group("workers")), 2)]));
+    assert_eq!(
+        merged.registrations,
+        BTreeMap::from([((op(ORDERS), group("workers")), 2)])
+    );
 }
 
 #[test]
 fn the_free_credits_are_the_fewest_a_shard_that_has_the_group_leaves() {
     let merged = merge_counts(vec![
-        counts(&[], &[], &[], &[(ORDERS, "workers", 5), (BILLS, "workers", 2)]),
+        counts(
+            &[],
+            &[],
+            &[],
+            &[(ORDERS, "workers", 5), (BILLS, "workers", 2)],
+        ),
         counts(&[], &[], &[], &[(ORDERS, "workers", 3)]),
     ]);
 
     assert_eq!(
         merged.free_credits,
-        BTreeMap::from([((op(ORDERS), group("workers")), 3), ((op(BILLS), group("workers")), 2)])
+        BTreeMap::from([
+            ((op(ORDERS), group("workers")), 3),
+            ((op(BILLS), group("workers")), 2)
+        ])
     );
 }
 

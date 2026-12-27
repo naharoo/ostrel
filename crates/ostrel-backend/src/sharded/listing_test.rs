@@ -33,7 +33,11 @@ fn a_merge_that_takes_everything_there_is_has_nothing_left() {
 
 #[test]
 fn a_shard_with_more_beyond_its_page_leaves_more_though_the_merge_took_all_its_items() {
-    let merged = merge(vec![fetched(&[1, 2], true), fetched(&[], false)], 2, |item| *item);
+    let merged = merge(
+        vec![fetched(&[1, 2], true), fetched(&[], false)],
+        2,
+        |item| *item,
+    );
 
     assert_eq!(merged.items, vec![1, 2]);
     assert!(merged.more);
@@ -52,7 +56,11 @@ fn equal_keys_come_out_in_the_order_of_the_shards() {
 
 #[test]
 fn shards_with_nothing_list_nothing() {
-    let merged = merge(vec![fetched(&[], false), fetched(&[], false)], 3, |item: &u32| *item);
+    let merged = merge(
+        vec![fetched(&[], false), fetched(&[], false)],
+        3,
+        |item: &u32| *item,
+    );
 
     assert_eq!(merged.items, Vec::<u32>::new());
     assert!(!merged.more);

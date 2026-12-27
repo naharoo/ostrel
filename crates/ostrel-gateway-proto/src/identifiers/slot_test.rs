@@ -151,7 +151,10 @@ fn every_slot_round_trips_through_a_call_id() {
     for value in 0..SLOT_COUNT {
         let id = CallId::generate_in(slot(value));
         assert_eq!(id.slot(), slot(value));
-        assert_eq!(id.to_string().parse::<CallId>().unwrap().slot(), slot(value));
+        assert_eq!(
+            id.to_string().parse::<CallId>().unwrap().slot(),
+            slot(value)
+        );
     }
 }
 

@@ -15,7 +15,10 @@ fn a_tagged_id_gives_back_its_shard_and_the_inner_id() {
 #[test]
 fn an_inner_id_that_holds_the_separator_comes_back_whole() {
     assert_eq!(untag("2:a:b:"), Some((ShardIndex::new(2), "a:b:")));
-    assert_eq!(untag(&tag(ShardIndex::new(7), "1:2")), Some((ShardIndex::new(7), "1:2")));
+    assert_eq!(
+        untag(&tag(ShardIndex::new(7), "1:2")),
+        Some((ShardIndex::new(7), "1:2"))
+    );
 }
 
 #[test]

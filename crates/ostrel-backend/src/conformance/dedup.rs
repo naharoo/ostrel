@@ -12,7 +12,8 @@ use ostrel_values::Ts;
 
 use super::retrying::of_unclaimed;
 use super::samples::{
-    RESULT_RETENTION, dispatch_to, earlier, first_page, group, later, new_call, op, unicast_attempt,
+    RESULT_RETENTION, dispatch_to, earlier, first_page, group, later, new_call, op, remade_in,
+    unicast_attempt,
 };
 use super::scenarios::{GROUP, app_error, decided, ok_result, record_of, run};
 use super::{
@@ -88,7 +89,9 @@ pub(super) fn keyed_with(
         scope: String::new(),
         max_cached_result_bytes: terms.max_cached_result_bytes,
     });
-    call.dedup = Some(DedupSpec::of(scope, key, request_hash(request)));
+    let claim = DedupSpec::of(scope, key, request_hash(request));
+    let mut call = remade_in(call, claim.slot());
+    call.dedup = Some(claim);
     call
 }
 

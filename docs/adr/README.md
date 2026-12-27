@@ -960,3 +960,6 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [1502](1502-the-slot-count-is-1024-and-does-not-change.md) | The slot count is 1024 and does not change | Accepted |
 | [1503](1503-layout-four-stores-the-timeout-and-the-times-a-shard-stamped-and-reads-no-call-of-an-older-layout.md) | Layout four stores the timeout and the times a shard stamped, and reads no call of an older layout | Accepted |
 | [1504](1504-the-times-of-a-call-are-stamped-by-the-shard-that-stores-it-from-a-duration.md) | The times of a call are stamped by the shard that stores it, from a duration | Accepted |
+| [1505](1505-a-sharded-backend-routes-each-operation-by-the-slot-of-its-call-or-fans-out-or-asks-the-home-shard.md) | A sharded Backend routes each operation by the slot of its call, fans it out, or asks the home shard | Accepted |
+| [1506](1506-a-claim-visits-the-shards-in-rotation-from-a-start-shard-of-its-claim-id-and-hands-out-tagged-ids.md) | A claim visits the shards in rotation from a start shard of its claim id and hands out tagged ids | Accepted |
+| [1507](1507-limits-and-quotas-are-counted-per-shard-until-the-reservation-protocol.md) | Limits and quotas are counted per shard until the reservation protocol | Accepted |

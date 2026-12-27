@@ -11,7 +11,9 @@ use crate::types::QueueGroup;
 
 fn event(name: &str) -> Event {
     Event::Enqueued {
-        op: format!("acme.orders.v1.Orders/{name}").parse::<OpId>().unwrap(),
+        op: format!("acme.orders.v1.Orders/{name}")
+            .parse::<OpId>()
+            .unwrap(),
         group: QueueGroup::Unassigned,
     }
 }
@@ -53,7 +55,10 @@ async fn the_events_of_every_stream_come_out_in_turn_and_each_streams_order_is_k
         seen.push(event);
     }
 
-    assert_eq!(seen, vec![event("A1"), event("B1"), event("A2"), event("A3")]);
+    assert_eq!(
+        seen,
+        vec![event("A1"), event("B1"), event("A2"), event("A3")]
+    );
 }
 
 #[tokio::test]
@@ -69,7 +74,10 @@ async fn a_stream_that_never_runs_dry_does_not_starve_another() {
 async fn the_merged_stream_waits_while_every_stream_waits_and_ends_when_every_stream_has() {
     let (first_sender, first) = mpsc::unbounded_channel();
     let (second_sender, second) = mpsc::unbounded_channel();
-    let mut merged = MergedEvents::new(vec![Box::pin(Channeled(first)), Box::pin(Channeled(second))]);
+    let mut merged = MergedEvents::new(vec![
+        Box::pin(Channeled(first)),
+        Box::pin(Channeled(second)),
+    ]);
 
     let waiting = poll_fn(|cx| Poll::Ready(Pin::new(&mut merged).poll_next(cx).is_pending())).await;
     second_sender.send(event("B1")).unwrap();

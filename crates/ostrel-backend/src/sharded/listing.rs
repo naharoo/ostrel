@@ -15,8 +15,27 @@ pub(crate) fn merge<T, K: Ord>(
     limit: usize,
     key: impl Fn(&T) -> K,
 ) -> Merged<T> {
-    let _ = (fetched, limit, key);
-    unimplemented!()
+    let mut lanes: Vec<(VecDeque<T>, bool)> = fetched
+        .into_iter()
+        .map(|lane| (lane.items.into(), lane.more))
+        .collect();
+    let mut items = Vec::new();
+    while items.len() < limit {
+        let Some(shard) = lanes
+            .iter()
+            .enumerate()
+            .filter_map(|(shard, (lane, _))| lane.front().map(|item| (key(item), shard)))
+            .min()
+            .map(|(_, shard)| shard)
+        else {
+            break;
+        };
+        if let Some(item) = lanes.get_mut(shard).and_then(|(lane, _)| lane.pop_front()) {
+            items.push(item);
+        }
+    }
+    let more = lanes.iter().any(|(lane, more)| !lane.is_empty() || *more);
+    Merged { items, more }
 }
 
 #[cfg(test)]

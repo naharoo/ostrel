@@ -1,0 +1,651 @@
+//! The router of shards against shards that are memory Backends on one clock, which the tests move together.
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use ostrel_backend::types::{
+    Admission, AttemptResult, CallFilter, CallSelector, CallSummary, CancelRequest, CancelResult,
+    Channel, ClaimId, Claimed, Completion, Deregistration, Event, EventStream, ExpiryId,
+    ExpiryKind, ExpirySubject, LeaseState, NewCall, Next, NodeInfo, Page, Paged, QueueGroup,
+    RegFilter, RegRenewal, Registration, SamplerLease, Transition, WaitAnswer, WaitEntry,
+};
+use ostrel_backend::{
+    Backend, BackendError, ManualClock, ShardCount, ShardIndex, ShardedBackend,
+    ShardedBackendError, SlotMap,
+};
+use ostrel_gateway_proto::identifiers::{CallId, Slot};
+use ostrel_values::NodeId;
+
+use crate::MemoryBackend;
+use crate::state::test_support::{
+    DEDUP_KEY, DEDUP_SCOPE, QUEUE_EXPIRES_AT, claim_request, create, dispatch_to, drain,
+    idempotent_call, new_call, registration, ts,
+};
+
+struct Rig {
+    router: ShardedBackend<MemoryBackend>,
+    clock: Arc<ManualClock>,
+    map: SlotMap,
+}
+
+fn rig(shards: u16) -> Rig {
+    let clock = Arc::new(ManualClock::new(ts(1_000)));
+    let map = SlotMap::new(ShardCount::new(shards).unwrap());
+    let backends = (0..shards)
+        .map(|_| MemoryBackend::new(Arc::<ManualClock>::clone(&clock)))
+        .collect();
+    Rig {
+        router: ShardedBackend::new(map, backends).unwrap(),
+        clock,
+        map,
+    }
+}
+
+fn page(limit: u32) -> Page {
+    Page {
+        after: None,
+        limit: NonZeroU32::new(limit).unwrap(),
+    }
+}
+
+fn calls_of(claimed: &Claimed) -> Vec<CallId> {
+    claimed
+        .invocations
+        .iter()
+        .map(|invocation| invocation.attempt_ref.call_id)
+        .collect()
+}
+
+fn listed(paged: &Paged<CallSummary>) -> Vec<CallId> {
+    paged.items.iter().map(|call| call.call_id).collect()
+}
+
+impl Rig {
+    fn shard(&self, index: u16) -> &MemoryBackend {
+        self.router.shard(ShardIndex::new(index)).unwrap()
+    }
+
+    fn slot_in(&self, shard: u16) -> Slot {
+        let first = self.map.slots_of(ShardIndex::new(shard)).unwrap().start;
+        Slot::new(first).unwrap()
+    }
+
+    fn call_in(&self, shard: u16) -> NewCall {
+        let mut call = new_call(&create(), ts(1_000_000));
+        call.call_id = call.call_id.with_slot(self.slot_in(shard));
+        call.record.call_id = call.call_id.to_string();
+        call
+    }
+
+    async fn admit_in(&self, shard: u16) -> CallId {
+        let call = self.call_in(shard);
+        let id = call.call_id;
+        let admission = self.router.admit(call).await.unwrap();
+        assert!(matches!(admission, Admission::Admitted { .. }));
+        id
+    }
+
+    async fn queue_in(&self, shard: u16) -> CallId {
+        let id = self.admit_in(shard).await;
+        let moved = self
+            .router
+            .dispatch(&id, dispatch_to("workers", ts(QUEUE_EXPIRES_AT)))
+            .await
+            .unwrap();
+        assert!(matches!(moved, Transition::Applied(_)));
+        id
+    }
+
+    async fn events_of(&self, channels: &[Channel]) -> EventStream {
+        self.router.subscribe(channels).await.unwrap()
+    }
+}
+
+fn workers() -> Registration {
+    registration("s1", "workers", &[create()])
+}
+
+#[test]
+fn a_router_needs_one_backend_for_every_shard_of_its_map() {
+    let clock = Arc::new(ManualClock::new(ts(1_000)));
+    let map = SlotMap::new(ShardCount::new(4).unwrap());
+    let backends = (0..3)
+        .map(|_| MemoryBackend::new(Arc::<ManualClock>::clone(&clock)))
+        .collect();
+
+    let error = ShardedBackend::new(map, backends).err().unwrap();
+
+    assert_eq!(
+        error,
+        ShardedBackendError::ShardCount {
+            expected: 4,
+            found: 3
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_call_is_admitted_to_the_shard_of_its_slot_and_to_no_other() {
+    let rig = rig(4);
+
+    for shard in 0..4 {
+        let id = rig.admit_in(shard).await;
+
+        for held_by in 0..4 {
+            assert_eq!(
+                rig.shard(held_by).call(&id).await.unwrap().is_some(),
+                held_by == shard,
+                "call of shard {shard} on shard {held_by}"
+            );
+        }
+        assert!(rig.router.call(&id).await.unwrap().is_some());
+    }
+}
+
+#[tokio::test]
+async fn a_call_of_the_last_shard_is_dispatched_claimed_and_completed_through_the_router() {
+    let rig = rig(4);
+    let registration = workers();
+    rig.router.register(registration.clone()).await.unwrap();
+    let id = rig.queue_in(3).await;
+
+    let claimed = rig
+        .router
+        .claim_invocations(claim_request(&registration, "claim-b", 10))
+        .await
+        .unwrap();
+    let invocation = claimed.invocations.first().unwrap();
+    let completion = rig
+        .router
+        .complete(
+            &invocation.attempt_ref,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(calls_of(&claimed), vec![id]);
+    assert!(matches!(
+        completion,
+        Completion::Accepted { is_final: true, .. }
+    ));
+    assert!(rig.shard(3).result(&id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_claim_visits_the_shards_from_the_one_its_id_names_and_stops_at_the_first_with_work() {
+    let rig = rig(4);
+    let registration = workers();
+    rig.router.register(registration.clone()).await.unwrap();
+    let on_first = rig.queue_in(1).await;
+    let on_third = rig.queue_in(3).await;
+
+    let from_two = rig
+        .router
+        .claim_invocations(claim_request(&registration, "claim-a", 10))
+        .await
+        .unwrap();
+    let from_zero = rig
+        .router
+        .claim_invocations(claim_request(&registration, "claim-b", 10))
+        .await
+        .unwrap();
+    let nothing_left = rig
+        .router
+        .claim_invocations(claim_request(&registration, "claim-c", 10))
+        .await
+        .unwrap();
+
+    assert_eq!(calls_of(&from_two), vec![on_third]);
+    assert_eq!(calls_of(&from_zero), vec![on_first]);
+    assert_eq!(calls_of(&nothing_left), Vec::<CallId>::new());
+    assert!(!nothing_left.passed_over);
+    assert_eq!(nothing_left.continuation, None);
+}
+
+#[tokio::test]
+async fn a_claim_sent_again_after_a_lost_answer_gets_the_invocations_the_first_one_took() {
+    let rig = rig(4);
+    let registration = workers();
+    rig.router.register(registration.clone()).await.unwrap();
+    rig.queue_in(1).await;
+    rig.queue_in(3).await;
+    let request = claim_request(&registration, "claim-a", 10);
+
+    let first = rig.router.claim_invocations(request.clone()).await.unwrap();
+    let again = rig.router.claim_invocations(request).await.unwrap();
+
+    assert_eq!(first.invocations.len(), 1);
+    assert_eq!(again, first);
+}
+
+#[tokio::test]
+async fn a_registration_is_made_on_every_shard_and_removed_from_every_shard() {
+    let rig = rig(4);
+    let registration = workers();
+
+    let reg_id = rig.router.register(registration.clone()).await.unwrap();
+
+    assert_eq!(reg_id, registration.reg_id);
+    for shard in 0..4 {
+        let listed = rig
+            .shard(shard)
+            .registrations(RegFilter::default(), page(10))
+            .await
+            .unwrap();
+        assert_eq!(listed.items.len(), 1, "shard {shard}");
+    }
+    assert_eq!(
+        rig.router.deregister(&registration.reg_id).await.unwrap(),
+        Deregistration::Removed
+    );
+    assert_eq!(
+        rig.router.deregister(&registration.reg_id).await.unwrap(),
+        Deregistration::Absent
+    );
+    for shard in 0..4 {
+        let listed = rig
+            .shard(shard)
+            .registrations(RegFilter::default(), page(10))
+            .await
+            .unwrap();
+        assert!(listed.items.is_empty(), "shard {shard}");
+    }
+}
+
+#[tokio::test]
+async fn a_renewal_is_answered_once_for_every_registration_and_members_count_each_once() {
+    let rig = rig(4);
+    let registration = workers();
+    rig.router.register(registration.clone()).await.unwrap();
+
+    let renewed = rig
+        .router
+        .renew(
+            &registration.session_id,
+            &[RegRenewal {
+                reg_id: registration.reg_id,
+                advertised_credits: 2,
+            }],
+        )
+        .await
+        .unwrap();
+    let members = rig
+        .router
+        .members(&create(), &registration.node_id)
+        .await
+        .unwrap();
+
+    assert_eq!(renewed.len(), 1);
+    assert!(matches!(renewed[0], LeaseState::Ok { .. }));
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].live_registrations, 1);
+    assert_eq!(members[0].advertised_credits, 2);
+}
+
+#[tokio::test]
+async fn a_node_and_the_sampler_lease_live_on_the_home_shard_alone() {
+    let rig = rig(4);
+    let node = NodeInfo {
+        node_id: NodeId::generate(),
+        version: "1.0.0".to_owned(),
+        started_at: ts(1_000),
+        counts: None,
+        lease_ends_at: None,
+    };
+
+    rig.router
+        .node_heartbeat(&node, Duration::from_micros(500))
+        .await
+        .unwrap();
+    let lease = rig
+        .router
+        .acquire_sampler(&node.node_id, Duration::from_micros(500))
+        .await
+        .unwrap();
+
+    assert_eq!(lease, SamplerLease::Held);
+    assert_eq!(rig.router.nodes().await.unwrap().len(), 1);
+    assert_eq!(rig.shard(0).nodes().await.unwrap().len(), 1);
+    for shard in 1..4 {
+        assert!(
+            rig.shard(shard).nodes().await.unwrap().is_empty(),
+            "shard {shard}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_time_of_the_router_is_the_time_of_the_home_shard() {
+    let rig = rig(4);
+
+    assert_eq!(rig.router.now().await.unwrap(), ts(1_000));
+    rig.clock.advance(Duration::from_micros(250)).unwrap();
+    assert_eq!(rig.router.now().await.unwrap(), ts(1_250));
+}
+
+#[tokio::test]
+async fn a_subscription_to_a_call_hears_what_happens_to_it_on_its_shard() {
+    let rig = rig(4);
+    let call = rig.call_in(2);
+    let id = call.call_id;
+    let mut events = rig.events_of(&[Channel::Call(id)]).await;
+
+    rig.router.admit(call).await.unwrap();
+    rig.router
+        .dispatch(&id, dispatch_to("workers", ts(QUEUE_EXPIRES_AT)))
+        .await
+        .unwrap();
+
+    let heard = drain(&mut events);
+    assert!(matches!(heard.first(), Some(Event::CallChanged { .. })));
+    assert!(
+        heard
+            .iter()
+            .all(|event| matches!(event, Event::CallChanged { call_id, .. } if *call_id == id))
+    );
+}
+
+#[tokio::test]
+async fn a_membership_change_is_heard_once_though_every_shard_registers() {
+    let rig = rig(4);
+    let mut events = rig.events_of(&[Channel::Membership]).await;
+
+    rig.router.register(workers()).await.unwrap();
+
+    assert_eq!(drain(&mut events).len(), 1);
+}
+
+#[tokio::test]
+async fn an_enqueue_on_any_shard_is_heard_by_a_subscription_to_the_queue() {
+    let rig = rig(4);
+    let queue = Channel::Queue {
+        op: create(),
+        group: QueueGroup::Group("workers".parse().unwrap()),
+    };
+    let mut events = rig.events_of(std::slice::from_ref(&queue)).await;
+
+    rig.queue_in(3).await;
+    rig.queue_in(1).await;
+
+    assert_eq!(drain(&mut events).len(), 2);
+}
+
+#[tokio::test]
+async fn a_notice_sent_on_a_channel_reaches_its_subscribers_once() {
+    let rig = rig(4);
+    let queue = Channel::Queue {
+        op: create(),
+        group: QueueGroup::Unassigned,
+    };
+    let mut events = rig.events_of(std::slice::from_ref(&queue)).await;
+    let event = Event::Enqueued {
+        op: create(),
+        group: QueueGroup::Unassigned,
+    };
+
+    rig.router
+        .notify(queue.clone(), event.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(drain(&mut events), vec![event]);
+}
+
+#[tokio::test]
+async fn an_empty_subscription_is_refused_as_a_shard_refuses_it() {
+    let rig = rig(4);
+
+    let refused = rig.router.subscribe(&[]).await.err().unwrap();
+    let alone = rig.shard(0).subscribe(&[]).await.err().unwrap();
+
+    assert_eq!(refused.to_string(), alone.to_string());
+}
+
+#[tokio::test]
+async fn the_calls_in_flight_of_every_shard_are_counted() {
+    let rig = rig(4);
+    rig.admit_in(1).await;
+    rig.admit_in(3).await;
+    rig.admit_in(3).await;
+
+    let counts = rig.router.cluster_counts().await.unwrap();
+
+    assert_eq!(counts.calls_in_flight.get(&create()), Some(&3));
+}
+
+#[tokio::test]
+async fn a_listing_of_calls_merges_the_shards_in_the_order_of_their_ids_and_pages_through_them() {
+    let rig = rig(4);
+    let mut ids = [
+        rig.admit_in(2).await,
+        rig.admit_in(0).await,
+        rig.admit_in(3).await,
+    ];
+    ids.sort();
+
+    let first = rig
+        .router
+        .calls(CallFilter::default(), page(2))
+        .await
+        .unwrap();
+    let second = rig
+        .router
+        .calls(
+            CallFilter::default(),
+            Page {
+                after: first.next.clone(),
+                limit: NonZeroU32::new(2).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(listed(&first), ids[..2].to_vec());
+    assert!(first.next.is_some());
+    assert_eq!(listed(&second), ids[2..].to_vec());
+    assert_eq!(second.next, None);
+}
+
+#[tokio::test]
+async fn a_listing_continued_from_a_cursor_of_no_listing_is_invalid() {
+    let rig = rig(4);
+
+    let refused = rig
+        .router
+        .calls(
+            CallFilter::default(),
+            Page {
+                after: Some("not-a-cursor".try_into().unwrap()),
+                limit: NonZeroU32::new(2).unwrap(),
+            },
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_batch_of_waits_is_answered_in_the_order_of_its_entries_though_its_calls_are_on_other_shards()
+ {
+    let rig = rig(4);
+    let waiting = rig.admit_in(3).await;
+    let unknown = CallId::generate().with_slot(rig.slot_in(0));
+    let until = ts(500_000);
+
+    let answers = rig
+        .router
+        .wait(&[
+            WaitEntry {
+                call: waiting,
+                until,
+                recheck_at: None,
+            },
+            WaitEntry {
+                call: unknown,
+                until,
+                recheck_at: None,
+            },
+        ])
+        .await
+        .unwrap();
+
+    assert_eq!(answers.len(), 2);
+    assert!(matches!(answers[0], WaitAnswer::Applied(_)));
+    assert!(matches!(answers[1], WaitAnswer::Stale { .. }));
+}
+
+#[tokio::test]
+async fn an_empty_batch_of_waits_is_refused_whole() {
+    let rig = rig(4);
+
+    let refused = rig.router.wait(&[]).await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_call_with_a_key_is_found_by_its_key_on_the_shard_of_the_key() {
+    let rig = rig(4);
+    let mut call = idempotent_call(&create(), ts(1_000_000), 7);
+    let key_slot = call.dedup.as_ref().unwrap().slot();
+    call.call_id = call.call_id.with_slot(key_slot);
+    call.record.call_id = call.call_id.to_string();
+    let id = call.call_id;
+    rig.router.admit(call).await.unwrap();
+    let home = rig.map.shard_of(key_slot).get();
+
+    let record = rig
+        .router
+        .dedup_record(&create(), DEDUP_SCOPE, DEDUP_KEY)
+        .await
+        .unwrap();
+    let cancelled = rig
+        .router
+        .cancel(
+            CallSelector::IdempotencyKey {
+                op: create(),
+                scope: DEDUP_SCOPE.to_owned(),
+                key: DEDUP_KEY.to_owned(),
+            },
+            CancelRequest {
+                reason: "no longer wanted".to_owned(),
+                by: "tests".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(record.map(|record| record.call_id), Some(id));
+    assert!(rig.shard(home).call(&id).await.unwrap().is_some());
+    assert!(
+        !matches!(cancelled, CancelResult::NotFound),
+        "{cancelled:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_expiry_is_claimed_from_its_shard_and_acknowledged_there() {
+    let rig = rig(4);
+    let id = rig.admit_in(2).await;
+    rig.clock.advance(Duration::from_secs(10)).unwrap();
+    let claim = ClaimId::try_from("reaper-1").unwrap();
+    let ttl = Duration::from_millis(50);
+
+    let claimed = rig
+        .router
+        .claim_expired(claim.clone(), ExpiryKind::Dispatch, 10, ttl)
+        .await
+        .unwrap();
+    let ids: Vec<_> = claimed.iter().map(|expired| expired.id().clone()).collect();
+    rig.router
+        .ack_expired(ExpiryKind::Dispatch, &claim, &ids)
+        .await
+        .unwrap();
+    rig.router
+        .release_expired(ExpiryKind::Dispatch, &claim)
+        .await
+        .unwrap();
+    let again = rig
+        .router
+        .claim_expired(
+            ClaimId::try_from("reaper-2").unwrap(),
+            ExpiryKind::Dispatch,
+            10,
+            ttl,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(claimed.len(), 1);
+    assert!(matches!(
+        claimed[0].subject(),
+        ExpirySubject::Call(call) if *call == id
+    ));
+    assert_eq!(again.len(), 0);
+}
+
+#[tokio::test]
+async fn an_acknowledgement_of_an_id_no_shard_gave_is_invalid() {
+    let rig = rig(4);
+
+    let refused = rig
+        .router
+        .ack_expired(
+            ExpiryKind::Dispatch,
+            &ClaimId::try_from("reaper-1").unwrap(),
+            &[ExpiryId::try_from("no-shard").unwrap()],
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_router_of_one_shard_answers_what_the_shard_answers_and_wraps_no_id() {
+    let rig = rig(1);
+    let registration = workers();
+    rig.router.register(registration.clone()).await.unwrap();
+    rig.queue_in(0).await;
+
+    let claimed = rig
+        .router
+        .claim_invocations(claim_request(&registration, "claim-a", 10))
+        .await
+        .unwrap();
+
+    assert_eq!(claimed.invocations.len(), 1);
+    assert_eq!(claimed.continuation, None);
+    assert_eq!(rig.router.capabilities(), rig.shard(0).capabilities());
+}
+
+#[tokio::test]
+async fn the_capabilities_of_the_router_are_what_every_shard_has() {
+    let rig = rig(4);
+
+    assert_eq!(rig.router.capabilities(), rig.shard(0).capabilities());
+}
+
+#[tokio::test]
+async fn the_layout_version_is_the_one_every_shard_has() {
+    let rig = rig(4);
+
+    assert_eq!(
+        rig.router.layout_version().await.unwrap(),
+        rig.shard(0).layout_version().await.unwrap()
+    );
+}

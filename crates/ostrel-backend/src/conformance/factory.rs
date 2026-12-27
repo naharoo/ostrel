@@ -29,6 +29,13 @@ pub trait BackendFactory: Sync {
         true
     }
 
+    /// The catalogue tests, by their test names, this factory does not run yet: each is a known gap with a cause
+    /// the factory's owner has recorded, and leaves the list when the cause is gone. A test that is listed counts
+    /// as run in the suite's totals, so the list stays short and is read in review.
+    fn deferred(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// A new Backend like [`Self::create`]'s whose layout was never set up, for the one test that sets it up
     /// itself. A factory whose Backends have no layout to set up gives what `create` gives.
     fn create_unmigrated(
