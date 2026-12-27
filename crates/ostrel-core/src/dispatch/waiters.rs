@@ -10,7 +10,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use futures_util::stream::{self, Peekable};
 use futures_util::{FutureExt, StreamExt};
 use ostrel_backend::Clock;
-use ostrel_backend::types::{Channel, Event, EventStream, GroupInfo, Transition};
+use ostrel_backend::types::{
+    Channel, Event, EventStream, GroupInfo, WAIT_BATCH_BOUND, WaitAnswer, WaitEntry,
+};
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_values::Ts;
 
@@ -250,17 +252,21 @@ impl<'a> Dispatcher<'a> {
                 .collect()
                 .await;
         stream::iter(live.into_values().flatten())
-            .for_each_concurrent(SERVING_CONCURRENCY, |(call_id, held)| {
+            .map(|(call_id, held)| {
                 let members = memberships.get(&held.op).and_then(Option::as_deref);
                 async move {
                     let waits = match members {
                         Some(members) => self.serve_waiter(waiters, call_id, &held, members).await,
                         None => true,
                     };
-                    if waits && held.leased {
-                        self.renew_lease(waiters, call_id, &held, now).await;
-                    }
+                    (waits && held.leased).then_some((call_id, held))
                 }
+            })
+            .buffer_unordered(SERVING_CONCURRENCY)
+            .filter_map(std::future::ready)
+            .ready_chunks(WAIT_BATCH_BOUND)
+            .for_each_concurrent(SERVING_CONCURRENCY, |batch| {
+                self.renew_leases(waiters, batch, now)
             })
             .await;
     }
@@ -361,17 +367,37 @@ impl<'a> Dispatcher<'a> {
         }
     }
 
-    async fn renew_lease(&self, waiters: &Waiters, call_id: CallId, held: &Held, now: Ts) {
-        let until = held.until;
-        let lease = instant_after(now, self.recheck_interval.saturating_mul(2))
-            .map_or(until, |at| at.min(until));
-        match self.backend.wait_one(&call_id, until, Some(lease)).await {
-            Ok(Transition::Applied(_)) => {}
-            Ok(Transition::Stale) => waiters.release(&call_id),
+    /// Moves the `Wait` entries of `batch`, at most one batch of the bound, two recheck intervals ahead in one
+    /// request. A waiter whose call the Backend answers as moved on, or whose wait it cannot keep, is released.
+    async fn renew_leases(&self, waiters: &Waiters, batch: Vec<(CallId, Held)>, now: Ts) {
+        let entries: Vec<WaitEntry> = batch
+            .iter()
+            .map(|(call_id, held)| WaitEntry {
+                call: *call_id,
+                until: held.until,
+                recheck_at: Some(
+                    instant_after(now, self.recheck_interval.saturating_mul(2))
+                        .map_or(held.until, |at| at.min(held.until)),
+                ),
+            })
+            .collect();
+        match self.backend.wait(&entries).await {
+            Ok(answers) => {
+                for ((call_id, _), answer) in batch.iter().zip(answers) {
+                    match answer {
+                        WaitAnswer::Applied(_) => {}
+                        WaitAnswer::Stale { .. } | WaitAnswer::BeyondDeadline { .. } => {
+                            waiters.release(call_id);
+                        }
+                    }
+                }
+            }
             Err(error) => {
-                held.log_context.span().in_scope(|| {
-                    tracing::warn!(%error, "a waiter did not renew its lease; the next pass does");
-                });
+                for (_, held) in &batch {
+                    held.log_context.span().in_scope(|| {
+                        tracing::warn!(%error, "a waiter did not renew its lease; the next pass does");
+                    });
+                }
             }
         }
     }
