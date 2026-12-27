@@ -77,12 +77,21 @@ pub trait Backend: Send + Sync + 'static {
         //          | Throttled{quota, retry_after}
         // `made` is Made::New for the admission this request made and Made::Replay for a call id sent again;
         // an Attached or Conflict answer is kept until the deadline of the call it answered, to be replayed
-    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition>;
-        // ADMITTED → WAITING, or WAITING → WAITING (re-schedule, stale-checked); the call keeps `until` as its
-        // `wait_until`; Wait expiry at recheck_at.unwrap_or(until); removes Dispatch entry
-        // Transition::Applied(Moved) | Stale (unknown, expired or in another state); the same `until` and due time
-        // sent again for a waiting call is a replay (moved.made = Replay), anything else a new re-schedule, also while
-        // a reaper holds the entry. A re-check after `until`, or an `until` after the call's deadline → Invalid
+    async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>>;
+        // WaitEntry{call, until, recheck_at: Option<Ts>}: one call to have wait. A batch of one to WAIT_BATCH_BOUND (128) entries,
+        // answered with exactly one WaitAnswer per entry, in the order sent. Each entry is its own atomic step, made in that order,
+        // so an entry sees the calls as the entries before it left them (a call named twice is a start and then a replay or a
+        // re-schedule), and its answer is the state after its own step, never a snapshot taken before the batch (F484, F489):
+        // ADMITTED → WAITING, or WAITING → WAITING (re-schedule, stale-checked); the call keeps `until` as its `wait_until`;
+        // Wait expiry at recheck_at.unwrap_or(until); removes Dispatch entry
+        // WaitAnswer::Applied(Moved) | Stale{state: Option<CallState>} (unknown or expired: none; in another state: that state, as when
+        // the call completed meanwhile or another node took it over, and its `Wait` entry is neither renewed nor written, F485 to F487)
+        // | BeyondDeadline{deadline} (`until` after the call's deadline; nothing changes for that entry and the others still apply, F488).
+        // The same `until` and due time sent again for a waiting call is a replay (moved.made = Replay), anything else a new re-schedule,
+        // also while a reaper holds the entry (F490: a batch sent again after a lost answer is answered entry by entry as the replay)
+        // A batch the Backend cannot take whatever its calls is Invalid with nothing written, before any entry is made: an empty batch,
+        // one of more than WAIT_BATCH_BOUND entries, an `until` beyond MAX_BACKEND_TIME_MICROS or a re-check after its `until` (F481 to F483)
+        // [SD] The bound and the error semantics: ADR 1414
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition>;
         // per-branch precondition: call not terminal/cancelled and target branch(es) ∈ {ADMITTED, WAITING, BACKOFF}
         // (the call itself may be RUNNING when retrying one broadcast branch). → QUEUED.

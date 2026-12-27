@@ -57,7 +57,7 @@ The plan's target, at least 15 µs less per call for `now` and for `admit`: **me
 
 ## M13-3
 
-To be measured.
+To be measured at the end of the milestone: the waiter pass's Redis time, commands and scripts per waiter against the baseline, with the bound of a batch (`WAIT_BATCH_BOUND`) as the figure it was measured at.
 
 ## M13-4
 
