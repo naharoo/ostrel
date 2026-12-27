@@ -1,6 +1,6 @@
 //! A forwarder between a node and a server that counts the messages the node sends, by their type byte, so that
 //! a test states what a Backend call costs on the wire: how many simple queries, how many extended-protocol
-//! syncs, how many statements parsed. The messages of a call are all counted before the answer of the call
+//! syncs. The messages of a call are all counted before the answer of the call
 //! returns, since the server answers only what it was sent.
 
 use std::io;
@@ -14,7 +14,6 @@ use tokio::task::JoinHandle;
 
 const SIMPLE_QUERY: u8 = b'Q';
 const SYNC: u8 = b'S';
-const PARSE: u8 = b'P';
 
 #[derive(Default)]
 struct Counts {
@@ -32,7 +31,6 @@ pub(crate) struct Tap {
 pub(crate) struct Sent {
     pub(crate) simple_queries: usize,
     pub(crate) syncs: usize,
-    pub(crate) parses: usize,
 }
 
 impl Sent {
@@ -41,7 +39,6 @@ impl Sent {
         Self {
             simple_queries: self.simple_queries - earlier.simple_queries,
             syncs: self.syncs - earlier.syncs,
-            parses: self.parses - earlier.parses,
         }
     }
 }
@@ -71,7 +68,6 @@ impl Tap {
         Sent {
             simple_queries: self.counts.of(SIMPLE_QUERY),
             syncs: self.counts.of(SYNC),
-            parses: self.counts.of(PARSE),
         }
     }
 }

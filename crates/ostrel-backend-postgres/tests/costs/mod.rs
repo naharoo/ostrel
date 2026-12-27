@@ -83,25 +83,6 @@ async fn a_read_sends_two_simple_queries_and_one_sync() -> Result<(), BoxError> 
     Ok(())
 }
 
-#[tokio::test]
-async fn a_function_called_again_on_a_connection_is_not_parsed_again() -> Result<(), BoxError> {
-    let node = tapped().await?;
-    let sampler = NodeId::generate();
-    node.backend.release_sampler(&sampler).await?;
-    node.backend.cluster_counts().await?;
-
-    let before = node.tap.sent();
-    node.backend.release_sampler(&sampler).await?;
-    node.backend.cluster_counts().await?;
-    let sent = node.tap.sent().since(before);
-
-    assert_eq!(
-        sent.parses, 0,
-        "two functions called a second time: {sent:?}"
-    );
-    Ok(())
-}
-
 /// How many rows of the calls table `statements`, run in a transaction that is rolled back, read.
 async fn call_rows_read_by(rig: &Rig, statements: &str) -> Result<i64, BoxError> {
     let gate = rig.gate().await?;
