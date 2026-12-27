@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::hash::Hash;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ostrel_auth::client::Throttled;
@@ -17,7 +17,7 @@ use ostrel_backend::types::{ClusterCounts, ExpiryKind, StreamDirection, SweepKin
 use ostrel_gateway_proto::identifiers::OpId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 use ostrel_values::NodeId;
-use prometheus_client::encoding::{
+use prometheus_client::encoding::{EncodeMetric, 
     EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text, text,
 };
 use prometheus_client::metrics::counter::Counter;
@@ -82,13 +82,52 @@ struct AdmissionRefusalLabels {
     reason: &'static str,
 }
 
+/// One counter per reason, each shown from the start at zero and always in the same order, which a family of
+/// labelled counters does not keep.
+#[derive(Debug, Default)]
+struct RefusalCounters {
+    backend_unconfirmed: Counter,
+    queue_full: Counter,
+    deadline_passed: Counter,
+}
+
+impl RefusalCounters {
+    fn of(&self, reason: AdmissionRefusal) -> &Counter {
+        match reason {
+            AdmissionRefusal::BackendUnconfirmed => &self.backend_unconfirmed,
+            AdmissionRefusal::QueueFull => &self.queue_full,
+            AdmissionRefusal::DeadlinePassed => &self.deadline_passed,
+        }
+    }
+}
+
+impl prometheus_client::collector::Collector for RefusalCounters {
+    fn encode(
+        &self,
+        mut encoder: prometheus_client::encoding::DescriptorEncoder<'_>,
+    ) -> Result<(), fmt::Error> {
+        let mut family = encoder.encode_descriptor(
+            "ostrel_admission_refusals",
+            "Admissions this node refused before any Backend command, by reason",
+            None,
+            prometheus_client::metrics::MetricType::Counter,
+        )?;
+        for reason in AdmissionRefusal::ALL {
+            self.of(reason).encode(family.encode_family(&AdmissionRefusalLabels {
+                reason: reason.label(),
+            })?)?;
+        }
+        Ok(())
+    }
+}
+
 /// The series of the admission pacing: the queue's depth and wait, and the refusals by reason, each reason shown
 /// from the start at zero.
 #[derive(Debug)]
 struct PacingSeries {
     queue_depth: Gauge,
     queue_wait: Histogram,
-    refusals: Family<AdmissionRefusalLabels, Counter>,
+    refusals: Arc<RefusalCounters>,
 }
 
 /// From 0.5 ms to 16 s, as one admission takes.
@@ -110,17 +149,8 @@ impl PacingSeries {
             "Seconds an admission waited in this node's queue before it was sent to the Backend or refused",
             queue_wait.clone(),
         );
-        let refusals = Family::<AdmissionRefusalLabels, Counter>::default();
-        for reason in AdmissionRefusal::ALL {
-            let _shown = refusals.get_or_create(&AdmissionRefusalLabels {
-                reason: reason.label(),
-            });
-        }
-        registry.register(
-            "ostrel_admission_refusals",
-            "Admissions this node refused before any Backend command, by reason",
-            refusals.clone(),
-        );
+        let refusals = Arc::new(RefusalCounters::default());
+        registry.register_collector(Box::new(Arc::clone(&refusals)));
         Self {
             queue_depth,
             queue_wait,
@@ -742,12 +772,7 @@ impl Metrics {
 
     /// An admission the node refused before any Backend command, for `reason`.
     pub fn admission_refused(&self, reason: AdmissionRefusal) {
-        self.pacing
-            .refusals
-            .get_or_create(&AdmissionRefusalLabels {
-                reason: reason.label(),
-            })
-            .inc();
+        self.pacing.refusals.of(reason).inc();
     }
 
     pub fn dedup_answered(&self, op: &OpId, result: DedupResult) {

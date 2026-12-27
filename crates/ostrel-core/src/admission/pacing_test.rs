@@ -38,7 +38,8 @@ async fn entered(
 fn slot_of(answer: Poll<Result<AdmissionSlot, PacingRefusal>>) -> AdmissionSlot {
     match answer {
         Poll::Ready(Ok(slot)) => slot,
-        other => panic!("expected a place under the cap, got {other:?}"),
+        Poll::Ready(Err(refusal)) => panic!("expected a place under the cap, got {refusal:?}"),
+        Poll::Pending => panic!("expected a place under the cap, got a wait"),
     }
 }
 
@@ -248,7 +249,7 @@ async fn a_waiting_admission_is_refused_at_the_instant_its_deadline_passes_and_l
     assert!(poll_once(&mut patient).await.is_pending());
 
     clock
-        .advance(LEFT - Duration::from_micros(1))
+        .advance(Duration::from_micros(999_999))
         .expect("the clock moves forward");
     assert!(poll_once(&mut late).await.is_pending());
     clock

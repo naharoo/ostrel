@@ -56,9 +56,13 @@ fn admits_made(fixture: &Fixture) -> Vec<CallId> {
         .backend
         .take_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Admit(new_call) => Some(new_call.call_id),
-            _ => None,
+        
+        .filter_map(|call| {
+            if let FakeCall::Admit(new_call) = call {
+                Some(new_call.call_id)
+            } else {
+                None
+            }
         })
         .collect()
 }

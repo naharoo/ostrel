@@ -1,9 +1,14 @@
 //! How many admissions of a node are with the Backend at once, and how many wait for their turn.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use ostrel_backend::Clock;
+use ostrel_backend::{Clock, instant_after};
+use ostrel_values::Ts;
 
 use crate::metrics::{AdmissionRefusal, Metrics};
 
@@ -37,36 +42,155 @@ pub enum PacingLimitsInvalid {
 /// The pacing of one node's admissions, shared by every admission of the node.
 #[derive(Clone)]
 pub struct AdmissionPacing {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    queue_bound: usize,
+    max_in_flight: usize,
+    state: Mutex<State>,
     metrics: Option<Arc<Metrics>>,
+}
+
+#[derive(Default)]
+struct State {
+    in_flight: usize,
+    waiters: VecDeque<Waiter>,
+    next_id: u64,
+}
+
+struct Waiter {
+    id: u64,
+    granted: bool,
+    waker: Option<Waker>,
+}
+
+impl State {
+    fn queued(&self) -> usize {
+        self.waiters.iter().filter(|waiter| !waiter.granted).count()
+    }
+
+    fn remove(&mut self, id: u64) -> Option<Waiter> {
+        let at = self.waiters.iter().position(|waiter| waiter.id == id)?;
+        self.waiters.remove(at)
+    }
+
+    /// Hands the place that was freed to the admission that has waited longest.
+    fn hand_over(&mut self) {
+        if let Some(next) = self.waiters.iter_mut().find(|waiter| !waiter.granted) {
+            next.granted = true;
+            self.in_flight += 1;
+            if let Some(waker) = next.waker.take() {
+                waker.wake();
+            }
+        }
+    }
 }
 
 /// A place under the admission cap, held from the first try of an admission to the end of its last, and given
 /// up when it is dropped.
-#[derive(Debug)]
-pub struct AdmissionSlot;
+pub struct AdmissionSlot {
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for AdmissionSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdmissionSlot").finish_non_exhaustive()
+    }
+}
+
+impl Drop for AdmissionSlot {
+    fn drop(&mut self) {
+        self.shared.release();
+    }
+}
+
+impl Shared {
+    fn locked(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn release(&self) {
+        let mut state = self.locked();
+        state.in_flight = state.in_flight.saturating_sub(1);
+        state.hand_over();
+        self.show_depth(&state);
+    }
+
+    fn show_depth(&self, state: &State) {
+        if let Some(metrics) = &self.metrics {
+            metrics.admission_queue_depth(state.queued());
+        }
+    }
+
+    fn waited(&self, waited: Duration) {
+        if let Some(metrics) = &self.metrics {
+            metrics.admission_queue_waited(waited);
+        }
+    }
+}
+
+/// An admission in the queue: gives its turn up when dropped before it ended.
+struct Queued {
+    shared: Arc<Shared>,
+    id: u64,
+    ended: bool,
+}
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
+        let mut state = self.shared.locked();
+        if state.remove(self.id).is_some_and(|gone| gone.granted) {
+            state.in_flight = state.in_flight.saturating_sub(1);
+            state.hand_over();
+        }
+        self.shared.show_depth(&state);
+    }
+}
 
 impl AdmissionPacing {
     pub fn new(queue_bound: u32, max_in_flight: u32) -> Result<Self, PacingLimitsInvalid> {
-        let _ = (queue_bound, max_in_flight);
-        Ok(Self { metrics: None })
+        if queue_bound == 0 {
+            return Err(PacingLimitsInvalid::ZeroQueueBound);
+        }
+        if max_in_flight == 0 {
+            return Err(PacingLimitsInvalid::ZeroInFlightCap);
+        }
+        Ok(Self::limited(queue_bound, max_in_flight, None))
+    }
+
+    fn limited(queue_bound: u32, max_in_flight: u32, metrics: Option<Arc<Metrics>>) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                queue_bound: usize::try_from(queue_bound).unwrap_or(usize::MAX),
+                max_in_flight: usize::try_from(max_in_flight).unwrap_or(usize::MAX),
+                state: Mutex::new(State::default()),
+                metrics,
+            }),
+        }
     }
 
     /// The depth and the waits of the queue are recorded in `metrics`.
     #[must_use]
     pub fn measured_by(self, metrics: Arc<Metrics>) -> Self {
-        Self {
-            metrics: Some(metrics),
-        }
+        let queue_bound = u32::try_from(self.shared.queue_bound).unwrap_or(u32::MAX);
+        let max_in_flight = u32::try_from(self.shared.max_in_flight).unwrap_or(u32::MAX);
+        Self::limited(queue_bound, max_in_flight, Some(metrics))
     }
 
     /// How many admissions wait for a place.
     pub fn queued(&self) -> usize {
-        0
+        self.shared.locked().queued()
     }
 
     /// How many admissions hold a place.
     pub fn in_flight(&self) -> usize {
-        0
+        self.shared.locked().in_flight
     }
 
     /// A place under the cap for an admission whose call has `left` of its time, read on `clock`.
@@ -75,9 +199,95 @@ impl AdmissionPacing {
         clock: &dyn Clock,
         left: Duration,
     ) -> Result<AdmissionSlot, PacingRefusal> {
-        let _ = (clock, left, &self.metrics);
-        Ok(AdmissionSlot)
+        if left.is_zero() {
+            return Err(PacingRefusal::DeadlinePassed);
+        }
+        let arrived = clock.now();
+        let deadline = instant_after(arrived, left);
+        let mut queued = match self.take_place_or_queue()? {
+            Entry::Placed(slot) => return Ok(slot),
+            Entry::Queued(queued) => queued,
+        };
+        let mut deadline_sleep = deadline.map(|at| clock.sleep_until(at));
+        let answered = std::future::poll_fn(|cx| {
+            if let Some(sleep) = deadline_sleep.as_mut() {
+                let _registered = Pin::new(sleep).poll(cx);
+            }
+            self.poll_queued(&mut queued, clock, arrived, deadline, cx)
+        })
+        .await;
+        queued.ended = true;
+        answered
     }
+
+    fn take_place_or_queue(&self) -> Result<Entry, PacingRefusal> {
+        let mut state = self.shared.locked();
+        if state.in_flight < self.shared.max_in_flight {
+            state.in_flight += 1;
+            return Ok(Entry::Placed(AdmissionSlot {
+                shared: Arc::clone(&self.shared),
+            }));
+        }
+        if state.queued() >= self.shared.queue_bound {
+            return Err(PacingRefusal::QueueFull);
+        }
+        let id = state.next_id;
+        state.next_id += 1;
+        state.waiters.push_back(Waiter {
+            id,
+            granted: false,
+            waker: None,
+        });
+        self.shared.show_depth(&state);
+        Ok(Entry::Queued(Queued {
+            shared: Arc::clone(&self.shared),
+            id,
+            ended: false,
+        }))
+    }
+
+    fn poll_queued(
+        &self,
+        queued: &mut Queued,
+        clock: &dyn Clock,
+        arrived: Ts,
+        deadline: Option<Ts>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<AdmissionSlot, PacingRefusal>> {
+        let now = clock.now();
+        let late = deadline.is_some_and(|at| now >= at);
+        let mut state = self.shared.locked();
+        let Some(waiter) = state.waiters.iter_mut().find(|waiter| waiter.id == queued.id) else {
+            return Poll::Ready(Err(PacingRefusal::DeadlinePassed));
+        };
+        if !waiter.granted && !late {
+            waiter.waker = Some(cx.waker().clone());
+            return Poll::Pending;
+        }
+        let granted = waiter.granted;
+        state.remove(queued.id);
+        self.shared.show_depth(&state);
+        drop(state);
+        self.shared.waited(elapsed(arrived, now));
+        queued.ended = true;
+        let place = granted.then(|| AdmissionSlot {
+            shared: Arc::clone(&self.shared),
+        });
+        match place {
+            Some(slot) if !late => Poll::Ready(Ok(slot)),
+            Some(_late_place) => Poll::Ready(Err(PacingRefusal::DeadlinePassed)),
+            None => Poll::Ready(Err(PacingRefusal::DeadlinePassed)),
+        }
+    }
+}
+
+enum Entry {
+    Placed(AdmissionSlot),
+    Queued(Queued),
+}
+
+fn elapsed(from: Ts, to: Ts) -> Duration {
+    Duration::from_micros(u64::try_from(to.unix_micros().saturating_sub(from.unix_micros())).unwrap_or(0))
 }
 
 #[cfg(test)]
