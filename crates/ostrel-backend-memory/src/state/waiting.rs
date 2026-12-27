@@ -7,6 +7,7 @@ use ostrel_values::Ts;
 
 use super::State;
 use super::expiry::call_entry;
+use super::stored::Stored;
 use super::stored_call::Waited;
 
 /// Why the Backend refuses a wait whatever the state of its call.
@@ -103,10 +104,7 @@ impl State {
         match self.wait(&entry.call, entry.until, entry.recheck_at, now) {
             Ok(Transition::Applied(moved)) => Ok(WaitAnswer::Applied(moved)),
             Ok(Transition::Stale) => Ok(WaitAnswer::Stale {
-                state: self
-                    .calls
-                    .live(&entry.call, now)
-                    .map(|stored| stored.state()),
+                state: self.calls.live(&entry.call, now).map(Stored::state),
             }),
             Err(WaitError::BeyondDeadline { deadline, .. }) => {
                 Ok(WaitAnswer::BeyondDeadline { deadline })
