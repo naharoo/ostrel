@@ -27,7 +27,7 @@ The waiter pass renews the `Wait` lease of every waiter its node holds, and call
 - The `Backend` trait changes shape: every adapter and wrapper takes a batch. `wait_one` stays as the one-entry form for callers that wait for a single call.
 - `LAYOUT_VERSION` is not raised: the stored layout is unchanged, and Redis scripts and Postgres functions are not layout.
 - A caller that must be sure its waits were applied reads the answers; a lost answer is sent again and answered as replays.
-- Postgres makes the entries one function call that calls the single-entry function per entry, in one transaction, after it has locked the call rows of the whole batch in the order of their ids (ADR 1316); a later change may fold them into set-based statements.
+- Postgres makes the entries one function call that calls the single-entry function per entry, in one transaction, after it has locked the call rows of the whole batch in the order of their ids (ADR 1316), and answers an entry whose call had no row when the locks were taken as an unknown call without looking for it again, since a row that appeared meanwhile would be locked in the order sent, after the rows already held; a later change may fold them into set-based statements.
 
 ## Alternatives considered
 
