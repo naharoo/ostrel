@@ -5,8 +5,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
+use crate::node_clock::NodeClock;
+use crate::test_support::logging;
 use ostrel_auth::user_auth::{MonotonicNow, REFUSAL_LOG_INTERVAL, RefusalLog};
 use ostrel_backend::types::{LeaseState, RegRenewal, SessionId};
+use ostrel_backend::{Clock, ManualClock};
 use ostrel_gateway_proto::identifiers::RegId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 use ostrel_registry::op_policy::ClusterPolicy;
@@ -225,21 +228,8 @@ async fn queued_admissions_reach_the_backend_in_the_order_they_arrived() {
     assert_eq!(sent, vec![first.call_id, second.call_id, third.call_id]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn renewals_of_running_calls_reach_the_backend_while_the_queue_is_full() {
-    let fixture = fixture().await;
-    let pacing = paced(1, 1);
-    let pipeline = pipeline(&fixture).paced_by(pacing.clone());
-    let gate = held_in_the_backend(&fixture);
-    let mut running = admitting(&pipeline, &fixture);
-    let mut queued = admitting(&pipeline, &fixture);
-    assert!(poll_once(&mut running).await.is_pending());
-    assert!(poll_once(&mut queued).await.is_pending());
-    let mut refused = admitting(&pipeline, &fixture);
-    assert!(matches!(
-        poll_once(&mut refused).await,
-        Poll::Ready(Err(AdmissionError::AdmissionQueueFull))
-    ));
+/// A renewal of a Responder's lease, asked of the Backend the way a node does.
+async fn renewal_reaches_the_backend(fixture: &Fixture) {
     fixture.backend.take_calls();
     let cluster = config();
     let policy = Arc::new(ClusterPolicy::from_config(&cluster).expect("a valid cluster policy"));
@@ -273,8 +263,29 @@ async fn renewals_of_running_calls_reach_the_backend_while_the_queue_is_full() {
             session,
             regs: vec![renewal],
         }],
-        "the renewal went to the Backend beside a full queue and a cap held"
+        "the renewal went to the Backend port beside a full queue and a cap held"
     );
+}
+
+/// Proves the path inside the node's core only: nothing of the admissions' pacing stands between a renewal and
+/// the Backend port. The fake Backend has no transport the two share, so whether a renewal waits behind
+/// admission commands on a pooled connection is not something this test can say.
+#[tokio::test(start_paused = true)]
+async fn renewals_of_running_calls_reach_the_backend_while_the_queue_is_full() {
+    let fixture = fixture().await;
+    let pacing = paced(1, 1);
+    let pipeline = pipeline(&fixture).paced_by(pacing.clone());
+    let gate = held_in_the_backend(&fixture);
+    let mut running = admitting(&pipeline, &fixture);
+    let mut queued = admitting(&pipeline, &fixture);
+    assert!(poll_once(&mut running).await.is_pending());
+    assert!(poll_once(&mut queued).await.is_pending());
+    let mut refused = admitting(&pipeline, &fixture);
+    assert!(matches!(
+        poll_once(&mut refused).await,
+        Poll::Ready(Err(AdmissionError::AdmissionQueueFull))
+    ));
+    renewal_reaches_the_backend(&fixture).await;
     assert_eq!((pacing.in_flight(), pacing.queued()), (1, 1));
     gate.release();
     let first = poll_once(&mut running).await;
@@ -363,4 +374,304 @@ async fn an_unconfirming_backend_is_told_before_a_full_queue_is() {
     gate.release();
     let first = poll_once(&mut running).await;
     assert!(matches!(first, Poll::Ready(Ok(_))), "{first:?}");
+}
+
+/// What the opened confirmation of a Backend that stopped confirming holds back: a clock the test moves.
+fn clock_of_the_confirmation() -> Arc<AtomicU64> {
+    Arc::new(AtomicU64::new(0))
+}
+
+/// A fixture whose node clock is one the test moves, so that no wait of an admission is ended by anything else.
+async fn manual_fixture() -> (Fixture, Arc<ManualClock>) {
+    let mut fixture = fixture().await;
+    let local = crate::test_support::local_clock();
+    fixture.clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &fixture.backend)
+        .await
+        .expect("the offset is read");
+    (fixture, local)
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_admission_queued_while_the_backend_confirmed_is_refused_cleanly_once_it_does_not_and_sends_nothing()
+ {
+    let (fixture, _clock) = manual_fixture().await;
+    let metrics = metrics_of(&fixture);
+    let confirmation = confirmation_on(&clock_of_the_confirmation());
+    let pacing = paced(4, 1).measured_by(Arc::clone(&metrics));
+    let pipeline = pipeline(&fixture)
+        .refusing_while_unconfirmed_by(confirmation.clone())
+        .paced_by(pacing.clone())
+        .measured_by(Arc::clone(&metrics));
+    let gate = held_in_the_backend(&fixture);
+    let mut running = admitting(&pipeline, &fixture);
+    let mut queued = admitting(&pipeline, &fixture);
+    assert!(poll_once(&mut running).await.is_pending());
+    assert!(poll_once(&mut queued).await.is_pending());
+    assert_eq!(pacing.queued(), 1);
+    for _ in 0..3 {
+        confirmation.unconfirmed();
+    }
+    assert!(
+        confirmation.admits(Duration::from_secs(10)),
+        "the first admission after the opening is the probe, which this one spends"
+    );
+    assert_eq!(
+        admits_made(&fixture).len(),
+        1,
+        "the first is in the Backend"
+    );
+    drop(running);
+
+    let refused = poll_once(&mut queued).await;
+
+    assert!(
+        matches!(
+            refused,
+            Poll::Ready(Err(AdmissionError::BackendNotConfirming))
+        ),
+        "the queued admission ends as a refusal ahead of the Backend: {refused:?}"
+    );
+    assert_eq!(admits_made(&fixture), Vec::<CallId>::new());
+    drop(gate);
+    assert_eq!(refusals(&metrics, "backend_unconfirmed"), Some(1.0));
+    assert_eq!((pacing.in_flight(), pacing.queued()), (0, 0));
+}
+
+#[tokio::test]
+async fn the_probe_to_a_backend_that_does_not_confirm_goes_past_a_full_queue_and_is_not_refused_for_it()
+ {
+    let (fixture, _clock) = manual_fixture().await;
+    let metrics = metrics_of(&fixture);
+    let confirmation = confirmation_on(&clock_of_the_confirmation());
+    let pacing = paced(1, 1).measured_by(Arc::clone(&metrics));
+    let pipeline = pipeline(&fixture)
+        .refusing_while_unconfirmed_by(confirmation.clone())
+        .paced_by(pacing.clone())
+        .measured_by(Arc::clone(&metrics));
+    let gate = held_in_the_backend(&fixture);
+    let mut running = admitting(&pipeline, &fixture);
+    let mut queued = admitting(&pipeline, &fixture);
+    assert!(poll_once(&mut running).await.is_pending());
+    assert!(poll_once(&mut queued).await.is_pending());
+    assert_eq!(admits_made(&fixture).len(), 1);
+    for _ in 0..3 {
+        confirmation.unconfirmed();
+    }
+    let probe_gate = held_in_the_backend(&fixture);
+    let mut probe = admitting(&pipeline, &fixture);
+
+    let sent = poll_once(&mut probe).await;
+
+    assert!(sent.is_pending(), "the probe is in the Backend: {sent:?}");
+    assert_eq!(
+        admits_made(&fixture).len(),
+        1,
+        "the probe reached the Backend beside the full queue"
+    );
+    assert_eq!(refusals(&metrics, "queue_full"), Some(0.0));
+    assert_eq!((pacing.in_flight(), pacing.queued()), (2, 1));
+    probe_gate.release();
+    gate.release();
+    let probed = poll_once(&mut probe).await;
+    assert!(matches!(probed, Poll::Ready(Ok(_))), "{probed:?}");
+}
+
+#[tokio::test]
+async fn a_deadline_that_passed_between_the_place_and_the_first_try_refuses_before_any_command() {
+    let (fixture, _clock) = manual_fixture().await;
+    let metrics = metrics_of(&fixture);
+    let pacing = paced(4, 1).measured_by(Arc::clone(&metrics));
+    let pipeline = pipeline(&fixture)
+        .paced_by(pacing.clone())
+        .measured_by(Arc::clone(&metrics));
+    let gate = held_in_the_backend(&fixture);
+    let mut running = admitting(&pipeline, &fixture);
+    assert!(poll_once(&mut running).await.is_pending());
+    let mut hurried_request = fixture.request.clone();
+    hurried_request.options.timeout = Some(prost_types::Duration {
+        seconds: 1,
+        nanos: 0,
+    });
+    let mut hurried: Admitting<'_> = Box::pin(pipeline.admit(hurried_request));
+    assert!(poll_once(&mut hurried).await.is_pending());
+    gate.release();
+    let first = poll_once(&mut running).await;
+    assert!(matches!(first, Poll::Ready(Ok(_))), "{first:?}");
+    fixture.backend.take_calls();
+    fixture
+        .backend
+        .clock()
+        .advance(Duration::from_secs(1))
+        .expect("the Backend clock moves forward");
+    fixture
+        .clock
+        .refresh(&fixture.backend)
+        .await
+        .expect("the offset is read");
+    fixture.backend.take_calls();
+
+    let answer = poll_once(&mut hurried).await;
+
+    let Poll::Ready(Err(refusal)) = answer else {
+        panic!("the admission ends at its place: {answer:?}");
+    };
+    assert!(
+        matches!(refusal, AdmissionError::AdmissionDeadlinePassed),
+        "{refusal:?}"
+    );
+    assert_eq!(admits_made(&fixture), Vec::<CallId>::new());
+    assert_eq!(refusals(&metrics, "deadline_passed"), Some(1.0));
+    assert_eq!((pacing.in_flight(), pacing.queued()), (0, 0));
+}
+
+const QUEUE_FULL_SAID: &str = "admissions are refused: the node's admission queue is full";
+const DEADLINE_SAID: &str = "admissions are refused: their deadline passed while they waited";
+
+fn refusal_log_on(clock: &Arc<AtomicU64>) -> RefusalLog {
+    let reading = Arc::clone(clock);
+    RefusalLog::new(
+        REFUSAL_LOG_INTERVAL,
+        Arc::new(move || Duration::from_micros(reading.load(Ordering::SeqCst))),
+    )
+}
+
+#[tokio::test]
+async fn queue_full_refusals_are_said_at_warn_level_once_in_the_interval_with_the_count_left_unsaid()
+ {
+    let (logs, _logging) = logging();
+    let (fixture, _clock) = manual_fixture().await;
+    let said_at = clock_of_the_confirmation();
+    let pacing = paced(1, 1);
+    let pipeline = pipeline(&fixture)
+        .saying_refusals_by(refusal_log_on(&said_at))
+        .paced_by(pacing.clone());
+    let gate = held_in_the_backend(&fixture);
+    let mut running = admitting(&pipeline, &fixture);
+    let mut queued = admitting(&pipeline, &fixture);
+    assert!(poll_once(&mut running).await.is_pending());
+    assert!(poll_once(&mut queued).await.is_pending());
+
+    for _ in 0..3 {
+        let mut refused = admitting(&pipeline, &fixture);
+        assert!(matches!(
+            poll_once(&mut refused).await,
+            Poll::Ready(Err(AdmissionError::AdmissionQueueFull))
+        ));
+    }
+
+    let said = logs.lines_with(QUEUE_FULL_SAID);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("WARN"), "{said:?}");
+    said_at.fetch_add(
+        u64::try_from(REFUSAL_LOG_INTERVAL.as_micros()).expect("the span fits"),
+        Ordering::SeqCst,
+    );
+    let mut refused = admitting(&pipeline, &fixture);
+    assert!(poll_once(&mut refused).await.is_ready());
+    let said = logs.lines_with(QUEUE_FULL_SAID);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[1].contains("refusals_not_said=2"), "{said:?}");
+    gate.release();
+}
+
+#[tokio::test]
+async fn deadline_refusals_are_said_at_warn_level_on_their_own_line_apart_from_queue_full() {
+    let (logs, _logging) = logging();
+    let (fixture, clock) = manual_fixture().await;
+    let pacing = paced(4, 1);
+    let pipeline = pipeline(&fixture)
+        .saying_refusals_by(refusal_log_on(&clock_of_the_confirmation()))
+        .paced_by(pacing.clone());
+    let gate = held_in_the_backend(&fixture);
+    let mut running = admitting(&pipeline, &fixture);
+    assert!(poll_once(&mut running).await.is_pending());
+    let mut hurried_request = fixture.request.clone();
+    hurried_request.options.timeout = Some(prost_types::Duration {
+        seconds: 1,
+        nanos: 0,
+    });
+    let mut hurried: Admitting<'_> = Box::pin(pipeline.admit(hurried_request));
+    assert!(poll_once(&mut hurried).await.is_pending());
+
+    clock
+        .advance(Duration::from_secs(1))
+        .expect("the clock moves forward");
+    assert!(poll_once(&mut hurried).await.is_ready());
+
+    let said = logs.lines_with(DEADLINE_SAID);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("WARN"), "{said:?}");
+    assert_eq!(logs.lines_with(QUEUE_FULL_SAID), Vec::<String>::new());
+    gate.release();
+}
+
+/// A burst far past what the node holds: the cap and the queue take their share, every other admission is
+/// refused at once with the exact outcome, and the renewals of calls already running reach the Backend port
+/// meanwhile.
+#[tokio::test]
+async fn a_burst_past_the_cap_and_the_queue_refuses_the_excess_and_every_admitted_call_ends_admitted()
+ {
+    const CAP: u32 = 2;
+    const BOUND: u32 = 3;
+    const OFFERED: usize = 24;
+    let (fixture, _clock) = manual_fixture().await;
+    let metrics = metrics_of(&fixture);
+    let pacing = paced(BOUND, CAP).measured_by(Arc::clone(&metrics));
+    let pipeline = pipeline(&fixture)
+        .paced_by(pacing.clone())
+        .measured_by(Arc::clone(&metrics));
+    let gates: Vec<Arc<AdmitGate>> = (0..CAP + BOUND)
+        .map(|_| Arc::new(AdmitGate::default()))
+        .collect();
+    fixture
+        .backend
+        .script_admits(gates.iter().map(|gate| AdmitReply::Held {
+            gate: Arc::clone(gate),
+            then: Box::new(AdmitReply::Apply),
+        }));
+    let mut offered: Vec<Admitting<'_>> = (0..OFFERED)
+        .map(|_| admitting(&pipeline, &fixture))
+        .collect();
+    let mut refused = 0_usize;
+    let mut kept = Vec::new();
+    for mut admission in offered.drain(..) {
+        match poll_once(&mut admission).await {
+            Poll::Pending => kept.push(admission),
+            Poll::Ready(Err(refusal)) => {
+                let outcome = refusal.outcome();
+                assert_eq!(outcome.code(), OutcomeCode::Unavailable);
+                assert_eq!(outcome.executed(), Executed::No);
+                assert_eq!(outcome.detail_code, "ADMISSION_QUEUE_FULL");
+                refused += 1;
+            }
+            Poll::Ready(Ok(admitted)) => {
+                panic!("admitted before the Backend answered: {admitted:?}")
+            }
+        }
+    }
+
+    assert_eq!(kept.len(), usize::try_from(CAP + BOUND).expect("small"));
+    assert_eq!(refused, OFFERED - kept.len());
+    assert_eq!(
+        admits_made(&fixture).len(),
+        usize::try_from(CAP).expect("small")
+    );
+    assert_eq!((pacing.in_flight(), pacing.queued()), (2, 3));
+    renewal_reaches_the_backend(&fixture).await;
+    for gate in &gates {
+        gate.release();
+    }
+    let ended = tokio::time::timeout(
+        Duration::from_secs(30),
+        futures_util::future::join_all(kept),
+    )
+    .await
+    .expect("every admitted admission ends once its Backend call is released");
+    assert_eq!(ended.len(), usize::try_from(CAP + BOUND).expect("small"));
+    assert!(ended.iter().all(Result::is_ok), "{ended:?}");
+    assert_eq!(
+        refusals(&metrics, "queue_full"),
+        Some(f64::from(u32::try_from(refused).expect("small")))
+    );
+    assert_eq!((pacing.in_flight(), pacing.queued()), (0, 0));
 }

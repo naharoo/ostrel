@@ -859,6 +859,11 @@ impl FakeBackend {
         }
     }
 
+    /// The clock the fake reads Backend time from.
+    pub(crate) fn clock(&self) -> &ManualClock {
+        &self.clock
+    }
+
     /// The audit events appended so far, oldest first.
     pub(crate) fn appended_audit(&self) -> Vec<AuditEvent> {
         self.state().audit.clone()

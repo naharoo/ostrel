@@ -1,6 +1,6 @@
 //! How many admissions of a node are with the Backend at once, and how many wait for their turn.
 
-use std::collections::VecDeque;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -55,30 +55,49 @@ struct Shared {
 #[derive(Default)]
 struct State {
     in_flight: usize,
-    waiters: VecDeque<Waiter>,
+    /// How many of `waiters` are not yet handed a place, kept beside them so that reading it never walks them.
+    queued: usize,
+    /// In the order of arrival, which the ids follow.
+    waiters: BTreeMap<u64, Waiter>,
     next_id: u64,
 }
 
 struct Waiter {
-    id: u64,
     granted: bool,
     waker: Option<Waker>,
 }
 
 impl State {
-    fn queued(&self) -> usize {
-        self.waiters.iter().filter(|waiter| !waiter.granted).count()
+    fn enqueue(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.waiters.insert(
+            id,
+            Waiter {
+                granted: false,
+                waker: None,
+            },
+        );
+        self.queued += 1;
+        id
     }
 
     fn remove(&mut self, id: u64) -> Option<Waiter> {
-        let at = self.waiters.iter().position(|waiter| waiter.id == id)?;
-        self.waiters.remove(at)
+        let gone = self.waiters.remove(&id)?;
+        if !gone.granted {
+            self.queued -= 1;
+        }
+        Some(gone)
     }
 
-    /// Hands the place that was freed to the admission that has waited longest.
-    fn hand_over(&mut self) {
-        if let Some(next) = self.waiters.iter_mut().find(|waiter| !waiter.granted) {
+    /// Hands a place that is free under `cap` to the admission that has waited longest.
+    fn hand_over(&mut self, cap: usize) {
+        if self.in_flight >= cap || self.queued == 0 {
+            return;
+        }
+        if let Some(next) = self.waiters.values_mut().find(|waiter| !waiter.granted) {
             next.granted = true;
+            self.queued -= 1;
             self.in_flight += 1;
             if let Some(waker) = next.waker.take() {
                 waker.wake();
@@ -115,13 +134,13 @@ impl Shared {
     fn release(&self) {
         let mut state = self.locked();
         state.in_flight = state.in_flight.saturating_sub(1);
-        state.hand_over();
+        state.hand_over(self.max_in_flight);
         self.show_depth(&state);
     }
 
     fn show_depth(&self, state: &State) {
         if let Some(metrics) = &self.metrics {
-            metrics.admission_queue_depth(state.queued());
+            metrics.admission_queue_depth(state.queued);
         }
     }
 
@@ -147,7 +166,7 @@ impl Drop for Queued {
         let mut state = self.shared.locked();
         if state.remove(self.id).is_some_and(|gone| gone.granted) {
             state.in_flight = state.in_flight.saturating_sub(1);
-            state.hand_over();
+            state.hand_over(self.shared.max_in_flight);
         }
         self.shared.show_depth(&state);
     }
@@ -185,12 +204,21 @@ impl AdmissionPacing {
 
     /// How many admissions wait for a place.
     pub fn queued(&self) -> usize {
-        self.shared.locked().queued()
+        self.shared.locked().queued
     }
 
     /// How many admissions hold a place.
     pub fn in_flight(&self) -> usize {
         self.shared.locked().in_flight
+    }
+
+    /// A place that is taken at once, ahead of the queue and over the cap where it is full: for the admission that
+    /// probes a Backend that stopped confirming, which exists to reach it.
+    pub fn take_place_ahead(&self) -> AdmissionSlot {
+        self.shared.locked().in_flight += 1;
+        AdmissionSlot {
+            shared: Arc::clone(&self.shared),
+        }
     }
 
     /// A place under the cap for an admission whose call has `left` of its time, read on `clock`.
@@ -228,16 +256,10 @@ impl AdmissionPacing {
                 shared: Arc::clone(&self.shared),
             }));
         }
-        if state.queued() >= self.shared.queue_bound {
+        if state.queued >= self.shared.queue_bound {
             return Err(PacingRefusal::QueueFull);
         }
-        let id = state.next_id;
-        state.next_id += 1;
-        state.waiters.push_back(Waiter {
-            id,
-            granted: false,
-            waker: None,
-        });
+        let id = state.enqueue();
         self.shared.show_depth(&state);
         Ok(Entry::Queued(Queued {
             shared: Arc::clone(&self.shared),
@@ -257,11 +279,7 @@ impl AdmissionPacing {
         let now = clock.now();
         let late = deadline.is_some_and(|at| now >= at);
         let mut state = self.shared.locked();
-        let Some(waiter) = state
-            .waiters
-            .iter_mut()
-            .find(|waiter| waiter.id == queued.id)
-        else {
+        let Some(waiter) = state.waiters.get_mut(&queued.id) else {
             return Poll::Ready(Err(PacingRefusal::DeadlinePassed));
         };
         if !waiter.granted && !late {

@@ -50,6 +50,7 @@ use crate::admission::admit_retry::{
     ADMIT_TRIES, ADMIT_TRY_FLOOR, AdmissionRetry, AdmitAnswer, AdmitFailure, AdmitRetryBudget,
     BACKOFF_FLOOR, admit_through,
 };
+use crate::admission::backend_confirmation::Verdict;
 use crate::admission::caller::{Caller, CallerAuth, identify_caller};
 use crate::admission::caller_options::{
     CallOptions, TightenedPolicy, match_target_group, milliseconds, tighten_caller_options,
@@ -984,16 +985,28 @@ impl<'a> AdmissionPipeline<'a> {
         let budget =
             AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(snapshot));
         let left = self.time_left_until(deadline)?;
-        if self
-            .confirmation
-            .as_ref()
-            .is_some_and(|confirmation| !confirmation.admits(left))
-        {
-            self.refused_by_pacing(AdmissionRefusal::BackendUnconfirmed);
-            return Err(AdmissionError::BackendNotConfirming);
+        let verdict = self.verdict_of_confirmation(left);
+        if verdict == Verdict::Refused {
+            return Err(self.refused_unconfirmed());
         }
-        let _slot = self.slot_under_the_cap(left).await?;
+        let slot = if verdict == Verdict::Probe {
+            self.pacing
+                .as_ref()
+                .map(pacing::AdmissionPacing::take_place_ahead)
+        } else {
+            self.slot_under_the_cap(left).await?
+        };
         let left = self.time_left_until(deadline)?;
+        if slot.is_some() && verdict == Verdict::Sent {
+            if self.verdict_of_confirmation(left) == Verdict::Refused {
+                return Err(self.refused_unconfirmed());
+            }
+            if left.is_zero() {
+                self.refused_by_pacing(AdmissionRefusal::DeadlinePassed);
+                return Err(AdmissionError::AdmissionDeadlinePassed);
+            }
+        }
+        let _held = slot;
         match admit_through(
             |call| self.admission_try(&op.id, quotas, call),
             self.clock.local(),
@@ -1011,6 +1024,17 @@ impl<'a> AdmissionPipeline<'a> {
             Ok(answer) => Ok(answer),
             Err(failure) => Err(refused_admission(failure, new_call.call_id, quotas)),
         }
+    }
+
+    fn verdict_of_confirmation(&self, left: Duration) -> Verdict {
+        self.confirmation
+            .as_ref()
+            .map_or(Verdict::Sent, |confirmation| confirmation.verdict(left))
+    }
+
+    fn refused_unconfirmed(&self) -> AdmissionError {
+        self.refused_by_pacing(AdmissionRefusal::BackendUnconfirmed);
+        AdmissionError::BackendNotConfirming
     }
 
     /// A place under the admission cap for an admission whose call has `left` of its time: at once where the node
@@ -1038,10 +1062,28 @@ impl<'a> AdmissionPipeline<'a> {
     }
 
     fn refused_by_pacing(&self, reason: AdmissionRefusal) {
-        tracing::debug!(
-            ?reason,
-            "an admission is refused before any Backend command"
-        );
+        match reason {
+            AdmissionRefusal::QueueFull => {
+                if let Some(refusals_not_said) = self.refusals.admission_queue_full() {
+                    tracing::warn!(
+                        refusals_not_said,
+                        "admissions are refused: the node's admission queue is full"
+                    );
+                }
+            }
+            AdmissionRefusal::DeadlinePassed => {
+                if let Some(refusals_not_said) = self.refusals.admission_deadline_passed() {
+                    tracing::warn!(
+                        refusals_not_said,
+                        "admissions are refused: their deadline passed while they waited"
+                    );
+                }
+            }
+            AdmissionRefusal::BackendUnconfirmed => tracing::debug!(
+                ?reason,
+                "an admission is refused before any Backend command"
+            ),
+        }
         if let Some(metrics) = &self.metrics {
             metrics.admission_refused(reason);
         }

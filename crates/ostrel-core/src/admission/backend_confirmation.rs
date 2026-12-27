@@ -34,6 +34,17 @@ enum State {
     NotConfirming { last_probe: Option<Duration> },
 }
 
+/// What the confirmation says of an arriving admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// The Backend confirms, so the admission is sent as any other.
+    Sent,
+    /// The Backend does not confirm, and this admission is the one that tests it.
+    Probe,
+    /// The Backend does not confirm, and the node refuses the admission ahead of it.
+    Refused,
+}
+
 /// A change of whether the Backend confirms admissions, which the log says.
 #[derive(Clone, Copy)]
 enum Transition {
@@ -56,19 +67,24 @@ impl BackendConfirmation {
     /// confirms, and while it does not, the one admission that arrives once [`PROBE_INTERVAL`] ran out since
     /// the last was sent, if it has time for a try: one with less is refused and takes no probe slot.
     pub fn admits(&self, left: Duration) -> bool {
+        self.verdict(left) != Verdict::Refused
+    }
+
+    /// As [`BackendConfirmation::admits`], and whether what it let through is the probe, which takes the slot.
+    pub fn verdict(&self, left: Duration) -> Verdict {
         if !self.refusing.load(Ordering::Acquire) {
-            return true;
+            return Verdict::Sent;
         }
         let now = (self.now)();
         match &mut *self.locked() {
-            State::Confirming { .. } => true,
+            State::Confirming { .. } => Verdict::Sent,
             State::NotConfirming { last_probe } => {
                 let due = last_probe.is_none_or(|last| now.saturating_sub(last) >= PROBE_INTERVAL);
                 if !due || left < ADMIT_TRY_FLOOR {
-                    return false;
+                    return Verdict::Refused;
                 }
                 *last_probe = Some(now);
-                true
+                Verdict::Probe
             }
         }
     }
