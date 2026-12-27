@@ -233,3 +233,21 @@ fn every_sample_call_has_its_own_span_id() {
 
     assert_ne!(new_call(&create, at).span_id, new_call(&create, at).span_id);
 }
+
+#[test]
+fn a_sample_call_is_admitted_at_the_time_it_was_made_for() {
+    let at = conformance_start();
+    let call = new_call(&op("acme.orders.v1.Orders/Create"), at);
+
+    assert_eq!(call.admitted_at(), at);
+    assert_eq!(call.deadline(), later(at, CALL_TIMEOUT));
+}
+
+#[test]
+#[should_panic(expected = "was not made by new_call")]
+fn a_call_that_no_sample_made_has_no_admission_time() {
+    let mut call = new_call(&op("acme.orders.v1.Orders/Create"), conformance_start());
+    call.call_id = CallId::generate();
+
+    let _ = call.admitted_at();
+}
