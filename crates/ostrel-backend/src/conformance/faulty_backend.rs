@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -324,16 +324,24 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
         self.begin_pass(PassOf::Reaper(kind)).await;
+        // Taken inside the delivery, past any gate, and kept until the claim time is recorded: a test that moves
+        // the clock must not get ahead of a claim whose time it has yet to be told.
+        let still = std::sync::Mutex::new(None);
         let (due, claimed_at) = self
             .deliver_claim(|| {
                 let claim_id = claim_id.clone();
+                let still = &still;
                 async move {
                     let timed = self.faults.claims_to_panic_of(kind) > 0;
-                    let _still = if timed {
-                        Some(self.faults.hold_clock_still().await)
-                    } else {
-                        None
-                    };
+                    if timed
+                        && still
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .is_none()
+                    {
+                        let guard = self.faults.hold_clock_still().await;
+                        *still.lock().unwrap_or_else(PoisonError::into_inner) = Some(guard);
+                    }
                     let due = self
                         .inner
                         .claim_expired(claim_id, kind, batch, claim_ttl)

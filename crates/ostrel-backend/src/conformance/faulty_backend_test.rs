@@ -913,6 +913,49 @@ async fn a_clock_step_between_the_claim_and_the_reading_of_its_time_does_not_mov
 }
 
 #[tokio::test]
+async fn a_clock_step_never_gets_ahead_of_a_claim_whose_time_is_not_yet_recorded() {
+    let (backend, clock) = gated(7_000_000);
+    backend.faults().panic_after_claim_of(ExpiryKind::Queue, 1);
+    let at_claim = backend.inner().faults().hold_calls();
+    let claim = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move {
+            backend
+                .claim_expired(
+                    ClaimId::generate(),
+                    ExpiryKind::Queue,
+                    1,
+                    Duration::from_secs(30),
+                )
+                .await
+        }
+    });
+    arrived(&at_claim, 1).await;
+    let at_reading = backend.inner().faults().hold_calls();
+    at_claim.release();
+    arrived(&at_reading, 1).await;
+    let stepping = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        let clock = Arc::clone(&clock);
+        async move {
+            let _still = backend.faults().hold_clock_still().await;
+            clock
+                .advance(Duration::from_secs(5))
+                .expect("the clock advances");
+            backend.faults().claimed_at_of(ExpiryKind::Queue)
+        }
+    });
+    at_reading.release();
+    assert!(claim.await.expect_err("the claim panicked").is_panic());
+
+    assert_eq!(
+        stepping.await.expect("joined"),
+        Some(seconds(7)),
+        "the step that ended after the claim took effect saw no claim time recorded"
+    );
+}
+
+#[tokio::test]
 async fn a_clock_step_between_an_acknowledgement_and_the_reading_of_its_time_does_not_move_the_recorded_ack_time()
  {
     let (backend, clock) = gated(7_000_000);
