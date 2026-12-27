@@ -7,6 +7,7 @@ mod backend;
 mod call_record;
 mod cancellation;
 mod claiming;
+mod coalesce;
 mod completion;
 mod connection;
 mod continuation;

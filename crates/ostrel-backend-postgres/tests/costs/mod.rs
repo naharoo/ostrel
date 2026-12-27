@@ -13,8 +13,8 @@ use crate::queues::{admitted, claiming, queued};
 use crate::support::{self, NEWEST, Running, Variant};
 use ostrel_backend::types::CallStatus;
 use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, ManualClock};
-use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_backend_postgres::{PostgresBackend, PostgresSettings, SchemaName};
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_values::{NodeId, Ts};
 use postgres_types::Type;
 use tap::Tap;
@@ -219,17 +219,17 @@ async fn status_and_result_reads_made_together_share_one_transaction() -> Result
     let ids: Vec<CallId> = (0..5).map(|_| CallId::generate()).collect();
 
     let before = node.tap.sent();
-    let (a, b, c, d, e) = tokio::join!(
+    let (first, second, third, fourth, fifth) = tokio::join!(
         node.backend.call_status(&ids[0]),
         node.backend.call_status(&ids[1]),
         node.backend.call_status(&ids[2]),
         node.backend.result(&ids[3]),
         node.backend.result(&ids[4]),
     );
-    for answer in [a, b, c] {
+    for answer in [first, second, third] {
         assert_eq!(answer?, None);
     }
-    assert!(d?.is_none() && e?.is_none());
+    assert!(fourth?.is_none() && fifth?.is_none());
     let sent = node.tap.sent().since(before);
 
     assert_eq!(
@@ -240,7 +240,8 @@ async fn status_and_result_reads_made_together_share_one_transaction() -> Result
 }
 
 #[tokio::test]
-async fn a_batched_status_read_answers_each_call_as_a_read_of_its_own_does() -> Result<(), BoxError> {
+async fn a_batched_status_read_answers_each_call_as_a_read_of_its_own_does() -> Result<(), BoxError>
+{
     let rig = rig(Duration::from_secs(30)).await?;
     let responder = registration(NodeId::generate())?;
     rig.backend.register(responder.clone()).await?;
@@ -253,7 +254,12 @@ async fn a_batched_status_read_answers_each_call_as_a_read_of_its_own_does() -> 
         rig.backend.call_status(&unknown),
         rig.backend.call_status(&waiting),
     );
-    let alone = rig.backend.call(&waiting).await?.as_ref().map(CallStatus::of_record);
+    let alone = rig
+        .backend
+        .call(&waiting)
+        .await?
+        .as_ref()
+        .map(CallStatus::of_record);
 
     assert_eq!((known?, none?, again?), (alone.clone(), None, alone));
     Ok(())

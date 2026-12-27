@@ -156,7 +156,9 @@ impl Running {
             .node_url
             .rsplit_once('@')
             .ok_or("the node URL names no host")?;
-        Ok(rest.split_once('/').map_or(rest, |(address, _database)| address))
+        Ok(rest
+            .split_once('/')
+            .map_or(rest, |(address, _database)| address))
     }
 
     /// The node's URL with its `host:port` replaced by `address`.

@@ -261,7 +261,9 @@ impl Open {
         reason = "the connection is taken only by release and roll_back, which consume the guard's use"
     )]
     fn client(&self) -> &Client {
-        self.0.as_ref().expect("the connection is held until released")
+        self.0
+            .as_ref()
+            .expect("the connection is held until released")
     }
 
     fn release(&mut self) {

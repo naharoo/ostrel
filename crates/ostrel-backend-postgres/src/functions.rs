@@ -1,4 +1,6 @@
+use std::pin::Pin;
 use std::str::FromStr;
+use std::task::Poll;
 use std::time::Duration;
 
 use ostrel_backend::{BackendError, Result};
@@ -6,10 +8,13 @@ use postgres_types::{FromSql, ToSql, Type};
 use tokio_postgres::Row;
 
 use crate::backend::PostgresBackend;
+use crate::connection::CommandPool;
 use crate::error::{
     PostgresBackendError, command_failed, failed_before_any_write, unanswered_after_send,
     unanswered_before_any_write,
 };
+use crate::schema::SchemaName;
+use crate::time::TimeSource;
 
 /// A parameter of a function call with the type it is sent as.
 pub(crate) type Param<'a> = (&'a (dyn ToSql + Sync), Type);
@@ -34,19 +39,6 @@ impl PostgresBackend {
         .await
     }
 
-    /// The statement that makes the functions of a call read the injected time, to follow the opening of the
-    /// transaction in the same message; empty when the clock is the server's.
-    fn test_clock_statement(&self) -> String {
-        #[cfg(feature = "test-clock")]
-        if let Some(now) = self.time.injected() {
-            return format!(
-                "; SELECT set_config('ostrel.test_now', '{}', true)",
-                now.unix_micros()
-            );
-        }
-        String::new()
-    }
-
     async fn run(
         &self,
         name: &str,
@@ -63,7 +55,7 @@ impl PostgresBackend {
             self.schema.quoted()
         );
         self.pool
-            .framed(&self.test_clock_statement(), unanswered, classify, async |client| {
+            .framed(&self.time.opening(), unanswered, classify, async |client| {
                 client
                     .query_typed(&statement, params)
                     .await
@@ -71,6 +63,65 @@ impl PostgresBackend {
             })
             .await
     }
+}
+
+/// Calls the reading function `name` once for each of `keys`, all in one transaction and one message to the
+/// server, and answers the rows of each call in the order of the keys. A failure of one fails the batch.
+pub(crate) async fn read_each(
+    pool: &CommandPool,
+    schema: &SchemaName,
+    time: &TimeSource,
+    name: &str,
+    keys: &[String],
+) -> Result<Vec<Vec<Row>>> {
+    let statement = format!("SELECT * FROM {}.{name}($1)", schema.quoted());
+    pool.framed(
+        &time.opening(),
+        unanswered_before_any_write,
+        failed_before_any_write,
+        async |client| {
+            let params: Vec<[Param<'_>; 1]> =
+                keys.iter().map(|key| [(key as _, Type::TEXT)]).collect();
+            let reads = params
+                .iter()
+                .map(|param| -> Pipelined<'_> { Box::pin(client.query_typed(&statement, param)) })
+                .collect();
+            all(reads)
+                .await
+                .into_iter()
+                .map(|rows| rows.map_err(failed_before_any_write))
+                .collect()
+        },
+    )
+    .await
+}
+
+type Pipelined<'a> =
+    Pin<Box<dyn Future<Output = Result<Vec<Row>, tokio_postgres::Error>> + Send + 'a>>;
+
+/// The answers of `reads`, which are all polled together so that the driver sends them without waiting for one
+/// another's answers.
+async fn all(mut reads: Vec<Pipelined<'_>>) -> Vec<Result<Vec<Row>, tokio_postgres::Error>> {
+    let mut answers: Vec<Option<Result<Vec<Row>, tokio_postgres::Error>>> =
+        reads.iter().map(|_read| None).collect();
+    std::future::poll_fn(|context| {
+        let mut pending = false;
+        for (read, answer) in reads.iter_mut().zip(answers.iter_mut()) {
+            if answer.is_none() {
+                match read.as_mut().poll(context) {
+                    Poll::Ready(done) => *answer = Some(done),
+                    Poll::Pending => pending = true,
+                }
+            }
+        }
+        if pending {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    answers.into_iter().flatten().collect()
 }
 
 /// Column `index` of `row`.

@@ -22,16 +22,20 @@ use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
 use ostrel_values::{DekId, NodeId, Ts};
 use postgres_types::Type;
 
+use crate::call_record::record_of;
+use crate::coalesce::Coalescer;
 use crate::connection::CommandPool;
 use crate::error::{
     ConnectError, PostgresBackendError, command_failed, unanswered_after_send,
     unanswered_before_any_write,
 };
 use crate::expiring::positive_batch;
+use crate::functions::read_each;
 use crate::layout::{LayoutAction, check_migration_target, layout_action, parse_layout};
 use crate::listening::{ListenSettings, Listeners};
 use crate::migrations::{ensure_schema, lock_statement, parts, read_layout, record_layout};
 use crate::notices::{notice_prefix, record};
+use crate::results::result_of;
 use crate::schema::SchemaName;
 use crate::settings::PostgresSettings;
 use crate::time::{NonDecreasing, TimeSource, ts_from_micros};
@@ -69,6 +73,8 @@ pub struct PostgresBackend {
     capabilities: Capabilities,
     /// The listen connections; none when notifications are off.
     listeners: Option<Listeners>,
+    statuses: Coalescer<CallId, Option<CallStatus>>,
+    results: Coalescer<CallId, Option<StoredResult>>,
 }
 
 impl PostgresBackend {
@@ -136,9 +142,41 @@ impl PostgresBackend {
         } else {
             None
         };
+        let statuses = Coalescer::new({
+            let (pool, schema, time) = (pool.clone(), settings.schema.clone(), time.clone());
+            move |ids: Vec<CallId>| {
+                let (pool, schema, time) = (pool.clone(), schema.clone(), time.clone());
+                async move {
+                    let keys: Vec<String> = ids.iter().map(ToString::to_string).collect();
+                    let rows = read_each(&pool, &schema, &time, "call_record", &keys).await?;
+                    ids.iter()
+                        .zip(&rows)
+                        .map(|(id, rows)| {
+                            Ok(record_of(rows, id)?.as_ref().map(CallStatus::of_record))
+                        })
+                        .collect()
+                }
+            }
+        });
+        let results = Coalescer::new({
+            let (pool, schema, time) = (pool.clone(), settings.schema.clone(), time.clone());
+            move |ids: Vec<CallId>| {
+                let (pool, schema, time) = (pool.clone(), schema.clone(), time.clone());
+                async move {
+                    let keys: Vec<String> = ids.iter().map(ToString::to_string).collect();
+                    let rows = read_each(&pool, &schema, &time, "call_result", &keys).await?;
+                    ids.iter()
+                        .zip(&rows)
+                        .map(|(id, rows)| result_of(rows, id))
+                        .collect()
+                }
+            }
+        });
         Ok(Self {
             pool,
             listeners,
+            statuses,
+            results,
             schema: settings.schema,
             time,
             monotonic: NonDecreasing::default(),
@@ -418,11 +456,7 @@ impl Backend for PostgresBackend {
     }
 
     async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
-        Ok(self
-            .stored_call(id)
-            .await?
-            .as_ref()
-            .map(CallStatus::of_record))
+        self.statuses.get(*id).await
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
@@ -430,7 +464,7 @@ impl Backend for PostgresBackend {
     }
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
-        self.stored_result(id).await
+        self.results.get(*id).await
     }
 
     async fn branch_results(
