@@ -908,6 +908,26 @@ fn a_call_id_admitted_with_another_record_deadline_or_grace_is_a_conflict() {
 }
 
 #[test]
+fn a_call_stored_by_layout_three_has_no_timeout_and_is_an_unexpected_reply_not_a_replay() {
+    let call = sample_call();
+    let reply = Value::Array(vec![
+        text("exists"),
+        Value::BulkString(call.record.encode_to_vec()),
+    ]);
+
+    let error = outcome(&call, reply).unwrap_err();
+
+    assert_eq!(
+        internal(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "admit",
+            expected: "an integer",
+            found: "nil".to_owned(),
+        }
+    );
+}
+
+#[test]
 fn an_admitted_call_whose_stored_record_does_not_decode_is_unexpected() {
     let call = sample_call();
     let reply = Value::Array(vec![

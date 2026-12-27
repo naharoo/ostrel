@@ -13,7 +13,7 @@ The call a Backend stores carries the timeout it was admitted with and the times
 
 ## Consequences
 
-A rolling upgrade is not supported across this change: the calls of layout 3 are not read by layout 4. A node of layout 4 refuses a Backend of a newer layout as before.
+A rolling upgrade is not supported across this change: the calls of layout 3 are not read by layout 4. A call of layout 3 that a layout 4 Redis adapter finds stored (it has no `timeout` field) is answered as an unexpected reply of `admit`, never as a replay or an admission of a new call; the unit test of the admission pins that answer. A node of layout 4 refuses a Backend of a newer layout as before.
 
 ## Alternatives considered
 
