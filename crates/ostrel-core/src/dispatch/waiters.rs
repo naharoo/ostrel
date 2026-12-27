@@ -251,24 +251,28 @@ impl<'a> Dispatcher<'a> {
                 .buffer_unordered(SERVING_CONCURRENCY)
                 .collect()
                 .await;
-        stream::iter(live.into_values().flatten())
+        let leased: Vec<(CallId, Held)> = live
+            .values()
+            .flatten()
+            .filter(|(_, held)| held.leased)
+            .cloned()
+            .collect();
+        let serving = stream::iter(live.into_values().flatten())
             .map(|(call_id, held)| {
                 let members = memberships.get(&held.op).and_then(Option::as_deref);
                 async move {
-                    let waits = match members {
-                        Some(members) => self.serve_waiter(waiters, call_id, &held, members).await,
-                        None => true,
-                    };
-                    (waits && held.leased).then_some((call_id, held))
+                    if let Some(members) = members {
+                        self.serve_waiter(waiters, call_id, &held, members).await;
+                    }
                 }
             })
             .buffer_unordered(SERVING_CONCURRENCY)
-            .filter_map(std::future::ready)
-            .ready_chunks(WAIT_BATCH_BOUND)
-            .for_each_concurrent(SERVING_CONCURRENCY, |batch| {
-                self.renew_leases(waiters, batch, now)
-            })
-            .await;
+            .collect::<()>();
+        let renewing = stream::iter(leased.chunks(WAIT_BATCH_BOUND).map(<[_]>::to_vec))
+            .map(|batch| self.renew_leases(waiters, batch, now))
+            .buffer_unordered(SERVING_CONCURRENCY)
+            .collect::<()>();
+        futures_util::future::join(serving, renewing).await;
     }
 
     /// Serves the waiters for as long as the future runs: dispatches the calls of an op whose membership changed
@@ -368,7 +372,8 @@ impl<'a> Dispatcher<'a> {
     }
 
     /// Moves the `Wait` entries of `batch`, at most one batch of the bound, two recheck intervals ahead in one
-    /// request. A waiter whose call the Backend answers as moved on, or whose wait it cannot keep, is released.
+    /// request. The renewal does not wait for the serving of the waiters: a call served meanwhile answers `Stale`,
+    /// which only releases a waiter already released. A waiter whose call the Backend answers as moved on, or whose wait it cannot keep, is released.
     async fn renew_leases(&self, waiters: &Waiters, batch: Vec<(CallId, Held)>, now: Ts) {
         let entries: Vec<WaitEntry> = batch
             .iter()
