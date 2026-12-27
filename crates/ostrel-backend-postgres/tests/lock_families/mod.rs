@@ -398,3 +398,53 @@ async fn a_batch_of_waits_takes_its_call_rows_in_the_order_of_their_ids_whatever
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_batch_of_waits_locks_only_the_rows_that_were_there_when_it_took_its_locks()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let mut calls = vec![call(None)?, call(None)?];
+    calls.sort_by_key(|new| new.call_id.to_string());
+    let [low, high] = <[_; 2]>::try_from(calls).map_err(|_other| "two calls")?;
+    rig.backend.admit(low.clone()).await?;
+    let entry = |new: &NewCall| WaitEntry {
+        call: new.call_id,
+        until: new.deadline,
+        recheck_at: None,
+    };
+    let sent = [entry(&low), entry(&high)];
+    let holder = rig.gate().await?;
+    let watcher = rig.watcher().await?;
+    holder
+        .client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".calls WHERE call_id = '{}' FOR UPDATE",
+            rig.schema, low.call_id
+        ))
+        .await?;
+    let mut waiting = {
+        let backend = Arc::clone(&rig.backend);
+        tokio::spawn(async move { backend.wait(&sent).await })
+    };
+    let blocked = rig
+        .until_waiting_in(&watcher, "wait_calls", &mut waiting)
+        .await;
+    rig.backend.admit(high.clone()).await?;
+    holder.client.batch_execute("ROLLBACK").await?;
+    blocked?;
+
+    let answers = done(waiting).await??;
+
+    assert_eq!(answers.len(), 2);
+    assert!(
+        matches!(answers[0], WaitAnswer::Applied(_)),
+        "{:?}",
+        answers[0]
+    );
+    assert!(
+        matches!(answers[1], WaitAnswer::Stale { state: None }),
+        "a call that was admitted while the batch waited for its locks is not one the batch locked, so the batch does not wait for it in the order it was sent: {:?}",
+        answers[1]
+    );
+    Ok(())
+}
