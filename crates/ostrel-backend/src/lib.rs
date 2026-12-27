@@ -6,6 +6,7 @@ mod clock;
 pub mod conformance;
 mod error;
 mod layout;
+mod sharded;
 mod slot_map;
 pub mod types;
 
