@@ -32,6 +32,7 @@
 | `P regs:expiry` | zset | `reg_id` → lease expires_at, for the `Registrations` sweep [SD] |
 | `P regs:membership` | hash | `reg_id` → JSON `[group, [op…]]`, so the sweep removes members entries and publishes `MembershipChanged` even after the hash's native expiry [SD] |
 | `P members:{op}` | zset | `group\x1freg_id` → lease expires_at |
+| `P member_info:{op}` | hash | `reg_id` → `advertised_credits\x1fnode`, written by register and renew and removed with the member, so the `members` read fetches one hash and not one registration per member; a member without an entry is read from its registration and its entry restored [SD] |
 | `P q:{op}:{group}` | zset | member `inv_id` → score = enqueue time in µs (≤ 2^53, exact as a double); FIFO ties broken by member (an `inv_id` is a 16-digit zero-padded number from `invs:seq`, so ids sort in issue order [SD]); group `*` = unassigned |
 | `P invs:seq` | string | the last `inv_id` issued [SD] |
 | `P inv:{inv_id}` | hash | call_id, branch, attempt, avoid_session (empty for none), allowed_groups (optional), prefer_labels (a flat JSON list of names and values) and prefer_wait (microseconds), both empty or absent for no instance preference [SD], enqueued_at, expires_at |

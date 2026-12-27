@@ -63,6 +63,10 @@ To be measured at the end of the milestone: the waiter pass's Redis time, comman
 
 To be measured.
 
+## M13-5
+
+To be measured at the end of the milestone: the share of the `members` script in an admission with 60 Responders on the op (65.5 % of script time and 62.1 % of commands before the package).
+
 ## M13-6
 
 To be measured.

@@ -89,7 +89,7 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Accepted; amended by 0059, 0066 |
 | [0056](0056-config-value-types-after-the-config-audit.md) | Config value types after the config audit | Accepted |
 | [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md) | Cluster policy problems, never-empty error lists and caps on unlimited values | Accepted |
-| [0058](0058-redis-contracts-nodes-and-membership.md) | Redis contracts, nodes and membership | Accepted; amended by 0069 and 1410 |
+| [0058](0058-redis-contracts-nodes-and-membership.md) | Redis contracts, nodes and membership | Accepted; amended by 0069, 1410 and 1418 |
 | [0059](0059-completion-resolution-progress-and-cancel-in-the-backend.md) | Completion, resolution, progress and cancel in the Backend | Accepted; amended by 0066 |
 | [0060](0060-semantic-rules.md) | Semantic rules: what they judge, where they point and how they report | Accepted |
 | [0061](0061-breaking-change-check-and-responder-compatibility.md) | Breaking-change check and responder compatibility | Accepted |
@@ -950,5 +950,6 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [1401](1401-an-ownership-rule-alone-authorizes-checking-and-pushing-contracts-under-its-prefix.md) | An ownership rule alone authorizes checking and pushing contracts under its prefix | Accepted. Amends [0363](0363-every-route-of-the-admin-api-declares-its-role-through-one-gate.md): the two contract routes declare "any authenticated principal" |
 | [1402](1402-the-push-of-a-version-tag-is-the-approval-of-a-release-and-the-approve-job-is-dropped.md) | The push of a version tag is the approval of a release, and the `approve` job is dropped | Accepted. Amends [1056](1056-a-release-is-approved-once-by-an-approve-job-in-release-approval-and-the-release-environment-holds-secrets-without-reviewers.md) |
 | [1406](1406-a-claim-counts-a-groups-running-attempts-only-where-a-limit-asks-for-them.md) | A claim counts a group's running attempts only where a limit asks for them | Accepted. Amends [0107](0107-group-concurrency-is-a-set-of-running-attempts-counted-at-the-claim.md) |
+| [1418](1418-the-members-read-fetches-one-hash-and-not-a-registration-per-member.md) | The members read fetches one hash and not a registration per member | Accepted. Amends [0058](0058-redis-contracts-nodes-and-membership.md) |
 | [1410](1410-each-redis-script-carries-only-the-shared-library-declarations-it-reaches-and-redis-functions-are-not-adopted.md) | Each Redis script carries only the shared library declarations it reaches, and Redis Functions are not adopted | Accepted. Amends [0058](0058-redis-contracts-nodes-and-membership.md): a script holds the part of the shared library it reaches, not the whole |
 | [1414](1414-a-wait-takes-a-batch-of-at-most-128-entries-each-its-own-atomic-step.md) | A wait takes a batch of at most 128 entries, each its own atomic step | Accepted |
