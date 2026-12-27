@@ -81,3 +81,7 @@ pub fn check_wait_batch(entries: &[WaitEntry]) -> Result<()> {
 fn invalid(detail: String) -> BackendError {
     BackendError::Invalid { detail }
 }
+
+#[cfg(test)]
+#[path = "waiting_test.rs"]
+mod waiting_test;

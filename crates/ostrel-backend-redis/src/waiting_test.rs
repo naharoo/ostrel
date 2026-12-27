@@ -1,5 +1,5 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{CallMove, CallState, LedTo, Made, Moved, Transition};
+use ostrel_backend::types::{CallMove, CallState, LedTo, Made, Moved, WaitAnswer, WaitEntry};
 use ostrel_gateway_proto::identifiers::CallId;
 use redis::Value;
 
@@ -47,20 +47,6 @@ fn applied(made: &str, left: &str) -> Value {
 }
 
 #[test]
-fn a_wait_sends_the_call_the_end_of_the_wait_and_when_its_entry_is_due() {
-    assert_eq!(
-        Waiting::new(call_id(), ts(9_000), None).unwrap().args(),
-        ScriptArgs::new().text(CALL).text(9_000).text(9_000)
-    );
-    assert_eq!(
-        Waiting::new(call_id(), ts(9_000), Some(ts(4_000)))
-            .unwrap()
-            .args(),
-        ScriptArgs::new().text(CALL).text(9_000).text(4_000)
-    );
-}
-
-#[test]
 fn a_recheck_after_the_end_of_the_wait_is_rejected() {
     assert_eq!(
         Waiting::new(call_id(), ts(9_000), Some(ts(9_001))),
@@ -105,14 +91,6 @@ fn a_rejected_wait_is_an_invalid_request_saying_why() {
                 "the end 9007199254740993 of the wait of call {CALL} is beyond the backend time range"
             ),
         ),
-        (
-            WaitError::BeyondDeadline {
-                call_id: call_id(),
-                until: ts(9_000),
-                deadline: ts(8_000),
-            },
-            format!("the wait of call {CALL} ends at 9000, after its deadline 8000"),
-        ),
     ];
 
     for (error, detail) in cases {
@@ -124,84 +102,115 @@ fn a_rejected_wait_is_an_invalid_request_saying_why() {
     }
 }
 
-#[test]
-fn reads_what_the_script_made_or_that_the_call_has_moved_on() {
-    let waiting = Waiting::new(call_id(), ts(9_000), None).unwrap();
+fn waited(rows: Vec<Value>) -> Value {
+    Value::Array(vec![text("waited"), Value::Array(rows)])
+}
 
-    for (reply, made, left, left_state) in [
-        (
-            applied("new", "ADMITTED"),
-            Made::New,
-            "ADMITTED",
-            CallState::Admitted,
-        ),
-        (
-            applied("new", "WAITING"),
-            Made::New,
-            "WAITING",
-            CallState::Waiting,
-        ),
-        (
-            applied("replay", "WAITING"),
-            Made::Replay,
-            "WAITING",
-            CallState::Waiting,
-        ),
-    ] {
-        assert_eq!(
-            waiting.transition(reply).unwrap(),
-            Transition::Applied(Moved {
-                made,
-                call: CallMove {
-                    sampled: false,
-                    trace_id: None,
-                    led_to: LedTo::Nothing,
-                    op: create(),
-                    exchange_pattern: ExchangePattern::RequestResponse,
-                    admitted_at: ts(MOVED_ADMITTED_AT),
-                    left: left_state,
-                    entered: CallState::Waiting,
-                    outcome: None,
-                },
-                attempts: Vec::new(),
-            }),
-            "{left}"
-        );
+fn batch(count: usize) -> WaitingBatch {
+    let entries: Vec<WaitEntry> = (0..count)
+        .map(|_| WaitEntry {
+            call: call_id(),
+            until: ts(9_000),
+            recheck_at: None,
+        })
+        .collect();
+    WaitingBatch::new(&entries).unwrap()
+}
+
+fn moved_of(made: Made, left_state: CallState) -> Moved {
+    Moved {
+        made,
+        call: CallMove {
+            sampled: false,
+            trace_id: None,
+            led_to: LedTo::Nothing,
+            op: create(),
+            exchange_pattern: ExchangePattern::RequestResponse,
+            admitted_at: ts(MOVED_ADMITTED_AT),
+            left: left_state,
+            entered: CallState::Waiting,
+            outcome: None,
+        },
+        attempts: Vec::new(),
     }
+}
+
+#[test]
+fn a_batch_sends_its_count_and_then_each_entry() {
+    let entries = [
+        WaitEntry {
+            call: call_id(),
+            until: ts(9_000),
+            recheck_at: None,
+        },
+        WaitEntry {
+            call: call_id(),
+            until: ts(9_000),
+            recheck_at: Some(ts(4_000)),
+        },
+    ];
+
     assert_eq!(
-        waiting
-            .transition(Value::Array(vec![text("stale")]))
-            .unwrap(),
-        Transition::Stale
+        WaitingBatch::new(&entries).unwrap().args(),
+        ScriptArgs::new()
+            .text(2)
+            .text(CALL)
+            .text(9_000)
+            .text(9_000)
+            .text(CALL)
+            .text(9_000)
+            .text(4_000)
     );
 }
 
 #[test]
-fn a_wait_past_the_deadline_the_script_found_is_an_invalid_request() {
-    let waiting = Waiting::new(call_id(), ts(9_000), None).unwrap();
+fn reads_what_each_entry_made_or_that_its_call_has_moved_on() {
+    let reply = waited(vec![
+        applied("new", "ADMITTED"),
+        applied("new", "WAITING"),
+        applied("replay", "WAITING"),
+        Value::Array(vec![text("stale"), text("COMPLETED")]),
+        Value::Array(vec![text("stale"), text("")]),
+        Value::Array(vec![text("beyond_deadline"), Value::Int(8_000)]),
+    ]);
 
-    let error = waiting
-        .transition(Value::Array(vec![
-            text("beyond_deadline"),
-            Value::Int(8_000),
-        ]))
+    assert_eq!(
+        batch(6).answers(reply).unwrap(),
+        vec![
+            WaitAnswer::Applied(moved_of(Made::New, CallState::Admitted)),
+            WaitAnswer::Applied(moved_of(Made::New, CallState::Waiting)),
+            WaitAnswer::Applied(moved_of(Made::Replay, CallState::Waiting)),
+            WaitAnswer::Stale {
+                state: Some(CallState::Completed)
+            },
+            WaitAnswer::Stale { state: None },
+            WaitAnswer::BeyondDeadline {
+                deadline: ts(8_000)
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_reply_with_a_different_number_of_answers_than_entries_is_unexpected() {
+    let error = batch(2)
+        .answers(waited(vec![applied("new", "ADMITTED")]))
         .unwrap_err();
 
-    let BackendError::Invalid { detail } = error else {
-        panic!("expected an invalid request, got {error:?}");
-    };
     assert_eq!(
-        detail,
-        format!("the wait of call {CALL} ends at 9000, after its deadline 8000")
+        internal(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "wait",
+            expected: "one answer per wait entry",
+            found: "int(1)".to_owned(),
+        }
     );
 }
 
 #[test]
 fn an_unknown_wait_reply_is_unexpected() {
-    let waiting = Waiting::new(call_id(), ts(9_000), None).unwrap();
-
-    let error = waiting
-        .transition(Value::Array(vec![text("queued")]))
+    let error = batch(1)
+        .answers(waited(vec![Value::Array(vec![text("queued")])]))
         .unwrap_err();
 
     assert_eq!(
@@ -212,4 +221,16 @@ fn an_unknown_wait_reply_is_unexpected() {
             found: "\"queued\"".to_owned(),
         }
     );
+}
+
+#[test]
+fn an_unknown_state_of_a_stale_answer_is_unexpected() {
+    let error = batch(1)
+        .answers(waited(vec![Value::Array(vec![
+            text("stale"),
+            text("SULKING"),
+        ])]))
+        .unwrap_err();
+
+    assert!(matches!(error, BackendError::Internal { .. }), "{error:?}");
 }

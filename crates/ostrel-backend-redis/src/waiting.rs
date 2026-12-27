@@ -1,9 +1,10 @@
-use ostrel_backend::types::Transition;
+use ostrel_backend::types::{CallState, WaitAnswer, WaitEntry};
 use ostrel_backend::{BackendError, Result};
 use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_values::Ts;
 use redis::Value;
 
+use crate::call_record;
 use crate::moved::moved;
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
@@ -20,12 +21,6 @@ pub(crate) enum WaitError {
     },
     #[error("the end {until} of the wait of call {call_id} is beyond the backend time range")]
     UntilBeyondRange { call_id: CallId, until: Ts },
-    #[error("the wait of call {call_id} ends at {until}, after its deadline {deadline}")]
-    BeyondDeadline {
-        call_id: CallId,
-        until: Ts,
-        deadline: Ts,
-    },
 }
 
 impl From<WaitError> for BackendError {
@@ -70,31 +65,81 @@ impl Waiting {
         })
     }
 
-    pub(crate) fn args(&self) -> ScriptArgs {
-        ScriptArgs::new()
-            .text(self.call_id)
-            .text(self.until)
-            .text(self.due)
+    /// Reads the answer of one entry: `applied` with what the wait made, `stale` with the state the call is in
+    /// (empty where it is unknown), or `beyond_deadline` with the call's deadline.
+    fn answer(&self, mut row: Fields) -> Result<WaitAnswer> {
+        let tag = row.text()?;
+        let answer = match tag.as_str() {
+            "applied" => WaitAnswer::Applied(moved(&mut row, self.call_id)?),
+            "stale" => WaitAnswer::Stale {
+                state: stale_state(&mut row)?,
+            },
+            "beyond_deadline" => WaitAnswer::BeyondDeadline {
+                deadline: row.ts()?,
+            },
+            _ => return Err(row.unknown_tag(&tag)),
+        };
+        row.finish()?;
+        Ok(answer)
+    }
+}
+
+fn stale_state(row: &mut Fields) -> Result<Option<CallState>> {
+    let name = row.text()?;
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let mut named = Fields::new(
+        ScriptName::Wait,
+        Value::Array(vec![Value::BulkString(name.into_bytes())]),
+    )?;
+    let state = call_record::state(&mut named)?;
+    named.finish()?;
+    Ok(Some(state))
+}
+
+/// The waits of a batch, each checked as a [`Waiting`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WaitingBatch {
+    waits: Vec<Waiting>,
+}
+
+impl WaitingBatch {
+    pub(crate) fn new(entries: &[WaitEntry]) -> Result<Self, WaitError> {
+        let waits = entries
+            .iter()
+            .map(|entry| Waiting::new(entry.call, entry.until, entry.recheck_at))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { waits })
     }
 
-    pub(crate) fn transition(&self, reply: Value) -> Result<Transition> {
+    pub(crate) fn args(&self) -> ScriptArgs {
+        self.waits
+            .iter()
+            .fold(ScriptArgs::new().text(self.waits.len()), |args, wait| {
+                args.text(wait.call_id).text(wait.until).text(wait.due)
+            })
+    }
+
+    /// Reads one answer per entry, in order.
+    pub(crate) fn answers(&self, reply: Value) -> Result<Vec<WaitAnswer>> {
         let mut reply = Fields::new(ScriptName::Wait, reply)?;
         let tag = reply.text()?;
-        let transition = match tag.as_str() {
-            "applied" => Transition::Applied(moved(&mut reply, self.call_id)?),
-            "stale" => Transition::Stale,
-            "beyond_deadline" => {
-                return Err(WaitError::BeyondDeadline {
-                    call_id: self.call_id,
-                    until: self.until,
-                    deadline: reply.ts()?,
-                }
-                .into());
-            }
-            _ => return Err(reply.unknown_tag(&tag)),
-        };
+        if tag != "waited" {
+            return Err(reply.unknown_tag(&tag));
+        }
+        let rows = reply.nested()?.rows()?;
+        if rows.len() != self.waits.len() {
+            let count = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+            return Err(reply.unexpected("one answer per wait entry", &Value::Int(count)));
+        }
+        let answers = rows
+            .into_iter()
+            .zip(&self.waits)
+            .map(|(row, wait)| wait.answer(row))
+            .collect();
         reply.finish()?;
-        Ok(transition)
+        answers
     }
 }
 

@@ -14,7 +14,7 @@ use ostrel_backend::types::{
     Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
     SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Transition, WaitAnswer, WaitEntry, WrappedDek,
+    Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
@@ -60,7 +60,7 @@ use crate::stored_result::{stored_branch_results, stored_result};
 use crate::streams;
 use crate::sweeping::Sweeping;
 use crate::time::{NonDecreasing, TimeSource, ts_from_reply};
-use crate::waiting::Waiting;
+use crate::waiting::WaitingBatch;
 
 /// State survives restarts as far as the operator's persistence allows, all nodes share it, and Redis
 /// expires keys itself. The largest value is Redis's 512 MiB string limit.
@@ -364,17 +364,9 @@ impl Backend for RedisBackend {
     }
 
     async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
-        let mut answers = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let waiting = Waiting::new(entry.call, entry.until, entry.recheck_at)?;
-            let transition =
-                waiting.transition(self.run(ScriptName::Wait, &waiting.args()).await?)?;
-            answers.push(match transition {
-                Transition::Applied(moved) => WaitAnswer::Applied(moved),
-                Transition::Stale => WaitAnswer::Stale { state: None },
-            });
-        }
-        Ok(answers)
+        check_wait_batch(entries)?;
+        let batch = WaitingBatch::new(entries)?;
+        batch.answers(self.run(ScriptName::Wait, &batch.args()).await?)
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
