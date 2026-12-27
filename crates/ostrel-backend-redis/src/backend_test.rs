@@ -2293,7 +2293,7 @@ mod test_clock {
 
     const LIMIT: i64 = 9_007_199_254_740_992;
 
-    async fn connect_at(redis: &TestRedis, now: i64) -> (RedisBackend, Arc<ManualClock>) {
+    pub(super) async fn connect_at(redis: &TestRedis, now: i64) -> (RedisBackend, Arc<ManualClock>) {
         let clock = Arc::new(ManualClock::new(Ts::try_from(now).unwrap()));
         let backend = RedisBackend::connect_with_clock(redis.settings(PREFIX), Arc::clone(&clock))
             .await
@@ -4353,4 +4353,218 @@ async fn a_claim_without_a_group_limit_drops_the_lapsed_members_by_score_and_rea
         ]),
         "the lapsed member left, the member whose lease holds stayed though its call is gone, and the new attempt entered"
     );
+}
+
+mod members_read {
+    use std::time::Duration;
+
+    use ostrel_backend::types::RegRenewal;
+
+    use super::test_clock::connect_at;
+    use super::*;
+
+    const INFO: &str = "test:member_info:acme.orders.v1.Orders/Create";
+
+    fn info_of(credits: u32, node: NodeId) -> String {
+        format!("{credits}\u{1f}{node}")
+    }
+
+    async fn info_entries(redis: &TestRedis) -> BTreeMap<String, String> {
+        text_hash(redis, INFO).await
+    }
+
+    /// The read of the members of an op runs the same commands whether one registration serves it or sixty do:
+    /// what it reads of each registration is stored beside the op's members, not fetched from each registration.
+    #[tokio::test]
+    async fn the_members_read_runs_the_same_commands_whatever_number_of_registrations_serve_the_op() {
+        let redis = TestRedis::start().await;
+        let backend = connect(&redis).await;
+        let asker = NodeId::generate();
+        backend.register(registration("blue")).await.unwrap();
+        backend.members(&create(), &asker).await.unwrap();
+        let with_one = commands_of(&redis, async {
+            let groups = backend.members(&create(), &asker).await.unwrap();
+            assert_eq!(groups[0].live_registrations, 1);
+        })
+        .await;
+
+        for _ in 1..60 {
+            backend.register(registration("blue")).await.unwrap();
+        }
+        let with_sixty = commands_of(&redis, async {
+            let groups = backend.members(&create(), &asker).await.unwrap();
+            assert_eq!(groups[0].live_registrations, 60);
+        })
+        .await;
+
+        assert_eq!(
+            with_sixty, with_one,
+            "the read runs the same commands with sixty registrations on the op as with one"
+        );
+    }
+
+    #[tokio::test]
+    async fn register_stores_the_credits_and_node_of_each_members_entry_of_every_op() {
+        let redis = TestRedis::start().await;
+        let backend = connect(&redis).await;
+        let other_op: OpId = "acme.orders.v1.Orders/Cancel".parse().unwrap();
+        let r = Registration {
+            ops: vec![create(), other_op],
+            ..registration("blue")
+        };
+
+        backend.register(r.clone()).await.unwrap();
+
+        let expected = BTreeMap::from([(r.reg_id.to_string(), info_of(4, r.node_id))]);
+        assert_eq!(info_entries(&redis).await, expected);
+        assert_eq!(
+            text_hash(&redis, "test:member_info:acme.orders.v1.Orders/Cancel").await,
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn registering_again_on_another_node_moves_the_local_slice_with_it() {
+        let redis = TestRedis::start().await;
+        let backend = connect(&redis).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        let moved = Registration {
+            node_id: NodeId::generate(),
+            ..r.clone()
+        };
+
+        backend.register(moved.clone()).await.unwrap();
+
+        assert_eq!(
+            info_entries(&redis).await,
+            BTreeMap::from([(r.reg_id.to_string(), info_of(4, moved.node_id))])
+        );
+        let groups = backend.members(&create(), &moved.node_id).await.unwrap();
+        assert_eq!(
+            (groups[0].local_registrations, groups[0].local_credits),
+            (1, 4)
+        );
+        let groups = backend.members(&create(), &r.node_id).await.unwrap();
+        assert_eq!(
+            (groups[0].local_registrations, groups[0].local_credits),
+            (0, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_renewal_stores_the_credits_it_advertises_and_the_members_read_reports_them() {
+        let redis = TestRedis::start().await;
+        let backend = connect(&redis).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+
+        backend
+            .renew(
+                &r.session_id,
+                &[RegRenewal {
+                    reg_id: r.reg_id,
+                    advertised_credits: 2,
+                }],
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            info_entries(&redis).await,
+            BTreeMap::from([(r.reg_id.to_string(), info_of(2, r.node_id))])
+        );
+        let groups = backend.members(&create(), &r.node_id).await.unwrap();
+        assert_eq!(
+            (groups[0].advertised_credits, groups[0].local_credits),
+            (2, 2)
+        );
+    }
+
+    #[tokio::test]
+    async fn deregister_removes_its_own_entry_and_leaves_the_others() {
+        let redis = TestRedis::start().await;
+        let backend = connect(&redis).await;
+        let leaving = registration("blue");
+        let staying = registration("blue");
+        backend.register(leaving.clone()).await.unwrap();
+        backend.register(staying.clone()).await.unwrap();
+
+        backend.deregister(&leaving.reg_id).await.unwrap();
+
+        assert_eq!(
+            info_entries(&redis).await,
+            BTreeMap::from([(staying.reg_id.to_string(), info_of(4, staying.node_id))])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_without_a_stored_entry_is_read_from_its_registration_and_its_entry_is_restored()
+     {
+        let redis = TestRedis::start().await;
+        let backend = connect(&redis).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        redis.admin().await.del::<_, ()>(INFO).await.unwrap();
+
+        let groups = backend.members(&create(), &r.node_id).await.unwrap();
+
+        assert_eq!(
+            groups
+                .iter()
+                .map(|info| (
+                    info.live_registrations,
+                    info.advertised_credits,
+                    info.local_credits
+                ))
+                .collect::<Vec<_>>(),
+            [(1, 4, 4)]
+        );
+        assert_eq!(
+            info_entries(&redis).await,
+            BTreeMap::from([(r.reg_id.to_string(), info_of(4, r.node_id))])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_without_an_entry_whose_registration_is_gone_is_not_counted() {
+        let redis = TestRedis::start().await;
+        let backend = connect(&redis).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        redis.admin().await.del::<_, ()>(INFO).await.unwrap();
+        redis
+            .admin()
+            .await
+            .del::<_, ()>(format!("test:reg:{}", r.reg_id))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            backend.members(&create(), &r.node_id).await.unwrap(),
+            Vec::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_entry_of_a_lapsed_lease_goes_with_its_registration_when_it_is_swept() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 1_000).await;
+        let lapsing = registration("blue");
+        backend.register(lapsing.clone()).await.unwrap();
+        clock.advance(Duration::from_secs(20)).unwrap();
+        let staying = registration("blue");
+        backend.register(staying.clone()).await.unwrap();
+        clock.advance(Duration::from_secs(10)).unwrap();
+
+        assert_eq!(
+            backend.sweep(SweepKind::Registrations, 10).await.unwrap(),
+            1
+        );
+
+        assert_eq!(
+            info_entries(&redis).await,
+            BTreeMap::from([(staying.reg_id.to_string(), info_of(4, staying.node_id))])
+        );
+    }
 }
