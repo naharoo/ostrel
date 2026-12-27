@@ -7,11 +7,12 @@ use crate::types::{Event, EventStream};
 
 pub(crate) struct MergedEvents {
     streams: Vec<EventStream>,
+    turn: usize,
 }
 
 impl MergedEvents {
     pub(crate) fn new(streams: Vec<EventStream>) -> Self {
-        Self { streams }
+        Self { streams, turn: 0 }
     }
 }
 
@@ -19,8 +20,30 @@ impl Stream for MergedEvents {
     type Item = Event;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Event>> {
-        let _ = (self, cx);
-        unimplemented!()
+        let this = self.get_mut();
+        let mut asked = 0;
+        while asked < this.streams.len() {
+            let index = this.turn % this.streams.len();
+            match this.streams[index].as_mut().poll_next(cx) {
+                Poll::Ready(Some(event)) => {
+                    this.turn = index + 1;
+                    return Poll::Ready(Some(event));
+                }
+                Poll::Ready(None) => {
+                    drop(this.streams.remove(index));
+                    this.turn = index;
+                }
+                Poll::Pending => {
+                    this.turn = index + 1;
+                    asked += 1;
+                }
+            }
+        }
+        if this.streams.is_empty() {
+            Poll::Ready(None)
+        } else {
+            Poll::Pending
+        }
     }
 }
 
