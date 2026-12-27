@@ -17,8 +17,8 @@ use ostrel_backend::types::{ClusterCounts, ExpiryKind, StreamDirection, SweepKin
 use ostrel_gateway_proto::identifiers::OpId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 use ostrel_values::NodeId;
-use prometheus_client::encoding::{EncodeMetric, 
-    EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text, text,
+use prometheus_client::encoding::{
+    EncodeLabel as _, EncodeLabelSet, EncodeMetric, LabelSetEncoder, prometheus_text, text,
 };
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::exemplar::HistogramWithExemplars;
@@ -113,9 +113,10 @@ impl prometheus_client::collector::Collector for RefusalCounters {
             prometheus_client::metrics::MetricType::Counter,
         )?;
         for reason in AdmissionRefusal::ALL {
-            self.of(reason).encode(family.encode_family(&AdmissionRefusalLabels {
-                reason: reason.label(),
-            })?)?;
+            self.of(reason)
+                .encode(family.encode_family(&AdmissionRefusalLabels {
+                    reason: reason.label(),
+                })?)?;
         }
         Ok(())
     }

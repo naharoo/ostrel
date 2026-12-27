@@ -1029,14 +1029,19 @@ impl<'a> AdmissionPipeline<'a> {
                 self.refused_by_pacing(refusal.reason());
                 Err(match refusal {
                     pacing::PacingRefusal::QueueFull => AdmissionError::AdmissionQueueFull,
-                    pacing::PacingRefusal::DeadlinePassed => AdmissionError::AdmissionDeadlinePassed,
+                    pacing::PacingRefusal::DeadlinePassed => {
+                        AdmissionError::AdmissionDeadlinePassed
+                    }
                 })
             }
         }
     }
 
     fn refused_by_pacing(&self, reason: AdmissionRefusal) {
-        tracing::debug!(?reason, "an admission is refused before any Backend command");
+        tracing::debug!(
+            ?reason,
+            "an admission is refused before any Backend command"
+        );
         if let Some(metrics) = &self.metrics {
             metrics.admission_refused(reason);
         }

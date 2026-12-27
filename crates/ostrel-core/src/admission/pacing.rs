@@ -257,7 +257,11 @@ impl AdmissionPacing {
         let now = clock.now();
         let late = deadline.is_some_and(|at| now >= at);
         let mut state = self.shared.locked();
-        let Some(waiter) = state.waiters.iter_mut().find(|waiter| waiter.id == queued.id) else {
+        let Some(waiter) = state
+            .waiters
+            .iter_mut()
+            .find(|waiter| waiter.id == queued.id)
+        else {
             return Poll::Ready(Err(PacingRefusal::DeadlinePassed));
         };
         if !waiter.granted && !late {
@@ -287,7 +291,9 @@ enum Entry {
 }
 
 fn elapsed(from: Ts, to: Ts) -> Duration {
-    Duration::from_micros(u64::try_from(to.unix_micros().saturating_sub(from.unix_micros())).unwrap_or(0))
+    Duration::from_micros(
+        u64::try_from(to.unix_micros().saturating_sub(from.unix_micros())).unwrap_or(0),
+    )
 }
 
 #[cfg(test)]

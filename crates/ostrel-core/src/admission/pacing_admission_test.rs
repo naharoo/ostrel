@@ -56,7 +56,6 @@ fn admits_made(fixture: &Fixture) -> Vec<CallId> {
         .backend
         .take_calls()
         .into_iter()
-        
         .filter_map(|call| {
             if let FakeCall::Admit(new_call) = call {
                 Some(new_call.call_id)
@@ -354,7 +353,10 @@ async fn an_unconfirming_backend_is_told_before_a_full_queue_is() {
     let answer = poll_once(&mut arriving).await;
 
     assert!(
-        matches!(answer, Poll::Ready(Err(AdmissionError::BackendNotConfirming))),
+        matches!(
+            answer,
+            Poll::Ready(Err(AdmissionError::BackendNotConfirming))
+        ),
         "the queue is full, and the Backend not confirming is what the caller is told: {answer:?}"
     );
     assert_eq!((pacing.in_flight(), pacing.queued()), (1, 1));
