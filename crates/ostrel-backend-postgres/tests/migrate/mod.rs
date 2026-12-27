@@ -179,6 +179,72 @@ async fn migrating_twice_leaves_one_layout() {
     );
 }
 
+/// The schema of a populated layout 3 deployment: the layout-4 schema with the column and the function that
+/// layout 3 did not have undone, and an answer stored the way layout 3 stored it.
+async fn made_layout_three(admin: &Admin, schema: &str) -> Result<(), BoxError> {
+    let arguments = admin
+        .text(&format!(
+            "SELECT pg_get_function_identity_arguments(p.oid) FROM pg_proc p \
+             JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '{schema}' AND p.proname = 'admit'"
+        ))
+        .await?;
+    let old_arguments = arguments.replace("p_timeout bigint", "p_deadline bigint");
+    for statement in [
+        format!("DROP FUNCTION {schema}.admit({arguments})"),
+        format!(
+            "CREATE FUNCTION {schema}.admit({old_arguments}) RETURNS integer LANGUAGE sql AS 'SELECT 1'"
+        ),
+        format!("ALTER TABLE {schema}.admit_answers DROP COLUMN admitted_at"),
+        format!(
+            "INSERT INTO {schema}.admit_answers (call_id, kind, original_call_id, state, cached, init, deadline, \
+             dispatch_grace, request_hash, expires_at) \
+             VALUES ('c_old', 'attached', 'c_first', 'IN_FLIGHT', false, '\\x'::bytea, 1, 1, 'h', 1)"
+        ),
+        format!("UPDATE {schema}.meta SET value = '3' WHERE key = 'layout'"),
+    ] {
+        admin.client.batch_execute(&statement).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_populated_layout_three_schema_advances_to_four_and_then_admits_and_attaches() {
+    let running = support::start(Variant::Plain, OLDEST).await.unwrap();
+    let schema = fresh_schema();
+    let backend = connect(&running, &schema).await.unwrap();
+    backend.migrate(LAYOUT_VERSION).await.unwrap();
+    let admin = admin(&running).await.unwrap();
+    made_layout_three(&admin, &schema).await.unwrap();
+    assert_eq!(backend.layout_version().await.unwrap(), Some(3));
+
+    backend.migrate(LAYOUT_VERSION).await.unwrap();
+
+    assert_eq!(
+        backend.layout_version().await.unwrap(),
+        Some(LAYOUT_VERSION)
+    );
+    assert_eq!(
+        admin
+            .count(&format!(
+                "SELECT admitted_at FROM {schema}.admit_answers WHERE call_id = 'c_old'"
+            ))
+            .await
+            .unwrap(),
+        0,
+        "an answer stored before has no time it was admitted at"
+    );
+    let original = crate::admission::keyed(7).unwrap();
+    let attaching = crate::admission::keyed(7).unwrap();
+    assert!(matches!(
+        backend.admit(original.clone()).await.unwrap(),
+        ostrel_backend::types::Admission::Admitted { .. }
+    ));
+    assert!(matches!(
+        backend.admit(attaching).await.unwrap(),
+        ostrel_backend::types::Admission::Attached { call_id, .. } if call_id == original.call_id
+    ));
+}
+
 #[tokio::test]
 async fn a_migration_to_a_layout_this_node_does_not_write_is_invalid() {
     let running = support::start(Variant::Plain, OLDEST).await.unwrap();

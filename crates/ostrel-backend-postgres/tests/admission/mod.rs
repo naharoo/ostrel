@@ -83,7 +83,7 @@ pub(crate) fn call(token: Option<&'static [u8]>) -> Result<NewCall, BoxError> {
     })
 }
 
-fn keyed(request: u8) -> Result<NewCall, BoxError> {
+pub(crate) fn keyed(request: u8) -> Result<NewCall, BoxError> {
     let op: OpId = OP.parse()?;
     let mut keyed = call(None)?;
     keyed.dedup = Some(DedupSpec::of("client-a", "key-1", [request; 32]));
