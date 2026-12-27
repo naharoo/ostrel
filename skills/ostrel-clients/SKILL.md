@@ -3,7 +3,7 @@ name: ostrel-clients
 description: "Author Ostrel protobuf contracts and build applications against an Ostrel gateway: ostrel.op policy options, contract check/push and CI publication, protoc-gen-ostrel code generation, the Rust/Java/TypeScript/Python SDKs (callers, responders, streams, broadcast, testkits), and the plain HTTP+SSE edge. Use when writing or reviewing an Ostrel contract, generating stubs, or writing code that calls or serves Ostrel operations."
 license: Apache-2.0
 metadata:
-  version: "0.2.2"
+  version: "0.3.0"
   author: naharoo
 ---
 
@@ -11,10 +11,10 @@ metadata:
 
 Ostrel is an RPC gateway. A **Caller** invokes an operation (**op**) by name; a **Responder** serves it; Ostrel sits between them and enforces the **contract**, a protobuf package whose ops carry their own policy (timeout, delivery, retries, idempotency, authorization, quotas, streams) in the `ostrel.op` option. Callers never learn where a Responder runs, retries and deduplication are declared in the contract and run inside Ostrel, and a call survives a node restart. An op has one of four exchange patterns (request-response, request-stream, stream-request, channel) and dispatches either to one Responder of one group (unicast) or to one Responder in every group (**Broadcast**, with a Collect Policy). Responders register in named **groups**; instances of a group are one load-balanced pool.
 
-**Written for Ostrel v0.2.2.**
+**Written for Ostrel v0.3.0.**
 
 Before you advise or generate, check what is deployed: ask the user for the gateway's version (`ostrel version`, or the image tag). Contract options, rule codes, SDK APIs and codegen parameters can differ in another version: on a mismatch the docs of the version the cluster runs NOW (the deployed one, not an upgrade target) win over this skill: fetch `docs/guide/contracts.md`, `docs/spec/08-contracts-idl.md`, `docs/spec/10-op-policy.md` and `docs/spec/30-sdks-codegen.md` from github.com/naharoo/ostrel at the tag of that deployed version. The pinned tag note: the files of the version this skill was written for are at
-`https://raw.githubusercontent.com/naharoo/ostrel/v0.2.2/docs/guide/contracts.md`
+`https://raw.githubusercontent.com/naharoo/ostrel/v0.3.0/docs/guide/contracts.md`
 (and likewise for the other paths); replace the tag for another version. SDKs and stubs must match the gateway version line (a gateway accepts SDK minors within its support window).
 
 ## Safety rule (read first)
@@ -38,7 +38,7 @@ Before you advise or generate, check what is deployed: ask the user for the gate
 ## The workflow
 
 1. **Obtain `ostrel/options.proto`**, matching the deployed version, and vendor it into the contract repository (for example `vendor/ostrel/options.proto`) so `import "ostrel/options.proto";` resolves. The raw file of the version this skill was written for:
-   `https://raw.githubusercontent.com/naharoo/ostrel/v0.2.2/crates/ostrel-gateway-proto/proto/ostrel/options.proto`
+   `https://raw.githubusercontent.com/naharoo/ostrel/v0.3.0/crates/ostrel-gateway-proto/proto/ostrel/options.proto`
    Take the path **`crates/ostrel-gateway-proto/proto/ostrel/options.proto`**: the repository's `proto/ostrel/options.proto` is a git symlink whose raw fetch returns the link text, not the file. `assets/options.proto` in this skill is an offline snapshot of the same file; prefer the fetch for the deployed version.
 2. **Write the contract** (below; `references/contracts.md` for every option).
 3. **Check it**: `ostrel contract check --package <pkg> -I <dir> ... <files>` against the real cluster (reads), or `--offline` with the cluster's config file. Fix every error by its rule code (`references/registry.md`).
