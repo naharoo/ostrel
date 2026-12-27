@@ -658,6 +658,17 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
+    fn quotas_of(
+        &self,
+        op: &OpId,
+        policy: &EffectiveOpPolicy,
+        context: &CallContext<'_>,
+    ) -> Result<Vec<AppliedQuota>, Rejection> {
+        let quotas = applicable_quotas(op, policy, &self.cluster_quotas)
+            .map_err(Rejection::QuotaDefinition)?;
+        resolve_quotas(&quotas, context, self.cel)
+    }
+
     async fn admit_call(
         &self,
         request: &AdmissionRequest,
@@ -697,9 +708,7 @@ impl<'a> AdmissionPipeline<'a> {
         let scope = resolve_scope(&policy, &caller, &op.id, self.cel)?;
         let claim = Claim::of(key, &scope, &payload)?;
         let selection = self.selection(&policy, &context, &tightened)?;
-        let quotas = applicable_quotas(&op.id, &policy, &self.cluster_quotas)
-            .map_err(Rejection::QuotaDefinition)?;
-        let quotas = resolve_quotas(&quotas, &context, self.cel)?;
+        let quotas = self.quotas_of(&op.id, &policy, &context)?;
         let group_limits = group_limits_of(&snapshot)?;
         trail.opening = opening_of(&op, &policy.stream, request);
         let call_id = CallId::generate();
@@ -723,13 +732,7 @@ impl<'a> AdmissionPipeline<'a> {
             .admit_with_retries(&op, &quotas, &new_call, &snapshot, deadline)
             .await?;
         self.dedup_observed(&op.id, answer, claim.is_some());
-        let (admitted_at, deadline) = match answer {
-            AdmitAnswer::New {
-                admitted_at,
-                deadline,
-            } => (admitted_at, deadline),
-            AdmitAnswer::Attached { .. } | AdmitAnswer::Conflict { .. } => (admitted_at, deadline),
-        };
+        let (admitted_at, deadline) = answer.times().unwrap_or((admitted_at, deadline));
         let waits_on = self.joined(answer, call_id, &op).await?;
         if snapshot.log_payloads && !matches!(waits_on, WaitsOn::Joined(_)) {
             log_request_payload(&op, &caller, request, &payload, call_id, new_call.span_id);

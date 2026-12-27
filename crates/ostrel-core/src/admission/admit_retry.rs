@@ -133,6 +133,19 @@ pub enum AdmitAnswer {
     Conflict { call_id: CallId },
 }
 
+impl AdmitAnswer {
+    /// The times the shard stamped on the call, when this node made it.
+    pub fn times(self) -> Option<(Ts, Ts)> {
+        match self {
+            Self::New {
+                admitted_at,
+                deadline,
+            } => Some((admitted_at, deadline)),
+            Self::Attached { .. } | Self::Conflict { .. } => None,
+        }
+    }
+}
+
 /// Why the admission of a call did not succeed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmitFailure {
@@ -193,6 +206,36 @@ pub async fn admit_with_retries(
     .await
 }
 
+/// What a Backend answer that ends the admission says, or the answer back if it does not answer `call`.
+fn settled(call: &NewCall, admission: Admission) -> Result<AdmitAnswer, Admission> {
+    match admission {
+        Admission::Admitted {
+            call_id,
+            admitted_at,
+            deadline,
+            ..
+        } if call_id == call.call_id => Ok(AdmitAnswer::New {
+            admitted_at,
+            deadline,
+        }),
+        Admission::Attached {
+            call_id,
+            record_state,
+            ..
+        } if call.dedup.is_some() => Ok(AdmitAnswer::Attached {
+            call_id,
+            record_state,
+        }),
+        Admission::Conflict { call_id, .. } if call.dedup.is_some() => {
+            Ok(AdmitAnswer::Conflict { call_id })
+        }
+        other @ (Admission::Admitted { .. }
+        | Admission::Attached { .. }
+        | Admission::Conflict { .. }
+        | Admission::Throttled { .. }) => Err(other),
+    }
+}
+
 /// [`admit_with_retries`] for an admission that is more than one Backend call: `attempt` is run for every
 /// try, and answers as `Backend::admit` does. `observed` is told how each try ended.
 pub async fn admit_through<F, Attempt>(
@@ -224,30 +267,6 @@ where
         let answer = answer.await;
         observed(&TryEnd::of(answer.as_ref()));
         let wake_at = match answer {
-            Some(Ok(Admission::Admitted {
-                call_id,
-                admitted_at,
-                deadline,
-                ..
-            })) if call_id == call.call_id => {
-                return Ok(AdmitAnswer::New {
-                    admitted_at,
-                    deadline,
-                });
-            }
-            Some(Ok(Admission::Attached {
-                call_id,
-                record_state,
-                ..
-            })) if call.dedup.is_some() => {
-                return Ok(AdmitAnswer::Attached {
-                    call_id,
-                    record_state,
-                });
-            }
-            Some(Ok(Admission::Conflict { call_id, .. })) if call.dedup.is_some() => {
-                return Ok(AdmitAnswer::Conflict { call_id });
-            }
             Some(Ok(Admission::Throttled { quota, retry_after })) => {
                 let ended = Outcome {
                     code: OutcomeCode::Throttled.into(),
@@ -270,7 +289,9 @@ where
                 );
                 wake_at
             }
-            Some(Ok(admission)) => return Err(AdmitFailure::Contradicted(admission)),
+            Some(Ok(admission)) => {
+                return settled(call, admission).map_err(AdmitFailure::Contradicted);
+            }
             Some(Err(LocalAdmitError::ShareUnenforceable(unenforceable))) => {
                 return Err(AdmitFailure::ShareUnenforceable {
                     detail: unenforceable.to_string(),
