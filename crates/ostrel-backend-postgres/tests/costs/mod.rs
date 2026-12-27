@@ -93,6 +93,50 @@ async fn a_read_sends_two_simple_queries_and_one_sync() -> Result<(), BoxError> 
     Ok(())
 }
 
+#[tokio::test]
+async fn the_notice_of_the_listen_self_test_opens_its_transaction_in_one_message()
+-> Result<(), BoxError> {
+    let running = support::start(Variant::Plain, NEWEST).await?;
+    let tap = Tap::start(running.node_address()?).await?;
+    let settings = PostgresSettings::new(
+        &running.node_url_through(&tap.address())?,
+        None,
+        SchemaName::new(&format!("costs_{}", uuid::Uuid::now_v7().simple()))?,
+        NonZeroU32::MIN,
+        COMMAND_TIMEOUT,
+    )?
+    .with_listen_connections(NonZeroU32::MIN)?;
+
+    let _backend = PostgresBackend::connect(settings).await?;
+
+    let queries = tap.queries();
+    let separate: Vec<&String> = queries
+        .iter()
+        .filter(|query| query.starts_with("START TRANSACTION") || query.starts_with("SET LOCAL"))
+        .collect();
+    let framed: Vec<&String> = queries
+        .iter()
+        .filter(|query| query.starts_with("BEGIN"))
+        .collect();
+    assert!(
+        separate.is_empty(),
+        "the self-test's notice opens its transaction with messages of their own: {queries:?}"
+    );
+    assert_eq!(
+        framed.len(),
+        1,
+        "the self-test's notice is the only transaction the start opens: {queries:?}"
+    );
+    assert!(
+        framed[0].starts_with(
+            "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL statement_timeout = 60000"
+        ),
+        "{}",
+        framed[0]
+    );
+    Ok(())
+}
+
 /// How many rows of the calls table `statements`, run in a transaction that is rolled back, read.
 async fn call_rows_read_by(rig: &Rig, statements: &str) -> Result<i64, BoxError> {
     let gate = rig.gate().await?;
