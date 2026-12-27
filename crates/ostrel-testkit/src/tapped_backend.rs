@@ -48,9 +48,19 @@ pub(crate) struct Tap {
     /// Whether a release of the sampler lease is told done and kept from the Backend, which is what a node that
     /// was killed leaves: a lease nobody gave up.
     pub(crate) keeps_released_samplers: AtomicBool,
+    /// While set, an admission waits after it was noted until the gate is opened.
+    admission_gate: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
 }
 
 impl Tap {
+    /// From now on every admission the node passes the Backend waits, after it is noted, until the returned
+    /// gate is opened.
+    pub(crate) fn hold_admissions(&self) -> tokio::sync::watch::Sender<bool> {
+        let (gate, _closed) = tokio::sync::watch::channel(false);
+        *recorded(&self.admission_gate) = Some(gate.clone());
+        gate
+    }
+
     /// Waits until `seen` holds of what the node has passed so far, and answers what it was shown. It looks again
     /// after every call the node makes, and never on a timer.
     pub(crate) async fn until<T>(&self, mut seen: impl FnMut(&Self) -> Option<T>) -> T {
@@ -184,6 +194,12 @@ impl Backend for TappedBackend {
     async fn admit(&self, c: NewCall) -> Result<Admission> {
         recorded(&self.tap.admitted).push(c.span_id);
         self.tap.changed.notify_waiters();
+        let gate = recorded(&self.tap.admission_gate)
+            .as_ref()
+            .map(tokio::sync::watch::Sender::subscribe);
+        if let Some(mut gate) = gate {
+            let _opened = gate.wait_for(|open| *open).await;
+        }
         self.inner.admit(c).await
     }
 
