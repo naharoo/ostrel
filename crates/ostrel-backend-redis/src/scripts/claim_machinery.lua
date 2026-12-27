@@ -47,7 +47,8 @@ local function is_avoided(invocation)
 end
 
 -- The registration this claim is for, and how many attempts of each op already run in its group, counted when a
--- limit first asks and kept up to date as this claim starts attempts.
+-- limit first asks and kept up to date as this claim starts attempts. An op no limit asked about has no count: its
+-- attempts are not read, only its lapsed members dropped from the set as an attempt enters it.
 local registration = redis.call('HMGET', keys.reg(reg_id), 'session', 'expires_at', 'group', 'ops', 'labels', 'client')
 local claimer_group = registration[3]
 local running = {}
@@ -266,9 +267,12 @@ local function start_attempt(head, group, labels)
     attempt_field(head.branch, head.attempt), attempt)
   redis.call('HDEL', call, branch_field(head.branch, 'inv'), branch_field(head.branch, 'group'))
   schedule_expiry('AttemptLease', lease_expires_at, id)
-  local before = running_of(head.op)
+  if running[head.op] == nil then
+    redis.call('ZREMRANGEBYSCORE', keys.ginflight(head.op, group), '-inf', digits(now))
+  else
+    running[head.op] = running[head.op] + 1
+  end
   enter_group(head.op, group, id, lease_expires_at)
-  running[head.op] = before + 1
   schedule_timer('AttemptTimeout', timers[1], id)
   schedule_timer('Progress', timers[2], id)
   schedule_timer('StreamIdle', timers[3], head.call_id)

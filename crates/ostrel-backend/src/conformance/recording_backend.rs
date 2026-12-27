@@ -25,7 +25,7 @@ use crate::types::{
     LeaseState, LocalClaim, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter,
     RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber,
     RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
-    SweepKind, Transition, WrappedDek,
+    SweepKind, Transition, WaitAnswer, WaitEntry, WrappedDek,
 };
 use crate::{Backend, BackendError, Clock, ManualClock, Result};
 
@@ -225,12 +225,7 @@ impl Backend for RecordingBackend {
         self.refuse("admit")
     }
 
-    async fn wait(
-        &self,
-        _call: &CallId,
-        _until: Ts,
-        _recheck_at: Option<Ts>,
-    ) -> Result<Transition> {
+    async fn wait(&self, _entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
         self.refuse("wait")
     }
 

@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 #[cfg(feature = "test-clock")]
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +15,7 @@ use ostrel_backend::types::{
     Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
     SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Transition, WrappedDek,
+    Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
 };
 use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
@@ -22,16 +23,20 @@ use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
 use ostrel_values::{DekId, NodeId, Ts};
 use postgres_types::Type;
 
+use crate::call_record::record_of;
+use crate::coalesce::Coalescer;
 use crate::connection::CommandPool;
 use crate::error::{
     ConnectError, PostgresBackendError, command_failed, unanswered_after_send,
     unanswered_before_any_write,
 };
 use crate::expiring::positive_batch;
+use crate::functions::read_each;
 use crate::layout::{LayoutAction, check_migration_target, layout_action, parse_layout};
 use crate::listening::{ListenSettings, Listeners};
 use crate::migrations::{ensure_schema, lock_statement, parts, read_layout, record_layout};
 use crate::notices::{notice_prefix, record};
+use crate::results::result_of;
 use crate::schema::SchemaName;
 use crate::settings::PostgresSettings;
 use crate::time::{NonDecreasing, TimeSource, ts_from_micros};
@@ -45,6 +50,11 @@ const NOTIFICATIONS_OFF: &str =
     "backend.postgres.notifications.enabled is false, so the Backend holds no subscription";
 
 /// The largest value a `bytea` column holds with room for the rest of a row and the wire message.
+/// How many reads share one transaction of the coalesced reads; the rest wait for the next.
+const READ_BATCH: NonZeroUsize = match NonZeroUsize::new(32) {
+    Some(size) => size,
+    None => NonZeroUsize::MIN,
+};
 const MAX_VALUE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// State survives restarts as far as the server's durability settings allow, all nodes share it, and Postgres
@@ -69,6 +79,8 @@ pub struct PostgresBackend {
     capabilities: Capabilities,
     /// The listen connections; none when notifications are off.
     listeners: Option<Listeners>,
+    statuses: Coalescer<CallId, Option<CallStatus>>,
+    results: Coalescer<CallId, Option<StoredResult>>,
 }
 
 impl PostgresBackend {
@@ -136,9 +148,43 @@ impl PostgresBackend {
         } else {
             None
         };
+        let statuses = Coalescer::new(READ_BATCH, {
+            let (pool, schema, time) = (pool.clone(), settings.schema.clone(), time.clone());
+            move |ids: Vec<CallId>| {
+                let (pool, schema, time) = (pool.clone(), schema.clone(), time.clone());
+                async move {
+                    let keys: Vec<String> = ids.iter().map(ToString::to_string).collect();
+                    let rows = read_each(&pool, &schema, &time, "call_record", &keys).await?;
+                    Ok(ids
+                        .iter()
+                        .zip(&rows)
+                        .map(|(id, rows)| {
+                            Ok(record_of(rows, id)?.as_ref().map(CallStatus::of_record))
+                        })
+                        .collect())
+                }
+            }
+        });
+        let results = Coalescer::new(READ_BATCH, {
+            let (pool, schema, time) = (pool.clone(), settings.schema.clone(), time.clone());
+            move |ids: Vec<CallId>| {
+                let (pool, schema, time) = (pool.clone(), schema.clone(), time.clone());
+                async move {
+                    let keys: Vec<String> = ids.iter().map(ToString::to_string).collect();
+                    let rows = read_each(&pool, &schema, &time, "call_result", &keys).await?;
+                    Ok(ids
+                        .iter()
+                        .zip(&rows)
+                        .map(|(id, rows)| result_of(rows, id))
+                        .collect())
+                }
+            }
+        });
         Ok(Self {
             pool,
             listeners,
+            statuses,
+            results,
             schema: settings.schema,
             time,
             monotonic: NonDecreasing::default(),
@@ -283,7 +329,7 @@ impl Backend for PostgresBackend {
                     })
                     .await?;
                 }
-                if action == LayoutAction::Install {
+                if action != LayoutAction::Keep {
                     pool.step(async {
                         transaction
                             .batch_execute(&record_layout(&self.schema, to))
@@ -375,8 +421,9 @@ impl Backend for PostgresBackend {
         self.admit_call(&c).await
     }
 
-    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        self.wait_for_responders(call, until, recheck_at).await
+    async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
+        check_wait_batch(entries)?;
+        self.wait_for_responders(entries).await
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
@@ -417,11 +464,7 @@ impl Backend for PostgresBackend {
     }
 
     async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
-        Ok(self
-            .stored_call(id)
-            .await?
-            .as_ref()
-            .map(CallStatus::of_record))
+        self.statuses.get(*id).await
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
@@ -429,7 +472,7 @@ impl Backend for PostgresBackend {
     }
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
-        self.stored_result(id).await
+        self.results.get(*id).await
     }
 
     async fn branch_results(

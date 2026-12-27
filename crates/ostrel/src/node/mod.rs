@@ -115,6 +115,7 @@ use crate::dev::auth::DevAuthUnavailable;
 use crate::dev::settings::{DevRefused, DevSettings};
 use crate::telemetry::{self, node_spans::NodeSpansError};
 use crate::version;
+use ostrel_core::admission::pacing::{AdmissionPacing, PacingLimitsInvalid};
 
 /// Why a node did not start. The steps of the startup sequence are taken in order, and the first one that
 /// cannot be taken ends the start: a node that half-started would answer calls it cannot serve.
@@ -154,6 +155,8 @@ pub enum StartupAbort {
     CanonicalConfig(#[from] CanonicalConfigError),
     #[error("{0}")]
     Spans(#[from] NodeSpansError),
+    #[error("{0}")]
+    AdmissionPacing(#[from] PacingLimitsInvalid),
     #[error("the dev banner cannot be written, so the node does not start: {0}")]
     Banner(std::io::Error),
 }
@@ -559,6 +562,11 @@ async fn starting(
         let waiters: &'static Waiters = Box::leak(Box::new(Waiters::new(WAITER_CAP)));
         let seats = LocalSeats::new();
         let claim_lease = config.responders.lease_ttl.as_duration();
+        let pacing = AdmissionPacing::new(
+            config.node.admission_queue_bound,
+            config.node.admission_max_in_flight,
+        )?
+        .measured_by(Arc::clone(&metrics));
         let seating: &'static LocalSeats = Box::leak(Box::new(Arc::clone(&seats)));
         let admission: &'static AdmissionPipeline<'static> = Box::leak(Box::new(
             AdmissionPipeline::new(
@@ -575,6 +583,7 @@ async fn starting(
             .measured_by(Arc::clone(&metrics))
             .saying_refusals_by(refusal_log(start.local_clock()))
             .refusing_while_unconfirmed_by(backend_confirmation(start.local_clock()))
+            .paced_by(pacing)
             .describing_admissions_by(AdmitSpans::new(
                 Arc::clone(&span_sink),
                 span_detail.clone(),

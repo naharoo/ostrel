@@ -22,7 +22,7 @@ use super::{
 use crate::types::{
     CallRecord, CallSelector, CallState, CancelRequest, CancelResult, Channel, ClaimId, Claimed,
     Event, ExpiryKind, ExpirySubject, Made, Moved, NewCall, Next, QueueGroup, Registration,
-    Resolve, ResolveReason, ResolveTarget, Transition,
+    Resolve, ResolveReason, ResolveTarget, Transition, WaitAnswer,
 };
 use crate::{Backend, BackendError};
 
@@ -31,20 +31,20 @@ const RECHECK: Duration = Duration::from_secs(8);
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 const REASON: &str = "caller gave up";
 
-fn create() -> OpId {
+pub(super) fn create() -> OpId {
     op("acme.orders.v1.Orders/Create")
 }
 
 /// When a call admitted at the start of a test stops waiting for a responder: well before its deadline.
-fn until(call: &NewCall) -> Ts {
+pub(super) fn until(call: &NewCall) -> Ts {
     earlier(call.deadline, CALL_TIMEOUT.saturating_sub(WAIT))
 }
 
-fn new_move(call: &NewCall, left: CallState, entered: CallState) -> Transition {
+pub(super) fn new_move(call: &NewCall, left: CallState, entered: CallState) -> Transition {
     moved(call, Made::New, left, entered, None)
 }
 
-fn replay_move(call: &NewCall, left: CallState, entered: CallState) -> Transition {
+pub(super) fn replay_move(call: &NewCall, left: CallState, entered: CallState) -> Transition {
     moved(call, Made::Replay, left, entered, None)
 }
 
@@ -98,7 +98,7 @@ fn no_responders(call_id: CallId) -> Outcome {
     call_outcome(call_id, OutcomeCode::NoResponders, Executed::No, 0)
 }
 
-async fn admitted_call<B: Backend>(
+pub(super) async fn admitted_call<B: Backend>(
     backend: &FaultyBackend<B>,
 ) -> Result<NewCall, ConformanceError> {
     let call = new_call(&create(), backend.now().await?);
@@ -107,10 +107,12 @@ async fn admitted_call<B: Backend>(
 }
 
 /// A call admitted now that waits for a responder until [`until`].
-async fn waiting_call<B: Backend>(backend: &FaultyBackend<B>) -> Result<NewCall, ConformanceError> {
+pub(super) async fn waiting_call<B: Backend>(
+    backend: &FaultyBackend<B>,
+) -> Result<NewCall, ConformanceError> {
     let call = admitted_call(backend).await?;
     assert_eq!(
-        backend.wait(&call.call_id, until(&call), None).await?,
+        backend.wait_one(&call.call_id, until(&call), None).await?,
         new_move(&call, CallState::Admitted, CallState::Waiting),
         "an admitted call starts to wait"
     );
@@ -127,7 +129,7 @@ fn responder_in(call: &NewCall, name: &str, group_name: &str) -> Registration {
 }
 
 /// The `Wait` entries due now, claimed.
-async fn claimed_waits<B: Backend>(
+pub(super) async fn claimed_waits<B: Backend>(
     backend: &FaultyBackend<B>,
 ) -> Result<Vec<(ExpiryKind, ExpirySubject)>, ConformanceError> {
     Ok(subjects(
@@ -137,11 +139,19 @@ async fn claimed_waits<B: Backend>(
     ))
 }
 
-fn wait_of(call: &NewCall) -> Vec<(ExpiryKind, ExpirySubject)> {
+pub(super) fn wait_of(call: &NewCall) -> Vec<(ExpiryKind, ExpirySubject)> {
     vec![(ExpiryKind::Wait, ExpirySubject::Call(call.call_id))]
 }
 
-fn cancel_request() -> CancelRequest {
+/// The answer of a `wait` entry that made the move `transition` names.
+pub(super) fn applied_wait(transition: Transition) -> Option<WaitAnswer> {
+    match transition {
+        Transition::Applied(moved) => Some(WaitAnswer::Applied(moved)),
+        Transition::Stale => None,
+    }
+}
+
+pub(super) fn cancel_request() -> CancelRequest {
     CancelRequest {
         reason: REASON.to_owned(),
         by: "client-a".to_owned(),
@@ -175,7 +185,7 @@ pub async fn f150_wait_moves_an_admitted_call_to_waiting_and_reschedules_a_waiti
     assert!(
         matches!(
             backend
-                .wait(
+                .wait_one(
                     &call.call_id,
                     wait_until,
                     Some(later(wait_until, ONE_MICROSECOND))
@@ -188,7 +198,7 @@ pub async fn f150_wait_moves_an_admitted_call_to_waiting_and_reschedules_a_waiti
     assert!(
         matches!(
             backend
-                .wait(&call.call_id, later(call.deadline, ONE_MICROSECOND), None)
+                .wait_one(&call.call_id, later(call.deadline, ONE_MICROSECOND), None)
                 .await,
             Err(BackendError::Invalid { .. })
         ),
@@ -203,7 +213,7 @@ pub async fn f150_wait_moves_an_admitted_call_to_waiting_and_reschedules_a_waiti
 
     let mut events = backend.subscribe(&[Channel::Call(call.call_id)]).await?;
     assert_eq!(
-        backend.wait(&call.call_id, wait_until, None).await?,
+        backend.wait_one(&call.call_id, wait_until, None).await?,
         new_move(&call, CallState::Admitted, CallState::Waiting),
         "waiting moves the call from ADMITTED to WAITING and moves no attempt"
     );
@@ -257,14 +267,14 @@ async fn reschedule<B: Backend>(
     let recheck = later(backend.now().await?, RECHECK);
     assert_eq!(
         backend
-            .wait(&call.call_id, wait_until, Some(recheck))
+            .wait_one(&call.call_id, wait_until, Some(recheck))
             .await?,
         new_move(call, CallState::Waiting, CallState::Waiting),
         "a waiting call is re-scheduled, and still waiting"
     );
     assert_eq!(
         backend
-            .wait(&call.call_id, wait_until, Some(recheck))
+            .wait_one(&call.call_id, wait_until, Some(recheck))
             .await?,
         replay_move(call, CallState::Waiting, CallState::Waiting),
         "the same re-schedule sent again is a replay"
@@ -290,7 +300,7 @@ async fn reschedule<B: Backend>(
     let later_recheck = later(recheck, Duration::from_secs(4));
     assert_eq!(
         backend
-            .wait(&call.call_id, wait_until, Some(later_recheck))
+            .wait_one(&call.call_id, wait_until, Some(later_recheck))
             .await?,
         new_move(call, CallState::Waiting, CallState::Waiting),
         "a call whose entry a reaper holds is re-scheduled all the same"
@@ -310,14 +320,16 @@ async fn assert_only_admitted_or_waiting_calls_wait<B: Backend>(
 ) -> Result<(), ConformanceError> {
     let unknown = CallId::generate();
     assert_eq!(
-        backend.wait(&unknown, wait_until, None).await?,
+        backend.wait_one(&unknown, wait_until, None).await?,
         Transition::Stale,
         "an unknown call is not waited"
     );
     let queued = new_call(&create(), backend.now().await?);
     queue(backend, &queued).await?;
     assert_eq!(
-        backend.wait(&queued.call_id, until(&queued), None).await?,
+        backend
+            .wait_one(&queued.call_id, until(&queued), None)
+            .await?,
         Transition::Stale,
         "a queued call is not waited"
     );
@@ -327,7 +339,7 @@ async fn assert_only_admitted_or_waiting_calls_wait<B: Backend>(
         .await?;
     assert_eq!(
         backend
-            .wait(&cancelled.call_id, until(&cancelled), None)
+            .wait_one(&cancelled.call_id, until(&cancelled), None)
             .await?,
         Transition::Stale,
         "a completed call is not waited"
@@ -346,7 +358,9 @@ pub async fn f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_
     let wait_until = until(&call);
     let lease = later(conformance_start(), 2 * RECHECK);
     assert_eq!(
-        backend.wait(&call.call_id, wait_until, Some(lease)).await?,
+        backend
+            .wait_one(&call.call_id, wait_until, Some(lease))
+            .await?,
         new_move(&call, CallState::Admitted, CallState::Waiting),
         "the waiting node holds the call with a lease shorter than the wait"
     );
@@ -369,7 +383,7 @@ pub async fn f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_
     let second_lease = later(lease, Duration::from_secs(2));
     assert_eq!(
         backend
-            .wait(&call.call_id, wait_until, Some(second_lease))
+            .wait_one(&call.call_id, wait_until, Some(second_lease))
             .await?,
         new_move(&call, CallState::Waiting, CallState::Waiting),
         "no responder yet and the wait goes on: the reaper re-schedules the call"
@@ -548,7 +562,7 @@ pub async fn f152_a_wait_expires_at_its_end_by_backend_time_and_exactly_one_reap
     let wait_until = until(&call);
     let recheck = later(conformance_start(), RECHECK);
     backend
-        .wait(&call.call_id, wait_until, Some(recheck))
+        .wait_one(&call.call_id, wait_until, Some(recheck))
         .await?;
 
     fixture.clock().set(recheck)?;
@@ -689,7 +703,7 @@ pub async fn f153_the_deadline_cancel_and_failure_outrank_the_wait_and_remove_it
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = admitted_call(backend).await?;
-    backend.wait(&call.call_id, call.deadline, None).await?;
+    backend.wait_one(&call.call_id, call.deadline, None).await?;
     fixture.clock().set(call.deadline)?;
     assert_eq!(
         backend.resolve(wait_expired(call.call_id)).await?,
@@ -898,7 +912,7 @@ pub async fn f155_a_waiting_call_holds_its_concurrency_slot_until_it_ends<F: Bac
             matches!(answer, crate::types::Admission::Admitted { .. }),
             "{how:?}: the first call takes the slot"
         );
-        backend.wait(&call.call_id, until(&call), None).await?;
+        backend.wait_one(&call.call_id, until(&call), None).await?;
 
         let (refused, answer) = admit_under(backend, at_most_one()).await?;
         assert_eq!(
@@ -947,7 +961,7 @@ pub async fn f156_a_waiting_call_keeps_its_dedup_record_in_flight_until_it_ends<
     let backend = fixture.backend();
     let call = idempotent(conformance_start(), "request-a");
     backend.admit(call.clone()).await?;
-    backend.wait(&call.call_id, until(&call), None).await?;
+    backend.wait_one(&call.call_id, until(&call), None).await?;
 
     let duplicate = idempotent(conformance_start(), "request-a");
     assert_eq!(
@@ -994,7 +1008,7 @@ pub async fn f157_a_wait_whose_answer_was_lost_reports_a_replay_and_one_not_exec
     let lost = admitted_call(backend).await?;
     fixture.faults().duplicate(1);
     assert_eq!(
-        backend.wait(&lost.call_id, until(&lost), None).await?,
+        backend.wait_one(&lost.call_id, until(&lost), None).await?,
         replay_move(&lost, CallState::Waiting, CallState::Waiting),
         "a wait executed twice, as after a lost answer, reports the replay of the wait it made"
     );
@@ -1007,7 +1021,7 @@ pub async fn f157_a_wait_whose_answer_was_lost_reports_a_replay_and_one_not_exec
     fixture.faults().duplicate(1);
     assert_eq!(
         backend
-            .wait(&lost.call_id, until(&lost), Some(recheck))
+            .wait_one(&lost.call_id, until(&lost), Some(recheck))
             .await?,
         replay_move(&lost, CallState::Waiting, CallState::Waiting),
         "so does a re-schedule"
@@ -1023,7 +1037,9 @@ pub async fn f157_a_wait_whose_answer_was_lost_reports_a_replay_and_one_not_exec
     fixture.faults().make_unavailable(1);
     assert!(
         matches!(
-            backend.wait(&refused.call_id, until(&refused), None).await,
+            backend
+                .wait_one(&refused.call_id, until(&refused), None)
+                .await,
             Err(BackendError::NotExecuted { .. })
         ),
         "a wait refused as unavailable did not execute"
@@ -1035,7 +1051,7 @@ pub async fn f157_a_wait_whose_answer_was_lost_reports_a_replay_and_one_not_exec
     );
     assert_eq!(
         backend
-            .wait(&refused.call_id, until(&refused), None)
+            .wait_one(&refused.call_id, until(&refused), None)
             .await?,
         new_move(&refused, CallState::Admitted, CallState::Waiting),
         "sent again it makes the wait"

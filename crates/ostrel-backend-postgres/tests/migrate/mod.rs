@@ -85,7 +85,7 @@ async fn migrate_records_the_layout_in_a_meta_table_of_the_schema_and_creates_no
             ))
             .await
             .unwrap(),
-        "2"
+        "3"
     );
     assert_eq!(
         admin
@@ -188,7 +188,7 @@ async fn a_migration_to_a_layout_this_node_does_not_write_is_invalid() {
 
     assert!(
         matches!(&error, BackendError::Invalid { detail }
-            if detail == "cannot migrate to layout 3: this node supports layout 2 only"),
+            if detail == "cannot migrate to layout 4: this node supports layout 3 only"),
         "{error:?}"
     );
     assert_eq!(
@@ -208,7 +208,7 @@ async fn a_newer_layout_is_refused_by_the_check_and_never_downgraded() {
     admin
         .client
         .batch_execute(&format!(
-            "UPDATE {schema}.meta SET value = '3' WHERE key = 'layout'"
+            "UPDATE {schema}.meta SET value = '4' WHERE key = 'layout'"
         ))
         .await
         .unwrap();
@@ -216,17 +216,17 @@ async fn a_newer_layout_is_refused_by_the_check_and_never_downgraded() {
     let found = backend.layout_version().await.unwrap();
     let migrated = backend.migrate(LAYOUT_VERSION).await.unwrap_err();
 
-    assert_eq!(found, Some(3));
+    assert_eq!(found, Some(4));
     assert_eq!(
         check_layout(found),
         Err(LayoutCheckError::Newer {
-            found: 3,
-            supported: 2
+            found: 4,
+            supported: 3
         })
     );
     assert!(
         matches!(&migrated, BackendError::Conflict { detail }
-            if detail == "the backend layout 3 is newer than layout 2; a migration never downgrades"),
+            if detail == "the backend layout 4 is newer than layout 3; a migration never downgrades"),
         "{migrated:?}"
     );
     assert_eq!(
@@ -236,7 +236,7 @@ async fn a_newer_layout_is_refused_by_the_check_and_never_downgraded() {
             ))
             .await
             .unwrap(),
-        "3",
+        "4",
         "the refused migration changed nothing"
     );
 }

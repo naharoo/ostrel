@@ -13,7 +13,7 @@ use ostrel_backend::types::{
     Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
     Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
-    WrappedDek,
+    WaitAnswer, WaitEntry, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
@@ -129,8 +129,8 @@ impl<B: Backend> Backend for WithCapabilities<B> {
         self.inner.admit(c).await
     }
 
-    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        self.inner.wait(call, until, recheck_at).await
+    async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
+        self.inner.wait(entries).await
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {

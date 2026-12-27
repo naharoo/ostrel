@@ -656,6 +656,14 @@ impl StoredCall {
             .is_some_and(|attempt| attempt.is_live() && attempt.record.lease_expires_at > now)
     }
 
+    /// The end of the lease of the attempt if it has not ended.
+    pub(crate) fn live_lease(&self, attempt_ref: &AttemptRef) -> Option<Ts> {
+        self.attempt_index(attempt_ref)
+            .and_then(|index| self.attempts.get(index))
+            .filter(|attempt| attempt.is_live())
+            .map(|attempt| attempt.record.lease_expires_at)
+    }
+
     /// Whether a claimed attempt of the call has not ended, current or not.
     pub(crate) fn has_live_attempt(&self) -> bool {
         self.attempts.iter().any(StoredAttempt::is_live)

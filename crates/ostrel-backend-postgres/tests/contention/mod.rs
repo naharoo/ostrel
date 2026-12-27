@@ -201,7 +201,7 @@ impl Rig {
         .await?
     }
 
-    fn sql(&self, function: &str, arguments: &str) -> String {
+    pub(crate) fn sql(&self, function: &str, arguments: &str) -> String {
         format!("SELECT * FROM \"{}\".{function}({arguments})", self.schema)
     }
 

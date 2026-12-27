@@ -9,6 +9,7 @@ use ostrel_values::Ts;
 use crate::error::PostgresBackendError;
 
 /// Where Backend time comes from.
+#[derive(Clone)]
 pub(crate) enum TimeSource {
     /// The database's clock, never a node's, so all nodes compare against one time.
     Database,
@@ -49,6 +50,19 @@ impl TimeSource {
             return Self::Injected(clock);
         }
         Self::Database
+    }
+
+    /// The statement, with the `;` that joins it to the transaction's opening, that makes the functions of a call
+    /// read the injected time; empty when the clock is the database's.
+    pub(crate) fn opening(&self) -> String {
+        match self {
+            Self::Database => String::new(),
+            #[cfg(feature = "test-clock")]
+            Self::Injected(clock) => format!(
+                "; SELECT set_config('ostrel.test_now', '{}', true)",
+                clock.now().unix_micros()
+            ),
+        }
     }
 
     /// The injected clock's reading, if that is the source.

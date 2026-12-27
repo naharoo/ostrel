@@ -4,6 +4,7 @@ use std::time::Duration;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Clock;
+use ostrel_backend::conformance::FaultyBackend;
 use ostrel_backend::types::{
     CallSelector, CallState, CancelRequest, ClaimId, Expired, ExpiryId, ExpirySubject, NodeInfo,
 };
@@ -2261,4 +2262,74 @@ fn reapers_can_be_shared_between_the_tasks_of_a_runtime() {
     fn shared<T: Send + Sync>() {}
 
     shared::<Reapers<'static>>();
+}
+
+/// Whether `future` panicked when it was polled.
+async fn panicked<T>(future: impl Future<Output = T>) -> bool {
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|cx| {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+            Ok(std::task::Poll::Ready(_)) => std::task::Poll::Ready(false),
+            Err(_) => std::task::Poll::Ready(true),
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_pass_that_panics_after_its_claim_releases_nothing_and_leaves_the_entries_hidden_from_the_next_pass()
+ {
+    let kind = ExpiryKind::CallDeadline;
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    let Node { fixture, clock, .. } = node;
+    let faulty = FaultyBackend::new(fixture.backend);
+    faulty.faults().panic_after_claim_of(kind, 1);
+    let reapers = Reapers::new(
+        &faulty,
+        Dispatcher::new(
+            &faulty,
+            &clock,
+            asking_node(),
+            &housekeeping(),
+            first_group(),
+        ),
+        &housekeeping(),
+        shortest(),
+    );
+    faulty.inner().take_calls();
+
+    assert!(panicked(reapers.pass(kind)).await);
+    let after_the_panic = faulty.inner().take_calls();
+    reapers.run_until(kind, std::future::ready(())).await;
+    let after_the_stop = faulty.inner().take_calls();
+    let next = reapers
+        .pass(kind)
+        .await
+        .expect("the next pass claims what is due");
+    let next_calls = faulty.inner().take_calls();
+
+    assert_eq!(claim_ids_of(&after_the_panic).len(), 1);
+    assert_eq!(released_by(&after_the_panic), Vec::new());
+    assert_eq!(
+        released_by(&after_the_stop),
+        Vec::new(),
+        "a stop releases what a pass held, and the pass that panicked held nothing the reaper knew of"
+    );
+    assert_eq!(
+        next,
+        ReaperPass {
+            kind,
+            claimed: 0,
+            deferred: 0,
+            failed: 0,
+        },
+        "the entries are hidden for the claim ttl"
+    );
+    assert_ne!(
+        claim_ids_of(&next_calls),
+        claim_ids_of(&after_the_panic),
+        "the next pass claims under an id of its own, not the id of the claim that panicked"
+    );
 }

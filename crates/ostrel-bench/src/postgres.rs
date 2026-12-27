@@ -11,6 +11,9 @@ pub const SERVER_CONFIG: &str = include_str!("../postgresql.conf");
 pub(crate) const DECOMPOSITION: &str =
     "it counts what Redis ran and used, and what it would read from Postgres is not designed";
 
+pub(crate) const REDIS_SCRIPTS: &str =
+    "it counts the commands and the time of Redis scripts, which Postgres has none of";
+
 /// The longest name of a schema Postgres takes.
 const LONGEST_SCHEMA: usize = 63;
 /// The hex digits of the id that tells one backend's schema from another's.
@@ -77,6 +80,7 @@ pub struct PostgresRig {
 pub fn skipped(name: &str) -> Option<&'static str> {
     match name {
         "decomposition" => Some(DECOMPOSITION),
+        "claim-cost" | "members-share" => Some(REDIS_SCRIPTS),
         _runs => None,
     }
 }

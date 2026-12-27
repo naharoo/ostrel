@@ -852,8 +852,15 @@ async fn panicking_claim(backend: &Arc<Gated>, kind: ExpiryKind) {
     assert!(claim.await.expect_err("the claim panicked").is_panic());
 }
 
+/// Acknowledges the entry the first claim of the recording Backend took.
 async fn ack(backend: &Gated, kind: ExpiryKind) -> Result<()> {
-    backend.ack_expired(kind, &ClaimId::generate(), &[]).await
+    backend
+        .ack_expired(
+            kind,
+            &ClaimId::generate(),
+            &[RecordingBackend::claimed_expiry(1).id().clone()],
+        )
+        .await
 }
 
 /// Polls `future` once, so that a step blocked behind the Backend's time is queued without being waited for;
@@ -903,6 +910,49 @@ async fn a_clock_step_between_the_claim_and_the_reading_of_its_time_does_not_mov
         Some(seconds(7))
     );
     assert_eq!(clock.now(), seconds(12));
+}
+
+#[tokio::test]
+async fn a_clock_step_never_gets_ahead_of_a_claim_whose_time_is_not_yet_recorded() {
+    let (backend, clock) = gated(7_000_000);
+    backend.faults().panic_after_claim_of(ExpiryKind::Queue, 1);
+    let at_claim = backend.inner().faults().hold_calls();
+    let claim = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move {
+            backend
+                .claim_expired(
+                    ClaimId::generate(),
+                    ExpiryKind::Queue,
+                    1,
+                    Duration::from_secs(30),
+                )
+                .await
+        }
+    });
+    arrived(&at_claim, 1).await;
+    let at_reading = backend.inner().faults().hold_calls();
+    at_claim.release();
+    arrived(&at_reading, 1).await;
+    let stepping = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        let clock = Arc::clone(&clock);
+        async move {
+            let _still = backend.faults().hold_clock_still().await;
+            clock
+                .advance(Duration::from_secs(5))
+                .expect("the clock advances");
+            backend.faults().claimed_at_of(ExpiryKind::Queue)
+        }
+    });
+    at_reading.release();
+    assert!(claim.await.expect_err("the claim panicked").is_panic());
+
+    assert_eq!(
+        stepping.await.expect("joined"),
+        Some(seconds(7)),
+        "the step that ended after the claim took effect saw no claim time recorded"
+    );
 }
 
 #[tokio::test]
@@ -990,5 +1040,36 @@ async fn only_the_first_acknowledgement_after_a_claim_that_panicked_is_timed() {
     assert_eq!(
         backend.faults().acked_at_of(ExpiryKind::Queue),
         Some(seconds(12))
+    );
+}
+
+#[tokio::test]
+async fn an_acknowledgement_of_other_entries_after_a_claim_that_panicked_records_no_time_and_one_of_its_entries_does()
+ {
+    let (backend, clock) = gated(7_000_000);
+    panicking_claim(&backend, ExpiryKind::Queue).await;
+    step(&backend, &clock, Duration::from_secs(5)).await;
+    let other = ExpiryId::try_from("another-entry".to_owned()).expect("an id");
+
+    backend
+        .ack_expired(ExpiryKind::Queue, &ClaimId::generate(), &[other])
+        .await
+        .expect("the ack succeeded");
+
+    assert_eq!(backend.faults().acked_at_of(ExpiryKind::Queue), None);
+    step(&backend, &clock, Duration::from_secs(8)).await;
+
+    backend
+        .ack_expired(
+            ExpiryKind::Queue,
+            &ClaimId::generate(),
+            &[RecordingBackend::claimed_expiry(1).id().clone()],
+        )
+        .await
+        .expect("the ack succeeded");
+
+    assert_eq!(
+        backend.faults().acked_at_of(ExpiryKind::Queue),
+        Some(seconds(20))
     );
 }

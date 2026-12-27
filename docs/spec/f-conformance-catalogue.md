@@ -327,3 +327,43 @@ F470 an attempt in flight of a registration that was deregistered still complete
 F471 a registration that was deregistered claims nothing, however many invocations its claim says it can take, and the calls it left queued are taken by a live registration of its group, oldest first.
 
 F472 a subscription whose inbox dropped its oldest events keeps the newest, oldest first, and ends them with `Delivery::Resumed`, so that its holder reads again what it waits on.
+
+F473 a call with a group limit counts the running attempts of calls of the same op that carry none: with U unlimited attempts running and a limit of L, a claim takes L minus U of its calls, the next is refused while they run, and an end of either kind frees one place
+
+F474 a call with a group limit that is dispatched and claimed in one step is refused as `GroupAtLimit`, and stays queued, when unlimited and limited attempts of its op fill the limit, and is claimed once one of them ends
+
+F475 parallel claims for calls with a group limit, among running attempts of calls without one, take exactly the places the limit leaves, each invocation once
+
+F476 an attempt of a call without a group limit whose lease has passed counts for nothing, in `members` and for the next limited call, though no reaper has ended it
+
+F477 an attempt of a call without a group limit that ends by a result or by a final error frees exactly one place for a limited call of its op, and one whose lease has passed and is resolved as lost leaves its place free; that the resolve removes the place itself is read in the adapters' own tests, since the count already ignores a lapsed lease
+
+F478 one claim that takes a call without a group limit and then calls with one, of the same op, counts the attempt it just started: with a limit of L and L minus one attempts running, it takes the unlimited call and no limited one behind it
+
+F479 one claim that takes a call with a group limit, then one without and then another with one, counts every attempt it started: the last limited call finds no place
+
+F480 claims in parallel for calls with and without a group limit of one op take every unlimited call once, and exactly the one place the limit leaves to a limited call, whichever order they run in
+
+F481 an empty batch of waits is refused as invalid with the exact detail, and writes nothing
+
+F482 a batch of `WAIT_BATCH_BOUND` waits is answered whole, one per entry in order, and a batch one above the bound is refused as invalid with the exact detail before any entry is written
+
+F483 an entry whose end is beyond the backend time range, or whose re-check is after its end, refuses the whole batch as invalid naming that entry, and no entry of the batch is written
+
+F484 each entry of a batch is answered in order with the move its own step made: an admitted call starts to wait, a waiting call is rescheduled to its re-check
+
+F485 a call that completed before its entry is answered as completed and its `Wait` entry is not renewed, while the entries after it of the batch are
+
+F486 a call another node took over (dispatched, so no longer waiting) is answered in the state it is in, is not moved back to waiting and gets no `Wait` entry, while the entries after it of the batch are renewed
+
+F487 a call that does not exist is answered stale with no state, is not made, and the entries after it still apply
+
+F488 an entry whose wait ends after its call's deadline is answered with that deadline and changes nothing, while the other entries of the batch apply
+
+F489 a call named twice in a batch is answered by each step it made, each seeing the call as the step before left it: a start, the same wait again as a replay, a re-schedule
+
+F490 a batch executed twice, as after a lost answer, answers every entry as the replay of the wait it made, and every call waits once
+
+F491 a call that has expired is answered stale with no state, as one that does not exist, and the entries after it still apply
+
+F492 a batch the Backend did not receive fails with no answer for any entry and writes nothing, and sent again is made afresh, each entry as the start of its wait

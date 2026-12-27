@@ -259,6 +259,14 @@ fn the_silence_bound_of_a_batch_grows_by_a_command_timeout_per_statement() {
     );
 }
 
+#[test]
+fn the_silence_bound_of_a_batch_of_reads_is_a_command_timeout_for_each_read_and_one_more() {
+    let timeout = Duration::from_secs(2);
+
+    assert_eq!(silence_bound_of(timeout, 1), Duration::from_secs(4));
+    assert_eq!(silence_bound_of(timeout, 32), Duration::from_secs(66));
+}
+
 #[tokio::test]
 async fn a_batch_that_outlives_the_bound_of_a_single_command_is_not_cut_short() {
     let server = TestServer::start(OLDEST).await.unwrap();

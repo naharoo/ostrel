@@ -415,7 +415,7 @@ async fn a_wait_moves_an_admitted_call_to_waiting_trading_its_dispatch_entry_for
 
     let waited = rig
         .backend
-        .wait(&admitted.call_id, until, Some(recheck))
+        .wait_one(&admitted.call_id, until, Some(recheck))
         .await?;
 
     assert_eq!(
@@ -452,12 +452,12 @@ async fn a_wait_sent_again_is_a_replay_and_one_for_another_end_schedules_the_wai
     let admitted = call(None)?;
     rig.backend.admit(admitted.clone()).await?;
     let until = at(START + 30_000_000)?;
-    rig.backend.wait(&admitted.call_id, until, None).await?;
+    rig.backend.wait_one(&admitted.call_id, until, None).await?;
 
-    let replay = rig.backend.wait(&admitted.call_id, until, None).await?;
+    let replay = rig.backend.wait_one(&admitted.call_id, until, None).await?;
     let again = rig
         .backend
-        .wait(&admitted.call_id, at(START + 40_000_000)?, None)
+        .wait_one(&admitted.call_id, at(START + 40_000_000)?, None)
         .await?;
 
     assert_eq!(
@@ -484,7 +484,7 @@ async fn a_wait_for_a_call_that_is_unknown_is_stale_and_one_the_call_cannot_keep
     let beyond_deadline = at(START + 60_000_001)?;
     let recheck_after_end = rig
         .backend
-        .wait(
+        .wait_one(
             &admitted.call_id,
             at(START + 10_000_000)?,
             Some(at(START + 20_000_000)?),
@@ -494,15 +494,15 @@ async fn a_wait_for_a_call_that_is_unknown_is_stale_and_one_the_call_cannot_keep
 
     let unknown = rig
         .backend
-        .wait(&CallId::generate(), at(START + 10_000_000)?, None)
+        .wait_one(&CallId::generate(), at(START + 10_000_000)?, None)
         .await?;
     let late = rig
         .backend
-        .wait(&admitted.call_id, beyond_deadline, None)
+        .wait_one(&admitted.call_id, beyond_deadline, None)
         .await;
     let out_of_range = rig
         .backend
-        .wait(&admitted.call_id, beyond_range, None)
+        .wait_one(&admitted.call_id, beyond_range, None)
         .await;
 
     assert_eq!(unknown, Transition::Stale);
@@ -538,7 +538,7 @@ async fn a_wait_that_ends_exactly_at_the_deadline_of_its_call_is_applied() -> Re
 
     let waited = rig
         .backend
-        .wait(&admitted.call_id, admitted.deadline, None)
+        .wait_one(&admitted.call_id, admitted.deadline, None)
         .await?;
 
     assert_eq!(
@@ -556,12 +556,12 @@ async fn a_wait_with_the_end_it_has_but_another_recheck_is_not_a_replay_and_move
     rig.backend.admit(admitted.clone()).await?;
     let until = at(START + 30_000_000)?;
     rig.backend
-        .wait(&admitted.call_id, until, Some(at(START + 10_000_000)?))
+        .wait_one(&admitted.call_id, until, Some(at(START + 10_000_000)?))
         .await?;
 
     let moved = rig
         .backend
-        .wait(&admitted.call_id, until, Some(at(START + 20_000_000)?))
+        .wait_one(&admitted.call_id, until, Some(at(START + 20_000_000)?))
         .await?;
 
     assert_eq!(
@@ -592,7 +592,7 @@ async fn a_wait_for_a_call_that_is_already_queued_is_stale_and_changes_nothing()
 
     let waited = rig
         .backend
-        .wait(&admitted.call_id, at(START + 30_000_000)?, None)
+        .wait_one(&admitted.call_id, at(START + 30_000_000)?, None)
         .await?;
 
     assert_eq!(waited, Transition::Stale);

@@ -14,7 +14,7 @@ const OP: &str = "acme.orders.v1.Orders/Create";
 
 /// The table of the metrics spec, row by row: name, type, labels, and whether a node of this release
 /// exposes it. A metric that is not shipped must not be exposed at all, so that nothing is half there.
-const TABLE: [(&str, &str, &[&str], bool); 30] = [
+const TABLE: [(&str, &str, &[&str], bool); 33] = [
     (
         "ostrel_calls_total",
         "counter",
@@ -126,6 +126,19 @@ const TABLE: [(&str, &str, &[&str], bool); 30] = [
         "ostrel_unconfirmed_admissions_total",
         "counter",
         &["node"],
+        true,
+    ),
+    ("ostrel_admission_queue_depth", "gauge", &["node"], true),
+    (
+        "ostrel_admission_queue_wait_seconds",
+        "histogram",
+        &["node"],
+        true,
+    ),
+    (
+        "ostrel_admission_refusals_total",
+        "counter",
+        &["reason", "node"],
         true,
     ),
     (

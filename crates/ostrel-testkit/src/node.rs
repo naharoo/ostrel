@@ -416,3 +416,7 @@ mod node_draws_test;
 #[cfg(test)]
 #[path = "sampler_nodes_test.rs"]
 mod sampler_nodes_test;
+
+#[cfg(test)]
+#[path = "node_pacing_test.rs"]
+mod node_pacing_test;

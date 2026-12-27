@@ -279,6 +279,14 @@ impl LocalRig {
     }
 
     /// The process id of the node.
+    /// The engine line of the Backend the rig started, for a rig on Redis.
+    pub(crate) async fn engine_line(&self) -> Result<Option<String>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(engine_line_of(&cluster.redis).await?)),
+            Node::Postgres(_) | Node::Dev(_) => Ok(None),
+        }
+    }
+
     pub(crate) fn node_pid(&self) -> Result<u32, BenchError> {
         let pid = match (&self.node, self.node.deployment()) {
             (_node, Some(deployment)) => deployment.node(0).pid(),
@@ -477,6 +485,23 @@ pub(crate) fn poll_note(backend: Backend, options: &Options) -> Option<String> {
     ))
 }
 
+/// The Valkey the in-process benchmarks run against: the bench engine, held to the limits of the rig's Backend.
+pub(crate) async fn start_in_process_redis() -> Result<ostrel_e2e::redis::Redis, BenchError> {
+    Ok(ostrel_e2e::redis::Redis::start_limited(
+        ostrel_e2e::redis::Server::Valkey8,
+        Some(REDIS_LIMITS),
+    )
+    .await?)
+}
+
+/// The line that names the image of the server `redis` runs and the version it reports.
+pub(crate) async fn engine_line_of(redis: &ostrel_e2e::redis::Redis) -> Result<String, BenchError> {
+    Ok(ostrel_bench::engine::engine_line(
+        &redis.server().image_reference(),
+        &redis.info("server").await?,
+    )?)
+}
+
 /// What every cluster of the rig is started with, whichever Backend its nodes share.
 fn cluster_options_of(options: &Options, backend: Backend, settings: &Settings) -> ClusterOptions {
     let mut cluster_options = ClusterOptions::new(
@@ -484,6 +509,9 @@ fn cluster_options_of(options: &Options, backend: Backend, settings: &Settings) 
         &options.responder_binary.to_string_lossy(),
         1,
     );
+    if backend == Backend::Redis {
+        cluster_options.server = ostrel_e2e::redis::Server::Valkey8;
+    }
     if let Some((poll, _source)) = poll_of(backend, options) {
         cluster_options.timing.poll_interval = std::time::Duration::from_millis(poll);
     }

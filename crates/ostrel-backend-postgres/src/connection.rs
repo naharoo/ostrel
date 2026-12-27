@@ -1,6 +1,8 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use deadpool_postgres::{
     Client, Manager, ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime, TimeoutType,
     Transaction,
@@ -110,6 +112,85 @@ impl CommandPool {
         }
     }
 
+    /// Runs `command` in a transaction that is opened by one message and committed by another, with the
+    /// statements of `opening` sent in the same message as the `BEGIN`: the same framing as
+    /// [`CommandPool::bounded_transaction`] with two messages fewer than a transaction that sends each statement
+    /// by itself. The silence bound and the classification are those of [`CommandPool::transact`]. A connection
+    /// whose transaction is still open when the command fails is rolled back, or dropped from the pool when that
+    /// cannot be done; one whose command is cancelled is dropped without a rollback.
+    pub(crate) async fn framed<T>(
+        &self,
+        opening: &str,
+        unanswered: fn(Duration) -> BackendError,
+        classify: fn(tokio_postgres::Error) -> BackendError,
+        command: impl AsyncFnOnce(&Client) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        self.framed_within(self.silence_bound(), opening, unanswered, classify, command)
+            .await
+    }
+
+    /// [`CommandPool::framed`] for a command of `statements` statements, which the server bounds one by one: its
+    /// silence bound is [`batch_silence_bound`]'s for that many.
+    pub(crate) async fn framed_batch<T>(
+        &self,
+        statements: usize,
+        opening: &str,
+        unanswered: fn(Duration) -> BackendError,
+        classify: fn(tokio_postgres::Error) -> BackendError,
+        command: impl AsyncFnOnce(&Client) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        self.framed_within(
+            silence_bound_of(self.timeout, statements),
+            opening,
+            unanswered,
+            classify,
+            command,
+        )
+        .await
+    }
+
+    /// Runs the whole call, a failure's rollback included, inside the one `bound`.
+    async fn framed_within<T>(
+        &self,
+        bound: Duration,
+        opening: &str,
+        unanswered: fn(Duration) -> BackendError,
+        classify: fn(tokio_postgres::Error) -> BackendError,
+        command: impl AsyncFnOnce(&Client) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        let connection = self.connection().await?;
+        let begin = format!(
+            "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL statement_timeout = {}{opening}",
+            self.timeout.as_millis().max(1)
+        );
+        let mut open = Open(Some(connection));
+        let deadline = Instant::now() + bound;
+        let client = open.client();
+        let outcome = tokio::time::timeout_at(deadline, async {
+            client
+                .batch_execute(&begin)
+                .await
+                .map_err(failed_before_any_write)?;
+            let answer = command(client).await?;
+            client.batch_execute("COMMIT").await.map_err(classify)?;
+            Ok(answer)
+        })
+        .await;
+        match outcome {
+            Ok(Ok(answer)) => {
+                open.release();
+                Ok(answer)
+            }
+            Ok(Err(error)) => {
+                // A rollback the server never answers ends with the bound and costs the connection; the
+                // failure it follows is what the call reports, since it says what the call did.
+                drop(tokio::time::timeout_at(deadline, open.roll_back()).await);
+                Err(error)
+            }
+            Err(_elapsed) => Err(unanswered(bound)),
+        }
+    }
+
     /// Runs `command` on a connection of the pool that it holds from step to step, as a migration does, with each
     /// step bounded by [`CommandPool::step`] or [`CommandPool::step_through_batch`]: a step that stops because
     /// the server answered nothing fails as `unanswered` says, naming the step's own bound, and the connection is
@@ -187,15 +268,15 @@ impl CommandPool {
 
     /// Sends `payload` as a notice on the Postgres channel `channel`, which is committed when this returns.
     pub(crate) async fn notify(&self, channel: &str, payload: &str) -> Result<(), BackendError> {
-        self.transact(unanswered_after_send, async |transaction| {
-            transaction
+        self.framed("", unanswered_after_send, command_failed, async |client| {
+            client
                 .query_typed(
                     "SELECT pg_notify($1, $2)",
                     &[(&channel, Type::TEXT), (&payload, Type::TEXT)],
                 )
                 .await
-                .map_err(command_failed)?;
-            transaction.commit().await.map_err(command_failed)
+                .map_err(command_failed)
+                .map(drop)
         })
         .await
     }
@@ -204,6 +285,43 @@ impl CommandPool {
     /// connection than for the answer of a command.
     pub(crate) async fn connection(&self) -> Result<Client, BackendError> {
         self.pool.get().await.map_err(connection_unavailable)
+    }
+}
+
+/// A connection of the pool with a transaction open on it: dropped from the pool unless it is released or rolled
+/// back, so that a command that is cancelled never lends a connection on in the middle of a transaction.
+struct Open(Option<Client>);
+
+impl Open {
+    #[expect(
+        clippy::expect_used,
+        reason = "the connection is taken only by release and roll_back, which consume the guard's use"
+    )]
+    fn client(&self) -> &Client {
+        self.0
+            .as_ref()
+            .expect("the connection is held until released")
+    }
+
+    fn release(&mut self) {
+        self.0 = None;
+    }
+
+    async fn roll_back(&mut self) {
+        let Some(connection) = self.0.as_ref() else {
+            return;
+        };
+        if connection.batch_execute("ROLLBACK").await.is_ok() {
+            self.0 = None;
+        }
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        if let Some(connection) = self.0.take() {
+            drop(Client::take(connection));
+        }
     }
 }
 
@@ -223,7 +341,11 @@ pub(crate) enum Stopped {
 /// body only over-count, and over-counting only loosens a bound whose job is telling a silent server from a
 /// working one.
 pub(crate) fn batch_silence_bound(timeout: Duration, sql: &str) -> Duration {
-    let statements = sql.matches(';').count().saturating_add(1);
+    silence_bound_of(timeout, sql.matches(';').count().saturating_add(1))
+}
+
+/// The bound of [`batch_silence_bound`] for a batch of `statements` statements.
+fn silence_bound_of(timeout: Duration, statements: usize) -> Duration {
     let bounds = u32::try_from(statements.saturating_add(1)).unwrap_or(u32::MAX);
     timeout.saturating_mul(bounds)
 }

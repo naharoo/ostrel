@@ -82,6 +82,8 @@ pub enum Server {
     #[default]
     Redis,
     Valkey,
+    /// The engine the benchmarks run on, which is the one of the AWS bench environment.
+    Valkey8,
 }
 
 impl Server {
@@ -89,13 +91,21 @@ impl Server {
         match self {
             Self::Redis => ("redis", "7.0-alpine"),
             Self::Valkey => ("valkey/valkey", "7.2-alpine"),
+            Self::Valkey8 => ("valkey/valkey", "8.0-alpine"),
         }
+    }
+
+    /// The image the server runs in, as `docker run` names it.
+    #[must_use]
+    pub fn image_reference(self) -> String {
+        let (image, tag) = self.image();
+        format!("{image}:{tag}")
     }
 
     fn binary(self) -> &'static str {
         match self {
             Self::Redis => "redis-server",
-            Self::Valkey => "valkey-server",
+            Self::Valkey | Self::Valkey8 => "valkey-server",
         }
     }
 
@@ -112,7 +122,7 @@ impl Server {
     fn cli(self) -> &'static str {
         match self {
             Self::Redis => "redis-cli",
-            Self::Valkey => "valkey-cli",
+            Self::Valkey | Self::Valkey8 => "valkey-cli",
         }
     }
 }

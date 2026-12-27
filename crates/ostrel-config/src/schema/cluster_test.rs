@@ -122,7 +122,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             format!("{MINIMAL_CONFIG}node:\n  bogus: 1\n"),
-            "unknown field `bogus`, expected one of drain_timeout, stream_drain_grace, shutdown_grace, ready_grace",
+            "unknown field `bogus`, expected one of drain_timeout, stream_drain_grace, shutdown_grace, ready_grace, admission_queue_bound, admission_max_in_flight",
         ),
         (
             with_backend("backend:\n  kind: memory\n  bogus: 1\n"),

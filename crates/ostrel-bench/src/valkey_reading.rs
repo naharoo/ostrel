@@ -2,6 +2,7 @@
 
 use crate::command_stats::{CommandStats, CommandStatsError};
 use crate::decomposition::{CpuError, CpuMicros, RedisCpuError, parse_redis_cpu, section_of};
+use crate::per_call::{PerCallError, tenths};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReadingError {
@@ -19,24 +20,37 @@ pub enum ReadingError {
     Backend(String),
 }
 
-/// The `INFO` report of `section` (`everything` for all of them), read over a connection of its own. A report that is
-/// empty is a Backend that does not know the section, and fails.
-pub async fn info_of(url: &str, section: &'static str) -> Result<String, ReadingError> {
+/// A connection to the Backend that reads its `INFO`, opened once so that what opening it ran is not counted in a
+/// window it reads the edges of.
+pub async fn connect(url: &str) -> Result<redis::aio::MultiplexedConnection, ReadingError> {
     ostrel_backend_redis::name_ring_as_process_default_provider();
     let client = redis::Client::open(url).map_err(|error| ReadingError::Url(error.to_string()))?;
-    let mut connection = client
+    client
         .get_multiplexed_async_connection()
         .await
-        .map_err(|error| ReadingError::Backend(error.to_string()))?;
+        .map_err(|error| ReadingError::Backend(error.to_string()))
+}
+
+/// The `INFO` report of `section` (`everything` for all of them), read over `connection`. A report that is empty is a
+/// Backend that does not know the section, and fails.
+pub async fn info_over(
+    connection: &mut redis::aio::MultiplexedConnection,
+    section: &'static str,
+) -> Result<String, ReadingError> {
     let report: String = redis::cmd("INFO")
         .arg(section)
-        .query_async(&mut connection)
+        .query_async(connection)
         .await
         .map_err(|error| ReadingError::Backend(error.to_string()))?;
     if report.trim().is_empty() {
         return Err(ReadingError::NoSection(section));
     }
     Ok(report)
+}
+
+/// The `INFO` report of `section` (`everything` for all of them), read over a connection of its own.
+pub async fn info_of(url: &str, section: &'static str) -> Result<String, ReadingError> {
+    info_over(&mut connect(url).await?, section).await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +64,12 @@ pub struct Delta {
     pub cpu: CpuMicros,
     pub calls: u64,
     pub usec: u64,
+    /// How many scripts started.
+    pub scripts: u64,
+    /// How many commands ran besides the starts of scripts and the `INFO` that read the counters.
+    pub commands: u64,
+    /// The microseconds the scripts took in all.
+    pub script_usec: u64,
 }
 
 impl Reading {
@@ -74,15 +94,36 @@ impl Reading {
         let (calls, usec) = ran.iter().fold((0, 0), |(calls, usec), (_name, stat)| {
             (calls + stat.calls, usec + stat.usec)
         });
+        let figures = ran.script_figures();
         Ok(Delta {
             cpu: self.cpu.since(earlier.cpu).map_err(ReadingError::Cpu)?,
             calls,
             usec,
+            scripts: figures.scripts,
+            commands: figures.commands,
+            script_usec: figures.script_usec,
         })
     }
 }
 
 impl Delta {
+    /// The CPU the Backend used, the commands and the scripts it ran and the time they took, for each of `calls` calls
+    /// of the window `over`: the whole server's, whatever else ran in the window besides the calls, such as the nodes'
+    /// background loops, divided by the calls.
+    ///
+    /// # Errors
+    ///
+    /// A window of no calls.
+    pub fn per_call_line(&self, over: &str, calls: u64) -> Result<String, PerCallError> {
+        Ok(format!(
+            "valkey per call over {over} (server-wide, the nodes' background loops included): {} us engine CPU, {} commands, {} scripts, {} us of script time ({calls} calls)",
+            tenths(self.cpu.total(), calls)?,
+            tenths(self.commands, calls)?,
+            tenths(self.scripts, calls)?,
+            tenths(self.script_usec, calls)?,
+        ))
+    }
+
     pub fn line(&self, over: &str) -> String {
         format!(
             "valkey over {over}: CPU {} ms user, {} ms system; {} commands in {} us",

@@ -535,6 +535,14 @@ fn storage_unavailable(order_id: &str) -> Result<(), std::io::Error> {
     )))
 }
 
+/// The `order_id` of a call to `Invoices/Issue` whose handler reports how long it ran, as `handled <order_id>
+/// <nanoseconds>`, so that a benchmark can tell a call's time from its handler's. Such a call is answered at once.
+pub fn timed_order_id(tag: &str) -> String {
+    format!("{TIMED}{tag}")
+}
+
+const TIMED: &str = "timed:";
+
 /// The number of the receipt the warehouse issues for a notice.
 pub fn receipt_number(notice_id: &str) -> String {
     format!("RCPT-{notice_id}")
@@ -631,19 +639,39 @@ impl Warehouse {
     }
 }
 
+impl Warehouse {
+    /// `work`, and for the order id of [`timed_order_id`] a report, once it is done, of how long it took: the time of a
+    /// handler as the handler's own process saw it.
+    pub async fn timed<T>(&self, order_id: &str, work: impl Future<Output = T>) -> T {
+        if !order_id.starts_with(TIMED) {
+            return work.await;
+        }
+        let began = tokio::time::Instant::now();
+        let done = work.await;
+        (self.report)(
+            "handled",
+            &format!("{order_id} {}", began.elapsed().as_nanos()),
+        );
+        done
+    }
+}
+
 impl InvoicesHandler for Warehouse {
     async fn issue(
         &self,
         ctx: Ctx,
         request: billing::IssueRequest,
     ) -> Result<billing::Invoice, HandlerError<InvoicesIssueError>> {
-        self.behave(&ctx, &request.order_id).await;
-        if Behaviour::of(&request.order_id) == Behaviour::FailsUndeclared {
-            storage_unavailable(&request.order_id)?;
-        }
-        Ok(billing::Invoice {
-            number: invoice_number(&request.order_id),
+        self.timed(&request.order_id, async {
+            self.behave(&ctx, &request.order_id).await;
+            if Behaviour::of(&request.order_id) == Behaviour::FailsUndeclared {
+                storage_unavailable(&request.order_id)?;
+            }
+            Ok(billing::Invoice {
+                number: invoice_number(&request.order_id),
+            })
         })
+        .await
     }
 }
 

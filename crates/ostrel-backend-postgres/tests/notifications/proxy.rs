@@ -106,6 +106,11 @@ impl Proxy {
         *locked(&self.state.swallowing) = Some(marker.as_bytes().to_vec());
     }
 
+    /// Ends [`Proxy::swallow_from`]: the connections made from now on pass everything.
+    pub(crate) fn stop_swallowing(&self) {
+        *locked(&self.state.swallowing) = None;
+    }
+
     /// Where the connections made from now on go.
     pub(crate) fn retarget(&self, upstream: &str) {
         upstream.clone_into(&mut locked(&self.state.upstream));

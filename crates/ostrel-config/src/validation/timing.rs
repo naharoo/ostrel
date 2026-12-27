@@ -17,6 +17,8 @@ pub(super) fn check_retention(audit: &AuditConfig, registry: &RegistryConfig, re
 
 pub(super) fn check_node(node: &NodeConfig, report: &mut Report) {
     report.positive_duration("node.shutdown_grace", node.shutdown_grace);
+    report.positive("node.admission_queue_bound", node.admission_queue_bound);
+    report.positive("node.admission_max_in_flight", node.admission_max_in_flight);
     if node.stream_drain_grace >= node.drain_timeout {
         report.push(
             "node.stream_drain_grace",

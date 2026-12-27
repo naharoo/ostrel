@@ -305,7 +305,7 @@ pub async fn f447_a_group_or_an_op_the_registration_does_not_have_is_invalid_wha
     .await?;
     let waiting = admitted(backend, &placing).await?;
     let until = later(backend.now().await?, Duration::from_secs(20));
-    backend.wait(&waiting.call_id, until, None).await?;
+    backend.wait_one(&waiting.call_id, until, None).await?;
 
     misused(
         backend,
@@ -817,7 +817,7 @@ impl Pair {
         let (spec, by) = match self {
             Self::NotAdmittedBeforeNotLive => {
                 let until = later(now, Duration::from_secs(20));
-                backend.wait(&call.call_id, until, None).await?;
+                backend.wait_one(&call.call_id, until, None).await?;
                 let unknown = registration(
                     &session("s9"),
                     NodeId::generate(),

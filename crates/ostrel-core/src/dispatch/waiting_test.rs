@@ -530,7 +530,7 @@ async fn another_waiting_call(fixture: &Fixture) -> CallId {
         .expect("the copy is admitted");
     fixture
         .backend
-        .wait(&call.call_id, wait_until(fixture), None)
+        .wait_one(&call.call_id, wait_until(fixture), None)
         .await
         .expect("the copy waits");
     call.call_id

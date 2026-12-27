@@ -1,5 +1,5 @@
 use super::*;
-use crate::types::{ExpiryKind, SweepKind};
+use crate::types::{ExpiryId, ExpiryKind, SweepKind};
 
 fn deliveries(faults: &Faults, calls: usize) -> Vec<Delivery> {
     (0..calls).map(|_| faults.take_delivery()).collect()
@@ -356,13 +356,21 @@ fn second(seconds: i64) -> Ts {
     Ts::try_from(seconds * 1_000_000).expect("an instant")
 }
 
+fn entry(name: &str) -> ExpiryId {
+    ExpiryId::try_from(name.to_owned()).expect("an id")
+}
+
+fn taken() -> BTreeSet<ExpiryId> {
+    [entry("taken")].into()
+}
+
 #[test]
 fn an_ack_time_is_kept_once_for_a_kind_whose_claim_panicked_and_the_first_one_stays() {
     let faults = Faults::default();
-    faults.record_claimed_at(ExpiryKind::Queue, second(7));
+    faults.record_claimed_at(ExpiryKind::Queue, second(7), taken());
 
-    faults.record_acked_at(ExpiryKind::Queue, second(12));
-    faults.record_acked_at(ExpiryKind::Queue, second(20));
+    faults.record_acked_at(ExpiryKind::Queue, &[entry("taken")], second(12));
+    faults.record_acked_at(ExpiryKind::Queue, &[entry("taken")], second(20));
 
     assert_eq!(faults.acked_at_of(ExpiryKind::Queue), Some(second(12)));
 }
@@ -370,10 +378,23 @@ fn an_ack_time_is_kept_once_for_a_kind_whose_claim_panicked_and_the_first_one_st
 #[test]
 fn an_ack_time_is_not_kept_for_a_kind_whose_claim_did_not_panic() {
     let faults = Faults::default();
-    faults.record_claimed_at(ExpiryKind::Queue, second(7));
+    faults.record_claimed_at(ExpiryKind::Queue, second(7), taken());
 
-    faults.record_acked_at(ExpiryKind::Dispatch, second(12));
+    faults.record_acked_at(ExpiryKind::Dispatch, &[entry("taken")], second(12));
 
     assert_eq!(faults.acked_at_of(ExpiryKind::Dispatch), None);
     assert_eq!(faults.acked_at_of(ExpiryKind::Queue), None);
+}
+
+#[test]
+fn an_ack_time_is_not_kept_for_an_ack_that_names_no_entry_the_claim_took() {
+    let faults = Faults::default();
+    faults.record_claimed_at(ExpiryKind::Queue, second(7), taken());
+
+    faults.record_acked_at(ExpiryKind::Queue, &[entry("other")], second(12));
+    faults.record_acked_at(ExpiryKind::Queue, &[], second(13));
+
+    assert_eq!(faults.acked_at_of(ExpiryKind::Queue), None);
+    assert!(!faults.awaits_ack_time(ExpiryKind::Queue, &[entry("other")]));
+    assert!(faults.awaits_ack_time(ExpiryKind::Queue, &[entry("other"), entry("taken")]));
 }

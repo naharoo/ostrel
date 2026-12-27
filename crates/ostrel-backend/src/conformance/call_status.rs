@@ -122,7 +122,7 @@ async fn a_call_that_waits_and_one_that_is_queued_and_not_claimed<F: BackendFact
     let waiting = new_call(&operation, backend.now().await?);
     backend.admit(waiting.clone()).await?;
     let until = later(backend.now().await?, ATTEMPT_LEASE_TTL);
-    backend.wait(&waiting.call_id, until, None).await?;
+    backend.wait_one(&waiting.call_id, until, None).await?;
     let status =
         assert_status_is_the_projection(backend, &waiting.call_id, "a call that waits").await?;
     assert_eq!(

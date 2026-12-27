@@ -261,3 +261,31 @@ async fn a_responder_whose_process_is_being_waited_for_is_running() {
 
     assert!(liveness.is_running());
 }
+
+#[tokio::test]
+async fn the_lines_with_a_prefix_are_read_in_order_after_the_fence_and_no_other_line_comes_with_them()
+ {
+    let responder = echoing();
+    said(&responder, "handled a 10").await;
+    said(&responder, "started b").await;
+    said(&responder, "handled c 30").await;
+    said(&responder, "handledx d 40").await;
+
+    let lines = responder.settled_lines("handled ").await;
+
+    assert_eq!(
+        lines.expect("the responder hands back its fence"),
+        ["handled a 10", "handled c 30"]
+    );
+}
+
+#[tokio::test]
+async fn a_responder_that_said_none_of_a_prefix_has_no_lines_of_it() {
+    let responder = echoing();
+    said(&responder, "started b").await;
+
+    assert_eq!(
+        responder.settled_lines("handled ").await.expect("fenced"),
+        Vec::<String>::new()
+    );
+}

@@ -187,6 +187,53 @@ fn accepts_the_smallest_shutdown_grace() {
     assert_eq!(config.validate(), Ok(()));
 }
 
+fn paced(queue_bound: u32, max_in_flight: u32) -> ClusterConfig {
+    let mut config = valid_config();
+    config.node.admission_queue_bound = queue_bound;
+    config.node.admission_max_in_flight = max_in_flight;
+    config
+}
+
+#[test]
+fn rejects_a_zero_admission_queue_bound() {
+    assert_eq!(
+        violations(&paced(0, 128)),
+        violation("node.admission_queue_bound", ViolationKind::NotPositive)
+    );
+}
+
+#[test]
+fn rejects_a_zero_admission_cap() {
+    assert_eq!(
+        violations(&paced(8192, 0)),
+        violation("node.admission_max_in_flight", ViolationKind::NotPositive)
+    );
+}
+
+#[test]
+fn rejects_both_admission_pacing_keys_at_zero_one_violation_each_in_key_order() {
+    assert_eq!(
+        violations(&paced(0, 0)),
+        [
+            (
+                "node.admission_queue_bound".to_owned(),
+                ViolationKind::NotPositive
+            ),
+            (
+                "node.admission_max_in_flight".to_owned(),
+                ViolationKind::NotPositive
+            ),
+        ]
+    );
+}
+
+#[test]
+fn the_admission_pacing_keys_are_independent_so_a_bound_under_the_cap_and_the_smallest_pair_pass() {
+    assert_eq!(violations(&paced(1, 128)), []);
+    assert_eq!(violations(&paced(128, 128)), []);
+    assert_eq!(violations(&paced(1, 1)), []);
+}
+
 fn drains(grace: ConfigDuration, drain_timeout: ConfigDuration) -> ClusterConfig {
     let mut config = valid_config();
     config.node.stream_drain_grace = grace;

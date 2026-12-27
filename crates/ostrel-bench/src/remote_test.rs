@@ -726,3 +726,60 @@ fn a_refusal_comes_before_a_secret_the_environment_lacks_is_noticed_wherever_it_
         RemoteRefusal::Backend("memory".to_owned())
     );
 }
+
+#[test]
+fn the_benchmarks_that_read_server_wide_counters_are_refused_with_their_reason() {
+    for name in ["claim-cost", "members-share"] {
+        let refused = refusal(remote(&["--only", name]));
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "`{name}` is not run remotely: it reads the command counters of the whole Backend server, which on the remote rig the nodes' own loops share, so its figures would not be the benchmark's"
+            )
+        );
+        assert_eq!(refused, RemoteRefusal::ServerWideCounters(name.to_owned()));
+    }
+}
+
+#[test]
+fn every_allowed_benchmark_has_a_route_and_a_refused_one_has_none() {
+    use crate::remote::ALLOWED_BENCHMARKS;
+    use crate::remote_route::{RemoteRoute, route_of};
+    let routes: Vec<(&str, Option<RemoteRoute>)> = ALLOWED_BENCHMARKS
+        .iter()
+        .map(|name| (*name, route_of(name)))
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            ("unary", Some(RemoteRoute::Unary)),
+            ("storm", Some(RemoteRoute::Storm)),
+            ("http", Some(RemoteRoute::Http)),
+            ("watch", Some(RemoteRoute::Watch)),
+            ("retry", Some(RemoteRoute::Retry)),
+            ("claim", Some(RemoteRoute::InProcess)),
+            ("branches", Some(RemoteRoute::InProcess)),
+            ("waiters", Some(RemoteRoute::InProcess)),
+            ("herd", Some(RemoteRoute::InProcess)),
+            ("connections", Some(RemoteRoute::Connections)),
+            ("streams", Some(RemoteRoute::Streams)),
+        ]
+    );
+    for name in ["claim-cost", "members-share", "decomposition", "nonsense"] {
+        assert_eq!(route_of(name), None, "{name} must not be routed");
+    }
+}
+
+#[test]
+fn a_name_without_a_route_is_refused_with_the_error_the_rig_reports() {
+    use crate::remote_route::require_route;
+    let refused = require_route("nonsense").unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "`nonsense` has no route on the remote rig: it is not a benchmark the rig measures"
+    );
+    assert_eq!(
+        require_route("unary").unwrap(),
+        crate::remote_route::RemoteRoute::Unary
+    );
+}

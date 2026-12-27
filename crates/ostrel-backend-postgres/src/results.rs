@@ -31,26 +31,26 @@ fn branch_results_of(
         .collect()
 }
 
-impl PostgresBackend {
-    pub(crate) async fn stored_result(&self, id: &CallId) -> Result<Option<StoredResult>> {
-        let function = "call_result";
-        let call_id = id.to_string();
-        let rows = self.read(function, &[(&call_id, Type::TEXT)]).await?;
-        let Some(head) = rows
-            .first()
-            .filter(|row| matches!(column::<String>(row, 0).as_deref(), Ok("call")))
-        else {
-            return Ok(None);
-        };
-        let outcome = outcome_named(head, OUTCOME, &call_id, function)?
-            .ok_or_else(|| unexpected(function, "the outcome of a completed call"))?;
-        Ok(Some(StoredResult {
-            outcome: Some(outcome),
-            payload: field::<Option<Vec<u8>>>(head, "r_payload")?.unwrap_or_default(),
-            branches: branch_results_of(&rows, &call_id, function)?,
-        }))
-    }
+/// The result `call_result` answered for `id` in `rows`, none if the call has none.
+pub(crate) fn result_of(rows: &[Row], id: &CallId) -> Result<Option<StoredResult>> {
+    let function = "call_result";
+    let call_id = id.to_string();
+    let Some(head) = rows
+        .first()
+        .filter(|row| matches!(column::<String>(row, 0).as_deref(), Ok("call")))
+    else {
+        return Ok(None);
+    };
+    let outcome = outcome_named(head, OUTCOME, &call_id, function)?
+        .ok_or_else(|| unexpected(function, "the outcome of a completed call"))?;
+    Ok(Some(StoredResult {
+        outcome: Some(outcome),
+        payload: field::<Option<Vec<u8>>>(head, "r_payload")?.unwrap_or_default(),
+        branches: branch_results_of(rows, &call_id, function)?,
+    }))
+}
 
+impl PostgresBackend {
     pub(crate) async fn stored_branch_results(
         &self,
         id: &CallId,

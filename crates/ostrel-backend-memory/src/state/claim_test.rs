@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use ostrel_backend::types::{CallState, Event, ExpirySubject, Registration};
+use ostrel_backend::types::{
+    AttemptResult, CallState, Event, ExpirySubject, Next, Registration, Resolve, ResolveReason,
+    ResolveTarget,
+};
 use ostrel_values::Ts;
 
 use ostrel_backend::types::{Channel, NewCall};
@@ -8,6 +11,7 @@ use ostrel_backend::types::{Channel, NewCall};
 use super::*;
 use crate::state::test_support::{
     attempt, claim_request, create, dispatch_to, drain, due, new_call, registration, session, ts,
+    with_group_limit,
 };
 
 /// A registration of `create` in `default` for Session `s1`, registered at 0, and one call queued for it.
@@ -258,5 +262,244 @@ fn a_claim_gives_the_attempt_it_starts_the_span_id_of_its_dispatch_and_the_invoc
     assert_eq!(
         record.branches[0].attempts[0].span_id,
         crate::state::test_support::span()
+    );
+}
+
+fn blue() -> OpId {
+    crate::state::test_support::op("acme.orders.v1.Orders/Amend")
+}
+
+/// A registration of `create` and `blue` in `default` with three attempts of `blue` running in it, five of `create`
+/// running in it and two of `create` running in `green`, none of them limited.
+struct Busy {
+    state: State,
+    registration: Registration,
+    create_in_default: Vec<AttemptRef>,
+    others: Vec<AttemptRef>,
+}
+
+fn busy() -> Busy {
+    let mut state = State::default();
+    let registration =
+        crate::state::test_support::roomy_registration("default", &[create(), blue()]);
+    state
+        .membership
+        .register(registration.clone(), ts(0))
+        .unwrap();
+    let green = crate::state::test_support::roomy_registration("green", &[create()]);
+    state.membership.register(green.clone(), ts(0)).unwrap();
+    let create_in_default =
+        crate::state::test_support::run_many(&mut state, &registration, &create(), 5);
+    let mut others = crate::state::test_support::run_many(&mut state, &registration, &blue(), 3);
+    others.extend(crate::state::test_support::run_many(
+        &mut state,
+        &green,
+        &create(),
+        2,
+    ));
+    assert_eq!((create_in_default.len(), others.len()), (5, 5));
+    state.calls.take_group_place_checks();
+    Busy {
+        state,
+        registration,
+        create_in_default,
+        others,
+    }
+}
+
+fn queue_create(state: &mut State, call: &NewCall) {
+    state.admit(call.clone(), ts(20)).unwrap();
+    state
+        .dispatch(&call.call_id, &dispatch_to("default", ts(3_000)), ts(20))
+        .unwrap();
+}
+
+fn as_set(attempts: &[AttemptRef]) -> std::collections::HashSet<AttemptRef> {
+    attempts.iter().cloned().collect()
+}
+
+#[test]
+fn a_claim_of_a_call_without_a_group_limit_checks_no_attempt_of_any_group_set() {
+    let mut busy = busy();
+    let call = new_call(&create(), ts(5_000));
+    queue_create(&mut busy.state, &call);
+
+    let claimed = busy
+        .state
+        .claim(
+            claim_request(&busy.registration, "claim-unlimited", 1),
+            ts(40),
+        )
+        .unwrap();
+
+    assert_eq!(claimed_attempts(&claimed), vec![attempt(call.call_id, 1)]);
+    assert_eq!(
+        busy.state.calls.take_group_place_checks(),
+        Vec::new(),
+        "no limit asks for the count, so no running attempt is looked up"
+    );
+}
+
+#[test]
+fn a_claim_of_a_call_with_a_group_limit_checks_the_attempts_of_its_op_and_group_only() {
+    let mut busy = busy();
+    let call = with_group_limit(new_call(&create(), ts(5_000)), 10);
+    queue_create(&mut busy.state, &call);
+
+    let claimed = busy
+        .state
+        .claim(
+            claim_request(&busy.registration, "claim-limited", 1),
+            ts(40),
+        )
+        .unwrap();
+
+    assert_eq!(claimed_attempts(&claimed), vec![attempt(call.call_id, 1)]);
+    let checked = busy.state.calls.take_group_place_checks();
+    assert_eq!(
+        as_set(&checked),
+        as_set(&busy.create_in_default),
+        "exactly the five attempts of the claimed op in the claimer's group are looked up, not the other op's \
+         three nor the other group's two ({} others)",
+        busy.others.len()
+    );
+}
+
+fn running_places(state: &State, op: &OpId, group_name: &str) -> usize {
+    state
+        .places
+        .running(op, &crate::state::test_support::group(group_name), |_| true)
+}
+
+#[test]
+fn the_place_of_an_unlimited_attempt_leaves_the_set_when_a_result_ends_it() {
+    let mut busy = busy();
+    let ended = busy.create_in_default[0].clone();
+    assert_eq!(running_places(&busy.state, &create(), "default"), 5);
+
+    busy.state
+        .complete(
+            &ended,
+            AttemptResult::Ok {
+                result: bytes::Bytes::from_static(b"done"),
+            },
+            &Next::Final,
+            ts(50),
+        )
+        .unwrap();
+
+    assert_eq!(running_places(&busy.state, &create(), "default"), 4);
+    assert_eq!(
+        running_places(&busy.state, &blue(), "default"),
+        3,
+        "and no other op's place with it"
+    );
+}
+
+#[test]
+fn the_place_of_an_unlimited_attempt_leaves_the_set_when_a_final_error_ends_it() {
+    let mut busy = busy();
+    let ended = busy.create_in_default[0].clone();
+
+    busy.state
+        .complete(
+            &ended,
+            crate::state::test_support::app_error_result(false),
+            &Next::Final,
+            ts(50),
+        )
+        .unwrap();
+
+    assert_eq!(running_places(&busy.state, &create(), "default"), 4);
+    assert_eq!(running_places(&busy.state, &blue(), "default"), 3);
+}
+
+#[test]
+fn the_place_of_an_unlimited_attempt_leaves_the_set_when_its_error_schedules_a_retry() {
+    let mut busy = busy();
+    let ended = busy.create_in_default[0].clone();
+
+    busy.state
+        .complete(
+            &ended,
+            crate::state::test_support::app_error_result(true),
+            &Next::RetryAt(ts(60)),
+            ts(50),
+        )
+        .unwrap();
+
+    assert_eq!(
+        running_places(&busy.state, &create(), "default"),
+        4,
+        "a retry is a new attempt that waits for its time: the one that failed runs no more"
+    );
+}
+
+#[test]
+fn the_place_of_an_unlimited_attempt_leaves_the_set_when_its_lost_lease_schedules_a_retry() {
+    let mut busy = busy();
+    let lost = busy.create_in_default[0].clone();
+
+    busy.state
+        .resolve(
+            &Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Attempt(lost),
+                next: Next::RetryAt(ts(300)),
+            },
+            ts(200),
+        )
+        .unwrap();
+
+    assert_eq!(running_places(&busy.state, &create(), "default"), 4);
+}
+
+#[test]
+fn the_place_of_an_unlimited_attempt_whose_lease_lapsed_leaves_the_set_when_the_lease_is_lost() {
+    let mut busy = busy();
+    let lost = busy.create_in_default[0].clone();
+
+    busy.state
+        .resolve(
+            &Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Attempt(lost),
+                next: Next::Final,
+            },
+            ts(200),
+        )
+        .unwrap();
+
+    assert_eq!(running_places(&busy.state, &create(), "default"), 4);
+}
+
+#[test]
+fn a_claim_of_a_call_with_a_group_limit_forgets_the_places_of_its_op_whose_lease_lapsed() {
+    let mut busy = busy();
+    let call = with_group_limit(new_call(&create(), ts(5_000)), 10);
+    queue_create(&mut busy.state, &call);
+    busy.state
+        .membership
+        .register(busy.registration.clone(), ts(190))
+        .unwrap();
+
+    let claimed = busy
+        .state
+        .claim(
+            claim_request(&busy.registration, "claim-after-the-leases", 1),
+            ts(200),
+        )
+        .unwrap();
+
+    assert_eq!(claimed_attempts(&claimed), vec![attempt(call.call_id, 1)]);
+    assert_eq!(
+        running_places(&busy.state, &create(), "default"),
+        1,
+        "the five lapsed attempts are forgotten and the claimed one is the place left"
+    );
+    assert_eq!(
+        running_places(&busy.state, &blue(), "default"),
+        3,
+        "another op's lapsed places are not this claim's to forget"
     );
 }

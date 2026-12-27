@@ -341,7 +341,7 @@ pub async fn f435_a_call_that_is_not_admitted_is_only_dispatched<F: BackendFacto
     let r = responder(backend, "s1", GROUP_NAME, std::slice::from_ref(&create), 3).await?;
     let call = admitted(backend, &create).await?;
     let until = super::samples::later(backend.now().await?, Duration::from_secs(60));
-    backend.wait(&call.call_id, until, None).await?;
+    backend.wait_one(&call.call_id, until, None).await?;
 
     let (transition, because) = only_dispatched(combined(backend, &call, &r, "claim-1").await?)?;
 

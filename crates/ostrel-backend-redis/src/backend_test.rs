@@ -6,8 +6,8 @@ use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AppendResult, AttemptProgress, AttemptState, CallFilter, CallSelector,
     CallState, CallSummary, CancelRequest, CancelResult, Capabilities, Claimed, ClusterCounts,
-    Made, NewCall, Page, Paged, ResolveReason, ResolveTarget, StateFilter, StreamDirection,
-    StreamItem, StreamRef, Transition,
+    Deregistration, DispatchedClaim, GroupInfo, LocalClaim, Made, NewCall, Page, Paged,
+    ResolveReason, ResolveTarget, StateFilter, StreamDirection, StreamItem, StreamRef, Transition,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, ManualClock, check_layout};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName};
@@ -215,9 +215,9 @@ async fn migrate_writes_the_layout_version() {
 
     backend.migrate(LAYOUT_VERSION).await.unwrap();
 
-    assert_eq!(backend.layout_version().await.unwrap(), Some(2));
+    assert_eq!(backend.layout_version().await.unwrap(), Some(3));
     let stored: String = redis.admin().await.get("test:meta:layout").await.unwrap();
-    assert_eq!(stored, "2");
+    assert_eq!(stored, "3");
 }
 
 #[tokio::test]
@@ -228,7 +228,7 @@ async fn migrate_is_idempotent() {
     backend.migrate(LAYOUT_VERSION).await.unwrap();
     backend.migrate(LAYOUT_VERSION).await.unwrap();
 
-    assert_eq!(backend.layout_version().await.unwrap(), Some(2));
+    assert_eq!(backend.layout_version().await.unwrap(), Some(3));
     assert_eq!(stored_keys(&redis).await, ["test:meta:layout"]);
 }
 
@@ -236,7 +236,7 @@ async fn migrate_is_idempotent() {
 async fn migrate_rejects_a_layout_this_node_does_not_support_and_writes_nothing() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
-    for to in [0, 1, 3] {
+    for to in [0, 1, 2, 4] {
         let error = backend.migrate(to).await.unwrap_err();
 
         let BackendError::Invalid { detail } = &error else {
@@ -244,26 +244,26 @@ async fn migrate_rejects_a_layout_this_node_does_not_support_and_writes_nothing(
         };
         assert_eq!(
             detail,
-            &format!("cannot migrate to layout {to}: this node supports layout 2 only")
+            &format!("cannot migrate to layout {to}: this node supports layout 3 only")
         );
     }
     assert_eq!(backend.layout_version().await.unwrap(), None);
 }
 
 #[tokio::test]
-async fn migrate_moves_layout_one_to_layout_two_and_writes_nothing_else() {
+async fn migrate_moves_layout_two_to_layout_three_and_writes_nothing_else() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
     redis
         .admin()
         .await
-        .set::<_, _, ()>("test:meta:layout", "1")
+        .set::<_, _, ()>("test:meta:layout", "2")
         .await
         .unwrap();
 
     backend.migrate(LAYOUT_VERSION).await.unwrap();
 
-    assert_eq!(backend.layout_version().await.unwrap(), Some(2));
+    assert_eq!(backend.layout_version().await.unwrap(), Some(3));
     assert_eq!(
         check_layout(backend.layout_version().await.unwrap()),
         Ok(())
@@ -278,7 +278,7 @@ async fn migrate_never_downgrades_a_newer_layout() {
     redis
         .admin()
         .await
-        .set::<_, _, ()>("test:meta:layout", "3")
+        .set::<_, _, ()>("test:meta:layout", "4")
         .await
         .unwrap();
     let error = backend.migrate(LAYOUT_VERSION).await.unwrap_err();
@@ -288,14 +288,14 @@ async fn migrate_never_downgrades_a_newer_layout() {
     };
     assert_eq!(
         detail,
-        "the backend layout 3 is newer than layout 2; a migration never downgrades"
+        "the backend layout 4 is newer than layout 3; a migration never downgrades"
     );
-    assert_eq!(backend.layout_version().await.unwrap(), Some(3));
+    assert_eq!(backend.layout_version().await.unwrap(), Some(4));
     assert_eq!(
         check_layout(backend.layout_version().await.unwrap()),
         Err(LayoutCheckError::Newer {
-            found: 3,
-            supported: 2
+            found: 4,
+            supported: 3
         })
     );
 }
@@ -348,7 +348,7 @@ async fn backends_with_different_prefixes_do_not_share_state() {
 
     first.migrate(LAYOUT_VERSION).await.unwrap();
 
-    assert_eq!(first.layout_version().await.unwrap(), Some(2));
+    assert_eq!(first.layout_version().await.unwrap(), Some(3));
     assert_eq!(second.layout_version().await.unwrap(), None);
 }
 
@@ -1048,7 +1048,8 @@ async fn a_call_admitted_without_a_stored_pattern_dispatches_naming_the_pattern_
         let redis = TestRedis::start().await;
         let backend = connect(&redis).await;
         let call = admit_as_an_earlier_build_did(&redis, &backend, pattern).await;
-        let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+        let queue_expires_at =
+            Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
 
         let dispatched = backend
             .dispatch(&call.call_id, to_default(queue_expires_at))
@@ -1307,7 +1308,7 @@ async fn waiting_for(redis: &TestRedis, backend: &RedisBackend, wait_micros: i64
     call.deadline = Ts::try_from(redis_time_micros(redis).await + 60_000_000).unwrap();
     backend.admit(call.clone()).await.unwrap();
     let until = Ts::try_from(redis_time_micros(redis).await + wait_micros).unwrap();
-    backend.wait(&call.call_id, until, None).await.unwrap();
+    backend.wait_one(&call.call_id, until, None).await.unwrap();
     call
 }
 
@@ -1354,7 +1355,8 @@ async fn a_call_is_in_the_waiting_index_of_its_op_from_its_wait_until_it_leaves_
         "every waiting call is in the index of its op"
     );
 
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     backend
         .dispatch(&dispatched.call_id, to_default(queue_expires_at))
         .await
@@ -1576,7 +1578,8 @@ async fn the_counts_of_the_cluster_rest_on_an_index_of_calls_in_flight_and_an_in
     );
     assert_eq!(queues().await, Vec::<String>::new());
 
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
         .await
@@ -1832,7 +1835,8 @@ async fn dispatch_enqueues_the_invocation_in_its_group_queue_with_its_queue_entr
     let call = sample_call();
     let call_key = format!("test:call:{}", call.call_id);
     backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
 
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
@@ -1888,7 +1892,8 @@ async fn claim_takes_the_invocation_out_of_its_queue_and_keeps_the_claim_for_rep
     let call = sample_call();
     let call_key = format!("test:call:{}", call.call_id);
     backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
         .await
@@ -1940,7 +1945,8 @@ async fn claim_drops_an_invocation_whose_call_has_moved_on() {
     for (claim, (field, value)) in moved_on.into_iter().enumerate() {
         let call = sample_call();
         backend.admit(call.clone()).await.unwrap();
-        let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+        let queue_expires_at =
+            Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
         backend
             .dispatch(&call.call_id, to_default(queue_expires_at))
             .await
@@ -2029,7 +2035,8 @@ async fn dispatch_and_claim_publish_on_the_channels_of_the_call_and_its_queue() 
         .subscribe(&[Channel::Call(call.call_id)])
         .await
         .unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
 
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
@@ -2089,7 +2096,8 @@ async fn run_call(redis: &TestRedis, backend: &RedisBackend, call: &NewCall) -> 
     let r = registration("default");
     backend.register(r.clone()).await.unwrap();
     backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
         .await
@@ -2285,7 +2293,10 @@ mod test_clock {
 
     const LIMIT: i64 = 9_007_199_254_740_992;
 
-    async fn connect_at(redis: &TestRedis, now: i64) -> (RedisBackend, Arc<ManualClock>) {
+    pub(super) async fn connect_at(
+        redis: &TestRedis,
+        now: i64,
+    ) -> (RedisBackend, Arc<ManualClock>) {
         let clock = Arc::new(ManualClock::new(Ts::try_from(now).unwrap()));
         let backend = RedisBackend::connect_with_clock(redis.settings(PREFIX), Arc::clone(&clock))
             .await
@@ -2322,6 +2333,52 @@ mod test_clock {
         let reading = connect(&redis).await.now().await.unwrap().unix_micros();
 
         crate::test_support::assert_is_a_wall_clock_reading(reading);
+    }
+
+    /// The count of `members` and of a limited claim treat an attempt whose lease has passed as running no more,
+    /// so only the set itself shows that resolving it lost took its place out.
+    #[tokio::test]
+    async fn resolving_a_lost_lease_takes_the_place_of_an_attempt_of_a_call_without_a_limit_out_of_the_set()
+     {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 5_000_000).await;
+        let r = registration("default");
+        backend.register(r.clone()).await.unwrap();
+        let call = sample_call();
+        backend.admit(call.clone()).await.unwrap();
+        let queue_expires_at = Ts::try_from(5_000_000 + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
+        backend
+            .dispatch(&call.call_id, to_default(queue_expires_at))
+            .await
+            .unwrap();
+        let mut request = claim_of(&r, "short-lease", 1);
+        request.lease_ttl = Duration::from_secs(10);
+        let attempt = backend
+            .claim_invocations(request)
+            .await
+            .unwrap()
+            .invocations
+            .pop()
+            .unwrap()
+            .attempt_ref;
+        let member = format!("{}||1", call.call_id);
+        assert_eq!(
+            scored(&redis, GINFLIGHT).await,
+            [(member, 15_000_000)],
+            "the attempt holds a place until its lease ends"
+        );
+
+        clock.advance(Duration::from_secs(10)).unwrap();
+        backend
+            .resolve(Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Attempt(attempt),
+                next: Next::Final,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(scored(&redis, GINFLIGHT).await, []);
     }
 
     #[tokio::test]
@@ -3117,7 +3174,7 @@ mod test_clock {
         call.deadline = Ts::try_from(4_000_000_000_000_000).unwrap();
         backend.admit(call.clone()).await.unwrap();
         let until = Ts::try_from(clock.now().unix_micros() + 5_000_000).unwrap();
-        backend.wait(&call.call_id, until, None).await.unwrap();
+        backend.wait_one(&call.call_id, until, None).await.unwrap();
         let removed: i64 = redis
             .admin()
             .await
@@ -3364,7 +3421,8 @@ async fn a_redelivery_queues_the_next_attempt_and_the_dispatch_that_follows_a_re
     let backend = connect(&redis).await;
     let call = sample_call();
     let attempt = run_call(&redis, &backend, &call).await;
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
 
     backend
         .complete(
@@ -3454,6 +3512,9 @@ async fn stale_entries_count_against_the_bound_and_are_deleted_where_the_claim_p
     assert_eq!(scored(&redis, QUEUE).await.len(), 0);
 }
 
+/// A queue expiry no machine reaches while a test runs: two hours, where the slowest failure bound is minutes.
+const QUEUE_EXPIRY_OUT_OF_REACH: i64 = 7_200_000_000;
+
 const GINFLIGHT: &str = "test:ginflight:acme.orders.v1.Orders/Create:default";
 
 fn limited_call(limit: u32) -> NewCall {
@@ -3469,7 +3530,8 @@ fn limited_call(limit: u32) -> NewCall {
 
 async fn queue_for_default(redis: &TestRedis, backend: &RedisBackend, call: &NewCall) {
     backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
         .await
@@ -3666,7 +3728,8 @@ async fn a_unicast_call_is_stored_with_no_field_of_a_broadcast_and_is_read_whole
     let call = sample_call();
     let call_key = format!("test:call:{}", call.call_id);
     backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
         .await
@@ -3835,7 +3898,8 @@ async fn a_claim_gives_the_attempt_the_span_id_of_its_dispatch_and_the_call_keep
     let r = registration("default");
     backend.register(r.clone()).await.unwrap();
     backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
         .await
@@ -4058,4 +4122,677 @@ async fn a_revision_sweep_leaves_the_latest_revision_where_one_revision_is_retai
         .map(|meta| meta.revision.get())
         .collect();
     assert_eq!(kept, vec![3]);
+}
+
+/// How many times the server ran each command since its statistics were reset, less what the test and the
+/// connections' own upkeep run (`INFO`, `CONFIG`, `PING`, `CLIENT`, `HELLO`).
+async fn commands_run(redis: &TestRedis) -> BTreeMap<String, u64> {
+    let stats: String = redis::cmd("INFO")
+        .arg("commandstats")
+        .query_async(&mut redis.admin().await)
+        .await
+        .unwrap();
+    stats
+        .lines()
+        .filter_map(|line| line.strip_prefix("cmdstat_"))
+        .filter_map(|line| {
+            let (name, rest) = line.split_once(':')?;
+            let calls = rest.strip_prefix("calls=")?.split(',').next()?;
+            Some((name.to_owned(), calls.parse().unwrap()))
+        })
+        .filter(|(name, _)| !["info", "config", "ping", "client", "hello"].contains(&name.as_str()))
+        .collect()
+}
+
+async fn reset_commands_run(redis: &TestRedis) {
+    redis::cmd("CONFIG")
+        .arg("RESETSTAT")
+        .query_async::<()>(&mut redis.admin().await)
+        .await
+        .unwrap();
+}
+
+/// The commands the server runs for `step`, which starts from reset statistics.
+async fn commands_of<F: Future<Output = ()>>(redis: &TestRedis, step: F) -> BTreeMap<String, u64> {
+    reset_commands_run(redis).await;
+    step.await;
+    commands_run(redis).await
+}
+
+fn local_claim_of(r: &Registration, claim_id: &str) -> LocalClaim {
+    LocalClaim {
+        claim_id: ClaimId::try_from(claim_id).unwrap(),
+        reg_id: r.reg_id,
+        session_id: r.session_id.clone(),
+        node_id: r.node_id,
+        lease_ttl: Duration::from_secs(30),
+    }
+}
+
+/// A registration of the default group that can claim as many as the tests run.
+fn roomy_registration() -> Registration {
+    Registration {
+        capacity: 200,
+        ..registration("default")
+    }
+}
+
+/// Queues `count` calls without a group limit for the default group and has `r` claim them all.
+async fn run_unlimited(
+    redis: &TestRedis,
+    backend: &RedisBackend,
+    r: &Registration,
+    count: u32,
+    claim_id: &str,
+) -> Vec<AttemptRef> {
+    for _ in 0..count {
+        queue_for_default(redis, backend, &sample_call()).await;
+    }
+    let claimed = backend
+        .claim_invocations(claim_of(r, claim_id, count))
+        .await
+        .unwrap();
+    assert_eq!(claimed.invocations.len(), usize::try_from(count).unwrap());
+    claimed
+        .invocations
+        .into_iter()
+        .map(|invocation| invocation.attempt_ref)
+        .collect()
+}
+
+const RUNNING_ATTEMPTS: u32 = 60;
+
+/// The server runs the same commands for a claim of a call without a group limit whether no attempt of its op runs
+/// in the group or sixty do: the claim reads no member of the group's set, since no limit asks for the count. The
+/// first attempt is claimed and ended before anything is counted, so that loading the scripts is not counted.
+#[tokio::test]
+async fn a_claim_of_a_call_without_a_group_limit_runs_the_same_commands_whatever_runs_in_the_group()
+{
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = roomy_registration();
+    backend.register(r.clone()).await.unwrap();
+    let warm_up = run_unlimited(&redis, &backend, &r, 1, "warm-up").await;
+    backend
+        .complete(
+            &warm_up[0],
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    queue_for_default(&redis, &backend, &sample_call()).await;
+    let with_none = commands_of(&redis, async {
+        let claimed = backend
+            .claim_invocations(claim_of(&r, "claim-with-none", 1))
+            .await
+            .unwrap();
+        assert_eq!(claimed.invocations.len(), 1);
+    })
+    .await;
+
+    run_unlimited(&redis, &backend, &r, RUNNING_ATTEMPTS, "claim-of-many").await;
+    queue_for_default(&redis, &backend, &sample_call()).await;
+    let with_many = commands_of(&redis, async {
+        let claimed = backend
+            .claim_invocations(claim_of(&r, "claim-with-many", 1))
+            .await
+            .unwrap();
+        assert_eq!(claimed.invocations.len(), 1);
+    })
+    .await;
+
+    assert_eq!(
+        with_many, with_none,
+        "a claim runs the same commands with sixty attempts of the op running in the group as with none"
+    );
+}
+
+/// As for a claim: the step that dispatches and claims reads no member of the group's set for a call without a
+/// group limit.
+#[tokio::test]
+async fn a_dispatch_and_claim_of_a_call_without_a_group_limit_runs_the_same_commands_whatever_runs_in_the_group()
+ {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = roomy_registration();
+    backend.register(r.clone()).await.unwrap();
+    let warm_up = sample_call();
+    backend.admit(warm_up.clone()).await.unwrap();
+    let queue_expires_at =
+        Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
+    let claimed = backend
+        .dispatch_and_claim(
+            &warm_up.call_id,
+            to_default(queue_expires_at),
+            local_claim_of(&r, "warm-up"),
+        )
+        .await
+        .unwrap();
+    let DispatchedClaim::Claimed { invocation, .. } = claimed else {
+        panic!("the warm-up step claims its call: {claimed:?}");
+    };
+    backend
+        .complete(
+            &invocation.attempt_ref,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    let measure = async |claim_id: &str| {
+        let call = sample_call();
+        backend.admit(call.clone()).await.unwrap();
+        let queue_expires_at =
+            Ts::try_from(redis_time_micros(&redis).await + QUEUE_EXPIRY_OUT_OF_REACH).unwrap();
+        commands_of(&redis, async {
+            let step = backend
+                .dispatch_and_claim(
+                    &call.call_id,
+                    to_default(queue_expires_at),
+                    local_claim_of(&r, claim_id),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(step, DispatchedClaim::Claimed { .. }), "{step:?}");
+        })
+        .await
+    };
+    let with_none = measure("step-with-none").await;
+    run_unlimited(&redis, &backend, &r, RUNNING_ATTEMPTS, "claim-of-many").await;
+    let with_many = measure("step-with-many").await;
+
+    assert_eq!(
+        with_many, with_none,
+        "the step runs the same commands with sixty attempts of the op running in the group as with none"
+    );
+}
+
+/// A claim of a call without a group limit keeps the set bounded by live leases with one range removal by score,
+/// and reads no member's call: a member whose lease holds stays, whatever its call, as the count that would drop
+/// it is not asked for.
+#[tokio::test]
+async fn a_claim_without_a_group_limit_drops_the_lapsed_members_by_score_and_reads_no_member() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = registration("default");
+    backend.register(r.clone()).await.unwrap();
+    let now = redis_time_micros(&redis).await;
+    let (lapsed, leased_of_a_gone_call) = (
+        "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f||1",
+        "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e70||1",
+    );
+    let mut admin = redis.admin().await;
+    let _: () = admin.zadd(GINFLIGHT, lapsed, now - 1).await.unwrap();
+    let _: () = admin
+        .zadd(GINFLIGHT, leased_of_a_gone_call, now + 3_600_000_000)
+        .await
+        .unwrap();
+    let call = sample_call();
+    queue_for_default(&redis, &backend, &call).await;
+
+    let claimed = backend
+        .claim_invocations(claim_of(&r, "claim-without-a-limit", 1))
+        .await
+        .unwrap();
+
+    assert_eq!(claimed.invocations.len(), 1);
+    let members: BTreeSet<String> = scored(&redis, GINFLIGHT)
+        .await
+        .into_iter()
+        .map(|(member, _)| member)
+        .collect();
+    assert_eq!(
+        members,
+        BTreeSet::from([
+            format!("{}||1", call.call_id),
+            leased_of_a_gone_call.to_owned()
+        ]),
+        "the lapsed member left, the member whose lease holds stayed though its call is gone, and the new attempt entered"
+    );
+}
+
+mod members_read {
+    use std::time::Duration;
+
+    use ostrel_backend::types::RegRenewal;
+
+    use super::test_clock::connect_at;
+    use super::*;
+
+    const INFO: &str = "test:member_info:acme.orders.v1.Orders/Create";
+    const MEMBERS: &str = "test:members:acme.orders.v1.Orders/Create";
+    const START: i64 = 1_000;
+    const FIRST_LEASE_END: i64 = START + 30_000_000;
+
+    async fn connect_at_start(redis: &TestRedis) -> (RedisBackend, Arc<ManualClock>) {
+        connect_at(redis, START).await
+    }
+
+    fn info_of(credits: u32, node: NodeId, lease_end: i64) -> String {
+        format!("{credits}\u{1f}{node}\u{1f}{lease_end}")
+    }
+
+    async fn info_entries(redis: &TestRedis) -> BTreeMap<String, String> {
+        text_hash(redis, INFO).await
+    }
+
+    async fn drop_registration_hash(redis: &TestRedis, r: &Registration) {
+        redis
+            .admin()
+            .await
+            .del::<_, ()>(format!("test:reg:{}", r.reg_id))
+            .await
+            .unwrap();
+    }
+
+    /// What an earlier build's renewal does: it moves the registration and the member, and knows no entry.
+    async fn renew_as_an_earlier_build_did(
+        redis: &TestRedis,
+        r: &Registration,
+        credits: u32,
+        lease_end: i64,
+    ) {
+        let mut admin = redis.admin().await;
+        admin
+            .hset_multiple::<_, _, _, ()>(
+                format!("test:reg:{}", r.reg_id),
+                &[
+                    ("advertised_credits", credits.to_string()),
+                    ("expires_at", lease_end.to_string()),
+                ],
+            )
+            .await
+            .unwrap();
+        admin
+            .zadd::<_, _, _, ()>(MEMBERS, members_entry("blue", r.reg_id), lease_end)
+            .await
+            .unwrap();
+    }
+
+    fn summary(groups: &[GroupInfo]) -> Vec<(u32, u64, u64)> {
+        groups
+            .iter()
+            .map(|info| {
+                (
+                    info.live_registrations,
+                    info.advertised_credits,
+                    info.local_credits,
+                )
+            })
+            .collect()
+    }
+
+    /// The read of the members of an op runs the same commands whether one registration serves it or sixty do:
+    /// what it reads of each registration is stored beside the op's members, not fetched from each registration.
+    #[tokio::test]
+    async fn the_members_read_runs_the_same_commands_whatever_number_of_registrations_serve_the_op()
+    {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at_start(&redis).await;
+        let asker = NodeId::generate();
+        backend.register(registration("blue")).await.unwrap();
+        backend.members(&create(), &asker).await.unwrap();
+        let with_one = commands_of(&redis, async {
+            let groups = backend.members(&create(), &asker).await.unwrap();
+            assert_eq!(groups[0].live_registrations, 1);
+        })
+        .await;
+
+        for _ in 1..60 {
+            backend.register(registration("blue")).await.unwrap();
+        }
+        let with_sixty = commands_of(&redis, async {
+            let groups = backend.members(&create(), &asker).await.unwrap();
+            assert_eq!(groups[0].live_registrations, 60);
+        })
+        .await;
+
+        assert_eq!(
+            with_sixty, with_one,
+            "the read runs the same commands with sixty registrations on the op as with one"
+        );
+    }
+
+    #[tokio::test]
+    async fn register_stores_the_credits_node_and_lease_end_of_each_members_entry_of_every_op() {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at_start(&redis).await;
+        let other_op: OpId = "acme.orders.v1.Orders/Cancel".parse().unwrap();
+        let r = Registration {
+            ops: vec![create(), other_op],
+            ..registration("blue")
+        };
+
+        backend.register(r.clone()).await.unwrap();
+
+        let expected =
+            BTreeMap::from([(r.reg_id.to_string(), info_of(4, r.node_id, FIRST_LEASE_END))]);
+        assert_eq!(info_entries(&redis).await, expected);
+        assert_eq!(
+            text_hash(&redis, "test:member_info:acme.orders.v1.Orders/Cancel").await,
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn registering_again_on_another_node_moves_the_local_slice_with_it() {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at_start(&redis).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        let moved = Registration {
+            node_id: NodeId::generate(),
+            ..r.clone()
+        };
+
+        backend.register(moved.clone()).await.unwrap();
+
+        assert_eq!(
+            info_entries(&redis).await,
+            BTreeMap::from([(
+                r.reg_id.to_string(),
+                info_of(4, moved.node_id, FIRST_LEASE_END)
+            )])
+        );
+        let groups = backend.members(&create(), &moved.node_id).await.unwrap();
+        assert_eq!(
+            (groups[0].local_registrations, groups[0].local_credits),
+            (1, 4)
+        );
+        let groups = backend.members(&create(), &r.node_id).await.unwrap();
+        assert_eq!(
+            (groups[0].local_registrations, groups[0].local_credits),
+            (0, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_renewal_stores_the_credits_and_lease_end_it_makes_and_the_members_read_reports_them()
+    {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at_start(&redis).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        clock.advance(Duration::from_secs(10)).unwrap();
+
+        backend
+            .renew(
+                &r.session_id,
+                &[RegRenewal {
+                    reg_id: r.reg_id,
+                    advertised_credits: 2,
+                }],
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            info_entries(&redis).await,
+            BTreeMap::from([(
+                r.reg_id.to_string(),
+                info_of(2, r.node_id, FIRST_LEASE_END + 10_000_000)
+            )])
+        );
+        let groups = backend.members(&create(), &r.node_id).await.unwrap();
+        assert_eq!(
+            (groups[0].advertised_credits, groups[0].local_credits),
+            (2, 2)
+        );
+    }
+
+    #[tokio::test]
+    async fn deregister_removes_its_own_entry_and_leaves_the_others() {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at_start(&redis).await;
+        let leaving = registration("blue");
+        let staying = registration("blue");
+        backend.register(leaving.clone()).await.unwrap();
+        backend.register(staying.clone()).await.unwrap();
+
+        backend.deregister(&leaving.reg_id).await.unwrap();
+
+        assert_eq!(
+            info_entries(&redis).await,
+            BTreeMap::from([(
+                staying.reg_id.to_string(),
+                info_of(4, staying.node_id, FIRST_LEASE_END)
+            )])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_without_a_stored_entry_is_read_from_its_registration_and_its_entry_is_restored()
+     {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at_start(&redis).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        redis.admin().await.del::<_, ()>(INFO).await.unwrap();
+
+        let groups = backend.members(&create(), &r.node_id).await.unwrap();
+
+        assert_eq!(summary(&groups), [(1, 4, 4)]);
+        assert_eq!(
+            info_entries(&redis).await,
+            BTreeMap::from([(r.reg_id.to_string(), info_of(4, r.node_id, FIRST_LEASE_END))])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_without_an_entry_whose_registration_is_gone_is_not_counted() {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at_start(&redis).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        redis.admin().await.del::<_, ()>(INFO).await.unwrap();
+        drop_registration_hash(&redis, &r).await;
+
+        assert_eq!(
+            backend.members(&create(), &r.node_id).await.unwrap(),
+            Vec::new()
+        );
+    }
+
+    /// The declared change of the read: what it reports of a member comes from the entry, so a registration
+    /// whose hash is gone while its lease holds still counts, as an attempt whose call is gone counts in the
+    /// running count.
+    #[tokio::test]
+    async fn a_member_with_an_entry_counts_while_its_lease_holds_though_its_registration_is_gone() {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at_start(&redis).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        drop_registration_hash(&redis, &r).await;
+
+        let groups = backend.members(&create(), &r.node_id).await.unwrap();
+
+        assert_eq!(summary(&groups), [(1, 4, 4)]);
+    }
+
+    #[tokio::test]
+    async fn a_lapsed_member_is_not_read_and_its_entry_stays_until_its_registration_is_swept() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at_start(&redis).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        clock.advance(Duration::from_secs(30)).unwrap();
+
+        assert_eq!(
+            backend.members(&create(), &r.node_id).await.unwrap(),
+            Vec::new()
+        );
+        assert_eq!(
+            info_entries(&redis).await,
+            BTreeMap::from([(r.reg_id.to_string(), info_of(4, r.node_id, FIRST_LEASE_END))]),
+            "the read drops the member and leaves its entry to the sweep of the registration"
+        );
+
+        assert_eq!(
+            backend.sweep(SweepKind::Registrations, 10).await.unwrap(),
+            1
+        );
+        assert_eq!(info_entries(&redis).await, BTreeMap::new());
+    }
+
+    #[tokio::test]
+    async fn the_entry_of_a_lapsed_lease_goes_with_its_registration_when_it_is_swept() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at_start(&redis).await;
+        let lapsing = registration("blue");
+        backend.register(lapsing.clone()).await.unwrap();
+        clock.advance(Duration::from_secs(20)).unwrap();
+        let staying = registration("blue");
+        backend.register(staying.clone()).await.unwrap();
+        clock.advance(Duration::from_secs(10)).unwrap();
+
+        assert_eq!(
+            backend.sweep(SweepKind::Registrations, 10).await.unwrap(),
+            1
+        );
+
+        assert_eq!(
+            info_entries(&redis).await,
+            BTreeMap::from([(
+                staying.reg_id.to_string(),
+                info_of(4, staying.node_id, FIRST_LEASE_END + 20_000_000)
+            )])
+        );
+    }
+
+    /// Native expiry cannot be reached under the injected clock, so the state it leaves, a registration hash
+    /// that is gone while its listing entries stay, is made by deleting the hash.
+    #[tokio::test]
+    async fn deregistering_a_registration_its_native_expiry_deleted_removes_its_entry_and_member() {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at_start(&redis).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        drop_registration_hash(&redis, &r).await;
+
+        assert_eq!(
+            backend.deregister(&r.reg_id).await.unwrap(),
+            Deregistration::Absent
+        );
+
+        assert_eq!(stored_keys(&redis).await, Vec::<String>::new());
+    }
+
+    /// As above, the hash deleted stands for the native expiry.
+    #[tokio::test]
+    async fn registering_again_with_other_ops_after_the_native_expiry_leaves_no_entry_of_the_old_ops()
+     {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at_start(&redis).await;
+        let other_op: OpId = "acme.orders.v1.Orders/Cancel".parse().unwrap();
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        drop_registration_hash(&redis, &r).await;
+        let again = Registration {
+            ops: vec![other_op],
+            ..r.clone()
+        };
+
+        backend.register(again).await.unwrap();
+
+        assert_eq!(info_entries(&redis).await, BTreeMap::new());
+        assert_eq!(scored(&redis, MEMBERS).await, []);
+        assert_eq!(
+            text_hash(&redis, "test:member_info:acme.orders.v1.Orders/Cancel").await,
+            BTreeMap::from([(r.reg_id.to_string(), info_of(4, r.node_id, FIRST_LEASE_END))])
+        );
+    }
+
+    /// An earlier build renews the registration and the member but never the entry: the entry still names the
+    /// lease it was written for, so the read does not trust it and reports the registration, then rewrites it.
+    #[tokio::test]
+    async fn an_entry_written_for_an_earlier_lease_is_not_trusted_and_is_rewritten_from_the_registration()
+     {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at_start(&redis).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        let renewed_end = FIRST_LEASE_END + 5_000_000;
+        renew_as_an_earlier_build_did(&redis, &r, 0, renewed_end).await;
+
+        let groups = backend.members(&create(), &r.node_id).await.unwrap();
+
+        assert_eq!(summary(&groups), [(1, 0, 0)]);
+        assert_eq!(
+            info_entries(&redis).await,
+            BTreeMap::from([(r.reg_id.to_string(), info_of(0, r.node_id, renewed_end))])
+        );
+    }
+
+    #[tokio::test]
+    async fn an_entry_of_the_current_lease_is_reported_as_stored_until_a_renewal_rewrites_it() {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at_start(&redis).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        redis
+            .admin()
+            .await
+            .hset::<_, _, _, ()>(
+                INFO,
+                r.reg_id.to_string(),
+                info_of(9, r.node_id, FIRST_LEASE_END),
+            )
+            .await
+            .unwrap();
+
+        let before = backend.members(&create(), &r.node_id).await.unwrap();
+        backend
+            .renew(
+                &r.session_id,
+                &[RegRenewal {
+                    reg_id: r.reg_id,
+                    advertised_credits: 1,
+                }],
+            )
+            .await
+            .unwrap();
+        let after = backend.members(&create(), &r.node_id).await.unwrap();
+
+        assert_eq!(summary(&before), [(1, 9, 9)]);
+        assert_eq!(summary(&after), [(1, 1, 1)]);
+    }
+
+    #[tokio::test]
+    async fn a_malformed_entry_is_read_as_a_missing_one_and_rewritten() {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at_start(&redis).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        let good = info_of(4, r.node_id, FIRST_LEASE_END);
+        for malformed in [
+            "no separator".to_owned(),
+            format!("many\u{1f}{}\u{1f}{FIRST_LEASE_END}", r.node_id),
+            format!("4\u{1f}{}\u{1f}later", r.node_id),
+            format!("4\u{1f}{}", r.node_id),
+            String::new(),
+        ] {
+            redis
+                .admin()
+                .await
+                .hset::<_, _, _, ()>(INFO, r.reg_id.to_string(), &malformed)
+                .await
+                .unwrap();
+
+            let groups = backend.members(&create(), &r.node_id).await.unwrap();
+
+            assert_eq!(summary(&groups), [(1, 4, 4)], "{malformed:?}");
+            assert_eq!(
+                info_entries(&redis).await,
+                BTreeMap::from([(r.reg_id.to_string(), good.clone())]),
+                "{malformed:?}"
+            );
+        }
+    }
 }

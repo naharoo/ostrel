@@ -77,12 +77,23 @@ pub trait Backend: Send + Sync + 'static {
         //          | Throttled{quota, retry_after}
         // `made` is Made::New for the admission this request made and Made::Replay for a call id sent again;
         // an Attached or Conflict answer is kept until the deadline of the call it answered, to be replayed
-    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition>;
-        // ADMITTED → WAITING, or WAITING → WAITING (re-schedule, stale-checked); the call keeps `until` as its
-        // `wait_until`; Wait expiry at recheck_at.unwrap_or(until); removes Dispatch entry
-        // Transition::Applied(Moved) | Stale (unknown, expired or in another state); the same `until` and due time
-        // sent again for a waiting call is a replay (moved.made = Replay), anything else a new re-schedule, also while
-        // a reaper holds the entry. A re-check after `until`, or an `until` after the call's deadline → Invalid
+    async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>>;
+        // WaitEntry{call, until, recheck_at: Option<Ts>}: one call to have wait. A batch of one to WAIT_BATCH_BOUND (128) entries,
+        // answered with exactly one WaitAnswer per entry, in the order sent. Each entry is its own atomic step, made in that order,
+        // so an entry sees the calls as the entries before it left them (a call named twice is a start and then a replay or a
+        // re-schedule), and its answer is the state after its own step, never a snapshot taken before the batch (F484, F489):
+        // ADMITTED → WAITING, or WAITING → WAITING (re-schedule, stale-checked); the call keeps `until` as its `wait_until`;
+        // Wait expiry at recheck_at.unwrap_or(until); removes Dispatch entry
+        // WaitAnswer::Applied(Moved) | Stale{state: Option<CallState>} (unknown or expired: none; in another state: that state, as when
+        // the call completed meanwhile or another node took it over, and its `Wait` entry is neither renewed nor written, F485 to F487)
+        // | BeyondDeadline{deadline} (`until` after the call's deadline; nothing changes for that entry and the others still apply, F488).
+        // The same `until` and due time sent again for a waiting call is a replay (moved.made = Replay), anything else a new re-schedule,
+        // also while a reaper holds the entry (F490: a batch sent again after a lost answer is answered entry by entry as the replay)
+        // A batch the Backend cannot take whatever its calls is Invalid with nothing written, before any entry is made: an empty batch,
+        // one of more than WAIT_BATCH_BOUND entries, an `until` beyond MAX_BACKEND_TIME_MICROS or a re-check after its `until` (F481 to F483)
+        // A batch that fails while it is made, or whose answer is lost, answers no entry: any prefix of it may or may not have been made, every step is
+        // replay-safe, and the caller sends the batch again (F490, F492); an expired call is answered as one that does not exist (F491)
+        // [SD] The bound and the error semantics: ADR 1414
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition>;
         // per-branch precondition: call not terminal/cancelled and target branch(es) ∈ {ADMITTED, WAITING, BACKOFF}
         // (the call itself may be RUNNING when retrying one broadcast branch). → QUEUED.
@@ -138,6 +149,8 @@ pub trait Backend: Send + Sync + 'static {
         // The group in-flight set counts attempts that are live (stopping ones too) and whose lease has not passed;
         // an invocation taken from the unassigned queue counts against the claimer's group; the check and the entry
         // are one step, so parallel claimers take exactly the limit.
+        // The set is counted only where the claimed call names a limit for the claimer's group; a call without one is
+        // claimed without reading the set's members.
         // Idempotent by claim_id (replay returns the same invocations).
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion>;
         // responder-produced result; rules of §13.5 (first-wins, attempt currency, stopping).
@@ -360,7 +373,7 @@ Transitions that change call state, a transition that ends a branch of a Broadca
 
 A node whose last three admission attempts ended `Ambiguous` or `Internal` (and none was answered in between) refuses the admissions that arrive next before any Backend command, probing the Backend once a second ([§11.1](11-call-lifecycle.md), [ADR 1222](../adr/1222-a-node-whose-backend-stopped-confirming-admissions-refuses-them-ahead-of-it-and-probes-once-an-interval.md)); an attempt the caller's deadline ended counts for neither.
 
-Since every mutating method is idempotent ([§19.1](19-backend-abstraction.md) rule 3), nodes retry both kinds with jittered backoff (max 3 tries, a try the Backend never answers costing once `backend.redis.command_timeout` — up to twice when the connection must be re-established first — or, on Postgres, twice `backend.postgres.command_timeout` before the client drops its connection, and only the call deadline capping the tries [SD], [ADR 0070](../adr/0070-core-admission-and-its-local-backend-fake.md), [ADR 1308](../adr/1308-the-postgres-backend-pools-its-connections-with-deadpool-postgres.md)) using the **same** identifiers (`call_id`, `claim_id`, attempt refs); a call whose policy lists `UNAVAILABLE` keeps retrying its `admit` for as long as its retry rule allows (its `max_attempts`, its backoff and the headroom before its deadline) ([§13.3](13-retries-redelivery.md), [ADR 0114](../adr/0114-the-node-retries-an-admission-as-the-calls-retry-rule-says-where-the-policy-retries-throttled-or-unavailable.md)). If retries are exhausted: for `admit`, see [§11.1](11-call-lifecycle.md) (`UNAVAILABLE` only if the last error is `NotExecuted`, else `INTERNAL/BACKEND_AMBIGUOUS` with the call_id); for `dispatch`, the `Dispatch` watchdog finishes the job; for `claim_invocations`, any invocations claimed but never delivered simply hit their attempt lease (`RESPONDER_LOST`/redelivery) — acceptable because they never reached a handler, and for AT_MOST_ONCE the attempt's `executed` is recorded as `UNKNOWN` conservatively.
+Since every mutating method is idempotent ([§19.1](19-backend-abstraction.md) rule 3), nodes retry both kinds with jittered backoff (max 3 tries, a try the Backend never answers costing once `backend.redis.command_timeout` — up to twice when the connection must be re-established first — or, on Postgres, twice `backend.postgres.command_timeout` before the client drops its connection — for a try that carries reads coalesced into one transaction, a command timeout for each read and one more, up to 33 at the batch's cap of 32, a bound every read of the batch shares — and only the call deadline capping the tries [SD], [ADR 0070](../adr/0070-core-admission-and-its-local-backend-fake.md), [ADR 1308](../adr/1308-the-postgres-backend-pools-its-connections-with-deadpool-postgres.md)) using the **same** identifiers (`call_id`, `claim_id`, attempt refs); a call whose policy lists `UNAVAILABLE` keeps retrying its `admit` for as long as its retry rule allows (its `max_attempts`, its backoff and the headroom before its deadline) ([§13.3](13-retries-redelivery.md), [ADR 0114](../adr/0114-the-node-retries-an-admission-as-the-calls-retry-rule-says-where-the-policy-retries-throttled-or-unavailable.md)). If retries are exhausted: for `admit`, see [§11.1](11-call-lifecycle.md) (`UNAVAILABLE` only if the last error is `NotExecuted`, else `INTERNAL/BACKEND_AMBIGUOUS` with the call_id); for `dispatch`, the `Dispatch` watchdog finishes the job; for `claim_invocations`, any invocations claimed but never delivered simply hit their attempt lease (`RESPONDER_LOST`/redelivery) — acceptable because they never reached a handler, and for AT_MOST_ONCE the attempt's `executed` is recorded as `UNKNOWN` conservatively.
 
 ## 19.6 Conformance suite
 

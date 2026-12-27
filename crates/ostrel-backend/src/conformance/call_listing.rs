@@ -487,7 +487,7 @@ async fn waiting_for_a_responder<B: Backend>(
 ) -> Result<NewCall, ConformanceError> {
     let call = admit_for(backend, op, "client-a", "tenant-a").await?;
     backend
-        .wait(&call.call_id, later(conformance_start(), A_WAIT), None)
+        .wait_one(&call.call_id, later(conformance_start(), A_WAIT), None)
         .await?;
     Ok(call)
 }

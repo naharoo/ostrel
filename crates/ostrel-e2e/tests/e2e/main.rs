@@ -148,6 +148,7 @@ mod silent_node;
 mod spec_metrics;
 mod support;
 mod targeting;
+mod timed_handler;
 mod token_endpoint;
 mod token_limits;
 mod tokens;

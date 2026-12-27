@@ -5,6 +5,7 @@ use redis::{ErrorKind, FromRedisValue, RedisResult, ServerErrorKind};
 use crate::connection::PooledConnection;
 use crate::error::ConnectError;
 use crate::keys::KeyPrefix;
+use crate::script_assembly::SharedLibrary;
 use crate::time::TimeSource;
 use crate::ttl::MAX_EXACT_INTEGER;
 
@@ -183,7 +184,7 @@ impl ScriptName {
         }
     }
 
-    fn body(self) -> &'static str {
+    pub(crate) fn body(self) -> &'static str {
         match self {
             Self::Now => include_str!("scripts/now.lua"),
             Self::Migrate => include_str!("scripts/migrate.lua"),
@@ -287,13 +288,26 @@ pub(crate) struct Script {
 }
 
 impl Script {
-    fn new(name: ScriptName, time: &TimeSource, prefix: &KeyPrefix) -> Self {
+    #[expect(
+        clippy::expect_used,
+        reason = "the scripts are embedded at build time, and a test assembles every one"
+    )]
+    fn new(
+        name: ScriptName,
+        time: &TimeSource,
+        prefix: &KeyPrefix,
+        shared: &SharedLibrary,
+    ) -> Self {
+        let body = name.body();
+        let shared_part = shared
+            .assemble(name.as_str(), body)
+            .expect("every embedded script uses only fields its table has");
         let source = format!(
             "{}\n{}\n{}\n{}",
             time.prelude(prefix),
             constants_prelude(prefix),
-            include_str!("scripts/shared.lua"),
-            name.body()
+            shared_part,
+            body
         );
         let sha = redis::Script::new(&source).get_hash().to_owned();
         Self { source, sha }
@@ -344,11 +358,17 @@ pub(crate) struct Scripts {
 }
 
 impl Scripts {
+    #[expect(
+        clippy::expect_used,
+        reason = "the library and the scripts are embedded at build time, and a test assembles every one"
+    )]
     pub(crate) fn new(time: TimeSource, prefix: &KeyPrefix) -> Self {
+        let shared = SharedLibrary::parse(include_str!("scripts/shared.lua"))
+            .expect("the embedded shared library has only declarations at its top level");
         Self {
             scripts: ScriptName::ALL
                 .into_iter()
-                .map(|name| Script::new(name, &time, prefix))
+                .map(|name| Script::new(name, &time, prefix, &shared))
                 .collect(),
             time,
         }

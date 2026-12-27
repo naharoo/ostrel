@@ -52,9 +52,22 @@ fn decomposition_is_not_run_on_postgres_and_says_why() {
 }
 
 #[test]
+fn the_benchmarks_that_read_what_redis_scripts_ran_are_not_run_on_postgres_and_say_so() {
+    for name in ["claim-cost", "members-share"] {
+        assert_eq!(
+            skipped(name),
+            Some(
+                "it counts the commands and the time of Redis scripts, which Postgres has none of"
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn every_other_benchmark_runs_on_postgres_the_slow_backend_one_through_the_relay_among_them() {
     for name in crate::selection::BENCHMARKS {
-        if name != "decomposition" {
+        if !matches!(name, "decomposition" | "claim-cost" | "members-share") {
             assert_eq!(skipped(name), None, "{name}");
         }
     }

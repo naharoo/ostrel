@@ -16,10 +16,10 @@ use crate::types::{
     Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
     Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
-    WrappedDek,
+    WaitAnswer, WaitEntry, WrappedDek,
 };
 #[cfg(doc)]
-use crate::types::{Made, Moved};
+use crate::types::{Made, Moved, check_wait_batch};
 
 /// How long a claim is replayed by its claim id after it was made: a repeat of the claim within it returns the
 /// same invocations, and after it the claim id is a new claim. A node that does not know whether its claim was
@@ -112,9 +112,42 @@ pub trait Backend: Send + Sync + 'static {
     /// Atomically: EXACT quotas, dedup claim, call record (`ADMITTED`), `CallDeadline` and `Dispatch` expiry
     /// entries. Idempotent by `c.call_id`.
     async fn admit(&self, c: NewCall) -> Result<Admission>;
-    /// `ADMITTED` → `WAITING`, or re-schedules a `WAITING` call; its `Wait` expiry is at
-    /// `recheck_at.unwrap_or(until)`.
-    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition>;
+    /// For each entry, in order: `ADMITTED` → `WAITING`, or re-schedules a `WAITING` call; its `Wait` expiry is
+    /// at `recheck_at.unwrap_or(until)`. Each entry is its own atomic step on the state it finds, and its answer
+    /// is the state after that step. See [`check_wait_batch`] for the batches refused.
+    async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>>;
+    /// A `wait` of one call.
+    ///
+    /// # Errors
+    ///
+    /// Those of `wait`, and [`crate::BackendError::Invalid`] where the end of the wait is after the call's deadline.
+    async fn wait_one(
+        &self,
+        call: &CallId,
+        until: Ts,
+        recheck_at: Option<Ts>,
+    ) -> Result<Transition> {
+        let entry = WaitEntry {
+            call: *call,
+            until,
+            recheck_at,
+        };
+        let mut answers = self.wait(std::slice::from_ref(&entry)).await?;
+        let (Some(answer), None) = (answers.pop(), answers.pop()) else {
+            return Err(crate::BackendError::Internal {
+                source: "a wait of one entry was not answered with one answer".into(),
+            });
+        };
+        match answer {
+            WaitAnswer::Applied(moved) => Ok(Transition::Applied(moved)),
+            WaitAnswer::Stale { .. } => Ok(Transition::Stale),
+            WaitAnswer::BeyondDeadline { deadline } => Err(crate::BackendError::Invalid {
+                detail: format!(
+                    "the wait of call {call} ends at {until}, after its deadline {deadline}"
+                ),
+            }),
+        }
+    }
     /// Enqueues the invocation(s) of the target branch(es) → `QUEUED`; precondition-checked per branch.
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition>;
     /// Claims eligible queued invocations for a registration → `RUNNING`. Idempotent by `c.claim_id`: a replay

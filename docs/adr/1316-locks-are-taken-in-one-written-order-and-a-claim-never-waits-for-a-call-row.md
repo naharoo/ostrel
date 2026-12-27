@@ -42,7 +42,7 @@ A function takes the locks it needs in this order, and only ever later ones afte
 6. The advisory lock of the call (`call:<id>`), then of the dedup record (`dedup:<name>`), then the keys of the quotas
    of the call in the order of their hashes: `admit` only.
 7. The rows of calls, `FOR UPDATE`: `wait`, `dispatch`, `complete_attempt`, `resolve_call` and `cancel_call` wait for
-   the one they work on, `progress_attempts` for all the calls of its batch at once in the order of their ids, and
+   the one they work on, `progress_attempts` and `wait_calls` for all the calls of their batch at once in the order of their ids, whatever the order the batch was sent in, and
    `admit` deletes the row of an expired call it admits again; a claim takes the row of an invocation it is about to
    take with `SKIP LOCKED` and passes the call if another transaction holds it.
 8. The group locks (`group:<op>:<group>`), in the order of their hashes, taken by a claim for every op of its

@@ -114,7 +114,7 @@ impl Dispatcher<'_> {
         let recheck_at = instant_after(now, lease).map_or(until, |at| at.min(until));
         match self
             .backend
-            .wait(&call.call_id(), until, Some(recheck_at))
+            .wait_one(&call.call_id(), until, Some(recheck_at))
             .await?
         {
             Transition::Applied(_) => {
@@ -201,7 +201,11 @@ impl Dispatcher<'_> {
     ) -> Result<Dispatched, DispatchError> {
         let recheck_at =
             instant_after(now, self.recheck_interval).map_or(until, |at| at.min(until));
-        match self.backend.wait(&call_id, until, Some(recheck_at)).await? {
+        match self
+            .backend
+            .wait_one(&call_id, until, Some(recheck_at))
+            .await?
+        {
             Transition::Applied(_) => Ok(Dispatched::Waiting { until }),
             Transition::Stale => Ok(Dispatched::Stale),
         }

@@ -27,8 +27,8 @@ pub(crate) fn check_migration_target(to: u32) -> Result<(), BackendError> {
     }
 }
 
-/// The layout a node migrates to `to` from: the one before it. Layout 2 only adds the `forwarded_token` field of
-/// the call hash, which a layout 1 hash never holds, so the step is a rewrite of the version alone.
+/// The layout a node migrates to `to` from: the one before it. Layout 3 only adds the `member_info:{op}` hashes,
+/// which the members read repairs where one is missing, so the step is a rewrite of the version alone.
 pub(crate) fn migration_source(to: u32) -> u32 {
     to.saturating_sub(1)
 }

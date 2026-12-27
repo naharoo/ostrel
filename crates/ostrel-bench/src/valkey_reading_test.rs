@@ -1,5 +1,7 @@
 use ostrel_e2e::redis::Redis;
 
+use crate::per_call::PerCallError;
+
 use super::{Reading, ReadingError, info_of};
 
 fn report(user: &str, system: &str, evalsha: (u64, u64)) -> String {
@@ -21,6 +23,53 @@ fn the_difference_of_two_readings_is_the_cpu_and_the_commands_between_them() {
     assert_eq!(
         delta.line("unary"),
         "valkey over unary: CPU 2500 ms user, 250 ms system; 60 commands in 900 us"
+    );
+}
+
+fn report_of(user: &str, system: &str, evalsha: (u64, u64), get: (u64, u64)) -> String {
+    format!(
+        "# CPU\r\nused_cpu_sys:{system}\r\nused_cpu_user:{user}\r\n\r\n# Commandstats\r\ncmdstat_evalsha:calls={},usec={},usec_per_call=1.00,rejected_calls=0,failed_calls=0\r\ncmdstat_get:calls={},usec={},usec_per_call=2.00,rejected_calls=0,failed_calls=0\r\ncmdstat_info:calls=9,usec=9,usec_per_call=1.00,rejected_calls=0,failed_calls=0\r\n",
+        evalsha.0, evalsha.1, get.0, get.1
+    )
+}
+
+fn delta_of_a_window() -> super::Delta {
+    let before = Reading::parse(&report_of("10.000000", "4.000000", (100, 1_000), (5, 10)))
+        .expect("readable");
+    let after = Reading::parse(&report_of(
+        "12.500000",
+        "4.250000",
+        (160, 1_900),
+        (305, 610),
+    ))
+    .expect("readable");
+    after.since(&before).expect("the counters moved forward")
+}
+
+#[test]
+fn a_delta_counts_the_scripts_the_commands_they_ran_and_the_script_time() {
+    let delta = delta_of_a_window();
+
+    assert_eq!(delta.scripts, 60);
+    assert_eq!(delta.commands, 300);
+    assert_eq!(delta.script_usec, 900);
+}
+
+#[test]
+fn the_figures_of_a_window_are_told_per_call_in_tenths() {
+    assert_eq!(
+        delta_of_a_window()
+            .per_call_line("unary call, 64 in flight", 30)
+            .unwrap(),
+        "valkey per call over unary call, 64 in flight (server-wide, the nodes' background loops included): 91666.6 us engine CPU, 10.0 commands, 2.0 scripts, 30.0 us of script time (30 calls)"
+    );
+}
+
+#[test]
+fn a_window_of_no_calls_has_no_figure_per_call() {
+    assert_eq!(
+        delta_of_a_window().per_call_line("unary", 0),
+        Err(PerCallError::NoCalls)
     );
 }
 

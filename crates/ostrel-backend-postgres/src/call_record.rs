@@ -264,64 +264,69 @@ fn decided_outcome(rows: &[Row], first: &Row, call_id: &str) -> Result<Option<De
 
 impl PostgresBackend {
     pub(crate) async fn stored_call(&self, id: &CallId) -> Result<Option<CallRecord>> {
-        let function = "call_record";
         let rows = self
-            .read(function, &[(&id.to_string(), Type::TEXT)])
+            .read("call_record", &[(&id.to_string(), Type::TEXT)])
             .await?;
-        let Some(first) = rows.first() else {
-            return Ok(None);
-        };
-        let mut branches = Vec::new();
-        for row in &rows {
-            if column::<String>(row, 14)? == "branch" {
-                branches.push(branch(row, &id.to_string())?);
-            }
-        }
-        for row in &rows {
-            let (owner, kind) = match column::<String>(row, 14)?.as_str() {
-                "dispatched" => (dispatched(row)?.0, Some(true)),
-                "attempt" => (attempt(row)?.0, Some(false)),
-                _ => (Branch::Unicast, None),
-            };
-            let Some(target) = branches.iter_mut().find(|branch| branch.branch == owner) else {
-                if kind.is_some() {
-                    return Err(unexpected(function, "an attempt of a branch the call has"));
-                }
-                continue;
-            };
-            match kind {
-                Some(true) => target.dispatched.push(dispatched(row)?.1),
-                Some(false) => target.attempts.push(attempt(row)?.1),
-                None => {}
-            }
-        }
-        let init: Vec<u8> = column(first, 0)?;
-        let init = CallRecordInit::decode(init.as_slice())
-            .map_err(|_undecodable| unexpected(function, "an encoded call record"))?;
-        let dedup: Option<String> = column(first, 4)?;
-        let expires_at: Option<i64> = column(first, 5)?;
-        let token: Option<Vec<u8>> = column(first, 7)?;
-        Ok(Some(CallRecord {
-            init,
-            forwarded_token: token.map(|token| ForwardedToken::new(token.into())),
-            dedup: dedup.as_deref().map(dedup_ref).transpose()?,
-            admitted_at: instant(column(first, 1)?)?,
-            deadline: instant(column(first, 2)?)?,
-            wait_until: column::<Option<i64>>(first, 13)?.map(instant).transpose()?,
-            state: call_state(&column::<String>(first, 3)?, function)?,
-            cancel: cancel_mark(first)?,
-            collect: column::<Option<String>>(first, 29)?
-                .as_deref()
-                .map(collect_rule)
-                .transpose()?,
-            branches,
-            decided_outcome: decided_outcome(&rows, first, &id.to_string())?,
-            progress: progress(first)?,
-            outcome: outcome_named(first, "r_out", &id.to_string(), function)?,
-            expires_at: expires_at.map(instant).transpose()?,
-            span_id: parse_stored(&column::<String>(first, 6)?, function)?,
-        }))
+        record_of(&rows, id)
     }
+}
+
+/// The record `call_record` answered for `id` in `rows`, none if the call is not there.
+pub(crate) fn record_of(rows: &[Row], id: &CallId) -> Result<Option<CallRecord>> {
+    let function = "call_record";
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    let mut branches = Vec::new();
+    for row in rows {
+        if column::<String>(row, 14)? == "branch" {
+            branches.push(branch(row, &id.to_string())?);
+        }
+    }
+    for row in rows {
+        let (owner, kind) = match column::<String>(row, 14)?.as_str() {
+            "dispatched" => (dispatched(row)?.0, Some(true)),
+            "attempt" => (attempt(row)?.0, Some(false)),
+            _ => (Branch::Unicast, None),
+        };
+        let Some(target) = branches.iter_mut().find(|branch| branch.branch == owner) else {
+            if kind.is_some() {
+                return Err(unexpected(function, "an attempt of a branch the call has"));
+            }
+            continue;
+        };
+        match kind {
+            Some(true) => target.dispatched.push(dispatched(row)?.1),
+            Some(false) => target.attempts.push(attempt(row)?.1),
+            None => {}
+        }
+    }
+    let init: Vec<u8> = column(first, 0)?;
+    let init = CallRecordInit::decode(init.as_slice())
+        .map_err(|_undecodable| unexpected(function, "an encoded call record"))?;
+    let dedup: Option<String> = column(first, 4)?;
+    let expires_at: Option<i64> = column(first, 5)?;
+    let token: Option<Vec<u8>> = column(first, 7)?;
+    Ok(Some(CallRecord {
+        init,
+        forwarded_token: token.map(|token| ForwardedToken::new(token.into())),
+        dedup: dedup.as_deref().map(dedup_ref).transpose()?,
+        admitted_at: instant(column(first, 1)?)?,
+        deadline: instant(column(first, 2)?)?,
+        wait_until: column::<Option<i64>>(first, 13)?.map(instant).transpose()?,
+        state: call_state(&column::<String>(first, 3)?, function)?,
+        cancel: cancel_mark(first)?,
+        collect: column::<Option<String>>(first, 29)?
+            .as_deref()
+            .map(collect_rule)
+            .transpose()?,
+        branches,
+        decided_outcome: decided_outcome(rows, first, &id.to_string())?,
+        progress: progress(first)?,
+        outcome: outcome_named(first, "r_out", &id.to_string(), function)?,
+        expires_at: expires_at.map(instant).transpose()?,
+        span_id: parse_stored(&column::<String>(first, 6)?, function)?,
+    }))
 }
 
 #[cfg(test)]

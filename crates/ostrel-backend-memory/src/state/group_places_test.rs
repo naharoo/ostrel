@@ -60,3 +60,26 @@ fn an_attempt_that_does_not_hold_its_place_is_not_counted_and_is_forgotten_by_a_
     assert_eq!(places.running(&op("Place"), &group("blue"), always), 1);
     places.prune(&op("Place"), &group("green"), holds);
 }
+
+#[test]
+fn an_orphaned_place_whose_lease_has_lapsed_is_forgotten_whatever_the_op_limits() {
+    let mut places = GroupPlacesState::default();
+    let (op, group, attempt) = (op("Create"), group("g"), attempt());
+    let lapsing = Ts::try_from(1_000_000).unwrap();
+    places.enter(op.clone(), group.clone(), attempt.clone());
+    places.orphan(attempt, lapsing);
+
+    places.forget_lapsed_orphans(Ts::try_from(999_999).unwrap());
+    assert_eq!(
+        places.leased(&op, &group, Ts::try_from(999_999).unwrap(), |_| false),
+        1
+    );
+
+    places.forget_lapsed_orphans(lapsing);
+    assert_eq!(
+        places.running(&op, &group, always),
+        0,
+        "the set holds nothing of it"
+    );
+    assert!(places.orphaned.is_empty());
+}

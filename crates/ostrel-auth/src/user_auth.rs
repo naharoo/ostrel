@@ -45,6 +45,8 @@ struct SaidByKind {
     token: Said,
     backend_unconfirmed: Said,
     backend_confirmation_changed: Said,
+    admission_queue_full: Said,
+    admission_deadline_passed: Said,
     keys_unavailable: HashMap<String, Said>,
 }
 
@@ -53,6 +55,8 @@ enum Refusal<'a> {
     Token,
     BackendUnconfirmed,
     BackendConfirmationChanged,
+    AdmissionQueueFull,
+    AdmissionDeadlinePassed,
     KeysUnavailable { issuer: &'a str },
 }
 
@@ -109,6 +113,18 @@ impl RefusalLog {
         self.due(&Refusal::BackendConfirmationChanged)
     }
 
+    /// How many admissions refused for a full admission queue were not said since one last was, once one may be
+    /// said now; none otherwise.
+    pub fn admission_queue_full(&self) -> Option<u64> {
+        self.due(&Refusal::AdmissionQueueFull)
+    }
+
+    /// How many admissions refused for a deadline that passed while they waited were not said since one last was,
+    /// once one may be said now; none otherwise.
+    pub fn admission_deadline_passed(&self) -> Option<u64> {
+        self.due(&Refusal::AdmissionDeadlinePassed)
+    }
+
     /// How many refusals of the kind were not said since it last was, once it may be said now; none otherwise.
     fn due(&self, refusal: &Refusal<'_>) -> Option<u64> {
         if self.silent {
@@ -123,6 +139,8 @@ impl RefusalLog {
             Refusal::Token => &mut said.token,
             Refusal::BackendUnconfirmed => &mut said.backend_unconfirmed,
             Refusal::BackendConfirmationChanged => &mut said.backend_confirmation_changed,
+            Refusal::AdmissionQueueFull => &mut said.admission_queue_full,
+            Refusal::AdmissionDeadlinePassed => &mut said.admission_deadline_passed,
             Refusal::KeysUnavailable { issuer } => said
                 .keys_unavailable
                 .entry((*issuer).to_owned())

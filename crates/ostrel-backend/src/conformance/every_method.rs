@@ -96,7 +96,7 @@ async fn call_node_and_membership_methods(backend: &dyn Backend, s: &Samples) ->
 async fn call_call_methods(backend: &dyn Backend, s: &Samples) -> Vec<MethodCall> {
     vec![
         outcome("admit", backend.admit(s.new_call()).await),
-        outcome("wait", backend.wait(&s.call_id, s.at, None).await),
+        outcome("wait", backend.wait_one(&s.call_id, s.at, None).await),
         outcome(
             "dispatch",
             backend.dispatch(&s.call_id, s.dispatch_spec()).await,

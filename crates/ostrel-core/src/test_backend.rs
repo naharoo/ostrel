@@ -43,7 +43,7 @@ use ostrel_backend::types::{
     Registration, RegistrationInfo, ReportId, Resolve, ResolveReason, ResolveTarget, Revision,
     RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, SpanId,
     StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition,
-    WrappedDek, dedup_hash, expires_at,
+    WaitAnswer, WaitEntry, WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
@@ -716,6 +716,8 @@ struct FakeState {
     branch_holds: VecDeque<Arc<AdmitGate>>,
     /// The gates the next `wait` calls wait on, before they apply, one gate per call.
     wait_holds: VecDeque<Arc<AdmitGate>>,
+    /// The number of entries of each `wait` request received since they were last taken.
+    wait_batches: Vec<usize>,
     /// The gates the next `subscribe` calls wait on, before they subscribe, one gate per call.
     subscribe_holds: VecDeque<Arc<AdmitGate>>,
     /// The gates the next `acquire_sampler` calls wait on, after they were recorded, one gate per call.
@@ -742,6 +744,7 @@ struct FakeState {
     /// The gates the next `dispatch_and_claim` calls wait at, after they were recorded and before they apply.
     dispatch_claim_holds: VecDeque<Arc<AdmitGate>>,
     wait_replies: VecDeque<TransitionReply>,
+    wait_answers: VecDeque<Option<WaitAnswer>>,
     resolve_replies: VecDeque<TransitionReply>,
     complete_replies: VecDeque<CompleteReply>,
     /// The claimable expiry index: the entry of each kind about each subject, and when it is due.
@@ -854,6 +857,11 @@ impl FakeBackend {
             calls_gate: Mutex::new(None),
             notifying: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// The clock the fake reads Backend time from.
+    pub(crate) fn clock(&self) -> &ManualClock {
+        &self.clock
     }
 
     /// The audit events appended so far, oldest first.
@@ -1081,6 +1089,15 @@ impl FakeBackend {
         self.state().wait_replies.extend(replies);
     }
 
+    /// The next wait entries, one answer each in the order they arrive, are answered by `answers`; a `None` lets
+    /// the entry take its normal step.
+    pub(crate) fn script_wait_answers(
+        &self,
+        answers: impl IntoIterator<Item = Option<WaitAnswer>>,
+    ) {
+        self.state().wait_answers.extend(answers);
+    }
+
     /// The next `resolve` calls are answered by `replies`, in order; later calls behave normally.
     pub(crate) fn script_resolves(&self, replies: impl IntoIterator<Item = TransitionReply>) {
         self.state().resolve_replies.extend(replies);
@@ -1176,6 +1193,11 @@ impl FakeBackend {
     /// Backend time, in microseconds, as a test reads it.
     pub(crate) fn now_micros(&self) -> i64 {
         self.clock.now().unix_micros()
+    }
+
+    /// The number of entries of each `wait` request received since the last call, in order.
+    pub(crate) fn take_wait_batches(&self) -> Vec<usize> {
+        std::mem::take(&mut self.state().wait_batches)
     }
 
     pub(crate) fn take_calls(&self) -> Vec<FakeCall> {
@@ -1946,6 +1968,43 @@ impl FakeBackend {
             transition,
             because,
         })
+    }
+
+    /// One entry of a `wait`: an `ADMITTED` or `WAITING` call waits, any other call answers `Stale`; a scripted
+    /// answer, if one is queued, replaces the step.
+    fn wait_entry(&self, entry: &WaitEntry) -> Result<WaitAnswer> {
+        let (call, until, recheck_at) = (&entry.call, entry.until, entry.recheck_at);
+        let mut state = self.state();
+        if let Some(Some(answer)) = state.wait_answers.pop_front() {
+            return Ok(answer);
+        }
+        match state.wait_replies.pop_front() {
+            Some(TransitionReply::NotExecuted) => {
+                return scripted(|source| BackendError::NotExecuted { source });
+            }
+            Some(TransitionReply::Stale) => return Ok(WaitAnswer::Stale { state: None }),
+            None => {}
+        }
+        let Some(stored) = state
+            .admitted
+            .get_mut(call)
+            .filter(|stored| matches!(stored.state, CallState::Admitted | CallState::Waiting))
+        else {
+            return Ok(WaitAnswer::Stale { state: None });
+        };
+        let left = stored.state;
+        stored.state = CallState::Waiting;
+        stored.wait_until = Some(until);
+        state
+            .expiry
+            .remove(&(ExpiryKind::Dispatch, ExpirySubject::Call(*call)));
+        schedule_call_entry(
+            &mut state.expiry,
+            ExpiryKind::Wait,
+            *call,
+            recheck_at.unwrap_or(until),
+        );
+        Ok(WaitAnswer::Applied(moved(left, CallState::Waiting, None)))
     }
 
     /// `dispatch` of a unicast call: an `ADMITTED` call becomes `QUEUED`, its `Dispatch` watchdog gives way to
@@ -4763,45 +4822,21 @@ impl Backend for FakeBackend {
         }
     }
 
-    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        self.record(FakeCall::Wait {
-            call_id: *call,
-            until,
-            recheck_at,
-        });
+    async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
+        self.state().wait_batches.push(entries.len());
+        for entry in entries {
+            self.record(FakeCall::Wait {
+                call_id: entry.call,
+                until: entry.until,
+                recheck_at: entry.recheck_at,
+            });
+        }
         let hold = self.state().wait_holds.pop_front();
         if let Some(gate) = hold {
             gate.entered.notify_one();
             gate.release.notified().await;
         }
-        let mut state = self.state();
-        match state.wait_replies.pop_front() {
-            Some(TransitionReply::NotExecuted) => {
-                return scripted(|source| BackendError::NotExecuted { source });
-            }
-            Some(TransitionReply::Stale) => return Ok(Transition::Stale),
-            None => {}
-        }
-        let Some(stored) = state
-            .admitted
-            .get_mut(call)
-            .filter(|stored| matches!(stored.state, CallState::Admitted | CallState::Waiting))
-        else {
-            return Ok(Transition::Stale);
-        };
-        let left = stored.state;
-        stored.state = CallState::Waiting;
-        stored.wait_until = Some(until);
-        state
-            .expiry
-            .remove(&(ExpiryKind::Dispatch, ExpirySubject::Call(*call)));
-        schedule_call_entry(
-            &mut state.expiry,
-            ExpiryKind::Wait,
-            *call,
-            recheck_at.unwrap_or(until),
-        );
-        Ok(Transition::Applied(moved(left, CallState::Waiting, None)))
+        entries.iter().map(|entry| self.wait_entry(entry)).collect()
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {

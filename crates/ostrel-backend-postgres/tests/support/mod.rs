@@ -150,6 +150,22 @@ impl Running {
         &self.node_url
     }
 
+    /// The `host:port` the node's URL names.
+    pub(crate) fn node_address(&self) -> Result<&str, BoxError> {
+        let (_credentials, rest) = self
+            .node_url
+            .rsplit_once('@')
+            .ok_or("the node URL names no host")?;
+        Ok(rest
+            .split_once('/')
+            .map_or(rest, |(address, _database)| address))
+    }
+
+    /// The node's URL with its `host:port` replaced by `address`.
+    pub(crate) fn node_url_through(&self, address: &str) -> Result<String, BoxError> {
+        Ok(self.node_url.replacen(self.node_address()?, address, 1))
+    }
+
     pub(crate) async fn prepare_schema(&self, name: &str) -> Result<(), BoxError> {
         if self.variant == Variant::LeastPrivilege {
             administer(

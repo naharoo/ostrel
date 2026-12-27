@@ -9,6 +9,7 @@ use ostrel_bench::args::{Backends, Options};
 use ostrel_bench::connections::capacity_line;
 use ostrel_bench::remote::{ControlAuth, NodeUrls, RemoteInput, resolve, system_lookup, to_run};
 use ostrel_bench::remote_reset::{HttpReadiness, ShellReset};
+use ostrel_bench::remote_route::{RemoteRoute, require_route};
 use ostrel_bench::reset::{Attempt, CadenceError, Fleet, benchmark_runs, establish};
 use ostrel_bench::samples::{Aggregate, Row};
 use ostrel_bench::selection::runs_once;
@@ -277,7 +278,8 @@ async fn body(
     input: &RemoteInput,
     backend: crate::rig::Backend,
 ) -> Result<Measured, BenchError> {
-    if matches!(name, "claim" | "branches" | "waiters" | "herd") {
+    let route = require_route(name)?;
+    if route == RemoteRoute::InProcess {
         let label = format!("{name} (whole benchmark, seeding included)");
         return Ok(Measured::Rows(
             Box::pin(windowed(
@@ -286,32 +288,38 @@ async fn body(
                 in_process_costs_on(
                     keyspace_of(backend, rig.backend_url(), &input.key_prefix),
                     name,
+                    &options.running_attempts,
                 ),
             ))
             .await?,
         ));
     }
-    let mut responder = if name == "streams" {
+    let mut responder = if route == RemoteRoute::Streams {
         rig.feed_responder("bench", benches::RESPONDER_CAPACITY)
             .await?
     } else {
         rig.responder("bench", benches::RESPONDER_CAPACITY).await?
     };
     let mut more_responders = Vec::new();
-    if matches!(name, "unary" | "storm") {
+    if matches!(route, RemoteRoute::Unary | RemoteRoute::Storm) {
         for _ in 1..options.responders {
             more_responders.push(rig.responder("bench", benches::RESPONDER_CAPACITY).await?);
         }
     }
     rig.until_quiet().await?;
-    let measured = match name {
-        "unary" => Measured::Rows(benches::unary(rig, options.calls).await?),
-        "storm" => Measured::Rows(benches::storm(rig, options.calls).await?),
-        "http" => Measured::Rows(benches::http(rig, options.calls).await?),
-        "streams" => Measured::Rows(
+    let measured = match route {
+        RemoteRoute::InProcess => unreachable!("an in-process route returned above"),
+        RemoteRoute::Unary => {
+            let responders: Vec<&ostrel_e2e::responder_process::ResponderProcess> =
+                std::iter::once(&responder).chain(&more_responders).collect();
+            Measured::Rows(benches::unary(rig, options.calls, &responders).await?)
+        }
+        RemoteRoute::Storm => Measured::Rows(benches::storm(rig, options.calls).await?),
+        RemoteRoute::Http => Measured::Rows(benches::http(rig, options.calls).await?),
+        RemoteRoute::Streams => Measured::Rows(
             windowed(rig, &whole_section(name), stream_benches::streams(rig)).await?,
         ),
-        "connections" => Measured::Told(
+        RemoteRoute::Connections => Measured::Told(
             windowed(
                 rig,
                 "connections (whole section: every Responder started, every connection opened, the gauges settled)",
@@ -319,7 +327,7 @@ async fn body(
             )
             .await?,
         ),
-        "watch" => Measured::Rows(
+        RemoteRoute::Watch => Measured::Rows(
             windowed(rig, &whole_section(name), async {
                 let mut rows = Vec::new();
                 let callers = rig.callers(options.watch_connections).await?;
@@ -335,7 +343,7 @@ async fn body(
             })
             .await?,
         ),
-        _retry => Measured::Rows(windowed(rig, &whole_section(name), benches::retry(rig.client())).await?),
+        RemoteRoute::Retry => Measured::Rows(windowed(rig, &whole_section(name), benches::retry(rig.client())).await?),
     };
     drop(more_responders);
     Ok(measured)

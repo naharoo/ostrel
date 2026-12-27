@@ -12,7 +12,7 @@ use ostrel_backend::types::{
     Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
     SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Transition, WrappedDek,
+    Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result};
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
@@ -64,7 +64,7 @@ impl MemoryBackend {
     /// When the state is unusable after a panic.
     #[doc(hidden)]
     pub fn lose_call(&self, call_id: &CallId) -> Result<()> {
-        self.lock()?.calls.lose(call_id);
+        self.lock()?.lose_call(call_id);
         Ok(())
     }
 
@@ -245,7 +245,7 @@ impl Backend for MemoryBackend {
         let (state, now) = self.lock_at_now()?;
         let mut groups = state.membership.members(op, asker, now);
         for info in &mut groups {
-            info.running_attempts = state.places.running(op, &info.group, |held| {
+            info.running_attempts = state.places.leased(op, &info.group, now, |held| {
                 state.calls.holds_group_place(held, now)
             }) as u64;
         }
@@ -262,9 +262,13 @@ impl Backend for MemoryBackend {
         Ok(state.admit(c, now)?)
     }
 
-    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
+    async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
+        check_wait_batch(entries)?;
         let (mut state, now) = self.lock_at_now()?;
-        Ok(state.wait(call, until, recheck_at, now)?)
+        entries
+            .iter()
+            .map(|entry| Ok(state.wait_entry(entry, now)?))
+            .collect()
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {

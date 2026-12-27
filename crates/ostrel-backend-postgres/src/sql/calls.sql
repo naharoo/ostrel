@@ -648,7 +648,8 @@ LANGUAGE sql STABLE AS $$
 $$;
 
 -- Moves an ADMITTED call to WAITING, or schedules a WAITING one again. A wait whose end and re-check are the
--- ones stored is the replay of an applied wait.
+-- ones stored is the replay of an applied wait. A stale answer names the state the call is in, none where the
+-- call is unknown or expired.
 CREATE OR REPLACE FUNCTION {schema}.wait_call(p_call_id text, p_until bigint, p_due bigint)
 RETURNS TABLE (
     r_tag text, r_made text, r_left text, r_deadline bigint, r_op text, r_pattern integer, r_admitted_at bigint,
@@ -662,7 +663,7 @@ BEGIN
     SELECT * INTO v_call FROM {schema}.calls
     WHERE call_id = p_call_id AND (expires_at IS NULL OR expires_at > v_now) FOR UPDATE;
     IF NOT FOUND OR v_call.state NOT IN ('ADMITTED', 'WAITING') THEN
-        RETURN QUERY SELECT 'stale'::text, NULL::text, NULL::text, NULL::bigint, NULL::text, NULL::integer,
+        RETURN QUERY SELECT 'stale'::text, NULL::text, v_call.state, NULL::bigint, NULL::text, NULL::integer,
             NULL::bigint, NULL::boolean, NULL::text;
         RETURN;
     END IF;
@@ -686,5 +687,37 @@ BEGIN
     END IF;
     RETURN QUERY SELECT 'applied'::text, 'new'::text, v_call.state, NULL::bigint, v_call.op,
         v_call.exchange_pattern, v_call.admitted_at, v_call.sampled, v_call.trace_id;
+END
+$$;
+
+-- Makes the waits of a batch, each entry its own step in the order sent, so that an entry sees what the entries
+-- before it left. The answer of an entry is that of wait_call, after its position. The call rows are locked first,
+-- in the order of their ids whatever the order sent, as progress_attempts does, so that a batch never waits for a
+-- row while holding one a batch of another kind waits for; a row whose state refuses the wait is locked too,
+-- because its state can only be read under the lock. An entry whose call had no row when the locks were taken is
+-- answered as an unknown call without being looked for again: a row that appeared meanwhile would be locked in the
+-- order sent, after the rows already held.
+CREATE OR REPLACE FUNCTION {schema}.wait_calls(p_call_ids text[], p_untils bigint[], p_dues bigint[])
+RETURNS TABLE (
+    r_position integer, r_tag text, r_made text, r_left text, r_deadline bigint, r_op text, r_pattern integer,
+    r_admitted_at bigint, r_sampled boolean, r_trace_id text
+)
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_position integer;
+    v_locked text[];
+BEGIN
+    SELECT coalesce(array_agg(l.call_id), '{}') INTO v_locked FROM (
+        SELECT c.call_id FROM {schema}.calls c WHERE c.call_id = ANY (p_call_ids) ORDER BY c.call_id FOR UPDATE
+    ) l;
+    FOR v_position IN 1..cardinality(p_call_ids) LOOP
+        IF p_call_ids[v_position] = ANY (v_locked) THEN
+            RETURN QUERY SELECT v_position, w.* FROM {schema}.wait_call(
+                p_call_ids[v_position], p_untils[v_position], p_dues[v_position]) w;
+        ELSE
+            RETURN QUERY SELECT v_position, 'stale'::text, NULL::text, NULL::text, NULL::bigint, NULL::text,
+                NULL::integer, NULL::bigint, NULL::boolean, NULL::text;
+        END IF;
+    END LOOP;
 END
 $$;

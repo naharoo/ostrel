@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -5,7 +7,7 @@ use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     AttemptRecord, CallState, ClaimRequest, Claimed, ExpiryKind, Invocation, Registration,
 };
-use ostrel_gateway_proto::identifiers::{AttemptRef, GroupName, OpId};
+use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, GroupName, OpId};
 use ostrel_values::Ts;
 
 use super::State;
@@ -67,6 +69,24 @@ pub(super) fn group_has_room<'a>(
 }
 
 impl State {
+    /// Drops the record of `call_id` as a failover that lost it would: the attempts it had keep their places,
+    /// which a member count reads by their leases.
+    pub(crate) fn lose_call(&mut self, call_id: &CallId) {
+        let leases: Vec<_> = self
+            .places
+            .attempts_of(call_id)
+            .into_iter()
+            .filter_map(|attempt| {
+                let lease = self.calls.live_lease(&attempt)?;
+                Some((attempt, lease))
+            })
+            .collect();
+        self.calls.lose(call_id);
+        for (attempt, lease) in leases {
+            self.places.orphan(attempt, lease);
+        }
+    }
+
     /// Claims up to `max` queued invocations for the claimer's registration, if its Session holds it, and starts
     /// their attempts. A replay by claim id returns the same invocations.
     pub(crate) fn claim(&mut self, request: ClaimRequest, now: Ts) -> Result<Claimed, ClaimError> {
@@ -122,11 +142,7 @@ impl State {
         let group = &registration.group;
         let now = claimer.now;
         let room = usize::try_from(max.get()).unwrap_or(usize::MAX);
-        let calls = &self.calls;
-        for op in &registration.ops {
-            self.places
-                .prune(op, group, |attempt| calls.holds_group_place(attempt, now));
-        }
+        let consulted = RefCell::new(BTreeSet::<OpId>::new());
         let taker = Taker {
             ops: &registration.ops,
             group,
@@ -137,12 +153,26 @@ impl State {
         let mut sweep = Sweep::begin(start);
         let mut started = Vec::new();
         while started.len() < room {
-            let round = self.queues.take_round(
-                &mut sweep,
-                &taker,
-                room - started.len(),
-                group_has_room(&self.calls, &self.places, group, now),
-            );
+            let round = {
+                let calls = &self.calls;
+                let has_room = group_has_room(calls, &self.places, group, now);
+                self.queues.take_round(
+                    &mut sweep,
+                    &taker,
+                    room - started.len(),
+                    |op: &OpId, attempt: &AttemptRef| {
+                        if calls.group_limit(&attempt.call_id, group).is_some() {
+                            consulted.borrow_mut().insert(op.clone());
+                        }
+                        has_room(op, attempt)
+                    },
+                )
+            };
+            for op in consulted.take() {
+                let calls = &self.calls;
+                self.places
+                    .prune(&op, group, |attempt| calls.holds_group_place(attempt, now));
+            }
             if round.is_empty() {
                 break;
             }
@@ -217,6 +247,7 @@ impl State {
             self.expiry
                 .schedule(call_entry(ExpiryKind::StreamIdle, attempt_ref.call_id), due);
         }
+        self.places.forget_lapsed_orphans(claimer.now);
         self.places.enter(
             queued.op,
             claimer.registration.group.clone(),

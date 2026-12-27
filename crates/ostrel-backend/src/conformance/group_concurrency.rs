@@ -1282,12 +1282,12 @@ pub async fn f170_a_time_beyond_the_backend_time_range_is_invalid_and_writes_not
         ),
         "a deadline at the end of the range is valid"
     );
-    let waited = backend.wait(&last.call_id, beyond, None).await;
+    let waited = backend.wait_one(&last.call_id, beyond, None).await;
     assert!(
         matches!(waited, Err(BackendError::Invalid { .. })),
         "a wait until beyond the range is invalid: {waited:?}"
     );
-    let waited = backend.wait(&last.call_id, limit, None).await;
+    let waited = backend.wait_one(&last.call_id, limit, None).await;
     assert!(
         matches!(waited, Ok(Transition::Applied(_))),
         "a wait until the end of the range is valid: {waited:?}"

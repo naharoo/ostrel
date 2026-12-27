@@ -32,10 +32,13 @@ pub(crate) enum LayoutAction {
     Install,
     /// The schema is at the layout already: install nothing the layout does not already hold.
     Keep,
+    /// The schema is at the layout just before: install what the layout holds and record the target. A layout
+    /// that only changes what another adapter keeps changes no object here.
+    Advance,
 }
 
-/// What a migration to `to` does, given the layout `found`. No layout older than the first this adapter wrote
-/// ever existed, so an older one is no path; a newer one is never downgraded.
+/// What a migration to `to` does, given the layout `found`. The layout just before is a step; an older one
+/// is no path, and a newer one is never downgraded.
 pub(crate) fn layout_action(found: Option<u32>, to: u32) -> Result<LayoutAction, BackendError> {
     let Some(found) = found else {
         return Ok(LayoutAction::Install);
@@ -47,6 +50,7 @@ pub(crate) fn layout_action(found: Option<u32>, to: u32) -> Result<LayoutAction,
                 "the backend layout {found} is newer than layout {to}; a migration never downgrades"
             ),
         }),
+        std::cmp::Ordering::Less if found + 1 == to => Ok(LayoutAction::Advance),
         std::cmp::Ordering::Less => {
             Err(PostgresBackendError::NoMigrationPath { from: found, to }.into())
         }

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -19,7 +19,7 @@ use crate::types::{
     Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
     Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
-    WrappedDek,
+    WaitAnswer, WaitEntry, WrappedDek,
 };
 use crate::{Backend, BackendError, Result};
 
@@ -213,9 +213,8 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         self.deliver(|| self.inner.admit(c.clone())).await
     }
 
-    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        self.deliver(|| self.inner.wait(call, until, recheck_at))
-            .await
+    async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
+        self.deliver(|| self.inner.wait(entries)).await
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
@@ -325,16 +324,24 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
         self.begin_pass(PassOf::Reaper(kind)).await;
+        // Taken inside the delivery, past any gate, and kept until the claim time is recorded: a test that moves
+        // the clock must not get ahead of a claim whose time it has yet to be told.
+        let still = std::sync::Mutex::new(None);
         let (due, claimed_at) = self
             .deliver_claim(|| {
                 let claim_id = claim_id.clone();
+                let still = &still;
                 async move {
                     let timed = self.faults.claims_to_panic_of(kind) > 0;
-                    let _still = if timed {
-                        Some(self.faults.hold_clock_still().await)
-                    } else {
-                        None
-                    };
+                    if timed
+                        && still
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .is_none()
+                    {
+                        let guard = self.faults.hold_clock_still().await;
+                        *still.lock().unwrap_or_else(PoisonError::into_inner) = Some(guard);
+                    }
                     let due = self
                         .inner
                         .claim_expired(claim_id, kind, batch, claim_ttl)
@@ -350,7 +357,8 @@ impl<B: Backend> Backend for FaultyBackend<B> {
             .await?;
         let panics = !due.is_empty() && self.faults.take_panic_after_claim(kind);
         if panics && let Some(claimed_at) = claimed_at {
-            self.faults.record_claimed_at(kind, claimed_at);
+            let entries = due.iter().map(|entry| entry.id().clone()).collect();
+            self.faults.record_claimed_at(kind, claimed_at, entries);
         }
         assert!(
             !panics,
@@ -372,7 +380,7 @@ impl<B: Backend> Backend for FaultyBackend<B> {
     ) -> Result<()> {
         let acked_at = self
             .deliver(|| async move {
-                let timed = self.faults.awaits_ack_time(kind);
+                let timed = self.faults.awaits_ack_time(kind, ids);
                 let _still = if timed {
                     Some(self.faults.hold_clock_still().await)
                 } else {
@@ -387,7 +395,7 @@ impl<B: Backend> Backend for FaultyBackend<B> {
             })
             .await?;
         if let Some(acked_at) = acked_at {
-            self.faults.record_acked_at(kind, acked_at);
+            self.faults.record_acked_at(kind, ids, acked_at);
         }
         Ok(())
     }

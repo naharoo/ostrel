@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::args::{ArgsError, Backends, Options};
+use crate::claim_cost::CountError;
 use crate::selection::UnknownBenchmark;
 
 fn parse(args: &[&str]) -> Result<Options, ArgsError> {
@@ -27,9 +28,51 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             runs: 5,
             connections: 20_000,
             responders: 1,
+            running_attempts: vec![1_000, 10_000],
             profile: None,
             remote: None,
         }
+    );
+}
+
+#[test]
+fn the_running_attempts_of_the_claim_cost_come_from_the_flag_in_the_order_given() {
+    assert_eq!(
+        parse(&["--running-attempts", "5,20"])
+            .unwrap()
+            .running_attempts,
+        [5, 20]
+    );
+    assert_eq!(
+        parse(&["--running-attempts", "7"])
+            .unwrap()
+            .running_attempts,
+        [7]
+    );
+}
+
+#[test]
+fn a_count_of_zero_running_attempts_is_refused_because_that_row_is_always_measured() {
+    let error = parse(&["--running-attempts", "5,0"]).unwrap_err();
+
+    assert_eq!(error, ArgsError::RunningAttempts(CountError::Zero));
+    assert_eq!(
+        error.to_string(),
+        "`--running-attempts` has a zero: the row with no running attempt is always measured, name only the counts above it"
+    );
+}
+
+#[test]
+fn a_negative_count_of_running_attempts_is_refused_with_its_message() {
+    let error = parse(&["--running-attempts", "-5"]).unwrap_err();
+
+    assert_eq!(
+        error,
+        ArgsError::RunningAttempts(CountError::Negative("-5".to_owned()))
+    );
+    assert_eq!(
+        error.to_string(),
+        "`--running-attempts` has -5: a count of running attempts cannot be negative"
     );
 }
 
@@ -62,6 +105,8 @@ fn every_flag_sets_its_option() {
         "400",
         "--responders",
         "4",
+        "--running-attempts",
+        "5,20",
         "--profile",
         "/a/profiles",
     ])
@@ -82,6 +127,7 @@ fn every_flag_sets_its_option() {
             runs: 3,
             connections: 400,
             responders: 4,
+            running_attempts: vec![5, 20],
             profile: Some("/a/profiles".into()),
             remote: None,
         }
@@ -299,7 +345,7 @@ fn an_only_that_names_no_benchmark_is_refused_at_parse_time_with_the_name() {
     );
     assert_eq!(
         parse(&["--only", "stormy"]).unwrap_err().to_string(),
-        "`stormy` is not a benchmark: unary, storm, http, watch, retry, claim, revision-sweep, branches, waiters, herd, connections, decomposition, streams, stream-window, slow-backend"
+        "`stormy` is not a benchmark: unary, storm, http, watch, retry, claim, claim-cost, members-share, revision-sweep, branches, waiters, herd, connections, decomposition, streams, stream-window, slow-backend"
     );
 }
 

@@ -1,10 +1,13 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{CallState, ExpiryKind, Transition, check_time_range};
+use ostrel_backend::types::{
+    CallState, ExpiryKind, Transition, WaitAnswer, WaitEntry, check_time_range,
+};
 use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_values::Ts;
 
 use super::State;
 use super::expiry::call_entry;
+use super::stored::Stored;
 use super::stored_call::Waited;
 
 /// Why the Backend refuses a wait whatever the state of its call.
@@ -88,6 +91,26 @@ impl State {
             .calls
             .moved_since(call_id, before.as_ref())
             .map_or(Transition::Stale, Transition::Applied))
+    }
+}
+
+impl State {
+    /// One entry of a batched wait, answered with the call's state after the step.
+    pub(crate) fn wait_entry(
+        &mut self,
+        entry: &WaitEntry,
+        now: Ts,
+    ) -> Result<WaitAnswer, WaitError> {
+        match self.wait(&entry.call, entry.until, entry.recheck_at, now) {
+            Ok(Transition::Applied(moved)) => Ok(WaitAnswer::Applied(moved)),
+            Ok(Transition::Stale) => Ok(WaitAnswer::Stale {
+                state: self.calls.live(&entry.call, now).map(Stored::state),
+            }),
+            Err(WaitError::BeyondDeadline { deadline, .. }) => {
+                Ok(WaitAnswer::BeyondDeadline { deadline })
+            }
+            Err(refused) => Err(refused),
+        }
     }
 }
 

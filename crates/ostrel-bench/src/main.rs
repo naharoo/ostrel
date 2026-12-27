@@ -15,6 +15,7 @@ use ostrel_bench::table::{progress_line, render_runs, run_notes};
 use ostrel_bench::unlink_command;
 
 mod benches;
+mod claim_costs;
 mod cloud;
 mod costs;
 mod decompose;
@@ -249,7 +250,11 @@ async fn run() -> Result<(), BenchError> {
 }
 
 /// The benchmarks that call the Backend port in process against a Backend of their own, and no node.
-async fn in_process_costs(backend: Backend, name: &str) -> Result<Vec<Row>, BenchError> {
+async fn in_process_costs(
+    backend: Backend,
+    name: &str,
+    running: &[usize],
+) -> Result<Vec<Row>, BenchError> {
     match backend {
         Backend::Postgres(rig) => {
             let stack = ostrel_e2e::postgres::PostgresStack::start_with(
@@ -261,23 +266,26 @@ async fn in_process_costs(backend: Backend, name: &str) -> Result<Vec<Row>, Benc
                 },
             )
             .await?;
-            in_process_costs_on(Keyspace::local_postgres(&stack), name).await
+            in_process_costs_on(Keyspace::local_postgres(&stack), name, running).await
         }
         Backend::Redis | Backend::Memory => {
-            let redis = ostrel_e2e::redis::Redis::start_limited(
-                ostrel_e2e::redis::Server::Redis,
-                Some(rig::REDIS_LIMITS),
-            )
-            .await?;
-            in_process_costs_on(Keyspace::local(redis.url()), name).await
+            let redis = rig::start_in_process_redis().await?;
+            writeln!(std::io::stdout(), "{}", rig::engine_line_of(&redis).await?)?;
+            in_process_costs_on(Keyspace::local(redis.url()), name, running).await
         }
     }
 }
 
 /// The benchmarks that call the Backend port in process, against the Backend at `url`.
-async fn in_process_costs_on(keys: Keyspace<'_>, name: &str) -> Result<Vec<Row>, BenchError> {
+async fn in_process_costs_on(
+    keys: Keyspace<'_>,
+    name: &str,
+    running: &[usize],
+) -> Result<Vec<Row>, BenchError> {
     let rows = match name {
         "claim" => costs::claim_under_a_queue(keys).await,
+        "claim-cost" => claim_costs::claim_cost(keys, running).await,
+        "members-share" => claim_costs::members_share(keys).await,
         "revision-sweep" => costs::revision_sweeps(keys).await,
         "branches" => costs::branch_reads(keys).await,
         "waiters" => {
@@ -293,6 +301,21 @@ async fn in_process_costs_on(keys: Keyspace<'_>, name: &str) -> Result<Vec<Row>,
     Ok(rows)
 }
 
+/// The engine, its version and the limits the rig's Backend container runs under, told once for a rig.
+async fn tell_the_backend(rig: &LocalRig) -> Result<(), BenchError> {
+    let mut out = std::io::stdout();
+    if let Some(line) = rig.engine_line().await? {
+        writeln!(out, "{line}")?;
+    }
+    if let Some(limits) = rig.redis_limits().await? {
+        writeln!(out, "redis cgroup (cpu.max, memory.max): {limits}")?;
+    }
+    if let Some(limits) = rig.postgres_limits().await? {
+        writeln!(out, "postgres cgroup (cpu.max, memory.max): {limits}")?;
+    }
+    Ok(())
+}
+
 async fn measure(
     backend: Backend,
     name: &str,
@@ -302,7 +325,9 @@ async fn measure(
 ) -> Result<Measured, BenchError> {
     let first_run = run == 1;
     if runs_in_process(name) {
-        return Ok(Measured::Rows(in_process_costs(backend, name).await?));
+        return Ok(Measured::Rows(
+            in_process_costs(backend, name, &options.running_attempts).await?,
+        ));
     }
     if name == "decomposition" {
         return Ok(Measured::Told(
@@ -321,17 +346,8 @@ async fn measure(
     };
     let profiled = settings.profile.is_some();
     let mut rig = LocalRig::start(backend, options, settings, node_cpus).await?;
-    if let (true, Some(limits)) = (first_run, rig.redis_limits().await?) {
-        writeln!(
-            std::io::stdout(),
-            "redis cgroup (cpu.max, memory.max): {limits}"
-        )?;
-    }
-    if let (true, Some(limits)) = (first_run, rig.postgres_limits().await?) {
-        writeln!(
-            std::io::stdout(),
-            "postgres cgroup (cpu.max, memory.max): {limits}"
-        )?;
+    if first_run {
+        tell_the_backend(&rig).await?;
     }
     let mut responder = if matches!(name, "streams" | "stream-window" | "slow-backend") {
         rig.feed_responder("bench", benches::RESPONDER_CAPACITY)
@@ -346,7 +362,13 @@ async fn measure(
         }
     }
     let measured = match name {
-        "unary" => Measured::Rows(benches::unary(&rig, options.calls).await?),
+        "unary" => {
+            let responders: Vec<&ostrel_e2e::responder_process::ResponderProcess> =
+                std::iter::once(&responder)
+                    .chain(&more_responders)
+                    .collect();
+            Measured::Rows(benches::unary(&rig, options.calls, &responders).await?)
+        }
         "storm" => Measured::Rows(benches::storm(&rig, options.calls).await?),
         "http" => Measured::Rows(benches::http(&rig, options.calls).await?),
         "streams" => Measured::Rows(stream_benches::streams(&rig).await?),

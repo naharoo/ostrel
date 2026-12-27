@@ -9,3 +9,4 @@
 - **Time is the database's.** Columns that hold a time hold microseconds of Backend time, which a function reads from `now()` ([§21a.2](21a-backend-postgres.md)); no function takes a time from a node, except under the `test-clock` feature, as [§21a.2](21a-backend-postgres.md) says.
 - **Opaque blobs** (the policy snapshot, payloads, forwarded attributes, encrypted fields) are stored as `bytea` and never parsed by a function.
 - **Indexes** serve the queue claim order of [§19.3](19-backend-abstraction.md), the expiry claim and the control plane's listings; a table the adapter claims from carries the index its claim reads.
+- **Two counts of a group's attempts.** The count a group limit enforces joins the attempts to their calls and is exact; the count the `members` read reports reads the attempts alone, so an attempt whose call is gone counts until its lease lapses.

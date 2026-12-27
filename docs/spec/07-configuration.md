@@ -53,6 +53,8 @@ node:
   stream_drain_grace: duration       # [SD] 5s ; must be less than drain_timeout
   shutdown_grace: duration           # [SD] 5s ; after drain_timeout, how long the cut connections, the housekeeping's stop and the giving up of the node's lease are waited for; > 0
   ready_grace: duration              # [SD] 0s ; after the node marks itself not ready, how long it goes on accepting connections before it stops accepting (§6.5)
+  admission_queue_bound: int         # [SD] 8192 ; how many admissions of this node may wait for a place under the cap; one more is refused UNAVAILABLE/ADMISSION_QUEUE_FULL; >= 1 (§11.1)
+  admission_max_in_flight: int       # [SD] 128 ; how many admission tries of this node are in flight to the Backend; renewals, completions and claims are not counted, nor does it divide the Backend's transport; keep it under the Backend's pool_size; >= 1 (§11.1)
 
 backend:
   kind: memory | redis | postgres    # REQUIRED
@@ -69,7 +71,7 @@ backend:
     url_env | url_file: string       # postgres[ql]://user:pass@host:port/db, several hosts and target_session_attrs=read-write allowed  (secret)
     schema: string                   # "ostrel" ; one schema for each deployment; a plain identifier
     pool_size: int                   # 16 command connections per node
-    command_timeout: duration        # 2s ; SET LOCAL statement_timeout of each transaction, twice it as the client's bound on a command whose server answers nothing (the connection is dropped and the command fails ambiguous or not executed, so a silent server costs twice the command timeout per try), and the node retry budget for backend calls = 3 tries, capped by the call deadline (§19.5)
+    command_timeout: duration        # 2s ; SET LOCAL statement_timeout of each transaction, twice it as the client's bound on a command whose server answers nothing, and for the reads a node coalesces into one transaction a command timeout for each read and one more, at most 33 command timeouts for a batch of 32 (the connection is dropped and the command fails ambiguous or not executed, so a silent server costs twice the command timeout per try, and up to 33 times it for a try that carries a batch of reads, which every read of the batch shares), and the node retry budget for backend calls = 3 tries, capped by the call deadline (§19.5)
     tls: { enabled: bool, ca_file: path, client_cert: { cert_file: path, key_env|key_file }, insecure_skip_verify: false }   # as for redis; [SD] TLS is asked for only by `enabled` or a URL `sslmode` of `require`, `verify-ca` or `verify-full`; a URL `sslmode` of `prefer` or `allow` with `enabled` unset is refused as an invalid setting naming this key, so that a refused handshake refuses the start and never falls back to plaintext
     notifications:
       enabled: bool                  # true ; false = polling only, no LISTEN, capabilities say notifications: false

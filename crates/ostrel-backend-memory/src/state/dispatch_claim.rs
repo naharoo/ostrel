@@ -232,9 +232,11 @@ impl State {
         if !self.membership.has_free_credit(&claim.reg_id) {
             return Ok(Some(NotClaimed::NoCredits));
         }
-        let calls = &self.calls;
-        self.places
-            .prune(&op, group, |attempt| calls.holds_group_place(attempt, now));
+        if self.calls.group_limit(call_id, group).is_some() {
+            let calls = &self.calls;
+            self.places
+                .prune(&op, group, |attempt| calls.holds_group_place(attempt, now));
+        }
         let has_room = group_has_room(&self.calls, &self.places, group, now);
         if !has_room(
             &op,
@@ -270,3 +272,7 @@ impl State {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+#[path = "dispatch_claim_test.rs"]
+mod dispatch_claim_test;

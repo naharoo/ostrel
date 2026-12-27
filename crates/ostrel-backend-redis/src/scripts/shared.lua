@@ -38,6 +38,7 @@ local keys = {
   reg = function(reg_id) return key('reg:' .. reg_id) end,
   regs = function() return key('regs') end,
   members = function(op) return key('members:' .. op) end,
+  member_info = function(op) return key('member_info:' .. op) end,
   expiry = function(kind) return key('exp:' .. kind) end,
   expiry_held = function(kind) return key('exp:held:' .. kind) end,
   expiry_holders = function(kind) return key('exp:holders:' .. kind) end,
@@ -143,6 +144,26 @@ local function registration_member(group, reg_id)
   return group .. MEMBER_SEPARATOR .. reg_id
 end
 
+-- What the members read reports of a registration besides its group, kept beside the op's members so that the read
+-- fetches one hash and not one registration per member.
+local function member_info(credits, node, lease_end)
+  return credits .. MEMBER_SEPARATOR .. node .. MEMBER_SEPARATOR .. digits(lease_end)
+end
+
+-- The credits, node and lease end an entry holds, none when the entry is not of that shape.
+local function parse_member_info(entry)
+  local credits, node, lease_end = string.match(entry, '^(%d+)' .. MEMBER_SEPARATOR .. '([^' .. MEMBER_SEPARATOR .. ']+)' .. MEMBER_SEPARATOR .. '(%d+)$')
+  if not credits then
+    return nil
+  end
+  return tonumber(credits), node, tonumber(lease_end)
+end
+
+local function unindex_registration(reg_id)
+  redis.call('ZREM', keys.regs_expiry(), reg_id)
+  redis.call('HDEL', keys.regs_membership(), reg_id)
+end
+
 -- Indexes a registration for the sweep that deletes it once its lease ends, with the group and ops its members
 -- entries name: the sweep announces their membership change even when Redis expired the registration itself.
 local function index_registration(reg_id, group, ops, expires_at)
@@ -158,14 +179,23 @@ end
 local function remove_member(op, group, reg_id)
   local members = keys.members(op)
   redis.call('ZREM', members, registration_member(group, reg_id))
+  redis.call('HDEL', keys.member_info(op), reg_id)
   if redis.call('ZCARD', members) == 0 then
+    redis.call('DEL', keys.member_info(op))
     redis.call('SREM', keys.index_member_ops(), op)
   end
 end
 
-local function unindex_registration(reg_id)
-  redis.call('ZREM', keys.regs_expiry(), reg_id)
-  redis.call('HDEL', keys.regs_membership(), reg_id)
+-- Removes the members entries a registration listed, from the record the sweep keeps of them, so that a registration
+-- whose hash expired natively leaves none behind.
+local function remove_recorded_members(reg_id)
+  local membership = redis.call('HGET', keys.regs_membership(), reg_id)
+  if membership then
+    local group, ops = unpack(cjson.decode(membership))
+    for _, op in ipairs(ops) do
+      remove_member(op, group, reg_id)
+    end
+  end
 end
 
 -- The revision numbers a contract stores, ascending.
@@ -491,7 +521,8 @@ end
 
 -- How many attempts of `op` run in `group` by their leases alone: the members of its set whose lease has not passed.
 -- One command for the whole set, whatever its size, where `running_in_group` reads every member's call; for the
--- count a selection reads, which the claim's exact count corrects.
+-- count a selection reads. It checks no call, so a member whose call is gone counts until its lease lapses; only the
+-- exact count of a limited claim checks calls.
 local function leased_in_group(op, group, now)
   return redis.call('ZCOUNT', keys.ginflight(op, group), '(' .. digits(now), '+inf')
 end

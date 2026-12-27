@@ -41,6 +41,7 @@ mod quotas;
 mod reply;
 mod resolution;
 mod sampler;
+mod script_assembly;
 mod scripts;
 mod settings;
 mod stored_result;
