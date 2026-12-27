@@ -275,6 +275,28 @@ async fn the_reads_of_a_batch_are_sent_without_waiting_for_one_another_s_answers
 }
 
 #[tokio::test]
+async fn a_call_opens_its_transaction_at_read_committed_with_the_command_timeout_as_its_statement_timeout()
+-> Result<(), BoxError> {
+    let node = tapped().await?;
+    node.backend.cluster_counts().await?;
+    let before = node.tap.queries().len();
+
+    node.backend.call_status(&CallId::generate()).await?;
+
+    let queries = node.tap.queries();
+    let opening = queries.get(before).map_or("", String::as_str);
+    assert!(
+        opening.starts_with(
+            "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL statement_timeout = 60000"
+        ),
+        "{}",
+        opening.chars().take(200).collect::<String>()
+    );
+    assert_eq!(queries.get(before + 1).map(String::as_str), Some("COMMIT"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_batched_status_read_answers_each_call_as_a_read_of_its_own_does() -> Result<(), BoxError>
 {
     let rig = rig(Duration::from_secs(30)).await?;

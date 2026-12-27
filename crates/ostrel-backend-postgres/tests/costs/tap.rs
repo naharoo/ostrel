@@ -5,8 +5,8 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -24,6 +24,7 @@ struct Counts {
     armed_at: AtomicUsize,
     armed_for: AtomicUsize,
     changed: Notify,
+    queries: Mutex<Vec<String>>,
 }
 
 pub(crate) struct Tap {
@@ -59,6 +60,7 @@ impl Tap {
             armed_at: AtomicUsize::new(0),
             armed_for: AtomicUsize::new(0),
             changed: Notify::new(),
+            queries: Mutex::new(Vec::new()),
         });
         let accepting = tokio::spawn(accept(listener, upstream.to_owned(), Arc::clone(&counts)));
         Ok(Self {
@@ -81,6 +83,15 @@ impl Tap {
             .armed_at
             .store(self.counts.of(SYNC), Ordering::SeqCst);
         self.counts.armed_for.store(syncs, Ordering::SeqCst);
+    }
+
+    /// The text of every simple query the node has sent, in order.
+    pub(crate) fn queries(&self) -> Vec<String> {
+        self.counts
+            .queries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub(crate) fn sent(&self) -> Sent {
@@ -213,8 +224,19 @@ impl Messages {
             if self.unread.len() < whole {
                 return;
             }
+            let text = (kind == Some(SIMPLE_QUERY))
+                .then(|| self.unread.get(5..whole.saturating_sub(1)))
+                .flatten()
+                .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
             self.unread.drain(..whole);
             self.started = true;
+            if let Some(text) = text {
+                counts
+                    .queries
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(text);
+            }
             if let Some(kind) = kind {
                 counts.add(kind);
             }

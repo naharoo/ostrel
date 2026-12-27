@@ -1023,6 +1023,79 @@ async fn a_function_that_reads_and_a_server_that_went_silent_never_answers_is_no
 }
 
 #[tokio::test]
+async fn a_coalesced_read_a_server_that_went_silent_never_answers_keeps_its_cause_within_twice_the_command_timeout()
+ {
+    let (_running, commands, backend) = node_whose_server_has_gone_silent().await.unwrap();
+
+    let answered = tokio::time::timeout(
+        CONDITION_WITHIN,
+        backend.call_status(&ostrel_gateway_proto::identifiers::CallId::generate()),
+    )
+    .await;
+
+    let error = answered
+        .expect("a read hung on a server that answers nothing")
+        .expect_err("a server that answers nothing answered a read");
+    assert!(
+        matches!(&error, BackendError::NotExecuted { source }
+            if source.downcast_ref::<PostgresBackendError>()
+                == Some(&PostgresBackendError::CommandUnanswered { within: COMMAND_TIMEOUT * 2 })),
+        "{error:?}"
+    );
+    commands.freeze(false);
+    assert!(backend.now().await.is_ok(), "the node serves again");
+}
+
+/// A write that stops, with the server never seeing the message that holds `marker`, until the silence bound
+/// ends it; the connection it was on is then never lent again.
+async fn a_write_stopped_at(marker: &str) {
+    let running = support::start(Variant::Plain, NEWEST).await.unwrap();
+    let commands = Proxy::start(address_of(running.admin_url()).unwrap())
+        .await
+        .unwrap();
+    let backend = node(
+        settings_commanding_through_pool_of(&running, &commands, &schema_name(), 1)
+            .unwrap()
+            .without_notifications(),
+    )
+    .await
+    .unwrap();
+    backend.now().await.unwrap();
+    commands.swallow_from(marker);
+
+    let stopped = tokio::time::timeout(
+        CONDITION_WITHIN,
+        backend.notify(Channel::Contracts, changed(1)),
+    )
+    .await
+    .expect("a write hung on a server that answers nothing");
+    let opened_before = commands.accepted();
+    commands.stop_swallowing();
+    backend.now().await.unwrap();
+
+    assert!(
+        matches!(&stopped, Err(BackendError::Ambiguous { .. })),
+        "{stopped:?}"
+    );
+    assert_eq!(commands.accepted(), opened_before + 1);
+}
+
+#[tokio::test]
+async fn a_write_stopped_while_its_transaction_opens_never_lends_the_connection_again() {
+    a_write_stopped_at("BEGIN ISOLATION").await;
+}
+
+#[tokio::test]
+async fn a_write_stopped_while_its_function_runs_never_lends_the_connection_again() {
+    a_write_stopped_at("SELECT * FROM").await;
+}
+
+#[tokio::test]
+async fn a_write_stopped_while_its_transaction_commits_never_lends_the_connection_again() {
+    a_write_stopped_at("COMMIT").await;
+}
+
+#[tokio::test]
 async fn a_connection_that_went_silent_is_never_lent_again_and_the_next_command_opens_another() {
     let running = support::start(Variant::Plain, NEWEST).await.unwrap();
     let commands = Proxy::start(address_of(running.admin_url()).unwrap())
