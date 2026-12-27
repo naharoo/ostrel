@@ -91,6 +91,8 @@ pub trait Backend: Send + Sync + 'static {
         // also while a reaper holds the entry (F490: a batch sent again after a lost answer is answered entry by entry as the replay)
         // A batch the Backend cannot take whatever its calls is Invalid with nothing written, before any entry is made: an empty batch,
         // one of more than WAIT_BATCH_BOUND entries, an `until` beyond MAX_BACKEND_TIME_MICROS or a re-check after its `until` (F481 to F483)
+        // A batch that fails while it is made, or whose answer is lost, answers no entry: any prefix of it may or may not have been made, every step is
+        // replay-safe, and the caller sends the batch again (F490, F492); an expired call is answered as one that does not exist (F491)
         // [SD] The bound and the error semantics: ADR 1414
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition>;
         // per-branch precondition: call not terminal/cancelled and target branch(es) ∈ {ADMITTED, WAITING, BACKOFF}
