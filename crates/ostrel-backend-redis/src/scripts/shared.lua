@@ -112,11 +112,10 @@ end
 
 -- When something living for `ttl` from `now` ends, or nil if that is beyond the times scripts hold exactly.
 local function lease_end(now, ttl)
-  local ends = now + ttl
-  if ends > MAX_EXACT_INTEGER then
+  if ttl > MAX_EXACT_INTEGER - now then
     return nil
   end
-  return ends
+  return now + ttl
 end
 
 -- Ends the hold a reaper's claim has on an entry of `kind`: the entry is nobody's until the next claim of the kind.

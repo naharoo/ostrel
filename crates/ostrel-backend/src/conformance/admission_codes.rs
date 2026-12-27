@@ -192,7 +192,11 @@ pub async fn f98_a_replayed_admit_consumes_no_rate_and_a_throttled_admit_is_not_
     );
     assert_eq!(
         backend.admit(waiting.clone()).await?,
-        replayed(admitted(&waiting)),
+        replayed(super::samples::admission_of(
+            &waiting,
+            crate::types::Made::New,
+            freed_at
+        )),
         "and then it replays"
     );
 

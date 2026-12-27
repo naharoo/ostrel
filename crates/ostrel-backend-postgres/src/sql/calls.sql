@@ -138,7 +138,6 @@ CREATE TABLE IF NOT EXISTS {schema}.admit_answers (
     request_hash text NOT NULL,
     expires_at bigint NOT NULL
 );
-ALTER TABLE {schema}.admit_answers ADD COLUMN IF NOT EXISTS admitted_at bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS admit_answers_by_expiry ON {schema}.admit_answers (expires_at);
 
 CREATE TABLE IF NOT EXISTS {schema}.quota_rates (
