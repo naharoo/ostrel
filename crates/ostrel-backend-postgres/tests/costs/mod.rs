@@ -271,6 +271,11 @@ async fn the_reads_of_a_batch_are_sent_without_waiting_for_one_another_s_answers
     for answer in [answered.0, answered.1, answered.2] {
         assert_eq!(answer?, None);
     }
+    assert_eq!(
+        node.tap.accepted(),
+        1,
+        "every sync the hold counted was the batch's own: the node has one connection"
+    );
     Ok(())
 }
 
@@ -338,12 +343,20 @@ async fn a_status_read_whose_record_cannot_be_read_fails_alone_in_its_batch() ->
     )
     .await?;
 
-    let (first, broken, last) = tokio::join!(
-        rig.backend.call_status(&good),
-        rig.backend.call_status(&bad),
-        rig.backend.call_status(&other),
-    );
+    let (tap, reader) = tapped_beside(&rig).await?;
+    let before = tap.sent();
 
+    let (first, broken, last) = tokio::join!(
+        reader.call_status(&good),
+        reader.call_status(&bad),
+        reader.call_status(&other),
+    );
+    let sent = tap.sent().since(before);
+
+    assert_eq!(
+        sent.simple_queries, 2,
+        "the three reads shared one transaction, so the one that fails is a failure in a batch: {sent:?}"
+    );
     assert!(
         first?.is_some() && last?.is_some(),
         "the calls that can be read are answered"
@@ -353,6 +366,21 @@ async fn a_status_read_whose_record_cannot_be_read_fails_alone_in_its_batch() ->
         "{broken:?}"
     );
     Ok(())
+}
+
+/// A second node on the schema of `rig`, whose one connection goes through a tap.
+async fn tapped_beside(rig: &Rig) -> Result<(Tap, PostgresBackend), BoxError> {
+    let tap = Tap::start(rig.running.node_address()?).await?;
+    let settings = PostgresSettings::new(
+        &rig.running.node_url_through(&tap.address())?,
+        None,
+        SchemaName::new(&rig.schema)?,
+        NonZeroU32::MIN,
+        Duration::from_secs(30),
+    )?
+    .without_notifications();
+    let backend = PostgresBackend::connect_with_clock(settings, Arc::clone(&rig.clock)).await?;
+    Ok((tap, backend))
 }
 
 #[tokio::test]

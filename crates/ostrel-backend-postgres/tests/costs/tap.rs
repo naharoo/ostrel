@@ -24,6 +24,7 @@ struct Counts {
     armed_at: AtomicUsize,
     armed_for: AtomicUsize,
     changed: Notify,
+    accepted: AtomicUsize,
     queries: Mutex<Vec<String>>,
 }
 
@@ -60,6 +61,7 @@ impl Tap {
             armed_at: AtomicUsize::new(0),
             armed_for: AtomicUsize::new(0),
             changed: Notify::new(),
+            accepted: AtomicUsize::new(0),
             queries: Mutex::new(Vec::new()),
         });
         let accepting = tokio::spawn(accept(listener, upstream.to_owned(), Arc::clone(&counts)));
@@ -92,6 +94,11 @@ impl Tap {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// How many connections the tap has accepted.
+    pub(crate) fn accepted(&self) -> usize {
+        self.counts.accepted.load(Ordering::SeqCst)
     }
 
     pub(crate) fn sent(&self) -> Sent {
@@ -145,6 +152,7 @@ async fn accept(listener: TcpListener, upstream: String, counts: Arc<Counts>) {
         let Ok((client, _from)) = listener.accept().await else {
             return;
         };
+        counts.accepted.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(forward(client, upstream.clone(), Arc::clone(&counts)));
     }
 }

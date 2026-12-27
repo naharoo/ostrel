@@ -1043,6 +1043,129 @@ async fn a_coalesced_read_a_server_that_went_silent_never_answers_keeps_its_caus
     assert!(backend.now().await.is_ok(), "the node serves again");
 }
 
+#[tokio::test]
+async fn reads_coalesced_into_one_batch_that_a_silent_server_never_answers_are_bound_by_a_command_timeout_each_and_one_more()
+ {
+    let (_running, commands, backend) = node_whose_server_has_gone_silent().await.unwrap();
+    let ids: Vec<CallId> = (0..3).map(|_| CallId::generate()).collect();
+
+    let answered = tokio::time::timeout(CONDITION_WITHIN, async {
+        tokio::join!(
+            backend.call_status(&ids[0]),
+            backend.call_status(&ids[1]),
+            backend.call_status(&ids[2]),
+        )
+    })
+    .await
+    .expect("a batch of reads hung on a server that answers nothing");
+
+    for error in [answered.0, answered.1, answered.2] {
+        let error = error.expect_err("a server that answers nothing answered a read");
+        assert!(
+            matches!(&error, BackendError::NotExecuted { source }
+                if source.downcast_ref::<PostgresBackendError>()
+                    == Some(&PostgresBackendError::CommandUnanswered { within: COMMAND_TIMEOUT * 4 })),
+            "three reads in one batch are bound by three command timeouts and one more: {error:?}"
+        );
+    }
+    commands.freeze(false);
+    assert!(backend.now().await.is_ok(), "the node serves again");
+}
+
+/// An administrator's open transaction that holds the sampler table, so that a call that deletes from it waits
+/// for the lock until the server cancels its statement at the command timeout.
+async fn sampler_locked(
+    running: &Running,
+    schema: &str,
+) -> Result<tokio_postgres::Client, BoxError> {
+    let (client, connection) =
+        tokio_postgres::connect(running.admin_url(), tokio_postgres::NoTls).await?;
+    tokio::spawn(async move {
+        drop(connection.await);
+    });
+    client
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE \"{schema}\".sampler IN ACCESS EXCLUSIVE MODE"
+        ))
+        .await?;
+    Ok(client)
+}
+
+fn cancelled_by_the_server(error: &BackendError) -> bool {
+    matches!(error, BackendError::NotExecuted { source }
+        if source.downcast_ref::<tokio_postgres::Error>().and_then(tokio_postgres::Error::code)
+            == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED))
+}
+
+/// A node with one command connection, already open, through a proxy.
+async fn node_with_one_connection() -> Result<(Running, Proxy, PostgresBackend, String), BoxError> {
+    let running = support::start(Variant::Plain, NEWEST).await?;
+    let commands = Proxy::start(address_of(running.admin_url())?).await?;
+    let schema = schema_name();
+    let backend = node(
+        settings_commanding_through_pool_of(&running, &commands, &schema, 1)?
+            .without_notifications(),
+    )
+    .await?;
+    backend.now().await?;
+    Ok((running, commands, backend, schema))
+}
+
+#[tokio::test]
+async fn a_call_the_server_cancelled_before_it_wrote_stays_not_executed_when_its_rollback_goes_unanswered()
+ {
+    let (running, commands, backend, schema) = node_with_one_connection().await.unwrap();
+    let locker = sampler_locked(&running, &schema).await.unwrap();
+    commands.swallow_from("ROLLBACK");
+
+    let answered = tokio::time::timeout(
+        CONDITION_WITHIN,
+        backend.release_sampler(&NodeId::generate()),
+    )
+    .await;
+
+    let error = answered
+        .expect("a call hung on a rollback the server never answers")
+        .expect_err("a call that waited for a lock for ever succeeded");
+    assert!(
+        cancelled_by_the_server(&error),
+        "the server's own refusal is the cause, not that the rollback was silent: {error:?}"
+    );
+    let opened_before = commands.accepted();
+    commands.stop_swallowing();
+    locker.batch_execute("ROLLBACK").await.unwrap();
+    backend.now().await.unwrap();
+    assert_eq!(
+        commands.accepted(),
+        opened_before + 1,
+        "the connection whose rollback went unanswered is never lent again"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_call_rolls_back_and_its_connection_is_lent_again() {
+    let (running, commands, backend, schema) = node_with_one_connection().await.unwrap();
+    let locker = sampler_locked(&running, &schema).await.unwrap();
+    let opened_before = commands.accepted();
+
+    let error = tokio::time::timeout(
+        CONDITION_WITHIN,
+        backend.release_sampler(&NodeId::generate()),
+    )
+    .await
+    .expect("a call hung on a lock")
+    .expect_err("a call that waited for a lock for ever succeeded");
+    locker.batch_execute("ROLLBACK").await.unwrap();
+    backend.release_sampler(&NodeId::generate()).await.unwrap();
+
+    assert!(cancelled_by_the_server(&error), "{error:?}");
+    assert_eq!(
+        commands.accepted(),
+        opened_before,
+        "the rolled back connection served the next call"
+    );
+}
+
 /// A write that stops, with the server never seeing the message that holds `marker`, until the silence bound
 /// ends it; the connection it was on is then never lent again.
 async fn a_write_stopped_at(marker: &str) -> Result<(), BoxError> {
