@@ -70,14 +70,19 @@ fn a_newer_layout_is_never_downgraded() {
 }
 
 #[test]
+fn the_layout_just_before_the_target_is_advanced_by_recording_the_target() {
+    assert_eq!(layout_action(Some(2), 3).unwrap(), LayoutAction::Advance);
+}
+
+#[test]
 fn an_older_layout_has_no_migration_path_because_no_older_layout_was_ever_written() {
-    let error = layout_action(Some(1), 2).unwrap_err();
+    let error = layout_action(Some(1), 3).unwrap_err();
 
     let BackendError::Internal { source } = error else {
         panic!("{error:?}");
     };
     assert_eq!(
         source.downcast_ref::<PostgresBackendError>(),
-        Some(&PostgresBackendError::NoMigrationPath { from: 1, to: 2 })
+        Some(&PostgresBackendError::NoMigrationPath { from: 1, to: 3 })
     );
 }
