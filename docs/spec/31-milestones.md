@@ -117,10 +117,11 @@ Scope ([ADR 1500](../adr/1500-the-roadmap-continues-past-m13-with-m14-sharding-t
 
 Acceptance:
 1. The conformance catalogue passes unmodified on the sharded adapters.
-2. The record states, against ADR 0028, the unary calls/s per node at 1, 2 and 4 shards, the 20 000 held connections and the p99 added latency, each met or missed with its condition.
+2. The three gates are real gates: 5 000 unary calls/s per node at some measured shard count, no regression at 20 000 held connections, and p99 added latency within 5 ms, each recorded with its condition (the local four-shard run gives ratios only). A missed gate fails the milestone unless the maintainer waives it, as with M10's clauses.
 3. The per-shard time invariant and "a limit is never exceeded" are pinned by conformance tests.
-4. The spec, glossary and skills are true.
-5. The AWS record of M13 and M14 together exists once the maintainer has run it.
+4. A shard that is down scopes unavailability to its slots and never makes a node unready; all shards unreachable does.
+5. The spec (including §19.1 rule 1 and §26.3, which M14 amends), glossary and skills are true.
+6. The AWS record of M13 and M14 together exists once the maintainer has run it.
 
 Not in M14: live resharding or a changing shard count; Redis Cluster or an Ostrel-driven failover; a sharded Postgres Backend; distributed counters; a user-facing sharded in-memory Backend; a change to the targets; any protocol, frame or SDK behaviour; an agent applying or destroying infrastructure.
 
