@@ -11,7 +11,7 @@ use crate::admission::START;
 use crate::contention::{OP, Rig, registration, rig};
 use crate::queues::{admitted, claiming, queued};
 use crate::support::{self, NEWEST, Running, Variant};
-use ostrel_backend::types::CallStatus;
+use ostrel_backend::types::{CallStatus, Channel};
 use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, ManualClock};
 use ostrel_backend_postgres::{PostgresBackend, PostgresSettings, SchemaName};
 use ostrel_gateway_proto::identifiers::CallId;
@@ -29,6 +29,10 @@ struct Tapped {
 }
 
 async fn tapped() -> Result<Tapped, BoxError> {
+    tapped_as(false).await
+}
+
+async fn tapped_as(listening: bool) -> Result<Tapped, BoxError> {
     let running = support::start(Variant::Plain, NEWEST).await?;
     let tap = Tap::start(running.node_address()?).await?;
     let schema = format!("costs_{}", uuid::Uuid::now_v7().simple());
@@ -38,8 +42,12 @@ async fn tapped() -> Result<Tapped, BoxError> {
         SchemaName::new(&schema)?,
         NonZeroU32::MIN,
         COMMAND_TIMEOUT,
-    )?
-    .without_notifications();
+    )?;
+    let settings = if listening {
+        settings.with_listen_connections(NonZeroU32::MIN)?
+    } else {
+        settings.without_notifications()
+    };
     let clock = Arc::new(ManualClock::new(Ts::try_from(START)?));
     let backend = PostgresBackend::connect_with_clock(settings, clock).await?;
     backend.migrate(LAYOUT_VERSION).await?;
@@ -262,5 +270,31 @@ async fn a_batched_status_read_answers_each_call_as_a_read_of_its_own_does() -> 
         .map(CallStatus::of_record);
 
     assert_eq!((known?, none?, again?), (alone.clone(), None, alone));
+    Ok(())
+}
+
+#[tokio::test]
+async fn subscriptions_made_together_settle_once_on_the_listen_connection() -> Result<(), BoxError>
+{
+    let node = tapped_as(true).await?;
+
+    let before = node.tap.sent();
+    let ids: Vec<CallId> = (0..6).map(|_| CallId::generate()).collect();
+    let channels: Vec<[Channel; 1]> = ids.iter().map(|id| [Channel::Call(*id)]).collect();
+    let subscribed = tokio::join!(
+        node.backend.subscribe(&channels[0]),
+        node.backend.subscribe(&channels[1]),
+        node.backend.subscribe(&channels[2]),
+        node.backend.subscribe(&channels[3]),
+        node.backend.subscribe(&channels[4]),
+        node.backend.subscribe(&channels[5]),
+    );
+    let sent = node.tap.sent().since(before);
+
+    drop(subscribed.0?);
+    assert_eq!(
+        sent.simple_queries, 1,
+        "six subscriptions made together, one settle of the one listen connection: {sent:?}"
+    );
     Ok(())
 }
