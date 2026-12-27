@@ -386,6 +386,27 @@ fn assert_measured_everything(ran: &Ran, names: &[&str], runs: usize, windows: &
     assert!(!stdout.contains("node CPU per call"), "{stdout}");
 }
 
+/// Only the rows whose calls entered the nodes in turn are divided among them: `unary` has one in flight, 64
+/// and 256 in flight once each, and `storm` has 64 in flight once more.
+fn assert_per_node_lines(stdout: &str) {
+    let per_node = lines_containing(stdout, "per node, over 3 nodes: [redis] ");
+    for (row, expected) in [
+        ("[redis] unary call, 1 in flight: ", 1),
+        ("[redis] unary call, 64 in flight: ", 2),
+        ("[redis] unary call, 256 in flight: ", 1),
+    ] {
+        let of_row = per_node.iter().filter(|line| line.contains(row)).count();
+        assert_eq!(of_row, expected, "{row}\n{per_node:?}");
+    }
+    assert_eq!(per_node.len(), 4, "{per_node:?}");
+    assert!(
+        per_node.iter().all(|line| {
+            line.contains("/s entered in all [") && line.contains("/s entered at each [")
+        }),
+        "{per_node:?}"
+    );
+}
+
 #[tokio::test]
 async fn the_remote_rig_measures_the_benchmarks_served_by_the_nodes_on_a_cluster_it_did_not_start()
 -> Test {
@@ -461,24 +482,7 @@ async fn the_remote_rig_measures_the_benchmarks_served_by_the_nodes_on_a_cluster
     for line in told {
         assert_figures(line, in_flight, Rate::Told);
     }
-    // Only the rows whose calls entered the nodes in turn are divided among them: `unary` has one in flight, 64
-    // and 256 in flight once each, and `storm` has 64 in flight once more.
-    let per_node = lines_containing(&ran.stdout, "per node, over 3 nodes: [redis] ");
-    for (row, expected) in [
-        ("[redis] unary call, 1 in flight: ", 1),
-        ("[redis] unary call, 64 in flight: ", 2),
-        ("[redis] unary call, 256 in flight: ", 1),
-    ] {
-        let of_row = per_node.iter().filter(|line| line.contains(row)).count();
-        assert_eq!(of_row, expected, "{row}\n{per_node:?}");
-    }
-    assert_eq!(per_node.len(), 4, "{per_node:?}");
-    assert!(
-        per_node.iter().all(|line| {
-            line.contains("/s entered in all [") && line.contains("/s entered at each [")
-        }),
-        "{per_node:?}"
-    );
+    assert_per_node_lines(&ran.stdout);
     let opened = 30 * NODES;
     assert_eq!(
         lines_containing(
