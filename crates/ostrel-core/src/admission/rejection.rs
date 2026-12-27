@@ -349,6 +349,14 @@ pub enum AdmissionError {
     /// unconfirmed.
     #[error("the node refuses admissions ahead of the backend")]
     BackendNotConfirming,
+    /// The node refused the admission before it asked the Backend anything, because the queue of admissions
+    /// waiting for a place under the cap held its bound.
+    #[error("the node's admission queue is full")]
+    AdmissionQueueFull,
+    /// The node refused the admission before it asked the Backend anything, because the deadline of the call
+    /// passed while it waited for its turn.
+    #[error("the deadline of the call passed before its admission was sent to the backend")]
+    AdmissionDeadlinePassed,
     #[error("the quota {quota} is used up")]
     Throttled {
         quota: String,
@@ -413,6 +421,8 @@ impl AdmissionError {
             Self::Rejected(_)
             | Self::Unavailable
             | Self::BackendNotConfirming
+            | Self::AdmissionQueueFull
+            | Self::AdmissionDeadlinePassed
             | Self::Throttled { .. }
             | Self::BackendRefused
             | Self::KeyUnavailable
@@ -451,6 +461,22 @@ impl AdmissionError {
                          went unconfirmed; it is probing the backend"
                         .to_owned(),
                 detail_code: "BACKEND_NOT_CONFIRMING".to_owned(),
+                ..Outcome::default()
+            },
+            Self::AdmissionQueueFull => Outcome {
+                code: OutcomeCode::Unavailable.into(),
+                executed: Executed::No.into(),
+                detail: "the node's admission queue is full; the call was not sent to the backend"
+                    .to_owned(),
+                detail_code: "ADMISSION_QUEUE_FULL".to_owned(),
+                ..Outcome::default()
+            },
+            Self::AdmissionDeadlinePassed => Outcome {
+                code: OutcomeCode::Unavailable.into(),
+                executed: Executed::No.into(),
+                detail: "the deadline of the call passed while it waited to be admitted; it was not sent to the backend"
+                    .to_owned(),
+                detail_code: "ADMISSION_DEADLINE_PASSED".to_owned(),
                 ..Outcome::default()
             },
             Self::Throttled {

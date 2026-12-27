@@ -52,9 +52,9 @@ fn spent_since(fixture: &Fixture, started: Ts) -> Duration {
 pub(super) struct Fixture {
     pub(super) backend: FakeBackend,
     pub(super) local: Arc<crate::test_support::AutoClock>,
-    latest: Arc<LatestRevisions>,
-    clock: NodeClock,
-    cel: CelCompiler,
+    pub(super) latest: Arc<LatestRevisions>,
+    pub(super) clock: NodeClock,
+    pub(super) cel: CelCompiler,
     pub(super) request: AdmissionRequest,
     pub(super) user_auth: Arc<ostrel_auth::user_auth::UserAuth>,
 }

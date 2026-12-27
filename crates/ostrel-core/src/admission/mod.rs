@@ -12,6 +12,7 @@ pub mod idempotency_key;
 mod joined_call;
 pub mod op_expressions;
 pub mod op_resolution;
+pub mod pacing;
 pub mod rejection;
 pub mod request_hash;
 pub mod request_payload;
@@ -77,7 +78,7 @@ use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, Waiters};
 use crate::json_transcoding::json_to_protobuf;
 use crate::local_seats::LocalSeats;
-use crate::metrics::{DedupResult, Metrics};
+use crate::metrics::{AdmissionRefusal, DedupResult, Metrics};
 use crate::node_clock::{BackendTimeOutOfRange, NodeClock, instant_after, system_time};
 use crate::payload_log::{PayloadLine, log_payload, shown};
 use crate::payload_seal::PayloadSeal;
@@ -235,6 +236,7 @@ pub struct AdmissionPipeline<'a> {
     group_targets: Arc<GroupTargetCache>,
     refusals: ostrel_auth::user_auth::RefusalLog,
     confirmation: Option<backend_confirmation::BackendConfirmation>,
+    pacing: Option<pacing::AdmissionPacing>,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -276,6 +278,7 @@ impl<'a> AdmissionPipeline<'a> {
             group_targets: Arc::new(GroupTargetCache::with_capacity(0)),
             refusals: ostrel_auth::user_auth::RefusalLog::silent(),
             confirmation: None,
+            pacing: None,
         }
     }
 
@@ -329,6 +332,15 @@ impl<'a> AdmissionPipeline<'a> {
         confirmation: backend_confirmation::BackendConfirmation,
     ) -> Self {
         self.confirmation = Some(confirmation);
+        self
+    }
+
+    /// The admissions this pipeline sends to the Backend are paced by `pacing`: a bounded queue and a cap on the
+    /// admissions in flight, which a node shares among its pipelines. Nothing else the node sends to the Backend
+    /// passes through it.
+    #[must_use]
+    pub fn paced_by(mut self, pacing: pacing::AdmissionPacing) -> Self {
+        self.pacing = Some(pacing);
         self
     }
 
@@ -977,8 +989,11 @@ impl<'a> AdmissionPipeline<'a> {
             .as_ref()
             .is_some_and(|confirmation| !confirmation.admits(left))
         {
+            self.refused_by_pacing(AdmissionRefusal::BackendUnconfirmed);
             return Err(AdmissionError::BackendNotConfirming);
         }
+        let _slot = self.slot_under_the_cap(left).await?;
+        let left = self.time_left_until(deadline)?;
         match admit_through(
             |call| self.admission_try(&op.id, quotas, call),
             self.clock.local(),
@@ -995,6 +1010,35 @@ impl<'a> AdmissionPipeline<'a> {
         {
             Ok(answer) => Ok(answer),
             Err(failure) => Err(refused_admission(failure, new_call.call_id, quotas)),
+        }
+    }
+
+    /// A place under the admission cap for an admission whose call has `left` of its time: at once where the node
+    /// paces nothing, after the admissions queued before it otherwise, or the refusal that ends it before any
+    /// Backend command.
+    async fn slot_under_the_cap(
+        &self,
+        left: Duration,
+    ) -> Result<Option<pacing::AdmissionSlot>, AdmissionError> {
+        let Some(pacing) = &self.pacing else {
+            return Ok(None);
+        };
+        match pacing.enter(self.clock.local(), left).await {
+            Ok(slot) => Ok(Some(slot)),
+            Err(refusal) => {
+                self.refused_by_pacing(refusal.reason());
+                Err(match refusal {
+                    pacing::PacingRefusal::QueueFull => AdmissionError::AdmissionQueueFull,
+                    pacing::PacingRefusal::DeadlinePassed => AdmissionError::AdmissionDeadlinePassed,
+                })
+            }
+        }
+    }
+
+    fn refused_by_pacing(&self, reason: AdmissionRefusal) {
+        tracing::debug!(?reason, "an admission is refused before any Backend command");
+        if let Some(metrics) = &self.metrics {
+            metrics.admission_refused(reason);
         }
     }
 
@@ -1437,6 +1481,10 @@ mod not_confirming_backend_test;
 #[cfg(test)]
 #[path = "unconfirmed_admissions_test.rs"]
 mod unconfirmed_admissions_test;
+
+#[cfg(test)]
+#[path = "pacing_admission_test.rs"]
+mod pacing_admission_test;
 
 #[cfg(test)]
 #[path = "admit_spans_test.rs"]
