@@ -1,0 +1,230 @@
+//! What a Backend call costs: the messages it sends on the wire, counted by a tap between the node and a real
+//! server, and the work its functions do, counted by the server inside a transaction that is rolled back.
+
+mod tap;
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::admission::START;
+use crate::contention::{OP, Rig, registration, rig};
+use crate::queues::{admitted, claiming, queued};
+use crate::support::{self, NEWEST, Running, Variant};
+use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, ManualClock};
+use ostrel_backend_postgres::{PostgresBackend, PostgresSettings, SchemaName};
+use ostrel_values::{NodeId, Ts};
+use postgres_types::Type;
+use tap::Tap;
+
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A node whose one connection to a fresh server goes through a tap.
+struct Tapped {
+    _running: Running,
+    tap: Tap,
+    backend: PostgresBackend,
+}
+
+async fn tapped() -> Result<Tapped, BoxError> {
+    let running = support::start(Variant::Plain, NEWEST).await?;
+    let tap = Tap::start(running.node_address()?).await?;
+    let schema = format!("costs_{}", uuid::Uuid::now_v7().simple());
+    let settings = PostgresSettings::new(
+        &running.node_url_through(&tap.address())?,
+        None,
+        SchemaName::new(&schema)?,
+        NonZeroU32::MIN,
+        COMMAND_TIMEOUT,
+    )?
+    .without_notifications();
+    let clock = Arc::new(ManualClock::new(Ts::try_from(START)?));
+    let backend = PostgresBackend::connect_with_clock(settings, clock).await?;
+    backend.migrate(LAYOUT_VERSION).await?;
+    Ok(Tapped {
+        _running: running,
+        tap,
+        backend,
+    })
+}
+
+#[tokio::test]
+async fn a_mutating_call_sends_two_simple_queries_and_one_sync() -> Result<(), BoxError> {
+    let node = tapped().await?;
+    let sampler = NodeId::generate();
+    node.backend.release_sampler(&sampler).await?;
+
+    let before = node.tap.sent();
+    node.backend.release_sampler(&sampler).await?;
+    let sent = node.tap.sent().since(before);
+
+    assert_eq!(
+        (sent.simple_queries, sent.syncs),
+        (2, 1),
+        "the framing that opens the transaction, the function call, the commit: {sent:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_read_sends_two_simple_queries_and_one_sync() -> Result<(), BoxError> {
+    let node = tapped().await?;
+    node.backend.cluster_counts().await?;
+
+    let before = node.tap.sent();
+    node.backend.cluster_counts().await?;
+    let sent = node.tap.sent().since(before);
+
+    assert_eq!(
+        (sent.simple_queries, sent.syncs),
+        (2, 1),
+        "the framing that opens the transaction, the function call, the commit: {sent:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_function_called_again_on_a_connection_is_not_parsed_again() -> Result<(), BoxError> {
+    let node = tapped().await?;
+    let sampler = NodeId::generate();
+    node.backend.release_sampler(&sampler).await?;
+    node.backend.cluster_counts().await?;
+
+    let before = node.tap.sent();
+    node.backend.release_sampler(&sampler).await?;
+    node.backend.cluster_counts().await?;
+    let sent = node.tap.sent().since(before);
+
+    assert_eq!(
+        sent.parses, 0,
+        "two functions called a second time: {sent:?}"
+    );
+    Ok(())
+}
+
+/// How many rows of the calls table `statements`, run in a transaction that is rolled back, read.
+async fn call_rows_read_by(rig: &Rig, statements: &str) -> Result<i64, BoxError> {
+    let gate = rig.gate().await?;
+    gate.client.batch_execute(statements).await?;
+    let rows = gate
+        .client
+        .query_typed(
+            "SELECT coalesce(sum(seq_tup_read + idx_tup_fetch), 0)::bigint \
+             FROM pg_stat_xact_user_tables WHERE schemaname = $1 AND relname = 'calls'",
+            &[(&rig.schema, Type::TEXT)],
+        )
+        .await?;
+    gate.client.batch_execute("ROLLBACK").await?;
+    Ok(rows.first().ok_or("no row")?.get::<_, i64>(0))
+}
+
+/// How many function calls `statements`, run in a transaction that is rolled back, made, and how many of them
+/// were of `function`.
+async fn function_calls_of(
+    rig: &Rig,
+    statements: &str,
+    function: &str,
+) -> Result<(i64, i64), BoxError> {
+    let gate = rig.gate().await?;
+    gate.client
+        .batch_execute(&format!("SET LOCAL track_functions = 'all'; {statements}"))
+        .await?;
+    let rows = gate
+        .client
+        .query_typed(
+            "SELECT coalesce(sum(calls), 0)::bigint, \
+                    coalesce(sum(calls) FILTER (WHERE funcname = $2), 0)::bigint \
+             FROM pg_stat_xact_user_functions WHERE schemaname = $1",
+            &[(&rig.schema, Type::TEXT), (&function, Type::TEXT)],
+        )
+        .await?;
+    gate.client.batch_execute("ROLLBACK").await?;
+    let row = rows.first().ok_or("no row")?;
+    Ok((row.get::<_, i64>(0), row.get::<_, i64>(1)))
+}
+
+#[tokio::test]
+async fn the_members_read_counts_running_attempts_without_reading_a_call() -> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let responder = registration(NodeId::generate())?;
+    rig.backend.register(responder.clone()).await?;
+    for span in 1..=3 {
+        queued(&rig, span).await?;
+    }
+    let claimed = rig
+        .backend
+        .claim_invocations(claiming(&responder, "claim-1", 3)?)
+        .await?;
+    assert_eq!(claimed.invocations.len(), 3);
+
+    let read = call_rows_read_by(
+        &rig,
+        &format!(
+            "SELECT * FROM \"{}\".members_of('{OP}', '{}')",
+            rig.schema, responder.node_id
+        ),
+    )
+    .await?;
+
+    assert_eq!(read, 0, "call rows read to count three running attempts");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_claim_and_a_dispatch_of_an_unlimited_op_make_the_same_function_calls_with_running_attempts()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let responder = registration(NodeId::generate())?;
+    rig.backend.register(responder.clone()).await?;
+    let claim_of = |rig: &Rig, claim: &str| {
+        rig.sql(
+            "claim_invocations",
+            &format!(
+                "'{claim}', '{}', '{}', '{}', 1, 30000000, 3000000, 64, ''",
+                responder.reg_id, responder.session_id, responder.node_id
+            ),
+        )
+    };
+    let dispatch_of = |rig: &Rig, call: &str, claim: &str| {
+        rig.sql(
+            "dispatch_and_claim",
+            &format!(
+                "'{call}', 'default', 1, {}, '', '0101010101010101', ARRAY[]::text[], 0, '{claim}', '{}', '{}', \
+                 '{}', 30000000, 3000000, 64",
+                START + 30_000_000,
+                responder.reg_id,
+                responder.session_id,
+                responder.node_id
+            ),
+        )
+    };
+    let counted = "group_running_attempts";
+
+    queued(&rig, 1).await?;
+    let claim_without = function_calls_of(&rig, &claim_of(&rig, "claim-a"), counted).await?;
+    let waiting = admitted(&rig).await?.to_string();
+    let dispatch_without =
+        function_calls_of(&rig, &dispatch_of(&rig, &waiting, "claim-b"), counted).await?;
+
+    for span in 2..=3 {
+        queued(&rig, span).await?;
+    }
+    rig.backend
+        .claim_invocations(claiming(&responder, "claim-running", 2)?)
+        .await?;
+    let claim_with = function_calls_of(&rig, &claim_of(&rig, "claim-c"), counted).await?;
+    let dispatch_with =
+        function_calls_of(&rig, &dispatch_of(&rig, &waiting, "claim-d"), counted).await?;
+
+    assert!(
+        claim_without.0 > 0 && dispatch_without.0 > 0,
+        "{claim_without:?} {dispatch_without:?}"
+    );
+    assert_eq!(
+        (claim_with, dispatch_with),
+        (claim_without, dispatch_without),
+        "function calls (all, running counts) with two running attempts against none"
+    );
+    assert_eq!((claim_with.1, dispatch_with.1), (0, 0));
+    Ok(())
+}

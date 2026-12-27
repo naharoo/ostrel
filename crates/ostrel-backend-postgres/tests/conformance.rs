@@ -13,6 +13,7 @@ mod claim_rounds;
 mod completion_races;
 mod completions;
 mod contention;
+mod costs;
 mod expiries;
 mod lapses;
 mod leases;
