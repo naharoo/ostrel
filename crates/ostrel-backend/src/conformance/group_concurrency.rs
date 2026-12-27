@@ -2,8 +2,8 @@
 //! carries, exactly, across parallel claimers; the unassigned queue any allowed group claims from; and the set of
 //! running attempts that returns to what is truly running whenever an attempt ends.
 
-use std::collections::HashSet;
 use crate::conformance::samples::SampleDeadline as _;
+use std::collections::HashSet;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, GroupName, OpId};
@@ -18,9 +18,9 @@ use super::retrying::{
     SHORT_LEASE, TimedOut, attempt_of, attempt_of_moved, branch_of, by_id, cancel_request, fail,
     lost, of_attempt, queue_expired, run_leased, timed_out_for_retry,
 };
-use super::samples::{timeout_from_start_to, 
+use super::samples::{
     ATTEMPT_LEASE_TTL, attempt_span_id, claim_request, dispatch_to, group, later, new_call, nobody,
-    op, redelivery_until, registration, session, unicast_attempt,
+    op, redelivery_until, registration, session, timeout_from_start_to, unicast_attempt,
 };
 use super::scenarios::{
     GROUP, app_error, attempt_outcome, call_outcome, call_with_timers, decided, ok_result,

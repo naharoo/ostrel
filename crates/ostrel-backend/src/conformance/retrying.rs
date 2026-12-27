@@ -1,8 +1,8 @@
 //! Retries and redelivery: the attempt that ends into `BACKOFF` or back into the queue, the `RetryDue` entry that
 //! dispatches the next attempt once, and the pre-claim outcomes that retry.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId,

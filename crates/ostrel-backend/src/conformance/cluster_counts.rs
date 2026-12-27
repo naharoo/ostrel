@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
 use crate::conformance::samples::SampleDeadline as _;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{GroupName, OpId};

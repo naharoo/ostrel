@@ -1,8 +1,8 @@
 //! A `wait` takes a batch of entries, refuses a batch it cannot take whole, and makes each entry its own atomic
 //! step whose answer is the state after that step.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_values::Ts;
 

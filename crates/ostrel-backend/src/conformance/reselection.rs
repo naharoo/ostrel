@@ -1,8 +1,8 @@
 //! The reselection of an invocation no registration of its group claimed: it moves, whole, to the queue of
 //! another group.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName};
 use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;

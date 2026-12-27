@@ -1,8 +1,8 @@
 //! The span id of an attempt is the one the dispatch that created it carried: the invocation holds it, the claim
 //! copies it into the attempt's record, and an attempt that ends in the queue is read with it.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;

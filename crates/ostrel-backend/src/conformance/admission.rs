@@ -1,5 +1,5 @@
-use std::time::Duration;
 use crate::conformance::samples::{SampleDeadline as _, admission_of};
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
@@ -193,7 +193,7 @@ pub async fn f72_admit_replayed_by_call_id_returns_the_same_admission<F: Backend
     fixture.faults().duplicate(1);
     assert_eq!(
         backend.admit(duplicated.clone()).await?,
-        admission_of(&duplicated, Made::Replay, conformance_start()),
+        admission_of(&duplicated, Made::Replay, replayed_at),
         "an admit executed twice, as after a lost reply, reports the replay"
     );
     fixture.clock().set(later(replayed_at, DISPATCH_GRACE))?;

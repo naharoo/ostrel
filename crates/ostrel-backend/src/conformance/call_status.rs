@@ -1,8 +1,8 @@
 //! `call_status`: what a party waiting on a call reads of it. It is the projection of the call's record at every
 //! state, and it carries the facts a wait needs without the rest of the record.
 
-use ostrel_gateway_proto::identifiers::CallId;
 use crate::conformance::samples::SampleDeadline as _;
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode;
 use ostrel_values::Ts;

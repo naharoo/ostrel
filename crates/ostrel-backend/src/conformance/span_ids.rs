@@ -1,7 +1,7 @@
 //! The span ids a Backend stores: one on each call and one on each attempt, drawn by the node and kept as given.
 
-use ostrel_values::NodeId;
 use crate::conformance::samples::{SampleDeadline as _, admission_of};
+use ostrel_values::NodeId;
 
 use super::dedup::{concurrently, idempotent};
 use super::samples::{

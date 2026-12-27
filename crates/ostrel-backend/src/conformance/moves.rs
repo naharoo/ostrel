@@ -1,5 +1,5 @@
-use std::time::Duration;
 use crate::conformance::samples::{SampleDeadline as _, admission_of};
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
@@ -13,9 +13,8 @@ use super::scenarios::{
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::Backend;
 use crate::types::{
-    AttemptMove, AttemptPhase, AttemptResult, CallMove, CallSelector, CallState,
-    CancelRequest, CancelResult, Completion, Made, Moved, Next, Resolve, ResolveReason,
-    ResolveTarget, Transition,
+    AttemptMove, AttemptPhase, AttemptResult, CallMove, CallSelector, CallState, CancelRequest,
+    CancelResult, Completion, Made, Moved, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 
 const STOP_GRACE: Duration = Duration::from_secs(5);

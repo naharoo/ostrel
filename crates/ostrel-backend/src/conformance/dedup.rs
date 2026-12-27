@@ -1,5 +1,5 @@
-use std::future::Future;
 use crate::conformance::samples::SampleDeadline as _;
+use std::future::Future;
 use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::task::Poll;
@@ -97,7 +97,7 @@ pub(super) fn idempotent(at: Ts, request: &str) -> NewCall {
 }
 
 pub(super) fn admitted(call: &NewCall) -> Admission {
-    super::samples::admission_of(call, Made::New, conformance_start())
+    super::samples::admission_of(call, Made::New, call.admitted_at())
 }
 
 pub(super) fn attached(original: &NewCall, record_state: DedupRecordState) -> Admission {

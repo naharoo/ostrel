@@ -1,8 +1,8 @@
 //! Cancel by idempotency key: the call the Dedup Record of an op, scope and key names is cancelled exactly as by
 //! its id, atomically with the lookup, and a cancel sent again reports a replay.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::Dispatch;

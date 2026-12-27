@@ -1,8 +1,8 @@
 //! The failure of an attempt no responder has claimed: it applies once, to the call's current attempt, while the
 //! call is in a state that has no attempt running or queued and Backend time is before the deadline.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{Branch, CallId, GroupName};
 use ostrel_gateway_proto::ostrel::Delivery;
@@ -902,7 +902,9 @@ pub async fn f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale<F: Bac
         let backed_off = eu_backed_off(&fixture).await?;
         let id = backed_off.call.call_id;
         let before = record_of(backend, &id).await?;
-        fixture.clock().set(later(backed_off.call.deadline(), past))?;
+        fixture
+            .clock()
+            .set(later(backed_off.call.deadline(), past))?;
         assert_eq!(
             backend
                 .resolve(branch_failure(id, "eu", 2, Next::Final))

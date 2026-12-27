@@ -1,8 +1,8 @@
 //! A result that wins a branch of a Broadcast names, in its move, the live attempts of that branch it superseded,
 //! so each is described and counted like an attempt that ended of its own accord.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::AttemptRef;
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};

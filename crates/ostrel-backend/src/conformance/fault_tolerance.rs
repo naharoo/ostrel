@@ -1,5 +1,5 @@
-use std::time::Duration;
 use crate::conformance::samples::{SampleDeadline as _, admission_of};
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::AttemptRef;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
@@ -13,9 +13,9 @@ use super::samples::{
 use super::scenarios::{CLAIM_TTL, GROUP, call_outcome, decided, ok_result, record_of};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    CallSelector, CallState, CancelRequest, CancelResult, ClaimId, Claimed, Completion,
-    Expired, ExpiryId, ExpiryKind, ExpirySubject, Made, NewCall, Next, Registration, Resolve,
-    ResolveReason, ResolveTarget, StoredResult, SweepKind, Transition,
+    CallSelector, CallState, CancelRequest, CancelResult, ClaimId, Claimed, Completion, Expired,
+    ExpiryId, ExpiryKind, ExpirySubject, Made, NewCall, Next, Registration, Resolve, ResolveReason,
+    ResolveTarget, StoredResult, SweepKind, Transition,
 };
 use crate::{Backend, BackendError};
 

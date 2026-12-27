@@ -1,8 +1,8 @@
 //! The call deadline and a pending outcome that is the end of another attempt: every party of the call is told
 //! one terminal outcome, and a result a responder produced is never thrown away for `DEADLINE_EXCEEDED`.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};

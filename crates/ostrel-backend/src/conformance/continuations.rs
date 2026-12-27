@@ -1,8 +1,8 @@
 //! What a continuation does when its answer is lost and it is sent again, and which continuations a transition
 //! refuses.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use ostrel_values::Ts;
@@ -152,7 +152,10 @@ async fn a_redelivery_sent_again<F: BackendFactory>(factory: &F) -> Result<(), C
 }
 
 fn redelivering_lost_lease(running: &Running, _now: Ts) -> Resolve {
-    lost(&running.attempt(), redelivery_until(running.call.deadline()))
+    lost(
+        &running.attempt(),
+        redelivery_until(running.call.deadline()),
+    )
 }
 
 fn retrying_timeout(running: &Running, now: Ts) -> Resolve {

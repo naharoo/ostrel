@@ -2,8 +2,8 @@
 //! attempt's own node in order, and the state changes the retries, the waiting, the unassigned queue and the
 //! Broadcast added.
 
-use std::num::NonZeroU32;
 use crate::conformance::samples::SampleDeadline as _;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, OpId};

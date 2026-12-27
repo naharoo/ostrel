@@ -1,5 +1,5 @@
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::Delivery;
@@ -52,7 +52,7 @@ pub(super) fn replay_move(call: &NewCall, left: CallState, entered: CallState) -
 /// The time `call` was admitted at: the time the test set before it admitted the call, which its deadline is
 /// [`CALL_TIMEOUT`] after.
 fn admitted_at(call: &NewCall) -> Ts {
-    earlier(call.deadline(), CALL_TIMEOUT)
+    call.admitted_at()
 }
 
 /// What a transition of `call` that made no attempt move says, the call having been admitted at the time the
@@ -704,7 +704,9 @@ pub async fn f153_the_deadline_cancel_and_failure_outrank_the_wait_and_remove_it
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = admitted_call(backend).await?;
-    backend.wait_one(&call.call_id, call.deadline(), None).await?;
+    backend
+        .wait_one(&call.call_id, call.deadline(), None)
+        .await?;
     fixture.clock().set(call.deadline())?;
     assert_eq!(
         backend.resolve(wait_expired(call.call_id)).await?,

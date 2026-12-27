@@ -1,8 +1,8 @@
 //! `dispatch_and_claim`: the rules the first rows leave open. What it holds back for, in which order, which calls
 //! it takes for the same registration as a claim does, and how it answers a step that is sent again.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::OpId;
 use ostrel_values::{NodeId, Ts};

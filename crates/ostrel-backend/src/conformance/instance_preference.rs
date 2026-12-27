@@ -1,8 +1,8 @@
 //! An invocation that prefers registrations carrying certain labels: a registration that lacks them passes it over
 //! for a wait of Backend time and takes it after that, so no call is stranded by a preference.
 
-use std::collections::BTreeMap;
 use crate::conformance::samples::SampleDeadline as _;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::AttemptRef;

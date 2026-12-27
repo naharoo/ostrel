@@ -1,8 +1,8 @@
 //! The raw user token of a call whose op forwards it: kept in a field of the call record of its own, handed to
 //! every claimed invocation of the call, and deleted when the call becomes terminal, whatever the ending.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};

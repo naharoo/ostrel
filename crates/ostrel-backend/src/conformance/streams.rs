@@ -5,8 +5,8 @@ mod forwarded_token;
 
 pub use self::forwarded_token::f352_a_forwarded_token_is_deleted_when_a_stream_resolution_ends_the_call;
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_gateway_proto::identifiers::{CallId, OpId};

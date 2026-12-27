@@ -1,8 +1,8 @@
 //! The call deadline and the pending end of another attempt of one branch of a Broadcast: the branch is told the
 //! outcome the call deadline decides, and a result its responder produced is never thrown away for it.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use ostrel_values::Ts;

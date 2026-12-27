@@ -1,8 +1,8 @@
 //! What a claim says it passed over: an invocation another registration of its group may take, as distinct from
 //! a queue with nothing for anyone.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::AttemptRef;
 

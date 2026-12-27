@@ -3,8 +3,8 @@
 //! back. Every scenario admits at a time other than the start and uses an op, an exchange pattern and a group no
 //! other conformance test does, so a Backend that answers a constant fails.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, Branch, GroupName, OpId};
 use ostrel_gateway_proto::ostrel::Dispatch;

@@ -1,5 +1,5 @@
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId};
 use ostrel_values::NodeId;

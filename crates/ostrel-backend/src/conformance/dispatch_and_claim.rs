@@ -2,8 +2,8 @@
 //! atomic step, which leaves what a `dispatch` followed by a `claim_invocations` leaves, or else only dispatches
 //! and says why.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::ExchangePattern;

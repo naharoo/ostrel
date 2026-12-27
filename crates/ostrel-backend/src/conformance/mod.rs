@@ -89,9 +89,9 @@ use std::time::Duration;
 pub use admission::{
     f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadline_entries,
     f72_admit_replayed_by_call_id_returns_the_same_admission,
-    f494_admit_answers_the_times_it_stamped_from_the_clock_of_its_own_step,
     f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
     f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
+    f494_admit_answers_the_times_it_stamped_from_the_clock_of_its_own_step,
 };
 pub use audit::{
     f70_appended_audit_events_are_listed_newest_first_with_every_field,

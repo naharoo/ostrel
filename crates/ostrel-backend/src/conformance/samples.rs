@@ -153,8 +153,12 @@ pub(crate) const ATTEMPT_LEASE_TTL: Duration = Duration::from_secs(30);
 /// [`CALL_TIMEOUT`] later, it keeps its result for [`RESULT_RETENTION`], it has no attempt timeout, progress
 /// interval or idempotency key, and its request,
 /// metadata, forward blob and trace name the call, so every call's are its own.
-pub(crate) fn new_call(op: &OpId, _admitted_at: Ts) -> NewCall {
+pub(crate) fn new_call(op: &OpId, admitted_at: Ts) -> NewCall {
     let call_id = CallId::generate();
+    intended_admissions()
+        .lock()
+        .expect("the registry of intended admissions is never poisoned")
+        .insert(call_id, admitted_at);
     NewCall {
         call_id,
         op: op.clone(),
@@ -371,15 +375,35 @@ where
 #[path = "samples_test.rs"]
 mod samples_test;
 
-/// The deadline a sample call has when it is admitted at the start of a conformance run, where every sample call
-/// is admitted unless its test moves the clock first.
+/// The time each sample call is meant to be admitted at, which its test sets the clock to before it admits the
+/// call. A call id is never reused, so no two tests read the same entry.
+fn intended_admissions() -> &'static std::sync::Mutex<std::collections::HashMap<CallId, Ts>> {
+    static INTENDED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<CallId, Ts>>> =
+        std::sync::OnceLock::new();
+    INTENDED.get_or_init(Default::default)
+}
+
+/// What a test expects of a sample call from the time it was made for.
 pub(crate) trait SampleDeadline {
+    /// The time the call is admitted at: the one its test made it for, the start of the run by default.
+    fn admitted_at(&self) -> Ts;
+
+    /// The deadline the call has when it is admitted at [`Self::admitted_at`].
     fn deadline(&self) -> Ts;
 }
 
 impl SampleDeadline for NewCall {
+    fn admitted_at(&self) -> Ts {
+        intended_admissions()
+            .lock()
+            .expect("the registry of intended admissions is never poisoned")
+            .get(&self.call_id)
+            .copied()
+            .unwrap_or_else(conformance_start)
+    }
+
     fn deadline(&self) -> Ts {
-        later(conformance_start(), self.timeout)
+        later(self.admitted_at(), self.timeout)
     }
 }
 

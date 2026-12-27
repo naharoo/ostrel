@@ -36,8 +36,8 @@ pub use self::progress::{
     f280_the_branches_of_a_broadcast_that_report_with_one_id_make_two_reports,
 };
 
-use std::collections::{HashMap, HashSet};
 use crate::conformance::samples::SampleDeadline as _;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -957,13 +957,19 @@ pub async fn f173_a_branch_retries_redelivers_and_stops_alone<F: BackendFactory>
     );
     assert!(matches!(
         backend
-            .dispatch(&fleet.call_id(), retry_branch("eu", 2, fleet.call.deadline()))
+            .dispatch(
+                &fleet.call_id(),
+                retry_branch("eu", 2, fleet.call.deadline())
+            )
             .await?,
         Transition::Applied(_)
     ));
     assert_eq!(
         backend
-            .dispatch(&fleet.call_id(), retry_branch("eu", 2, fleet.call.deadline()))
+            .dispatch(
+                &fleet.call_id(),
+                retry_branch("eu", 2, fleet.call.deadline())
+            )
             .await?,
         Transition::Stale,
         "the branch is queued already"

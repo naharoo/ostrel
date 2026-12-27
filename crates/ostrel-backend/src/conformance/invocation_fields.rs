@@ -1,7 +1,7 @@
 //! The fields of a claimed invocation that come from the call's policy and the claim, not from the request.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
 

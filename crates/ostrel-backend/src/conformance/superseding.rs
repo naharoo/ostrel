@@ -1,8 +1,8 @@
 //! First-wins across attempts: an attempt that stopped for a retry stays live and non-current, can still win, and
 //! ends only itself; a pending outcome waits for it, and the call holds its slots until it ends.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};

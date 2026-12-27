@@ -2,8 +2,8 @@
 //! flags its admission carried says, so that a node reads the record of a call that ended for its spans only when
 //! its trace is sampled. Every scenario compares the first answer with the answer to the same request sent again.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::AttemptRef;
 use ostrel_gateway_proto::ostrel::Dispatch;

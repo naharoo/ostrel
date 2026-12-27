@@ -1,7 +1,7 @@
 //! The time of a progress report: the Backend's own, as it records the report.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::ostrel::gateway::v1::Progress;
 use ostrel_values::Ts;

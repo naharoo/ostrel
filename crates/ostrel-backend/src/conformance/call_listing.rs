@@ -1,5 +1,5 @@
-use std::num::NonZeroU32;
 use crate::conformance::samples::SampleDeadline as _;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{CallId, OpId};

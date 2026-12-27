@@ -1,7 +1,7 @@
 //! The progress report a Broadcast's record holds: the one most recently made by any of its branches.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::ostrel::gateway::v1::Progress;
 use ostrel_values::Ts;
@@ -151,7 +151,10 @@ pub async fn f240_a_branch_that_retries_keeps_the_report_it_made_until_its_new_a
 
     fixture.clock().set(retry_at)?;
     backend
-        .dispatch(&fleet.call_id(), retry_branch("eu", 2, fleet.call.deadline()))
+        .dispatch(
+            &fleet.call_id(),
+            retry_branch("eu", 2, fleet.call.deadline()),
+        )
         .await?;
     claim_one(
         backend,

@@ -1,5 +1,5 @@
-use std::collections::BTreeSet;
 use crate::conformance::samples::SampleDeadline as _;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -240,7 +240,10 @@ pub async fn f33_claim_creates_the_attempt_lease_attempt_timeout_and_progress_en
     for call in [&timed, &untimed] {
         backend.admit(call.clone()).await?;
         backend
-            .dispatch(&call.call_id, dispatch_to(&group("default"), call.deadline()))
+            .dispatch(
+                &call.call_id,
+                dispatch_to(&group("default"), call.deadline()),
+            )
             .await?;
     }
     let claimed_at = fixture.clock().advance(Duration::from_secs(1))?;
@@ -335,7 +338,10 @@ pub async fn f76_claim_never_hands_out_an_invocation_of_a_terminal_call<F: Backe
     for call in [&short, &long] {
         backend.admit(call.clone()).await?;
         backend
-            .dispatch(&call.call_id, dispatch_to(&group("default"), long.deadline()))
+            .dispatch(
+                &call.call_id,
+                dispatch_to(&group("default"), long.deadline()),
+            )
             .await?;
     }
     fixture.clock().set(short.deadline())?;
@@ -596,7 +602,10 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
     "order-42".clone_into(&mut call.record.idempotency_key);
     backend.admit(call.clone()).await?;
     backend
-        .dispatch(&call.call_id, dispatch_to(&group("default"), call.deadline()))
+        .dispatch(
+            &call.call_id,
+            dispatch_to(&group("default"), call.deadline()),
+        )
         .await?;
     let mut call_events = backend.subscribe(&[Channel::Call(call.call_id)]).await?;
     let claimed_at = fixture.clock().advance(Duration::from_secs(1))?;

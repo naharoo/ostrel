@@ -184,10 +184,10 @@ pub async fn f98_a_replayed_admit_consumes_no_rate_and_a_throttled_admit_is_not_
         throttled("tenant-rate", SECOND),
         "the spent rate throttles the call"
     );
-    fixture.clock().advance(SECOND)?;
+    let freed_at = fixture.clock().advance(SECOND)?;
     assert_eq!(
         backend.admit(waiting.clone()).await?,
-        admitted(&waiting),
+        super::samples::admission_of(&waiting, crate::types::Made::New, freed_at),
         "the throttled admit was not cached: once the rate frees, the same call id is admitted"
     );
     assert_eq!(

@@ -1,5 +1,5 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{Admission, DedupSpec, ExpiryKind, Made, NewCall};
+use ostrel_backend::types::{Admission, DedupSpec, ExpiryKind, Made, NewCall, check_time_range};
 use ostrel_values::Ts;
 
 use super::State;
@@ -25,11 +25,11 @@ impl From<AdmitError> for BackendError {
     fn from(error: AdmitError) -> Self {
         match error {
             AdmitError::Call(call) => call.into(),
-            AdmitError::Timeout(_)
-            | AdmitError::DispatchGrace(_)
-            | AdmitError::DedupWindow(_) => Self::Invalid {
-                detail: error.to_string(),
-            },
+            AdmitError::Timeout(_) | AdmitError::DispatchGrace(_) | AdmitError::DedupWindow(_) => {
+                Self::Invalid {
+                    detail: error.to_string(),
+                }
+            }
         }
     }
 }
@@ -46,6 +46,12 @@ impl State {
     pub(crate) fn admit(&mut self, call: NewCall, now: Ts) -> Result<Admission, AdmitError> {
         let call_id = call.call_id;
         let deadline = expires_at(now, call.timeout).map_err(AdmitError::Timeout)?;
+        check_time_range(deadline).map_err(|_beyond| {
+            AdmitError::Timeout(TtlError::EndsBeyondRange {
+                from: now,
+                ttl: call.timeout,
+            })
+        })?;
         let dispatch_due = expires_at(now, call.dispatch_grace)?;
         if let Some((admitted_at, deadline)) = self.calls.replayed_times(&call, now)? {
             return Ok(Admission::Admitted {

@@ -1,8 +1,8 @@
 //! The results of a Broadcast's branches as they stand while the call runs: the branches that ended, with the
 //! response of each `OK`, in the order of the dispatch, until the decision fixes the snapshot `Final` carries.
 
-use crate::conformance::samples::redelivery_until;
 use crate::conformance::samples::SampleDeadline as _;
+use crate::conformance::samples::redelivery_until;
 use std::collections::BTreeSet;
 use std::time::Duration;
 

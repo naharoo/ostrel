@@ -2,8 +2,8 @@
 //! was queued and, if it ended, when and with what outcome. An attempt a responder claimed says nothing here: its
 //! own record dates it.
 
-use std::time::Duration;
 use crate::conformance::samples::SampleDeadline as _;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName};
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
