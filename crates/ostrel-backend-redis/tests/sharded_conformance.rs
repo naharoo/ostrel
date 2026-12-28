@@ -221,8 +221,10 @@ impl<const SHARDS: u16> BackendFactory for ShardedRedisFactory<SHARDS> {
 }
 
 /// The asks of a claim for a group lock another claim holds: counted, never timed, so that the outcome of a test
-/// does not depend on how long a holder takes.
-const LOCK_ASKS: u32 = 100_000;
+/// does not depend on how long a holder takes. The asks follow one another with no pause, a dozen times the asks a
+/// router of a node makes in its two seconds, so a holder deciding in a few round trips is always outwaited, while a
+/// lock that is never released ends the ask in seconds with the no-room answer the test then fails on.
+const LOCK_ASKS: u32 = 5_000;
 
 /// A clock whose waits are over at once, for a retry that is bounded by its count of asks.
 struct NoWaiting;
