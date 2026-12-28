@@ -1483,3 +1483,41 @@ mod continuation_and_sweep {
         assert_eq!((third, after_third), (1, vec![0, 0, 0, 1]));
     }
 }
+
+#[tokio::test]
+async fn members_are_answered_from_the_shards_that_answer_while_a_shard_other_than_the_home_is_down()
+ {
+    let rig = crate::sharded_races_test::gated();
+    let registration = workers();
+    rig.router.register(registration.clone()).await.unwrap();
+    let away = rig
+        .map
+        .shards()
+        .find(|shard| *shard != rig.map.home_shard())
+        .unwrap();
+    crate::sharded_replay_test::down(&rig, away.get());
+
+    let members = rig
+        .router
+        .members(&create(), &registration.node_id)
+        .await
+        .unwrap();
+
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].live_registrations, 1);
+}
+
+#[tokio::test]
+async fn members_are_refused_while_the_home_shard_is_down() {
+    let rig = crate::sharded_races_test::gated();
+    let registration = workers();
+    rig.router.register(registration.clone()).await.unwrap();
+    crate::sharded_replay_test::down(&rig, rig.map.home_shard().get());
+
+    let members = rig.router.members(&create(), &registration.node_id).await;
+
+    assert!(
+        matches!(&members, Err(error) if error.is_retryable()),
+        "{members:?}"
+    );
+}
