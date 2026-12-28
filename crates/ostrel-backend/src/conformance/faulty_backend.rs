@@ -5,7 +5,9 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_core::Stream;
-use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{
+    AttemptRef, CallId, ContractPackage, GroupName, OpId, RegId,
+};
 use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
 use ostrel_values::{DekId, NodeId, Ts};
 
@@ -22,8 +24,8 @@ use crate::types::{
     WaitAnswer, WaitEntry, WrappedDek,
 };
 use crate::types::{
-    AdmissionPeek, Confirmation, CreditDecision, CreditTaken, Fence, PlacedAdmission, Placement,
-    QuotaReservation, Reserved, SlotHold, SlotHoldCursor,
+    AdmissionPeek, Confirmation, CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch,
+    GroupRoom, PlacedAdmission, Placement, QuotaReservation, Reserved, SlotHold, SlotHoldCursor,
 };
 use crate::{Backend, BackendError, Result, ShardableBackend};
 
@@ -522,17 +524,47 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
         self.deliver(|| self.inner.free_credits(reg_ids)).await
     }
 
-    async fn dispatch_and_claim_credited(
+    async fn dispatch_and_claim_gated(
         &self,
         call: &CallId,
         d: DispatchSpec,
         claim: LocalClaim,
-        credit: CreditDecision,
-    ) -> Result<DispatchedClaim> {
+        credit: Option<CreditDecision>,
+        room: &GroupRoom,
+    ) -> Result<GatedDispatch> {
         self.deliver(|| {
             self.inner
-                .dispatch_and_claim_credited(call, d.clone(), claim.clone(), credit)
+                .dispatch_and_claim_gated(call, d.clone(), claim.clone(), credit, room)
         })
         .await
+    }
+
+    async fn claim_invocations_gated(
+        &self,
+        c: ClaimRequest,
+        room: &GroupRoom,
+    ) -> Result<GatedClaim> {
+        self.deliver_claim(|| self.inner.claim_invocations_gated(c.clone(), room))
+            .await
+    }
+
+    async fn group_running(&self, op: &OpId, group: &GroupName) -> Result<u32> {
+        self.deliver(|| self.inner.group_running(op, group)).await
+    }
+
+    async fn lock_group(
+        &self,
+        op: &OpId,
+        group: &GroupName,
+        holder: &ClaimId,
+        lease: Duration,
+    ) -> Result<bool> {
+        self.deliver(|| self.inner.lock_group(op, group, holder, lease))
+            .await
+    }
+
+    async fn unlock_group(&self, op: &OpId, group: &GroupName, holder: &ClaimId) -> Result<()> {
+        self.deliver(|| self.inner.unlock_group(op, group, holder))
+            .await
     }
 }

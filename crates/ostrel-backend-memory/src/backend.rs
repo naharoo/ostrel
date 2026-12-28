@@ -15,11 +15,13 @@ use ostrel_backend::types::{
     Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
 };
 use ostrel_backend::types::{
-    AdmissionPeek, Confirmation, CreditDecision, CreditTaken, Fence, PlacedAdmission, Placement,
-    QuotaReservation, Reserved, SlotHold, SlotHoldCursor,
+    AdmissionPeek, Confirmation, CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch,
+    GroupRoom, PlacedAdmission, Placement, QuotaReservation, Reserved, SlotHold, SlotHoldCursor,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result, ShardableBackend};
-use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{
+    AttemptRef, CallId, ContractPackage, GroupName, OpId, RegId,
+};
 use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
 use ostrel_values::{DekId, NodeId, Ts};
 
@@ -553,15 +555,52 @@ impl ShardableBackend for MemoryBackend {
             .collect())
     }
 
-    async fn dispatch_and_claim_credited(
+    async fn dispatch_and_claim_gated(
         &self,
         call: &CallId,
         d: DispatchSpec,
         claim: LocalClaim,
-        credit: CreditDecision,
-    ) -> Result<DispatchedClaim> {
+        credit: Option<CreditDecision>,
+        room: &GroupRoom,
+    ) -> Result<GatedDispatch> {
         let (mut state, now) = self.lock_at_now()?;
-        Ok(state.dispatch_and_claim_credited(call, &d, &claim, Some(credit), now)?)
+        Ok(state.dispatch_and_claim_gated(call, &d, &claim, credit, Some(room), now)?)
+    }
+
+    async fn claim_invocations_gated(
+        &self,
+        c: ClaimRequest,
+        room: &GroupRoom,
+    ) -> Result<GatedClaim> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.claim_gated(c, Some(room), now)?)
+    }
+
+    async fn group_running(&self, op: &OpId, group: &GroupName) -> Result<u32> {
+        let (state, now) = self.lock_at_now()?;
+        let running = state
+            .places
+            .running(op, group, |held| state.calls.holds_group_place(held, now));
+        Ok(u32::try_from(running).unwrap_or(u32::MAX))
+    }
+
+    async fn lock_group(
+        &self,
+        op: &OpId,
+        group: &GroupName,
+        holder: &ClaimId,
+        lease: Duration,
+    ) -> Result<bool> {
+        let (mut state, now) = self.lock_at_now()?;
+        let lapses_at = expires_at(now, lease).map_err(|error| BackendError::Invalid {
+            detail: format!("the lease of the group lock is unusable: {error}"),
+        })?;
+        Ok(state.group_locks.lock(op, group, holder, lapses_at, now))
+    }
+
+    async fn unlock_group(&self, op: &OpId, group: &GroupName, holder: &ClaimId) -> Result<()> {
+        self.lock()?.group_locks.unlock(op, group, holder);
+        Ok(())
     }
 }
 

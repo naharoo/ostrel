@@ -1,13 +1,13 @@
-use ostrel_gateway_proto::identifiers::{CallId, RegId};
+use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, RegId};
 
 use std::time::Duration;
 
 use crate::Result;
 use crate::backend::Backend;
 use crate::types::{
-    AdmissionPeek, ClaimId, Confirmation, CreditDecision, CreditTaken, DispatchSpec,
-    DispatchedClaim, Fence, LocalClaim, NewCall, PlacedAdmission, Placement, QuotaReservation,
-    Reserved, SessionId, SlotHold, SlotHoldCursor,
+    AdmissionPeek, ClaimId, ClaimRequest, Confirmation, CreditDecision, CreditTaken, DispatchSpec,
+    Fence, GatedClaim, GatedDispatch, GroupRoom, LocalClaim, NewCall, PlacedAdmission, Placement,
+    QuotaReservation, Reserved, SessionId, SlotHold, SlotHoldCursor,
 };
 
 /// A Backend that can be one shard of a sharded Backend: besides the port, it takes part in the steps that span
@@ -82,13 +82,42 @@ pub trait ShardableBackend: Backend {
     /// The credits each registration has left on this shard, in the order asked; zero for one it does not hold.
     async fn free_credits(&self, reg_ids: &[RegId]) -> Result<Vec<u32>>;
 
-    /// `dispatch_and_claim` for a registration whose credits are kept on another shard: the step does not ask its
-    /// own copy of the registration for credits and takes `credit` as the answer.
-    async fn dispatch_and_claim_credited(
+    /// `dispatch_and_claim` for a call of a group that may be limited, and for a registration whose credits may be
+    /// kept on another shard: with `credit`, the step does not ask its own copy of the registration for credits and
+    /// takes `credit` as the answer. A call with a group limit is passed over for want of `room` naming its op: the
+    /// step then writes nothing and answers [`GatedDispatch::Wanting`].
+    async fn dispatch_and_claim_gated(
         &self,
         call: &CallId,
         d: DispatchSpec,
         claim: LocalClaim,
-        credit: CreditDecision,
-    ) -> Result<DispatchedClaim>;
+        credit: Option<CreditDecision>,
+        room: &GroupRoom,
+    ) -> Result<GatedDispatch>;
+
+    /// `claim_invocations` that starts the attempt of a candidate with a group limit only when `room` names its op,
+    /// counting the attempts the room says run elsewhere with those of this shard; the ops whose candidates it
+    /// passed over for want of room are answered.
+    async fn claim_invocations_gated(
+        &self,
+        c: ClaimRequest,
+        room: &GroupRoom,
+    ) -> Result<GatedClaim>;
+
+    /// How many attempts of `op` run in `group` on this shard, as a group limit counts them.
+    async fn group_running(&self, op: &OpId, group: &GroupName) -> Result<u32>;
+
+    /// On the shard that enforces the group limit of `op` in `group`: takes the lock that lets one claim at a time
+    /// start limited attempts of it, for `lease` on the clock of this shard. Taking it again as the holder attaches;
+    /// a lock another holder has, whose lease has not lapsed, is refused (`false`).
+    async fn lock_group(
+        &self,
+        op: &OpId,
+        group: &GroupName,
+        holder: &ClaimId,
+        lease: Duration,
+    ) -> Result<bool>;
+
+    /// Gives up the lock of `holder`; a lock another holder has, or nobody, is left as it is. Idempotent.
+    async fn unlock_group(&self, op: &OpId, group: &GroupName, holder: &ClaimId) -> Result<()>;
 }

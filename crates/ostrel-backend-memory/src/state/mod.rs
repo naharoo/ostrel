@@ -19,6 +19,7 @@ mod deks;
 mod dispatch;
 mod dispatch_claim;
 mod expiry;
+mod group_locks;
 mod group_places;
 mod layout;
 mod membership;
@@ -50,6 +51,7 @@ pub(crate) use dedup::RecordKey;
 use deks::DeksState;
 use expiry::ExpiryState;
 pub(crate) use expiry::{ClaimIdReused, node_lease};
+use group_locks::GroupLocksState;
 use group_places::GroupPlacesState;
 use layout::LayoutState;
 use membership::MembershipState;
@@ -79,6 +81,7 @@ pub(crate) struct State {
     pub(crate) fences: AdmissionFencesState,
     pub(crate) queues: QueuesState,
     pub(crate) places: GroupPlacesState,
+    pub(crate) group_locks: GroupLocksState,
     pub(crate) claim_replays: ClaimReplaysState,
     pub(crate) expiry: ExpiryState,
     pub(crate) notifications: NotificationsState,

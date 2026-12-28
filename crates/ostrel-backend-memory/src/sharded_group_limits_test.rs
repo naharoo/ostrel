@@ -128,11 +128,12 @@ async fn a_queued_call_on_another_shard_is_claimed_once_the_running_attempt_ende
     let first = rig.limited_queued_in(1, 1).await;
     let second = rig.limited_queued_in(2, 1).await;
     let a = rig.claim(&registration, "claim-a", 5).await;
-    assert!(
+    assert_eq!(
         rig.claim(&registration, "claim-b", 5)
             .await
             .invocations
-            .is_empty()
+            .len(),
+        0
     );
     rig.finish(&a).await;
 

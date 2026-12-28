@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    AttemptRecord, CallState, ClaimRequest, Claimed, ExpiryKind, Invocation, Registration,
+    AttemptRecord, CallState, ClaimRequest, Claimed, ExpiryKind, GatedClaim, GroupRoom, Invocation,
+    Registration,
 };
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, GroupName, OpId};
 use ostrel_values::Ts;
@@ -53,18 +54,30 @@ pub(super) struct Claimer<'a> {
 }
 
 /// Whether the call of an attempt leaves `group` room for one more attempt of `op`, by its policy's limit.
+///
+/// With a `room`, the attempts of the op that run on other shards count as the room says, and a limited candidate
+/// whose op the room does not name has no room.
 pub(super) fn group_has_room<'a>(
     calls: &'a CallsState,
     places: &'a GroupPlacesState,
     group: &'a GroupName,
     now: Ts,
+    room: Option<&'a GroupRoom>,
 ) -> impl Fn(&OpId, &AttemptRef) -> bool + 'a {
     move |op, attempt| {
         let Some(limit) = calls.group_limit(&attempt.call_id, group) else {
             return true;
         };
+        let elsewhere = match room {
+            None => 0,
+            Some(room) => match room.running_elsewhere(op, group) {
+                Some(running) => running,
+                None => return false,
+            },
+        };
         let running = places.running(op, group, |held| calls.holds_group_place(held, now));
-        u32::try_from(running).is_ok_and(|running| running < limit.get())
+        u32::try_from(running)
+            .is_ok_and(|running| u64::from(running) + u64::from(elsewhere) < u64::from(limit.get()))
     }
 }
 
@@ -90,6 +103,17 @@ impl State {
     /// Claims up to `max` queued invocations for the claimer's registration, if its Session holds it, and starts
     /// their attempts. A replay by claim id returns the same invocations.
     pub(crate) fn claim(&mut self, request: ClaimRequest, now: Ts) -> Result<Claimed, ClaimError> {
+        Ok(self.claim_gated(request, None, now)?.claimed)
+    }
+
+    /// As [`Self::claim`], with the attempts of limited ops that run on other shards counted as `room` says when
+    /// there is one; the ops whose limited candidates the claim passed over for want of room are answered.
+    pub(crate) fn claim_gated(
+        &mut self,
+        request: ClaimRequest,
+        room: Option<&GroupRoom>,
+        now: Ts,
+    ) -> Result<GatedClaim, ClaimError> {
         let max = NonZeroU32::new(request.max).ok_or(ClaimError::NoInvocations)?;
         let lease_expires_at = expires_at(now, request.lease_ttl)?;
         let start = match &request.continuation {
@@ -104,7 +128,10 @@ impl State {
                 invocation.forwarded_token =
                     self.calls.forwarded_token_of(&invocation.attempt_ref, now);
             }
-            return Ok(replayed);
+            return Ok(GatedClaim {
+                claimed: replayed,
+                wanting: Vec::new(),
+            });
         }
         let held = self
             .membership
@@ -123,7 +150,16 @@ impl State {
                     now,
                     lease_expires_at,
                 };
-                self.claim_for(&claimer, max, start)
+                if let Some(room) = room {
+                    let wanting = self.limited_ops_without_room(&claimer, max, &start, room);
+                    if !wanting.is_empty() {
+                        return Ok(GatedClaim {
+                            claimed: Claimed::default(),
+                            wanting,
+                        });
+                    }
+                }
+                self.claim_for(&claimer, max, start, room)
             }
             None => Claimed::default(),
         };
@@ -131,17 +167,26 @@ impl State {
             .use_credits(&request.reg_id, claimed.invocations.len());
         self.claim_replays
             .remember(request, ClaimedBy::ClaimInvocations, claimed.clone(), now);
-        Ok(claimed)
+        Ok(GatedClaim {
+            claimed,
+            wanting: Vec::new(),
+        })
     }
 
     /// Starts the attempts of up to `max` invocations the registration's group may take, in rounds of one
     /// invocation per op: each attempt that starts enters its op's place set of the group before the next round
     /// asks whether the group has room, so a limit is never passed by what one claim takes.
-    fn claim_for(&mut self, claimer: &Claimer<'_>, max: NonZeroU32, start: Positions) -> Claimed {
+    fn claim_for(
+        &mut self,
+        claimer: &Claimer<'_>,
+        max: NonZeroU32,
+        start: Positions,
+        room: Option<&GroupRoom>,
+    ) -> Claimed {
         let registration = claimer.registration;
         let group = &registration.group;
         let now = claimer.now;
-        let room = usize::try_from(max.get()).unwrap_or(usize::MAX);
+        let at_most = usize::try_from(max.get()).unwrap_or(usize::MAX);
         let consulted = RefCell::new(BTreeSet::<OpId>::new());
         let taker = Taker {
             ops: &registration.ops,
@@ -152,14 +197,14 @@ impl State {
         };
         let mut sweep = Sweep::begin(start);
         let mut started = Vec::new();
-        while started.len() < room {
+        while started.len() < at_most {
             let round = {
                 let calls = &self.calls;
-                let has_room = group_has_room(calls, &self.places, group, now);
+                let has_room = group_has_room(calls, &self.places, group, now, room);
                 self.queues.take_round(
                     &mut sweep,
                     &taker,
-                    room - started.len(),
+                    at_most - started.len(),
                     |op: &OpId, attempt: &AttemptRef| {
                         if calls.group_limit(&attempt.call_id, group).is_some() {
                             consulted.borrow_mut().insert(op.clone());
@@ -189,6 +234,39 @@ impl State {
             continuation,
             passed_over,
         }
+    }
+
+    /// The ops, with the claimer's group, that have a candidate with a group limit within the reach of the claim
+    /// and that `room` does not name: read without taking anything, by following the claim as far as `max`
+    /// candidates would take it.
+    fn limited_ops_without_room(
+        &self,
+        claimer: &Claimer<'_>,
+        max: NonZeroU32,
+        start: &Positions,
+        room: &GroupRoom,
+    ) -> Vec<(OpId, GroupName)> {
+        let registration = claimer.registration;
+        let group = &registration.group;
+        let taker = Taker {
+            ops: &registration.ops,
+            group,
+            session: &claimer.request.session_id,
+            labels: &registration.labels,
+            now: claimer.now,
+        };
+        let calls = &self.calls;
+        self.queues
+            .limited_ops_in_reach(
+                Sweep::begin(start.clone()),
+                &taker,
+                usize::try_from(max.get()).unwrap_or(usize::MAX),
+                |_, attempt| calls.group_limit(&attempt.call_id, group).is_some(),
+            )
+            .into_iter()
+            .filter(|op| room.running_elsewhere(op, group).is_none())
+            .map(|op| (op, group.clone()))
+            .collect()
     }
 
     #[expect(
@@ -273,3 +351,7 @@ impl State {
 #[cfg(test)]
 #[path = "claim_test.rs"]
 mod claim_test;
+
+#[cfg(test)]
+#[path = "claim_room_test.rs"]
+mod claim_room_test;

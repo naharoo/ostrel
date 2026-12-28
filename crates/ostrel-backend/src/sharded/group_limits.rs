@@ -1,0 +1,116 @@
+use ostrel_gateway_proto::identifiers::{GroupName, OpId};
+
+use super::ShardedBackend;
+use super::reservation::RESERVATION_LEASE;
+use super::routes::slot_of_key;
+use crate::types::{ClaimId, ClaimRequest, Claimed, GatedClaim, GroupRoom};
+use crate::{Result, ShardIndex, ShardableBackend};
+
+/// What a group whose lock another claim holds, or whose attempts on another shard cannot be counted, is told of
+/// the attempts that run elsewhere: more than any limit, so that no limited attempt starts.
+const NO_ROOM: u32 = u32::MAX;
+
+/// The limited ops of one group a router holds the lock of.
+pub(super) struct Locked {
+    holder: ClaimId,
+    held: Vec<(OpId, GroupName)>,
+}
+
+impl<B: ShardableBackend> ShardedBackend<B> {
+    /// The shard that enforces the group limit of `op` in `group`: the lock that lets one claim at a time start
+    /// limited attempts of it is kept there.
+    pub fn shard_of_group_limit(&self, op: &OpId, group: &GroupName) -> ShardIndex {
+        self.map
+            .shard_of(slot_of_key(&format!("group-limit/{op}/{group}")))
+    }
+
+    /// Locks each of `wanting` on the shard that enforces its limit and sums the attempts of its op that run on
+    /// the shards other than `claiming`: the room a claim on `claiming` may start limited attempts under while
+    /// the locks are held. An op whose lock another claim holds, or whose attempts cannot all be counted, is given
+    /// no room.
+    pub(super) async fn room_for(
+        &self,
+        claiming: ShardIndex,
+        holder: &ClaimId,
+        wanting: &[(OpId, GroupName)],
+    ) -> Result<(GroupRoom, Locked)> {
+        let mut room = GroupRoom::default();
+        let mut locked = Locked {
+            holder: holder.clone(),
+            held: Vec::with_capacity(wanting.len()),
+        };
+        for (op, group) in wanting {
+            let enforcing = self.at(self.shard_of_group_limit(op, group))?;
+            let running = match enforcing
+                .lock_group(op, group, holder, RESERVATION_LEASE)
+                .await
+            {
+                Ok(true) => {
+                    locked.held.push((op.clone(), group.clone()));
+                    match self.running_apart_from(claiming, op, group).await {
+                        Ok(running) => running,
+                        Err(error) => {
+                            self.unlock(&locked).await;
+                            return Err(error);
+                        }
+                    }
+                }
+                Ok(false) => NO_ROOM,
+                Err(error) => {
+                    self.unlock(&locked).await;
+                    return Err(error);
+                }
+            };
+            room = room.with_running_elsewhere(op.clone(), group.clone(), running);
+        }
+        Ok((room, locked))
+    }
+
+    /// Gives up the locks of `locked`; one that cannot be given up lapses with its lease.
+    pub(super) async fn unlock(&self, locked: &Locked) {
+        for (op, group) in &locked.held {
+            if let Ok(enforcing) = self.at(self.shard_of_group_limit(op, group)) {
+                let _lapses_with_its_lease =
+                    enforcing.unlock_group(op, group, &locked.holder).await;
+            }
+        }
+    }
+
+    async fn running_apart_from(
+        &self,
+        claiming: ShardIndex,
+        op: &OpId,
+        group: &GroupName,
+    ) -> Result<u32> {
+        let mut running = 0_u32;
+        for index in self.map.shards().filter(|shard| *shard != claiming) {
+            match self.at(index)?.group_running(op, group).await {
+                Ok(on_shard) => running = running.saturating_add(on_shard),
+                Err(error) if error.proves_not_executed() => return Ok(NO_ROOM),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(running)
+    }
+
+    /// `claim_invocations` on `shard`: a claim that meets no candidate with a group limit is one step; one that
+    /// does is refused by the shard, which writes nothing, until the locks of the limits are held and the attempts
+    /// of the ops on the other shards are counted, and then claims in one step under the room those give.
+    pub(super) async fn claim_on(
+        &self,
+        shard: ShardIndex,
+        request: ClaimRequest,
+    ) -> Result<Claimed> {
+        let on = self.at(shard)?;
+        let GatedClaim { claimed, wanting } = on
+            .claim_invocations_gated(request.clone(), &GroupRoom::default())
+            .await?;
+        if wanting.is_empty() {
+            return Ok(claimed);
+        }
+        let (room, locked) = self.room_for(shard, &request.claim_id, &wanting).await?;
+        let answer = on.claim_invocations_gated(request, &room).await;
+        self.unlock(&locked).await;
+        Ok(answer?.claimed)
+    }
+}

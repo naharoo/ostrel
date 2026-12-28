@@ -7,9 +7,9 @@ use super::ShardedBackend;
 use super::routes::slot_of_key;
 use crate::types::{
     ClaimId, Claimed, ClusterCounts, CreditDecision, CreditTaken, DispatchSpec, DispatchedClaim,
-    LocalClaim, Page, RegFilter,
+    GatedDispatch, GroupRoom, LocalClaim, Page, RegFilter,
 };
-use crate::{Backend, Result, ShardIndex, ShardableBackend};
+use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend};
 
 const REGISTRATIONS_PER_PAGE: u32 = 256;
 
@@ -20,8 +20,9 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         self.map.shard_of(slot_of_key(&reg_id.to_string()))
     }
 
-    /// `dispatch_and_claim` on the shard of the call, with the credit of the registration decided where its
-    /// credits are kept: taken before the step, and given back when the step claims nothing.
+    /// `dispatch_and_claim` on the shard of the call, with the credit of the registration decided where its credits
+    /// are kept: taken before the step, and given back when the step claims nothing. A call with a group limit is
+    /// stepped under the lock of the limit, with the attempts of its op on the other shards counted.
     pub(super) async fn dispatch_and_claim_with_credit(
         &self,
         call: &CallId,
@@ -30,28 +31,77 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     ) -> Result<DispatchedClaim> {
         let owner = self.of_call(call)?;
         let keeper = self.shard_of_credits(&claim.reg_id);
-        if self.only_shard() || keeper == self.map.shard_of(call.slot()) {
+        let owner_index = self.map.shard_of(call.slot());
+        if self.only_shard() {
             return owner.dispatch_and_claim(call, d, claim).await;
         }
         let keeping = self.at(keeper)?;
-        let credit = match keeping
-            .take_credit(&claim.reg_id, &claim.session_id, &claim.claim_id)
-            .await?
-        {
-            CreditTaken::Taken => CreditDecision::Granted,
-            CreditTaken::NoCredits | CreditTaken::RegistrationNotLive => CreditDecision::Exhausted,
+        let credit = if keeper == owner_index {
+            None
+        } else {
+            Some(
+                match keeping
+                    .take_credit(&claim.reg_id, &claim.session_id, &claim.claim_id)
+                    .await?
+                {
+                    CreditTaken::Taken => CreditDecision::Granted,
+                    CreditTaken::NoCredits | CreditTaken::RegistrationNotLive => {
+                        CreditDecision::Exhausted
+                    }
+                },
+            )
         };
         let reg_id = claim.reg_id;
         let claim_id = claim.claim_id.clone();
-        let answer = owner
-            .dispatch_and_claim_credited(call, d, claim, credit)
+        let answer = self
+            .step_under_group_limit(owner_index, call, &d, &claim, credit)
             .await;
         let claimed = matches!(answer, Ok(DispatchedClaim::Claimed { .. }));
         let unknown = matches!(&answer, Err(error) if !error.proves_not_executed());
-        if credit == CreditDecision::Granted && !claimed && !unknown {
+        if credit == Some(CreditDecision::Granted) && !claimed && !unknown {
             keeping.give_credit(&reg_id, &claim_id).await?;
         }
         answer
+    }
+
+    async fn step_under_group_limit(
+        &self,
+        owner_index: ShardIndex,
+        call: &CallId,
+        d: &DispatchSpec,
+        claim: &LocalClaim,
+        credit: Option<CreditDecision>,
+    ) -> Result<DispatchedClaim> {
+        let owner = self.at(owner_index)?;
+        let (op, group) = match owner
+            .dispatch_and_claim_gated(
+                call,
+                d.clone(),
+                claim.clone(),
+                credit,
+                &GroupRoom::default(),
+            )
+            .await?
+        {
+            GatedDispatch::Answered(answer) => return Ok(*answer),
+            GatedDispatch::Wanting { op, group } => (op, group),
+        };
+        let (room, locked) = self
+            .room_for(owner_index, &claim.claim_id, &[(op, group)])
+            .await?;
+        let answer = owner
+            .dispatch_and_claim_gated(call, d.clone(), claim.clone(), credit, &room)
+            .await;
+        self.unlock(&locked).await;
+        match answer? {
+            GatedDispatch::Answered(answer) => Ok(*answer),
+            GatedDispatch::Wanting { .. } => Err(BackendError::Internal {
+                source: format!(
+                    "the shard of call {call} asked for room again after it was given it"
+                )
+                .into(),
+            }),
+        }
     }
 
     /// Counts what a claim that took invocations on a shard other than the one that keeps the credits of its

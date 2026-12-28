@@ -65,8 +65,9 @@ pub use ostrel_values::{DekId, Ts};
 pub use quota::{QuotaTerms, QuotaTermsError, RateDecision, RateTerms, quota_key_hash};
 pub use report_id::ReportId;
 pub use reservation::{
-    AdmissionPeek, Confirmation, CreditDecision, CreditTaken, Fence, HoldState, PlacedAdmission,
-    Placement, QuotaReservation, Reserved, SlotHold, SlotHoldCursor,
+    AdmissionPeek, Confirmation, CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch,
+    GroupRoom, HoldState, PlacedAdmission, Placement, QuotaReservation, Reserved, SlotHold,
+    SlotHoldCursor,
 };
 pub use retention::Retention;
 pub use sampled::{is_sampled, sampled_trace_id};

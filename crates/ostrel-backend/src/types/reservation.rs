@@ -1,8 +1,10 @@
 use std::time::Duration;
 
-use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId};
 
 use super::calls::Admission;
+use super::calls::Claimed;
+use super::dispatch_claim::DispatchedClaim;
 use super::quota::QuotaTerms;
 
 /// A holder's request to take a place under a quota on the shard that enforces it, before the shard that holds the
@@ -127,4 +129,55 @@ pub enum AdmissionPeek {
     KeyHeld(CallId),
     /// Admitting the call makes a new call.
     Open,
+}
+
+/// What the router of shards tells a shard, when it lets the shard claim for a group, about the attempts of the
+/// ops that the group's limit counts and that run on other shards: a limited candidate is started only when its op
+/// is named here, as then the router holds the lock that makes the sum it read last. An op named with
+/// `u32::MAX` has no room.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupRoom {
+    elsewhere: std::collections::BTreeMap<(OpId, GroupName), u32>,
+}
+
+impl GroupRoom {
+    #[must_use]
+    pub fn with_running_elsewhere(mut self, op: OpId, group: GroupName, running: u32) -> Self {
+        self.elsewhere.insert((op, group), running);
+        self
+    }
+
+    /// How many attempts of `op` run in `group` on the other shards, if the router said.
+    #[must_use]
+    pub fn running_elsewhere(&self, op: &OpId, group: &GroupName) -> Option<u32> {
+        self.elsewhere.get(&(op.clone(), group.clone())).copied()
+    }
+}
+
+/// What a claim made without room for the limited candidates it met came to.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GatedClaim {
+    pub claimed: Claimed,
+    /// The ops, with their group, whose limited candidates the claim passed over for want of a [`GroupRoom`]
+    /// naming them.
+    pub wanting: Vec<(OpId, GroupName)>,
+}
+
+/// What a combined dispatch and claim made without room for the limited call came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GatedDispatch {
+    Answered(Box<DispatchedClaim>),
+    /// The call has a group limit and the step knows nothing of the attempts of its op on other shards: nothing
+    /// was written, and the router asks again with the room it holds.
+    Wanting {
+        op: OpId,
+        group: GroupName,
+    },
+}
+
+impl GatedDispatch {
+    #[must_use]
+    pub fn answered(answer: DispatchedClaim) -> Self {
+        Self::Answered(Box::new(answer))
+    }
 }

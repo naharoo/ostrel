@@ -1,7 +1,7 @@
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    CallState, Claimed, CreditDecision, DispatchSpec, DispatchedClaim, LocalClaim, NotClaimed,
-    Target, Transition,
+    CallState, Claimed, CreditDecision, DispatchSpec, DispatchedClaim, GatedDispatch, GroupRoom,
+    LocalClaim, NotClaimed, Target, Transition,
 };
 use ostrel_gateway_proto::identifiers::{Branch, CallId, GroupName, OpId, RegId};
 use ostrel_values::Ts;
@@ -76,19 +76,26 @@ impl State {
         claim: &LocalClaim,
         now: Ts,
     ) -> Result<DispatchedClaim, DispatchClaimError> {
-        self.dispatch_and_claim_credited(call_id, spec, claim, None, now)
+        match self.dispatch_and_claim_gated(call_id, spec, claim, None, None, now)? {
+            GatedDispatch::Answered(answer) => Ok(*answer),
+            GatedDispatch::Wanting { .. } => {
+                unreachable!("a step that is given no room never asks for it")
+            }
+        }
     }
 
     /// As [`Self::dispatch_and_claim`], with the credit of the registration decided where its credits are kept
-    /// when `credit` says so, instead of by this shard's copy of the registration.
-    pub(crate) fn dispatch_and_claim_credited(
+    /// when `credit` says so, instead of by this shard's copy of the registration, and the attempts of the limited
+    /// op that run on other shards counted as `room` says when there is one.
+    pub(crate) fn dispatch_and_claim_gated(
         &mut self,
         call_id: &CallId,
         spec: &DispatchSpec,
         claim: &LocalClaim,
         credit: Option<CreditDecision>,
+        room: Option<&GroupRoom>,
         now: Ts,
-    ) -> Result<DispatchedClaim, DispatchClaimError> {
+    ) -> Result<GatedDispatch, DispatchClaimError> {
         let Target::Group {
             branch: Branch::Unicast,
             group,
@@ -104,33 +111,49 @@ impl State {
             self.claim_replays
                 .replay(&request, ClaimedBy::DispatchAndClaim, now)?
         {
-            return self.replayed_step(call_id, &mut replayed, claim, now);
+            return self
+                .replayed_step(call_id, &mut replayed, claim, now)
+                .map(GatedDispatch::answered);
         }
-        if let Some(because) = self.refusal(call_id, spec, group, claim, credit, now)? {
-            return Ok(DispatchedClaim::Dispatched {
+        if let Some(room) = room
+            && self.calls.group_limit(call_id, group).is_some()
+            && let Some(stored) = self.calls.live(call_id, now)
+        {
+            let op = stored.admitted().op.clone();
+            if room.running_elsewhere(&op, group).is_none() {
+                return Ok(GatedDispatch::Wanting {
+                    op,
+                    group: group.clone(),
+                });
+            }
+        }
+        if let Some(because) =
+            self.refusal(call_id, spec, group, claim, Gates { credit, room }, now)?
+        {
+            return Ok(GatedDispatch::answered(DispatchedClaim::Dispatched {
                 transition: self.dispatch(call_id, spec, now)?,
                 because,
-            });
+            }));
         }
         let registration = self
             .membership
             .held(&claim.reg_id, &claim.session_id, now)
             .cloned();
         let (Some(registration), before) = (registration, self.calls.observe(call_id)) else {
-            return Ok(DispatchedClaim::Dispatched {
+            return Ok(GatedDispatch::answered(DispatchedClaim::Dispatched {
                 transition: self.dispatch(call_id, spec, now)?,
                 because: NotClaimed::RegistrationNotLive,
-            });
+            }));
         };
         let Some(queued) = self
             .calls
             .queue(call_id, spec, now)?
             .and_then(|mut invocations| invocations.pop())
         else {
-            return Ok(DispatchedClaim::Dispatched {
+            return Ok(GatedDispatch::answered(DispatchedClaim::Dispatched {
                 transition: Transition::Stale,
                 because: NotClaimed::CallNotAdmitted,
-            });
+            }));
         };
         self.drop_dispatch_entries(call_id);
         self.expiry.remove(&super::expiry::branch_entry(
@@ -156,7 +179,10 @@ impl State {
             .calls
             .moved_since(call_id, before.as_ref())
             .ok_or(DispatchClaimError::NotAUnicastGroup { call_id: *call_id })?;
-        Ok(DispatchedClaim::Claimed { moved, invocation })
+        Ok(GatedDispatch::answered(DispatchedClaim::Claimed {
+            moved,
+            invocation,
+        }))
     }
 
     /// What the step answers a second time: the invocation it handed out, as found made already.
@@ -205,7 +231,7 @@ impl State {
         spec: &DispatchSpec,
         group: &GroupName,
         claim: &LocalClaim,
-        credit: Option<CreditDecision>,
+        gates: Gates<'_>,
         now: Ts,
     ) -> Result<Option<NotClaimed>, DispatchClaimError> {
         if self.calls.dispatch_is_untimely(call_id, spec, now) {
@@ -244,7 +270,7 @@ impl State {
         else {
             return Ok(Some(NotClaimed::RegistrationNotLive));
         };
-        let has_credit = match credit {
+        let has_credit = match gates.credit {
             Some(CreditDecision::Granted) => true,
             Some(CreditDecision::Exhausted) => false,
             None => self.membership.has_free_credit(&claim.reg_id),
@@ -257,7 +283,7 @@ impl State {
             self.places
                 .prune(&op, group, |attempt| calls.holds_group_place(attempt, now));
         }
-        let has_room = group_has_room(&self.calls, &self.places, group, now);
+        let has_room = group_has_room(&self.calls, &self.places, group, now, gates.room);
         if !has_room(
             &op,
             &ostrel_gateway_proto::identifiers::AttemptRef {
@@ -291,6 +317,14 @@ impl State {
         }
         Ok(None)
     }
+}
+
+/// What the router of shards decided for the step about the credit of the registration and the attempts of the
+/// limited op on other shards.
+#[derive(Clone, Copy)]
+struct Gates<'a> {
+    credit: Option<CreditDecision>,
+    room: Option<&'a GroupRoom>,
 }
 
 #[cfg(test)]

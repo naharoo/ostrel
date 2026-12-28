@@ -96,7 +96,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         let at = order.iter().position(|shard| *shard == first).unwrap_or(0);
         order.rotate_left(at);
         for shard in order {
-            let mut claimed = match self.at(shard)?.claim_invocations(request.clone()).await {
+            let mut claimed = match self.claim_on(shard, request.clone()).await {
                 Ok(claimed) => claimed,
                 Err(error) if error.proves_not_executed() => {
                     request.continuation = None;
