@@ -83,7 +83,11 @@ impl Gated {
         self.shard(index).faults()
     }
 
-    pub(crate) fn call_in(&self, shard: u16, quotas: Vec<QuotaCheck>) -> ostrel_backend::types::NewCall {
+    pub(crate) fn call_in(
+        &self,
+        shard: u16,
+        quotas: Vec<QuotaCheck>,
+    ) -> ostrel_backend::types::NewCall {
         let first = self.map.slots_of(ShardIndex::new(shard)).unwrap().start;
         let mut call = new_call(&create(), ts(1_000_000));
         call.call_id = call.call_id.with_slot(Slot::new(first).unwrap());
@@ -720,7 +724,8 @@ mod group_lock {
     }
 
     #[tokio::test]
-    async fn a_claim_on_a_shard_that_ages_past_every_room_it_is_given_claims_nothing_and_gives_back_the_credit() {
+    async fn a_claim_on_a_shard_that_ages_past_every_room_it_is_given_claims_nothing_and_gives_back_the_credit()
+     {
         let registration = long_lived();
         let keeper = gated().router.shard_of_credits(&registration.reg_id).get();
         let owner = (0..4).find(|shard| *shard != keeper).unwrap();
@@ -876,7 +881,8 @@ mod credits {
     }
 
     #[tokio::test]
-    async fn a_claim_is_refused_up_front_while_the_shard_that_keeps_the_credits_is_down_and_starts_nothing() {
+    async fn a_claim_is_refused_up_front_while_the_shard_that_keeps_the_credits_is_down_and_starts_nothing()
+     {
         let rig = gated();
         let registration = Registration {
             lease_ttl: Duration::from_secs(3_600),
@@ -909,7 +915,11 @@ mod credits {
             .claim_invocations(claim_request(&registration, "claim-up-keeper", 5))
             .await
             .unwrap();
-        assert_eq!(claimed.invocations.len(), 1, "nothing was started by the refused claim");
+        assert_eq!(
+            claimed.invocations.len(),
+            1,
+            "nothing was started by the refused claim"
+        );
     }
 
     #[tokio::test]
@@ -954,8 +964,15 @@ mod credits {
             .await
             .unwrap();
 
-        assert!(matches!(renewed.as_slice(), [LeaseState::Ok { .. }]), "{renewed:?}");
-        assert_eq!(free(&rig).await, advertised, "the ledger starts again from what the renewal advertises");
+        assert!(
+            matches!(renewed.as_slice(), [LeaseState::Ok { .. }]),
+            "{renewed:?}"
+        );
+        assert_eq!(
+            free(&rig).await,
+            advertised,
+            "the ledger starts again from what the renewal advertises"
+        );
     }
 
     #[tokio::test]
@@ -990,7 +1007,11 @@ mod credits {
             .unwrap();
 
         assert_eq!(claimed.invocations.len(), 1);
-        assert_eq!(free(&rig).await, before - 1, "the credits it asked for and did not use are given back");
+        assert_eq!(
+            free(&rig).await,
+            before - 1,
+            "the credits it asked for and did not use are given back"
+        );
     }
 }
 
@@ -1024,7 +1045,8 @@ mod fan_out {
     }
 
     #[tokio::test]
-    async fn a_registration_a_shard_refuses_is_made_on_the_others_and_made_everywhere_when_sent_again() {
+    async fn a_registration_a_shard_refuses_is_made_on_the_others_and_made_everywhere_when_sent_again()
+     {
         let rig = gated();
         let registration = long_lived();
         rig.faults(1).make_unavailable(1_000);
@@ -1081,7 +1103,8 @@ mod fan_out {
     }
 
     #[tokio::test]
-    async fn a_deregistration_a_shard_refuses_removes_it_from_the_others_and_removes_the_rest_when_sent_again() {
+    async fn a_deregistration_a_shard_refuses_removes_it_from_the_others_and_removes_the_rest_when_sent_again()
+     {
         let rig = gated();
         let registration = long_lived();
         rig.router.register(registration.clone()).await.unwrap();

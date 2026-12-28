@@ -138,8 +138,13 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         if let Some((shard, mut held)) = self.held_claim(&order, &request).await? {
             self.reserve_credits_of(&request.reg_id, &request.claim_id, shard, request.max)
                 .await?;
-            self.settle_credits_of(&request.reg_id, &request.claim_id, shard, held.invocations.len())
-                .await;
+            self.settle_credits_of(
+                &request.reg_id,
+                &request.claim_id,
+                shard,
+                held.invocations.len(),
+            )
+            .await;
             held.continuation = held
                 .continuation
                 .map(|inner| tagged_continuation(shard, inner.as_str()))
@@ -199,7 +204,9 @@ impl<B: ShardableBackend> ShardedBackend<B> {
 
 /// Awaits the call to every shard, in order, and answers what each answered, or the first error once every shard
 /// was asked: a write that one shard refuses is still made on the others, and made whole when sent again.
-async fn collect_from_every<T>(calls: impl Iterator<Item = impl Future<Output = Result<T>>>) -> Result<Vec<T>> {
+async fn collect_from_every<T>(
+    calls: impl Iterator<Item = impl Future<Output = Result<T>>>,
+) -> Result<Vec<T>> {
     let mut answers = Vec::new();
     let mut refused = None;
     for call in calls {
@@ -331,11 +338,13 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {
-        let made = collect_from_every(self.shards.iter().map(|shard| shard.register(r.clone())))
-            .await?;
-        made.into_iter().next().ok_or_else(|| BackendError::Internal {
-            source: "the router has no shard".into(),
-        })
+        let made =
+            collect_from_every(self.shards.iter().map(|shard| shard.register(r.clone()))).await?;
+        made.into_iter()
+            .next()
+            .ok_or_else(|| BackendError::Internal {
+                source: "the router has no shard".into(),
+            })
     }
 
     async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {

@@ -119,7 +119,8 @@ impl State {
             return Ok(None);
         };
         for invocation in &mut replayed.invocations {
-            invocation.forwarded_token = self.calls.forwarded_token_of(&invocation.attempt_ref, now);
+            invocation.forwarded_token =
+                self.calls.forwarded_token_of(&invocation.attempt_ref, now);
         }
         Ok(Some(replayed))
     }

@@ -114,8 +114,10 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         {
             GatedDispatch::Answered(answer) => Ok(*answer),
             GatedDispatch::Wanting { .. } => Err(BackendError::Internal {
-                source: format!("the shard of call {call} wanted room though it was told there was none")
-                    .into(),
+                source: format!(
+                    "the shard of call {call} wanted room though it was told there was none"
+                )
+                .into(),
             }),
         }
     }

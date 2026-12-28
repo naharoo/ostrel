@@ -67,7 +67,9 @@ fn registration_kept(
             return Ok(candidate);
         }
     }
-    Err(setup("a registration whose credits are kept where the test needs them"))
+    Err(setup(
+        "a registration whose credits are kept where the test needs them",
+    ))
 }
 
 fn deadline_of(admission: &Admission) -> Result<ostrel_values::Ts, ConformanceError> {

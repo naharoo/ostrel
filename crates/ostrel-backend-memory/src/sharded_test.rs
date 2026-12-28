@@ -1157,7 +1157,8 @@ mod contracts_across_shards {
     }
 
     #[tokio::test]
-    async fn a_contract_that_was_deleted_is_answered_unchanged_whatever_its_ops_use_on_other_shards() {
+    async fn a_contract_that_was_deleted_is_answered_unchanged_whatever_its_ops_use_on_other_shards()
+     {
         let rig = rig(4);
         rig.router.put_revision(pushed(), seq(0)).await.unwrap();
         rig.router
@@ -1181,7 +1182,8 @@ mod contracts_across_shards {
     }
 
     #[tokio::test]
-    async fn a_stale_sequence_is_answered_as_a_mismatch_whatever_the_use_of_the_ops_on_other_shards() {
+    async fn a_stale_sequence_is_answered_as_a_mismatch_whatever_the_use_of_the_ops_on_other_shards()
+     {
         let rig = a_contract_with_a_call_on_another_shard().await;
 
         let answer = rig
@@ -1206,7 +1208,10 @@ mod contracts_across_shards {
             .delete_contract(&orders(), seq(0), &the_ops())
             .await;
 
-        assert!(matches!(answer, Err(BackendError::Invalid { .. })), "{answer:?}");
+        assert!(
+            matches!(answer, Err(BackendError::Invalid { .. })),
+            "{answer:?}"
+        );
     }
 }
 

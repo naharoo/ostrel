@@ -39,7 +39,10 @@ pub async fn f498_a_reservation_a_node_left_behind_is_taken_by_the_admission_it_
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let started = backend.now().await?;
-    let mut call = remade_in(new_call(&orders(), started), first_slot_of(shards, shards - 1)?);
+    let mut call = remade_in(
+        new_call(&orders(), started),
+        first_slot_of(shards, shards - 1)?,
+    );
     call.quotas = one_at_a_time();
 
     factory

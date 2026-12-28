@@ -20,19 +20,31 @@ fn a_feature_is_promised_only_when_every_shard_has_it() {
 
     assert_eq!(
         without(|shard| shard.native_expiry = false),
-        Capabilities { native_expiry: false, ..all(100) }
+        Capabilities {
+            native_expiry: false,
+            ..all(100)
+        }
     );
     assert_eq!(
         without(|shard| shard.notifications = false),
-        Capabilities { notifications: false, ..all(100) }
+        Capabilities {
+            notifications: false,
+            ..all(100)
+        }
     );
     assert_eq!(
         without(|shard| shard.durable = false),
-        Capabilities { durable: false, ..all(100) }
+        Capabilities {
+            durable: false,
+            ..all(100)
+        }
     );
     assert_eq!(
         without(|shard| shard.multi_node = false),
-        Capabilities { multi_node: false, ..all(100) }
+        Capabilities {
+            multi_node: false,
+            ..all(100)
+        }
     );
 }
 
