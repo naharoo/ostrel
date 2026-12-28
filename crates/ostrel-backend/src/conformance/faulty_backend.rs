@@ -25,7 +25,8 @@ use crate::types::{
 };
 use crate::types::{
     AdmissionPeek, Confirmation, CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch,
-    GroupRoom, PlacedAdmission, Placement, QuotaReservation, Reserved, SlotHold, SlotHoldCursor,
+    GroupRoom, PlacedAdmission, Placement, QuotaReservation, ReservationRequestId, Reserved,
+    SlotHold, SlotHoldCursor,
 };
 use crate::{Backend, BackendError, Result, ShardableBackend};
 
@@ -476,8 +477,13 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
             .await
     }
 
-    async fn release_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<bool> {
-        self.deliver(|| self.inner.release_quota(key_hash, holder))
+    async fn release_quota(
+        &self,
+        key_hash: [u8; 32],
+        holder: &CallId,
+        request: &ReservationRequestId,
+    ) -> Result<bool> {
+        self.deliver(|| self.inner.release_quota(key_hash, holder, request))
             .await
     }
 

@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Mutex, PoisonError};
 
 use ostrel_gateway_proto::identifiers::{CallId, Slot};
+use ostrel_values::NodeId;
 pub use reservation::RESERVATION_LEASE;
 
 use crate::types::{Capabilities, SlotHoldCursor};
@@ -29,6 +30,8 @@ pub struct ShardedBackend<B> {
     shards: Vec<B>,
     capabilities: Capabilities,
     reclaimed: AtomicU64,
+    router: NodeId,
+    requests: AtomicU64,
     sweep_start: AtomicUsize,
     hold_cursors: Mutex<Vec<Option<SlotHoldCursor>>>,
 }
@@ -76,6 +79,8 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             shards,
             capabilities,
             reclaimed: AtomicU64::new(0),
+            router: NodeId::generate(),
+            requests: AtomicU64::new(0),
             sweep_start: AtomicUsize::new(0),
             hold_cursors: Mutex::new(vec![None; expected_shards]),
         })

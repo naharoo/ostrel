@@ -732,6 +732,7 @@ mod quotas_across_shards {
                 .reserve_quota(QuotaReservation {
                     terms,
                     holder: call.call_id,
+                    request: ostrel_backend::types::ReservationRequestId::new("test", 0),
                     lease: RESERVATION_LEASE,
                 })
                 .await
@@ -786,6 +787,7 @@ mod quotas_across_shards {
             .reserve_quota(QuotaReservation {
                 terms,
                 holder: ghost,
+                request: ostrel_backend::types::ReservationRequestId::new("test", 0),
                 lease: RESERVATION_LEASE,
             })
             .await
@@ -811,6 +813,7 @@ mod quotas_across_shards {
                 .reserve_quota(QuotaReservation {
                     terms: terms.clone(),
                     holder,
+                    request: ostrel_backend::types::ReservationRequestId::new("test", 0),
                     lease: RESERVATION_LEASE,
                 })
                 .await
@@ -883,6 +886,7 @@ mod quotas_across_shards {
             .reserve_quota(QuotaReservation {
                 terms: terms.clone(),
                 holder,
+                request: ostrel_backend::types::ReservationRequestId::new("test", 0),
                 lease: RESERVATION_LEASE,
             })
             .await
@@ -891,7 +895,11 @@ mod quotas_across_shards {
 
         assert!(
             !enforcing
-                .release_quota(terms.key_hash(), &holder)
+                .release_quota(
+                    terms.key_hash(),
+                    &holder,
+                    &ostrel_backend::types::ReservationRequestId::new("test", 0)
+                )
                 .await
                 .unwrap()
         );
@@ -903,7 +911,11 @@ mod quotas_across_shards {
         );
         assert!(
             enforcing
-                .release_quota(terms.key_hash(), &holder)
+                .release_quota(
+                    terms.key_hash(),
+                    &holder,
+                    &ostrel_backend::types::ReservationRequestId::new("test", 0)
+                )
                 .await
                 .unwrap()
         );

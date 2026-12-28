@@ -7,7 +7,7 @@ use crate::backend::Backend;
 use crate::types::{
     AdmissionPeek, ClaimId, ClaimRequest, Confirmation, CreditDecision, CreditTaken, DispatchSpec,
     Fence, GatedClaim, GatedDispatch, GroupRoom, LocalClaim, NewCall, PlacedAdmission, Placement,
-    QuotaReservation, Reserved, SessionId, SlotHold, SlotHoldCursor,
+    QuotaReservation, ReservationRequestId, Reserved, SessionId, SlotHold, SlotHoldCursor,
 };
 
 /// A Backend that can be one shard of a sharded Backend: besides the port, it takes part in the steps that span
@@ -31,10 +31,15 @@ pub trait ShardableBackend: Backend {
     /// is answered [`Confirmation::Missing`] and nothing changes.
     async fn confirm_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<Confirmation>;
 
-    /// Gives up one claim a request had on the place of `holder`: the place is freed when no claim remains and it
+    /// Gives up the claim `request` had on the place of `holder`, which is nothing to give up the second time: the place is freed when no claim remains and it
     /// was never confirmed, and a rate place returns to what it was if nobody has consumed it since. A confirmed
     /// place is the call's and is not touched. Answers whether the place is gone.
-    async fn release_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<bool>;
+    async fn release_quota(
+        &self,
+        key_hash: [u8; 32],
+        holder: &CallId,
+        request: &ReservationRequestId,
+    ) -> Result<bool>;
 
     /// Frees the place of `holder` whatever claims and confirmation it has: the call it was taken for has ended or
     /// was never admitted. Answers whether a place was held.

@@ -66,8 +66,8 @@ pub use quota::{QuotaTerms, QuotaTermsError, RateDecision, RateTerms, quota_key_
 pub use report_id::ReportId;
 pub use reservation::{
     AdmissionPeek, Confirmation, CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch,
-    GroupRoom, HoldState, PlacedAdmission, Placement, QuotaReservation, Reserved, SlotHold,
-    SlotHoldCursor,
+    GroupRoom, HoldState, PlacedAdmission, Placement, QuotaReservation, ReservationRequestId,
+    Reserved, SlotHold, SlotHoldCursor,
 };
 pub use retention::Retention;
 pub use sampled::{is_sampled, sampled_trace_id};

@@ -8,6 +8,19 @@ use super::calls::Claimed;
 use super::dispatch_claim::DispatchedClaim;
 use super::quota::QuotaTerms;
 
+/// Names one request of a router to reserve places, so that a reservation or a release delivered twice is one claim
+/// on a place and a place another request still claims is never freed by this one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ReservationRequestId(String);
+
+impl ReservationRequestId {
+    /// The `sequence`th request of the router that `router` names.
+    #[must_use]
+    pub fn new(router: &str, sequence: u64) -> Self {
+        Self(format!("{router}/{sequence}"))
+    }
+}
+
 /// A holder's request to take a place under a quota on the shard that enforces it, before the shard that holds the
 /// holder's call admits it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +28,8 @@ pub struct QuotaReservation {
     pub terms: QuotaTerms,
     /// The call the place is taken for; asking again with the same holder attaches to the place it holds.
     pub holder: CallId,
+    /// The request that claims the place; asking again with the same request claims it once.
+    pub request: ReservationRequestId,
     /// How long the place is held while nobody confirms it, read on the clock of the shard that enforces the quota.
     pub lease: Duration,
 }

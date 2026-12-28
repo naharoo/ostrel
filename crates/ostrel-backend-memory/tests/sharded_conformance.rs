@@ -174,6 +174,7 @@ impl<const SHARDS: u16> BackendFactory for ShardedMemoryFactory<SHARDS> {
                 .reserve_quota(QuotaReservation {
                     terms,
                     holder,
+                    request: ostrel_backend::types::ReservationRequestId::new("test", 0),
                     lease: RESERVATION_LEASE,
                 })
                 .await?;

@@ -16,7 +16,8 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::types::{
     AdmissionPeek, Confirmation, CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch,
-    GroupRoom, PlacedAdmission, Placement, QuotaReservation, Reserved, SlotHold, SlotHoldCursor,
+    GroupRoom, PlacedAdmission, Placement, QuotaReservation, ReservationRequestId, Reserved,
+    SlotHold, SlotHoldCursor,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result, ShardableBackend};
 use ostrel_gateway_proto::identifiers::{
@@ -476,14 +477,19 @@ impl ShardableBackend for MemoryBackend {
         Ok(self.lock()?.reservations.confirm(&key_hash, holder))
     }
 
-    async fn release_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<bool> {
+    async fn release_quota(
+        &self,
+        key_hash: [u8; 32],
+        holder: &CallId,
+        request: &ReservationRequestId,
+    ) -> Result<bool> {
         let mut state = self.lock()?;
         let State {
             reservations,
             quotas,
             ..
         } = &mut *state;
-        Ok(reservations.release(quotas, &key_hash, holder))
+        Ok(reservations.release(quotas, &key_hash, holder, request))
     }
 
     async fn free_place(&self, key_hash: [u8; 32], holder: &CallId) -> Result<bool> {

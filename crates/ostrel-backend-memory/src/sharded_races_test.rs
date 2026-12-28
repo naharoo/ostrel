@@ -309,6 +309,7 @@ async fn a_confirmed_rate_place_makes_a_resent_reservation_attach_and_consume_no
     let reservation = ostrel_backend::types::QuotaReservation {
         terms: terms.clone(),
         holder,
+        request: ostrel_backend::types::ReservationRequestId::new("test", 0),
         lease: RESERVATION_LEASE,
     };
     let shard = rig.shard(enforcing);
@@ -445,6 +446,45 @@ async fn a_call_that_was_to_attach_to_the_holder_of_its_key_takes_a_slot_when_th
             .await
             .unwrap()
     ));
+}
+
+#[tokio::test]
+async fn an_admission_whose_second_quota_cannot_be_reached_gives_back_the_place_it_took_under_the_first()
+ {
+    let rig = gated();
+    let first = (0..)
+        .map(|n| slots_check("per-client", &format!("first-{n}"), 1))
+        .next()
+        .unwrap();
+    let (enforcing_first, _) = rig.apart_from(&first, 0);
+    let second = (0..)
+        .map(|n| slots_check("per-region", &format!("second-{n}"), 1))
+        .find(|check| rig.apart_from(check, 0).0 != enforcing_first)
+        .unwrap();
+    let (enforcing_second, _) = rig.apart_from(&second, 0);
+    let owner = (0..4)
+        .find(|shard| *shard != enforcing_first && *shard != enforcing_second)
+        .unwrap();
+    rig.faults(enforcing_second).make_unavailable(1);
+
+    let failed = rig
+        .router
+        .admit(rig.call_in(owner, vec![first.clone(), second]))
+        .await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    let rival = rig
+        .router
+        .admit(rig.call_in(owner, vec![first]))
+        .await
+        .unwrap();
+    assert!(
+        is_admitted(&rival),
+        "the place taken under the first quota was given back at once, not left to lapse: {rival:?}"
+    );
 }
 
 mod group_lock {

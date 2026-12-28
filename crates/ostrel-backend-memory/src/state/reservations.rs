@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use ostrel_backend::types::{
-    Confirmation, HoldState, QuotaReservation, QuotaTerms, Reserved, SlotHold, SlotHoldCursor,
+    Confirmation, HoldState, QuotaReservation, QuotaTerms, ReservationRequestId, Reserved,
+    SlotHold, SlotHoldCursor,
 };
 use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_values::Ts;
@@ -119,6 +120,7 @@ impl ReservationsState {
         quotas: &mut QuotasState,
         key: &KeyHash,
         holder: &CallId,
+        _request: &ReservationRequestId,
     ) -> bool {
         let Some(hold) = self
             .holds

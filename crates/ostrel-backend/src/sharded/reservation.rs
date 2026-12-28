@@ -6,7 +6,7 @@ use ostrel_gateway_proto::identifiers::{CallId, Slot};
 use super::ShardedBackend;
 use crate::types::{
     Admission, AdmissionPeek, Confirmation, Fence, HoldState, NewCall, PlacedAdmission, Placement,
-    QuotaReservation, QuotaTerms, Reserved, SlotHold, SlotHoldCursor,
+    QuotaReservation, QuotaTerms, ReservationRequestId, Reserved, SlotHold, SlotHoldCursor,
 };
 use crate::{BackendError, Result, ShardIndex, ShardableBackend};
 
@@ -43,6 +43,13 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         self.reclaimed.load(Ordering::SeqCst)
     }
 
+    fn next_request(&self) -> ReservationRequestId {
+        ReservationRequestId::new(
+            &self.router.to_string(),
+            self.requests.fetch_add(1, Ordering::SeqCst),
+        )
+    }
+
     /// Admits a call whose quotas are enforced on the shards of their keys: a place under each quota is reserved
     /// there, the shard of the call admits the call without its quotas, and the places are confirmed or given
     /// back by what that admission came to.
@@ -56,32 +63,36 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         let mut unquotaed = call;
         unquotaed.quotas = Vec::new();
         for _ in 0..PLACEMENT_ATTEMPTS {
+            let request = self.next_request();
             let placement = match owner.peek_admission(&unquotaed).await? {
                 AdmissionPeek::Answered(answer) => {
-                    self.settle(&quotas, call_id, &answer).await?;
+                    self.settle(&quotas, call_id, &request, &answer).await?;
                     return Ok(answer);
                 }
                 AdmissionPeek::KeyHeld(_) => Placement::Attaching,
                 AdmissionPeek::Open => Placement::Reserved,
             };
-            let held = match self.reserve_all(&quotas, call_id, placement).await? {
+            let held = match self
+                .reserve_all(&quotas, call_id, &request, placement)
+                .await?
+            {
                 Reservations::Held(held) => held,
                 Reservations::Throttled(answer) => return Ok(answer),
             };
             match owner.admit_placed(unquotaed.clone(), placement).await {
                 Ok(PlacedAdmission::Admitted(answer)) => {
-                    self.settle(&quotas, call_id, &answer).await?;
+                    self.settle(&quotas, call_id, &request, &answer).await?;
                     return Ok(answer);
                 }
                 Ok(PlacedAdmission::KeyFree) => {
-                    self.give_up(&held, call_id).await;
+                    self.give_up(&held, call_id, &request).await;
                 }
                 Err(error) => {
                     if !matches!(
                         error,
                         BackendError::Ambiguous { .. } | BackendError::Internal { .. }
                     ) {
-                        self.give_up(&held, call_id).await;
+                        self.give_up(&held, call_id, &request).await;
                     }
                     return Err(error);
                 }
@@ -101,6 +112,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         &self,
         quotas: &'q [QuotaTerms],
         holder: CallId,
+        request: &ReservationRequestId,
         placement: Placement,
     ) -> Result<Reservations<'q>> {
         let wanted = quotas.iter().filter(|quota| {
@@ -110,8 +122,16 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         });
         let mut held: Vec<&QuotaTerms> = Vec::with_capacity(quotas.len());
         for quota in wanted {
-            if let Some(retry_after) = self.reserve_one(quota, holder).await? {
-                self.give_up(&held, holder).await;
+            let refused = match self.reserve_one(quota, holder, request).await {
+                Ok(refused) => refused,
+                Err(error) => {
+                    held.push(quota);
+                    self.give_up(&held, holder, request).await;
+                    return Err(error);
+                }
+            };
+            if let Some(retry_after) = refused {
+                self.give_up(&held, holder, request).await;
                 return Ok(Reservations::Throttled(Admission::Throttled {
                     quota: quota.name().to_owned(),
                     retry_after,
@@ -124,12 +144,17 @@ impl<B: ShardableBackend> ShardedBackend<B> {
 
     /// Gives up the claim a request had on each of `held`; how many it could not give up, whose places lapse with
     /// their lease.
-    async fn give_up(&self, held: &[&QuotaTerms], holder: CallId) -> usize {
+    async fn give_up(
+        &self,
+        held: &[&QuotaTerms],
+        holder: CallId,
+        request: &ReservationRequestId,
+    ) -> usize {
         let mut left = 0;
         for quota in held {
             let key = quota.key_hash();
             let released = match self.at(self.shard_of_quota(&key)) {
-                Ok(enforcing) => enforcing.release_quota(key, &holder).await.is_ok(),
+                Ok(enforcing) => enforcing.release_quota(key, &holder, request).await.is_ok(),
                 Err(_) => false,
             };
             left += usize::from(!released);
@@ -139,7 +164,12 @@ impl<B: ShardableBackend> ShardedBackend<B> {
 
     /// Takes the place of `holder` under `quota`, first freeing the places of calls that no longer hold them; how
     /// long until the quota has room, if it has none.
-    async fn reserve_one(&self, quota: &QuotaTerms, holder: CallId) -> Result<Option<Duration>> {
+    async fn reserve_one(
+        &self,
+        quota: &QuotaTerms,
+        holder: CallId,
+        request: &ReservationRequestId,
+    ) -> Result<Option<Duration>> {
         let key = quota.key_hash();
         let shard = self.shard_of_quota(&key);
         let enforcing = self.at(shard)?;
@@ -147,6 +177,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             let reservation = QuotaReservation {
                 terms: quota.clone(),
                 holder,
+                request: request.clone(),
                 lease: RESERVATION_LEASE,
             };
             let (retry_after, confirmed, lapsed) =
@@ -273,6 +304,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         &self,
         quotas: &[QuotaTerms],
         holder: CallId,
+        request: &ReservationRequestId,
         answer: &Admission,
     ) -> Result<()> {
         let holds_slots = matches!(answer, Admission::Admitted { .. });
@@ -281,7 +313,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             let enforcing = self.at(self.shard_of_quota(&key))?;
             match quota {
                 QuotaTerms::Concurrency { .. } if !holds_slots => {
-                    enforcing.release_quota(key, &holder).await?;
+                    enforcing.release_quota(key, &holder, request).await?;
                 }
                 QuotaTerms::Concurrency { name, .. } => {
                     if enforcing.confirm_quota(key, &holder).await? == Confirmation::Missing
