@@ -11,13 +11,13 @@ use ostrel_values::{DekId, NodeId, Ts};
 
 use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDelivery, PassOf};
 use crate::types::{
-    Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
+    Admission, AdmissionPeek, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
     Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
     ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
     Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
-    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
+    Next, NodeInfo, Page, Paged, PutRevision, QuotaReservation, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Reserved, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, SlotHold,
     Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
     WaitAnswer, WaitEntry, WrappedDek,
 };
@@ -403,6 +403,28 @@ impl<B: Backend> Backend for FaultyBackend<B> {
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
         self.begin_pass(PassOf::Sweeper(kind)).await;
         self.deliver(|| self.inner.sweep(kind, batch)).await
+    }
+
+    async fn reserve_quota(&self, r: QuotaReservation) -> Result<Reserved> {
+        self.deliver(|| self.inner.reserve_quota(r.clone())).await
+    }
+
+    async fn confirm_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<()> {
+        self.deliver(|| self.inner.confirm_quota(key_hash, holder))
+            .await
+    }
+
+    async fn release_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<bool> {
+        self.deliver(|| self.inner.release_quota(key_hash, holder))
+            .await
+    }
+
+    async fn slot_holds(&self, batch: u32) -> Result<Vec<SlotHold>> {
+        self.deliver(|| self.inner.slot_holds(batch)).await
+    }
+
+    async fn peek_admission(&self, c: &NewCall) -> Result<AdmissionPeek> {
+        self.deliver(|| self.inner.peek_admission(c)).await
     }
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {

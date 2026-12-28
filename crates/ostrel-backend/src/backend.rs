@@ -8,13 +8,13 @@ use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
 
 use crate::Result;
 use crate::types::{
-    Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
+    Admission, AdmissionPeek, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
     Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
     ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
     Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
-    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
+    Next, NodeInfo, Page, Paged, PutRevision, QuotaReservation, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Reserved, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, SlotHold,
     Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
     WaitAnswer, WaitEntry, WrappedDek,
 };
@@ -267,6 +267,41 @@ pub trait Backend: Send + Sync + 'static {
     /// of a call that lives is never deleted and a gone one may need a later sweep to be reached, and a record whose key a later call claimed holds that call and is kept.
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64>;
 
+    /// On the shard that enforces a quota of a call that another shard holds: takes the holder a place under the
+    /// quota, in one atomic step on that shard's own clock. A concurrency quota is full when the places held, those
+    /// confirmed and those whose lease has not lapsed, are its `max_in_flight`; a rate quota decides and consumes
+    /// as `admit` does. Idempotent by holder: a holder that has its place keeps it and consumes nothing more.
+    /// A place nobody confirms lapses with its lease, and a lapsed place is freed only by a [`Self::release_quota`] after
+    /// the caller found the holder's call gone. A Backend that holds every call of a deployment never
+    /// takes part in this and refuses it as [`crate::BackendError::Invalid`].
+    async fn reserve_quota(&self, _r: QuotaReservation) -> Result<Reserved> {
+        Err(not_shared("reserve_quota"))
+    }
+    /// Makes the place of `holder` under the quota of `key_hash` last until the call ends, or, for a rate quota,
+    /// forgets that the holder's reservation can be taken back. Idempotent; a place that is not held answers `Ok`
+    /// and changes nothing.
+    async fn confirm_quota(&self, _key_hash: [u8; 32], _holder: &CallId) -> Result<()> {
+        Err(not_shared("confirm_quota"))
+    }
+    /// Gives back the place of `holder` under the quota of `key_hash`: a concurrency place is freed, a rate quota
+    /// returns to what it was if nobody has consumed it since. Answers whether a place was held and is gone: a place
+    /// that is not held changes nothing and answers `false`, so of several callers that release one place only one
+    /// is told it did.
+    async fn release_quota(&self, _key_hash: [u8; 32], _holder: &CallId) -> Result<bool> {
+        Err(not_shared("release_quota"))
+    }
+
+    /// Up to `batch` of the places calls of other shards hold under the concurrency quotas this shard enforces,
+    /// which a sweep asks the calls' shards about.
+    async fn slot_holds(&self, _batch: u32) -> Result<Vec<SlotHold>> {
+        Err(not_shared("slot_holds"))
+    }
+    /// What admitting `c` would come to as far as a quota decides it, without admitting it: the answer a repeat of
+    /// its admission gets, or that a call which lives holds its key, or neither. The shards of a sharded Backend
+    /// ask it to reserve quotas for new calls only.
+    async fn peek_admission(&self, _c: &NewCall) -> Result<AdmissionPeek> {
+        Err(not_shared("peek_admission"))
+    }
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream>;
     async fn unsubscribe(&self, channels: &[Channel]) -> Result<()>;
     async fn notify(&self, channel: Channel, event: Event) -> Result<()>;
@@ -276,6 +311,12 @@ pub trait Backend: Send + Sync + 'static {
     async fn dek(&self, id: &DekId) -> Result<Option<WrappedDek>>;
     async fn append_audit(&self, e: AuditEvent) -> Result<()>;
     async fn audit(&self, f: AuditFilter, page: Page) -> Result<Paged<AuditEvent>>;
+}
+
+fn not_shared(method: &str) -> crate::BackendError {
+    crate::BackendError::Invalid {
+        detail: format!("this Backend does not take part in a quota of calls it does not hold: {method}"),
+    }
 }
 
 #[cfg(test)]

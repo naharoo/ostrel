@@ -72,6 +72,26 @@ impl QuotasState {
         self.arrivals.extend(taken.0);
     }
 
+    /// Where the rate key stands: the theoretical arrival time it was left at, if it holds one.
+    pub(crate) fn arrival_of(&self, key: &KeyHash) -> Option<i64> {
+        self.arrivals.get(key).copied()
+    }
+
+    /// Puts the rate key back where it stood before `after` was left on it, unless something consumed it since.
+    pub(crate) fn restore_arrival(&mut self, key: &KeyHash, after: i64, before: Option<i64>) {
+        if self.arrivals.get(key) != Some(&after) {
+            return;
+        }
+        match before {
+            Some(before) => {
+                self.arrivals.insert(*key, before);
+            }
+            None => {
+                self.arrivals.remove(key);
+            }
+        }
+    }
+
     /// Whether every concurrency key of the call has a slot to spare, once the slots of calls that `live` does
     /// not name are pruned. A key's slots are never released by time.
     pub(crate) fn check_slots(

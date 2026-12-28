@@ -649,3 +649,180 @@ async fn the_layout_version_is_the_one_every_shard_has() {
         rig.shard(0).layout_version().await.unwrap()
     );
 }
+
+mod quotas_across_shards {
+    use ostrel_backend::types::{QuotaCheck, QuotaReservation, QuotaTerms, Reserved};
+    use ostrel_backend::{Backend, RESERVATION_LEASE};
+
+    use super::*;
+    use crate::state::test_support::{rate_check, slots_check};
+
+    fn limited(rig: &Rig, shard: u16, quotas: Vec<QuotaCheck>) -> NewCall {
+        let mut call = rig.call_in(shard);
+        call.quotas = quotas;
+        call
+    }
+
+    fn the_slot() -> QuotaCheck {
+        slots_check("per-client", "client-a", 1)
+    }
+
+    fn throttled(quota: &str, retry_after: Duration) -> Admission {
+        Admission::Throttled {
+            quota: quota.to_owned(),
+            retry_after,
+        }
+    }
+
+    async fn end(rig: &Rig, call: CallId) {
+        rig.router
+            .cancel(
+                CallSelector::CallId(call),
+                CancelRequest {
+                    reason: "done".to_owned(),
+                    by: "tests".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_slot_taken_by_a_call_of_one_shard_refuses_a_call_of_another_and_its_end_frees_it() {
+        let rig = rig(4);
+        let first = limited(&rig, 0, vec![the_slot()]);
+        let first_id = first.call_id;
+        assert!(matches!(
+            rig.router.admit(first).await.unwrap(),
+            Admission::Admitted { .. }
+        ));
+
+        let rival = limited(&rig, 3, vec![the_slot()]);
+        assert_eq!(
+            rig.router.admit(rival.clone()).await.unwrap(),
+            throttled("per-client", Duration::ZERO),
+            "a call of another shard does not pass the one slot"
+        );
+        assert!(
+            rig.router.call(&rival.call_id).await.unwrap().is_none(),
+            "a call that was throttled is stored nowhere"
+        );
+
+        end(&rig, first_id).await;
+        assert!(matches!(
+            rig.router.admit(rival).await.unwrap(),
+            Admission::Admitted { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_slot_of_a_call_whose_confirmation_was_lost_is_kept_when_its_lease_lapses() {
+        let rig = rig(4);
+        let call = limited(&rig, 1, vec![the_slot()]);
+        let terms = QuotaTerms::of(&the_slot()).unwrap();
+        let enforcing = rig
+            .router
+            .shard(rig.router.shard_of_quota(&terms.key_hash()))
+            .unwrap();
+        assert_eq!(
+            enforcing
+                .reserve_quota(QuotaReservation {
+                    terms,
+                    holder: call.call_id,
+                    lease: RESERVATION_LEASE,
+                })
+                .await
+                .unwrap(),
+            Reserved::Taken
+        );
+        let mut unquotaed = call.clone();
+        unquotaed.quotas = Vec::new();
+        rig.shard(1).admit(unquotaed).await.unwrap();
+        rig.clock.advance(RESERVATION_LEASE).unwrap();
+
+        let rival = limited(&rig, 2, vec![the_slot()]);
+        assert_eq!(
+            rig.router.admit(rival).await.unwrap(),
+            throttled("per-client", Duration::ZERO),
+            "the call exists, so its lapsed reservation is confirmed and not taken back"
+        );
+        assert_eq!(rig.router.reclaimed_reservations(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_by_a_slot_of_another_shard_leaves_the_rate_it_was_checked_against_whole() {
+        let rig = rig(4);
+        let rate = rate_check("per-tenant", "acme", 1.0, 1);
+        let held = limited(&rig, 0, vec![the_slot()]);
+        rig.router.admit(held).await.unwrap();
+
+        let refused = limited(&rig, 2, vec![rate.clone(), the_slot()]);
+        assert_eq!(
+            rig.router.admit(refused).await.unwrap(),
+            throttled("per-client", Duration::ZERO)
+        );
+
+        let next = limited(&rig, 3, vec![rate]);
+        assert!(
+            matches!(
+                rig.router.admit(next).await.unwrap(),
+                Admission::Admitted { .. }
+            ),
+            "the refused call left the one token of the rate where it was"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reservation_of_a_call_that_was_never_admitted_is_taken_back_once_whoever_asks() {
+        let rig = rig(4);
+        let ghost = rig.call_in(1).call_id;
+        let terms = QuotaTerms::of(&the_slot()).unwrap();
+        rig.router
+            .shard(rig.router.shard_of_quota(&terms.key_hash()))
+            .unwrap()
+            .reserve_quota(QuotaReservation {
+                terms,
+                holder: ghost,
+                lease: RESERVATION_LEASE,
+            })
+            .await
+            .unwrap();
+        rig.clock.advance(RESERVATION_LEASE).unwrap();
+
+        let rival = limited(&rig, 2, vec![the_slot()]);
+        assert!(matches!(
+            rig.router.admit(rival).await.unwrap(),
+            Admission::Admitted { .. }
+        ));
+        assert_eq!(rig.router.reclaimed_reservations(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_repeated_admission_of_a_call_with_a_quota_takes_nothing_more() {
+        let rig = rig(4);
+        let rate = rate_check("per-tenant", "acme", 1.0, 1);
+        let call = limited(&rig, 2, vec![rate, the_slot()]);
+        let first = rig.router.admit(call.clone()).await.unwrap();
+
+        let again = rig.router.admit(call).await.unwrap();
+
+        let Admission::Admitted {
+            call_id,
+            admitted_at,
+            deadline,
+            ..
+        } = first
+        else {
+            panic!("the first admission is not admitted: {first:?}");
+        };
+        assert_eq!(
+            again,
+            Admission::Admitted {
+                call_id,
+                made: ostrel_backend::types::Made::Replay,
+                admitted_at,
+                deadline,
+            }
+        );
+    }
+}

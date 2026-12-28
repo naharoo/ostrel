@@ -4,14 +4,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
+    Admission, AdmissionPeek, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
     Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
     ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
     Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
-    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
-    SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Next, NodeInfo, Page, Paged, PutRevision, QuotaReservation, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Reserved, Resolve, Retention, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SlotHold, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
     Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result};
@@ -415,6 +415,47 @@ impl Backend for MemoryBackend {
         let batch = positive_batch(batch, "a sweep")?;
         let (mut state, now) = self.lock_at_now()?;
         Ok(state.sweep(kind, batch, now))
+    }
+
+    async fn reserve_quota(&self, r: QuotaReservation) -> Result<Reserved> {
+        let (mut state, now) = self.lock_at_now()?;
+        let State {
+            reservations,
+            quotas,
+            ..
+        } = &mut *state;
+        reservations
+            .reserve(quotas, &r, now)
+            .map_err(|error| BackendError::Invalid {
+                detail: format!("the lease of the reservation is unusable: {error}"),
+            })
+    }
+
+    async fn confirm_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<()> {
+        self.lock()?.reservations.confirm(&key_hash, holder);
+        Ok(())
+    }
+
+    async fn release_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<bool> {
+        let mut state = self.lock()?;
+        let State {
+            reservations,
+            quotas,
+            ..
+        } = &mut *state;
+        Ok(reservations.release(quotas, &key_hash, holder))
+    }
+
+    async fn slot_holds(&self, batch: u32) -> Result<Vec<SlotHold>> {
+        Ok(self
+            .lock()?
+            .reservations
+            .slot_holds(usize::try_from(batch).unwrap_or(usize::MAX)))
+    }
+
+    async fn peek_admission(&self, c: &NewCall) -> Result<AdmissionPeek> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.peek_admission(c, now)?)
     }
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {

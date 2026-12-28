@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
@@ -17,6 +18,7 @@ use super::routes::{
     subscribe_shards,
 };
 use super::tagged::{tag, untag};
+use crate::types::quota_terms;
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
@@ -303,6 +305,12 @@ impl<B: Backend> Backend for ShardedBackend<B> {
                 c.call_id
             )));
         }
+        if !self.only_shard()
+            && !c.quotas.is_empty()
+            && let Ok(quotas) = quota_terms(&c)
+        {
+            return self.admit_under_quotas(c, quotas).await;
+        }
         self.of_call(&c.call_id)?.admit(c).await
     }
 
@@ -560,18 +568,32 @@ impl<B: Backend> Backend for ShardedBackend<B> {
         }
         let mut deleted = 0_u64;
         let mut at_home = 0_u64;
-        for (index, shard) in self.shards.iter().enumerate() {
+        let first = self.sweep_start.fetch_add(1, Ordering::SeqCst);
+        let count = self.shards.len();
+        for step in 0..count {
             let left = u64::from(batch).saturating_sub(deleted);
             if left == 0 {
                 break;
             }
-            let swept = shard
+            let at = first.wrapping_add(step) % count;
+            let swept = self
+                .shards
+                .get(at)
+                .ok_or_else(|| BackendError::Internal {
+                    source: "the router has no shard to sweep".into(),
+                })?
                 .sweep(kind, u32::try_from(left).unwrap_or(u32::MAX))
                 .await?;
-            if index == usize::from(self.map.home_shard().get()) {
+            if at == usize::from(self.map.home_shard().get()) {
                 at_home = swept;
             }
             deleted += swept;
+        }
+        if matches!(kind, SweepKind::Quotas) && !self.only_shard() {
+            let left = u64::from(batch).saturating_sub(deleted);
+            deleted += self
+                .sweep_slot_holds(u32::try_from(left).unwrap_or(u32::MAX))
+                .await?;
         }
         Ok(if matches!(kind, SweepKind::Registrations) {
             at_home

@@ -1,5 +1,5 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{Admission, DedupSpec, ExpiryKind, Made, NewCall, check_time_range};
+use ostrel_backend::types::{Admission, AdmissionPeek, DedupSpec, ExpiryKind, Made, NewCall, check_time_range};
 use ostrel_values::Ts;
 
 use super::State;
@@ -102,6 +102,38 @@ impl State {
             admitted_at: now,
             deadline,
         })
+    }
+
+    /// What admitting `call` would come to as far as quotas are concerned, without changing anything.
+    pub(crate) fn peek_admission(
+        &self,
+        call: &NewCall,
+        now: Ts,
+    ) -> Result<AdmissionPeek, AdmitError> {
+        let call_id = call.call_id;
+        if let Some((admitted_at, deadline)) = self.calls.replayed_times(call, now)? {
+            return Ok(AdmissionPeek::Answered(Admission::Admitted {
+                call_id,
+                made: Made::Replay,
+                admitted_at,
+                deadline,
+            }));
+        }
+        if let Some(answer) = self.dedup.answer(call, now)? {
+            return Ok(AdmissionPeek::Answered(answer));
+        }
+        let Some(spec) = call.dedup else {
+            return Ok(AdmissionPeek::Open);
+        };
+        let calls = &self.calls;
+        Ok(self
+            .dedup
+            .record(&RecordKey::of(&call.op, &spec), now, |held| {
+                calls.live(held, now).is_some()
+            })
+            .map_or(AdmissionPeek::Open, |held| {
+                AdmissionPeek::KeyHeld(held.call_id)
+            }))
     }
 
     /// What the key `call` claims, if any, means for it: nobody holds it, or the call that holds it gives the

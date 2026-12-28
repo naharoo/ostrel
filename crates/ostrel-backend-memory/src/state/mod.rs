@@ -26,6 +26,7 @@ mod notifications;
 mod outcomes;
 mod queues;
 mod quotas;
+mod reservations;
 mod resolution;
 mod sampler;
 mod stored;
@@ -54,6 +55,7 @@ use nodes::NodesState;
 use notifications::NotificationsState;
 use queues::QueuesState;
 use quotas::QuotasState;
+use reservations::ReservationsState;
 use sampler::SamplerState;
 use streams::StreamsState;
 pub(crate) use time::{TimeState, expires_at};
@@ -71,6 +73,7 @@ pub(crate) struct State {
     pub(crate) calls: CallsState,
     pub(crate) dedup: DedupState,
     pub(crate) quotas: QuotasState,
+    pub(crate) reservations: ReservationsState,
     pub(crate) queues: QueuesState,
     pub(crate) places: GroupPlacesState,
     pub(crate) claim_replays: ClaimReplaysState,

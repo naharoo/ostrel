@@ -10,6 +10,8 @@ mod reservation;
 mod routes;
 mod tagged;
 
+use std::sync::atomic::{AtomicU64, AtomicUsize};
+
 use ostrel_gateway_proto::identifiers::{CallId, Slot};
 pub use reservation::RESERVATION_LEASE;
 
@@ -23,6 +25,8 @@ pub struct ShardedBackend<B> {
     map: SlotMap,
     shards: Vec<B>,
     capabilities: Capabilities,
+    reclaimed: AtomicU64,
+    sweep_start: AtomicUsize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -66,6 +70,8 @@ impl<B: Backend> ShardedBackend<B> {
             map,
             shards,
             capabilities,
+            reclaimed: AtomicU64::new(0),
+            sweep_start: AtomicUsize::new(0),
         })
     }
 
