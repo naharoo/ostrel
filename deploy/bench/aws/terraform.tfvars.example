@@ -17,6 +17,9 @@ valkey_enabled = true
 # The cache: cache.t4g.medium is the type the spec names, cache.m7g.large the comparison without bursting.
 # node_type     = "cache.t4g.medium"
 # replica_count = 0
+# How many cache instances the Backend is made of; each is one shard of the nodes' backend.redis.shards. The shard sweep
+# applies 1, 2 and 4 in turn, one cell at each.
+# valkey_shards = 1
 
 # The database: db.t4g.medium is the first cell the milestone names, db.m7g.large the comparison without bursting.
 # The second zone only satisfies RDS's subnet group; nothing is placed in it.

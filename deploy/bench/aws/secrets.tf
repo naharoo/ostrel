@@ -19,14 +19,25 @@ locals {
 
   backend_url = var.rds_enabled ? local.postgres_url : local.valkey_url
 
-  secrets = {
+  # The shards after the first, by position: the nodes read each one's URL from a secret of its own, in the order of
+  # backend.redis.shards. The harness's and the reset's users reach the first shard alone.
+  shard_positions = var.valkey_enabled ? [for position in range(1, var.valkey_shards) : tostring(position)] : []
+  shard_secrets = {
+    for position in local.shard_positions :
+    "node_shard_url_${position}" => {
+      value   = "rediss://ostrel-node:${random_password.user["node"].result}@${aws_elasticache_replication_group.shard[position].primary_endpoint_address}:6379"
+      purpose = "The nodes' Backend URL of shard ${position}"
+    }
+  }
+
+  secrets = merge({
     node_backend_url    = { value = local.backend_url["node"], purpose = "The nodes' Backend URL" }
     signing_keys        = { value = var.signing_keys, purpose = "The signing keys every node reads" }
     bench_admin_url     = { value = local.backend_url["bench_admin"], purpose = "The reset's Backend URL (bench-admin)" }
     bench_runner_url    = { value = local.backend_url["bench_runner"], purpose = "The harness's Backend URL (bench-runner)" }
     client_secret       = { value = var.client_secret, purpose = "The secret of the benchmarks' client" }
     admin_client_secret = { value = var.admin_client_secret, purpose = "The secret of the bench-admin client of the control port" }
-  }
+  }, local.shard_secrets)
 }
 
 resource "aws_secretsmanager_secret" "bench" {

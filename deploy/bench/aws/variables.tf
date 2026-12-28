@@ -124,6 +124,17 @@ variable "replica_count" {
   }
 }
 
+variable "valkey_shards" {
+  description = "How many cache instances the Backend is made of: each is one shard of backend.redis.shards, a replication group of its own with the type, version and users of the first, and the nodes list them all. 1 is the Backend of the baseline, a single cache, and leaves every address as it is."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.valkey_shards >= 1 && var.valkey_shards <= 16 && floor(var.valkey_shards) == var.valkey_shards
+    error_message = "valkey_shards must be a whole number from 1 to 16."
+  }
+}
+
 variable "key_prefix" {
   description = "backend.redis.key_prefix of the nodes, which the users' rules are written over and the reset unlinks under."
   type        = string

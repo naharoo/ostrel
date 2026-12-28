@@ -1,6 +1,7 @@
 locals {
   node_config = templatefile("${path.module}/config/ostrel.yaml.tftpl", {
     backend_kind          = local.backend_kind
+    shards                = var.valkey_enabled ? var.valkey_shards : 1
     node_schema           = local.node_schema
     key_prefix            = var.key_prefix
     max_connections       = var.max_connections
@@ -45,10 +46,12 @@ locals {
     ulimits          = [{ name = "nofile", softLimit = 1048576, hardLimit = 1048576 }]
     stopTimeout      = 45
     logConfiguration = { logDriver = "awslogs", options = local.log_options }
-    secrets = [
+    secrets = concat([
       { name = var.rds_enabled ? "OSTREL_POSTGRES_URL" : "OSTREL_REDIS_URL", valueFrom = aws_secretsmanager_secret.bench["node_backend_url"].arn },
       { name = "OSTREL_SIGNING_KEYS", valueFrom = aws_secretsmanager_secret.bench["signing_keys"].arn },
-    ]
+      ], [
+      for position in local.shard_positions : { name = "OSTREL_REDIS_URL_${position}", valueFrom = aws_secretsmanager_secret.bench["node_shard_url_${position}"].arn }
+    ])
   }
 
   node_container = merge(local.ostrel_container, {
@@ -99,6 +102,10 @@ resource "aws_ecs_task_definition" "node" {
     precondition {
       condition     = var.valkey_enabled != var.rds_enabled
       error_message = "The nodes serve one Backend: set exactly one of valkey_enabled and rds_enabled."
+    }
+    precondition {
+      condition     = var.valkey_shards == 1 || var.valkey_enabled
+      error_message = "valkey_shards above 1 shards the cache: it needs valkey_enabled."
     }
   }
 }

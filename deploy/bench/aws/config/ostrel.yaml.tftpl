@@ -15,7 +15,14 @@ backend:
 %{ else ~}
   kind: redis
   redis:
+%{ if shards > 1 ~}
+    shards:
+%{ for position in range(shards) ~}
+      - url_env: OSTREL_REDIS_URL${position == 0 ? "" : "_${position}"}
+%{ endfor ~}
+%{ else ~}
     url_env: OSTREL_REDIS_URL
+%{ endif ~}
     key_prefix: "${key_prefix}"
 %{ endif ~}
 

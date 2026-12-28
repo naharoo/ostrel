@@ -72,7 +72,7 @@ resource "aws_iam_role_policy" "execution" {
       {
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue"]
-        Resource = [aws_secretsmanager_secret.bench["node_backend_url"].arn, aws_secretsmanager_secret.bench["signing_keys"].arn]
+        Resource = concat([aws_secretsmanager_secret.bench["node_backend_url"].arn, aws_secretsmanager_secret.bench["signing_keys"].arn], [for position in local.shard_positions : aws_secretsmanager_secret.bench["node_shard_url_${position}"].arn])
       },
       {
         Effect   = "Allow"
