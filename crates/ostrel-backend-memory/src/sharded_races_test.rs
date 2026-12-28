@@ -487,6 +487,46 @@ async fn an_admission_whose_second_quota_cannot_be_reached_gives_back_the_place_
     );
 }
 
+#[tokio::test]
+async fn a_shard_that_is_down_does_not_stop_the_sweep_of_the_holds_the_other_shards_keep() {
+    let rig = gated();
+    let low = slots_check("per-client", "client-a", 1);
+    let (low_shard, _) = rig.apart_from(&low, 0);
+    let high = (0..)
+        .map(|n| slots_check("per-region", &format!("region-{n}"), 1))
+        .find(|check| rig.apart_from(check, 0).0 > low_shard)
+        .unwrap();
+    let (high_shard, _) = rig.apart_from(&high, 0);
+    let (low_shard, high_shard) = if low_shard < high_shard {
+        (low_shard, high_shard)
+    } else {
+        (high_shard, low_shard)
+    };
+    let owner = (0..4)
+        .find(|shard| *shard != low_shard && *shard != high_shard)
+        .unwrap();
+    for (check, shard) in [(&low, low_shard), (&high, high_shard)] {
+        let reservation = ostrel_backend::types::QuotaReservation {
+            terms: QuotaTerms::of(check).unwrap(),
+            holder: rig.call_in(owner, Vec::new()).call_id,
+            request: ostrel_backend::types::ReservationRequestId::new("test", 0),
+            lease: RESERVATION_LEASE,
+        };
+        rig.shard(shard).reserve_quota(reservation).await.unwrap();
+    }
+    rig.clock.advance(RESERVATION_LEASE).unwrap();
+    rig.faults(low_shard).make_unavailable(1);
+
+    let swept = rig.router.sweep(SweepKind::Quotas, 10).await.unwrap();
+    let later = rig.router.sweep(SweepKind::Quotas, 10).await.unwrap();
+
+    assert_eq!(swept, 1, "the shard that is up gave its lapsed place back");
+    assert_eq!(
+        later, 1,
+        "the shard that was down gives its place back when it is up"
+    );
+}
+
 mod group_lock {
     use ostrel_backend::types::{ClaimId, DispatchedClaim, Registration};
 
