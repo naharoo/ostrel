@@ -551,6 +551,16 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
             .await
     }
 
+    async fn settle_credits(
+        &self,
+        reg_id: &RegId,
+        claim_id: &ClaimId,
+        invocations: u32,
+    ) -> Result<()> {
+        self.deliver(|| self.inner.settle_credits(reg_id, claim_id, invocations))
+            .await
+    }
+
     async fn free_credits(&self, reg_ids: &[RegId]) -> Result<Vec<u32>> {
         self.deliver(|| self.inner.free_credits(reg_ids)).await
     }

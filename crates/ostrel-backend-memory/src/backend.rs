@@ -543,6 +543,18 @@ impl ShardableBackend for MemoryBackend {
         Ok(())
     }
 
+    async fn settle_credits(
+        &self,
+        reg_id: &RegId,
+        claim_id: &ClaimId,
+        invocations: u32,
+    ) -> Result<()> {
+        self.lock()?
+            .membership
+            .settle(reg_id, claim_id, invocations);
+        Ok(())
+    }
+
     async fn spend_credits(
         &self,
         reg_id: &RegId,

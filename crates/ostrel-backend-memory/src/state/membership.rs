@@ -306,6 +306,19 @@ impl MembershipState {
         }
     }
 
+    /// Lowers what the claim counted to `invocations`, when it counted more.
+    pub(crate) fn settle(&mut self, reg_id: &RegId, claim_id: &ClaimId, invocations: u32) {
+        if let Some(lease) = self.registrations.get_mut(reg_id)
+            && let Some(counted) = lease.spent_by_claims.get_mut(claim_id)
+            && *counted > invocations
+        {
+            lease.claimed_since_advertised = lease
+                .claimed_since_advertised
+                .saturating_sub(*counted - invocations);
+            *counted = invocations;
+        }
+    }
+
     fn credited(&self, reg_id: &RegId, claim_id: &ClaimId) -> bool {
         self.registrations
             .get(reg_id)

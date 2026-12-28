@@ -10,6 +10,7 @@ mod layout_agreement;
 mod listing;
 mod reservation;
 mod routes;
+pub(crate) use routes::slot_of_key;
 mod tagged;
 
 use std::sync::atomic::{AtomicU64, AtomicUsize};

@@ -827,7 +827,7 @@ mod credits {
             .dispatch(&id, dispatch_to("workers", ts(10_000_000_000)))
             .await
             .unwrap();
-        rig.faults(keeper).make_unavailable(1);
+        rig.faults(keeper).make_unavailable(1_000);
 
         let refused = rig
             .router
@@ -838,6 +838,7 @@ mod credits {
             matches!(refused, Err(BackendError::NotExecuted { .. })),
             "{refused:?}"
         );
+        rig.faults(keeper).make_unavailable(0);
         let claimed = rig
             .router
             .claim_invocations(claim_request(&registration, "claim-up-keeper", 5))

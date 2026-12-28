@@ -31,6 +31,28 @@ fn first_slot_of(shards: u16, shard: u16) -> Result<Slot, ConformanceError> {
     Slot::new(slots.start).map_err(|_unused| setup("a slot of the map"))
 }
 
+/// A registration of `ops` whose credits are not kept on `shard`, so that a claim for it does not need that shard.
+fn registration_off(
+    shards: u16,
+    shard: u16,
+    ops: &[ostrel_gateway_proto::identifiers::OpId],
+) -> Result<crate::types::Registration, ConformanceError> {
+    let map = SlotMap::new(ShardCount::new(shards).map_err(|_unused| setup("a count of shards"))?);
+    for _ in 0..256 {
+        let candidate = registration(
+            &session("responder-session"),
+            NodeId::generate(),
+            &group(GROUP),
+            ops,
+        );
+        let kept_on = map.shard_of(crate::sharded::slot_of_key(&candidate.reg_id.to_string()));
+        if kept_on != ShardIndex::new(shard) {
+            return Ok(candidate);
+        }
+    }
+    Err(setup("a registration whose credits are kept off the shard"))
+}
+
 fn deadline_of(admission: &Admission) -> Result<ostrel_values::Ts, ConformanceError> {
     match admission {
         Admission::Admitted { deadline, .. } => Ok(*deadline),
@@ -57,12 +79,7 @@ pub async fn f495_a_shard_that_is_down_fails_the_operations_of_its_slots_as_not_
 
     let stranded = remade_in(new_call(&orders, started), first_slot_of(shards, down)?);
     let living = remade_in(new_call(&orders, started), first_slot_of(shards, 0)?);
-    let responder = registration(
-        &session("responder-session"),
-        NodeId::generate(),
-        &group(GROUP),
-        std::slice::from_ref(&orders),
-    );
+    let responder = registration_off(shards, down, std::slice::from_ref(&orders))?;
     backend.register(responder.clone()).await?;
     backend.admit(stranded.clone()).await?;
     let living_deadline = deadline_of(&backend.admit(living.clone()).await?)?;

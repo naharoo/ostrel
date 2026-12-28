@@ -128,8 +128,10 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         let at = order.iter().position(|shard| *shard == first).unwrap_or(0);
         order.rotate_left(at);
         if let Some((shard, mut held)) = self.held_claim(&order, &request).await? {
-            self.spend_credits_of(&request.reg_id, &request.claim_id, shard, &held)
+            self.reserve_credits_of(&request.reg_id, &request.claim_id, shard, request.max)
                 .await?;
+            self.settle_credits_of(&request.reg_id, &request.claim_id, shard, held.invocations.len())
+                .await;
             held.continuation = held
                 .continuation
                 .map(|inner| tagged_continuation(shard, inner.as_str()))
@@ -138,18 +140,27 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         }
         let mut passed_over = false;
         for shard in order {
+            self.reserve_credits_of(&request.reg_id, &request.claim_id, shard, request.max)
+                .await?;
             let mut claimed = match self.claim_on(shard, request.clone()).await {
                 Ok(claimed) => claimed,
                 Err(error) if error.proves_not_executed() => {
+                    self.settle_credits_of(&request.reg_id, &request.claim_id, shard, 0)
+                        .await;
                     request.continuation = None;
                     continue;
                 }
                 Err(error) => return Err(error),
             };
+            self.settle_credits_of(
+                &request.reg_id,
+                &request.claim_id,
+                shard,
+                claimed.invocations.len(),
+            )
+            .await;
             passed_over |= claimed.passed_over;
             if !claimed.invocations.is_empty() || claimed.continuation.is_some() {
-                self.spend_credits_of(&request.reg_id, &request.claim_id, shard, &claimed)
-                    .await?;
                 claimed.passed_over = passed_over;
                 claimed.continuation = claimed
                     .continuation

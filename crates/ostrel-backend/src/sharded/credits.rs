@@ -7,7 +7,7 @@ use super::ShardedBackend;
 use super::group_limits::ROOM_ATTEMPTS;
 use super::routes::slot_of_key;
 use crate::types::{
-    ClaimId, Claimed, ClusterCounts, CreditDecision, CreditTaken, DispatchSpec, DispatchedClaim,
+    ClaimId, ClusterCounts, CreditDecision, CreditTaken, DispatchSpec, DispatchedClaim,
     GatedDispatch, GroupRoom, LocalClaim, Page, RegFilter,
 };
 use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend};
@@ -113,32 +113,43 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         })
     }
 
-    /// Counts what a claim that took invocations on a shard other than the one that keeps the credits of its
-    /// registration against them. A keeper that is down or whose answer is lost does not undo the claim, whose
-    /// attempts have started: its ledger is short until the registration renews and advertises its credits afresh.
-    pub(super) async fn spend_credits_of(
+    /// Counts what a claim may take on a shard other than the one that keeps the credits of its registration
+    /// against them before the claim starts. A keeper that cannot be reached refuses the claim, which has started
+    /// nothing; the credits it does not use are given back by [`Self::settle_credits_of`].
+    pub(super) async fn reserve_credits_of(
         &self,
         reg_id: &RegId,
         claim_id: &ClaimId,
         shard: ShardIndex,
-        claimed: &Claimed,
+        max: u32,
     ) -> Result<()> {
         let keeper = self.shard_of_credits(reg_id);
-        if keeper == shard || claimed.invocations.is_empty() {
+        if keeper == shard {
             return Ok(());
         }
-        let spent = self
-            .at(keeper)?
-            .spend_credits(
-                reg_id,
-                claim_id,
-                u32::try_from(claimed.invocations.len()).unwrap_or(u32::MAX),
-            )
-            .await;
-        match spent {
-            Err(BackendError::NotExecuted { .. } | BackendError::Ambiguous { .. }) => Ok(()),
-            other => other,
+        self.at(keeper)?.spend_credits(reg_id, claim_id, max).await
+    }
+
+    /// Keeps of what [`Self::reserve_credits_of`] counted only what the claim took. A keeper that cannot be reached
+    /// leaves the whole reservation counted, until the registration renews and advertises its credits afresh.
+    pub(super) async fn settle_credits_of(
+        &self,
+        reg_id: &RegId,
+        claim_id: &ClaimId,
+        shard: ShardIndex,
+        taken: usize,
+    ) {
+        let keeper = self.shard_of_credits(reg_id);
+        let Ok(keeping) = self.at(keeper) else { return };
+        if keeper == shard {
+            return;
         }
+        let taken = u32::try_from(taken).unwrap_or(u32::MAX);
+        let _unsettled = if taken == 0 {
+            keeping.give_credit(reg_id, claim_id).await
+        } else {
+            keeping.settle_credits(reg_id, claim_id, taken).await
+        };
     }
 
     /// The credits the live registrations have left, by op and group, each read where the credits of its

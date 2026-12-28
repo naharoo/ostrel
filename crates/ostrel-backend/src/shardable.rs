@@ -84,6 +84,15 @@ pub trait ShardableBackend: Backend {
         invocations: u32,
     ) -> Result<()>;
 
+    /// Lowers what the claim `claim_id` counted against the credits of the registration to `invocations`, when it
+    /// counted more: a claim counts what it may take before it starts, and keeps what it took. Idempotent.
+    async fn settle_credits(
+        &self,
+        reg_id: &RegId,
+        claim_id: &ClaimId,
+        invocations: u32,
+    ) -> Result<()>;
+
     /// The credits each registration has left on this shard, in the order asked; zero for one it does not hold.
     async fn free_credits(&self, reg_ids: &[RegId]) -> Result<Vec<u32>>;
 
