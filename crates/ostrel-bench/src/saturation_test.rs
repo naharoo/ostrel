@@ -64,8 +64,8 @@ fn a_share_above_the_whole_is_told_as_it_is() {
 
 #[test]
 fn a_rig_with_no_shard_read_tells_the_node_alone() {
-    let line = saturation_line("row", TWO_SECONDS, node(100), 2, &[])
-        .expect("the window is not empty");
+    let line =
+        saturation_line("row", TWO_SECONDS, node(100), 2, &[]).expect("the window is not empty");
 
     assert_eq!(
         line,

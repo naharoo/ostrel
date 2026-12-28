@@ -25,6 +25,7 @@ pub mod remote_reset;
 pub mod remote_route;
 pub mod reset;
 pub mod samples;
+pub mod saturation;
 pub mod selection;
 pub mod support_window;
 pub mod table;

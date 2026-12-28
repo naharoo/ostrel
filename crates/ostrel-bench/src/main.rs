@@ -310,6 +310,17 @@ async fn tell_the_backend(rig: &LocalRig) -> Result<(), BenchError> {
     if let Some(limits) = rig.redis_limits().await? {
         writeln!(out, "redis cgroup (cpu.max, memory.max): {limits}")?;
     }
+    let more = rig.more_shard_limit_lines().await?;
+    if !more.is_empty() {
+        writeln!(out, "redis shards: {}", more.len() + 1)?;
+        for (index, limits) in more.iter().enumerate() {
+            writeln!(
+                out,
+                "redis shard {} cgroup (cpu.max, memory.max): {limits}",
+                index + 1
+            )?;
+        }
+    }
     if let Some(limits) = rig.postgres_limits().await? {
         writeln!(out, "postgres cgroup (cpu.max, memory.max): {limits}")?;
     }
@@ -330,6 +341,11 @@ async fn measure(
         ));
     }
     if name == "decomposition" {
+        if options.shards > 1 {
+            return Err(
+                "`decomposition` reads one Backend server: it is not run on several shards".into(),
+            );
+        }
         return Ok(Measured::Told(
             decompose::decomposition(backend, options, node_cpus, options.calls).await?,
         ));

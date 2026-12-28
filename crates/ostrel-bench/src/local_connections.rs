@@ -64,11 +64,9 @@ pub(crate) async fn connections(
     }
     let resident_bytes = resident_of(pid)?;
     let opened = holders.len();
-    if let Some(stats) = rig.redis_info("stats").await? {
-        let channels = stats
-            .lines()
-            .find_map(|line| line.strip_prefix("pubsub_channels:"))
-            .map_or("unknown", str::trim);
+    let stats = rig.redis_infos("stats").await?;
+    if !stats.is_empty() {
+        let channels = channels_of(&stats);
         drop(writeln!(
             std::io::stdout(),
             "redis pubsub channels with every call held: {channels} for {opened} held calls"
@@ -91,6 +89,23 @@ pub(crate) async fn connections(
         resident_bytes,
         bound,
     })
+}
+
+/// The pub/sub channels the shards hold in all, or `unknown` when a report does not say.
+fn channels_of(reports: &[String]) -> String {
+    let counts: Option<Vec<u64>> = reports
+        .iter()
+        .map(|stats| {
+            stats
+                .lines()
+                .find_map(|line| line.strip_prefix("pubsub_channels:"))
+                .and_then(|count| count.trim().parse().ok())
+        })
+        .collect();
+    counts.map_or_else(
+        || "unknown".to_owned(),
+        |counts| counts.iter().sum::<u64>().to_string(),
+    )
 }
 
 /// The resident memory of the node process now.

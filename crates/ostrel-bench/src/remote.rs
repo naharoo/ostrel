@@ -128,6 +128,14 @@ pub enum RemoteRefusal {
         "`--backend-latency-ms` is not run remotely: the network between a node and its Backend is real"
     )]
     BackendLatency,
+    #[error(
+        "`--shards` is not run remotely: the shards of a remote run are the ones its nodes were deployed with"
+    )]
+    Shards,
+    #[error(
+        "`--shard-vcpus` is not run remotely: the size of the shards of a remote run is the deployment's"
+    )]
+    ShardVcpus,
     #[error("`--node-binary` is not run remotely: the remote rig starts no node")]
     NodeBinary,
     #[error(
@@ -265,6 +273,8 @@ pub fn refused_flag(flag: &str, value: &str) -> Option<RemoteRefusal> {
         ("--poll-ms", _) => Some(RemoteRefusal::PollMs),
         ("--heartbeat-ms", _) => Some(RemoteRefusal::HeartbeatMs),
         ("--backend-latency-ms", _) => Some(RemoteRefusal::BackendLatency),
+        ("--shards", _) => Some(RemoteRefusal::Shards),
+        ("--shard-vcpus", _) => Some(RemoteRefusal::ShardVcpus),
         ("--node-binary", _) => Some(RemoteRefusal::NodeBinary),
         ("--postgres-route", _) => Some(RemoteRefusal::PostgresRoute),
         ("--postgres-synchronous-commit", _) => Some(RemoteRefusal::PostgresSynchronousCommit),

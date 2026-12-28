@@ -136,7 +136,8 @@ fn a_report_of_no_command_has_the_figures_of_none() {
 }
 
 #[test]
-fn the_sum_of_the_counters_of_several_servers_adds_each_command_and_keeps_the_commands_only_one_ran() {
+fn the_sum_of_the_counters_of_several_servers_adds_each_command_and_keeps_the_commands_only_one_ran()
+ {
     let first = CommandStats::parse(REPORT).expect("the report is well formed");
     let second = CommandStats::parse(
         "cmdstat_evalsha:calls=300,usec=24000\r\ncmdstat_get:calls=4,usec=8\r\n",

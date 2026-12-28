@@ -132,6 +132,8 @@ fn every_flag_sets_its_option() {
             running_attempts: vec![5, 20],
             profile: Some("/a/profiles".into()),
             remote: None,
+            shards: 1,
+            shard_vcpus: None,
         }
     );
 }

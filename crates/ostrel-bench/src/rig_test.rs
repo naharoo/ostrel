@@ -6,8 +6,8 @@ use ostrel_bench::args::Options;
 use ostrel_bench::postgres::{PostgresRig, Route};
 
 use super::{
-    Backend, REDIS_LIMITS, Settings, cluster_options_of, engine_line_of, in_process_note, poll_note,
-    shard_limits, start_in_process_redis,
+    Backend, REDIS_LIMITS, Settings, cluster_options_of, engine_line_of, in_process_note,
+    poll_note, shard_limits, start_in_process_redis,
 };
 
 fn options(args: &[&str]) -> Options {
