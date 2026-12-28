@@ -813,7 +813,7 @@ mod group_lock {
 }
 
 mod credits {
-    use ostrel_backend::types::{DispatchedClaim, Registration};
+    use ostrel_backend::types::{DispatchedClaim, LeaseState, RegRenewal, Registration};
 
     use super::*;
     use crate::sharded_test::{is_claimed, local_claim, workers};
@@ -910,6 +910,52 @@ mod credits {
             .await
             .unwrap();
         assert_eq!(claimed.invocations.len(), 1, "nothing was started by the refused claim");
+    }
+
+    #[tokio::test]
+    async fn a_renewal_advertises_the_credits_afresh_on_the_shard_that_keeps_them() {
+        let rig = gated();
+        let registration = Registration {
+            lease_ttl: Duration::from_secs(3_600),
+            ..workers()
+        };
+        rig.router.register(registration.clone()).await.unwrap();
+        let keeper = rig.router.shard_of_credits(&registration.reg_id).get();
+        let owner = (0..4).find(|shard| *shard != keeper).unwrap();
+        let call = rig.call_in(owner, Vec::new());
+        let id = call.call_id;
+        rig.router.admit(call).await.unwrap();
+        rig.router
+            .dispatch(&id, dispatch_to("workers", ts(10_000_000_000)))
+            .await
+            .unwrap();
+        let free = async |rig: &Gated| {
+            rig.shard(keeper)
+                .free_credits(&[registration.reg_id])
+                .await
+                .unwrap()[0]
+        };
+        let advertised = free(&rig).await;
+        rig.router
+            .claim_invocations(claim_request(&registration, "claim-a", 5))
+            .await
+            .unwrap();
+        assert_eq!(free(&rig).await, advertised - 1);
+
+        let renewed = rig
+            .router
+            .renew(
+                &registration.session_id,
+                &[RegRenewal {
+                    reg_id: registration.reg_id,
+                    advertised_credits: advertised,
+                }],
+            )
+            .await
+            .unwrap();
+
+        assert!(matches!(renewed.as_slice(), [LeaseState::Ok { .. }]), "{renewed:?}");
+        assert_eq!(free(&rig).await, advertised, "the ledger starts again from what the renewal advertises");
     }
 
     #[tokio::test]
