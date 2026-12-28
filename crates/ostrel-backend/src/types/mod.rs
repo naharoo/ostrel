@@ -3,6 +3,7 @@
 mod admission;
 mod calls;
 mod capabilities;
+mod claim_anchor;
 mod contracts;
 mod dedup;
 mod dispatch_claim;
@@ -41,6 +42,7 @@ pub use calls::{
     Transition, UnclaimedEnd, UnicastStatus, check_time_range,
 };
 pub use capabilities::Capabilities;
+pub use claim_anchor::{AnchoredClaim, ClaimAnchor};
 pub use contracts::{
     ContractChange, ContractChanges, ContractDeletion, PutRevision, Revision, RevisionMeta,
     RevisionNumber, RevisionNumberError, RevisionWrite, Seq, SeqError,

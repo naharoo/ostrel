@@ -10,6 +10,7 @@ mod call_snapshot;
 mod calls;
 mod cancellation;
 mod claim;
+mod claim_anchors;
 mod claim_continuation;
 mod claim_replays;
 mod completion;
@@ -44,6 +45,7 @@ mod waiting;
 use admission_fences::AdmissionFencesState;
 use audit::AuditState;
 use calls::CallsState;
+use claim_anchors::ClaimAnchorsState;
 use claim_replays::ClaimReplaysState;
 use contracts::ContractsState;
 use dedup::DedupState;
@@ -83,6 +85,7 @@ pub(crate) struct State {
     pub(crate) places: GroupPlacesState,
     pub(crate) group_locks: GroupLocksState,
     pub(crate) claim_replays: ClaimReplaysState,
+    pub(crate) claim_anchors: ClaimAnchorsState,
     pub(crate) expiry: ExpiryState,
     pub(crate) notifications: NotificationsState,
     pub(crate) streams: StreamsState,

@@ -1,5 +1,6 @@
 //! A Backend made of several shards, each an independent Backend of its own, behind one `Backend`.
 
+mod anchor;
 mod backend;
 mod claim_start;
 mod counts;
@@ -159,11 +160,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     #[doc(hidden)]
     #[must_use]
     pub fn another_router(&self) -> Self {
-        Self::over(
-            self.map,
-            Arc::clone(&self.shards),
-            self.capabilities,
-        )
+        Self::over(self.map, Arc::clone(&self.shards), self.capabilities)
     }
 
     /// How the router asks again for a group lock another claim holds; by default it asks once.

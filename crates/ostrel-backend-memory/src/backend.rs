@@ -15,9 +15,9 @@ use ostrel_backend::types::{
     Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
 };
 use ostrel_backend::types::{
-    AdmissionPeek, Confirmation, CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch,
-    GroupRoom, PlacedAdmission, Placement, QuotaReservation, ReservationRequestId, Reserved,
-    SlotHold, SlotHoldCursor,
+    AdmissionPeek, AnchoredClaim, ClaimAnchor, Confirmation, CreditDecision, CreditTaken, Fence,
+    GatedClaim, GatedDispatch, GroupRoom, PlacedAdmission, Placement, QuotaReservation,
+    ReservationRequestId, Reserved, SlotHold, SlotHoldCursor,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result, ShardableBackend};
 use ostrel_gateway_proto::identifiers::{
@@ -621,6 +621,28 @@ impl ShardableBackend for MemoryBackend {
         Ok(())
     }
 
+    async fn open_claim_anchor(
+        &self,
+        claim: &AnchoredClaim,
+        retention: Duration,
+    ) -> Result<ClaimAnchor> {
+        let (mut state, now) = self.lock_at_now()?;
+        let ends_at = anchor_end(now, retention)?;
+        Ok(state.claim_anchors.open(claim, ends_at, now))
+    }
+
+    async fn settle_claim_anchor(
+        &self,
+        claim: &AnchoredClaim,
+        to: ClaimAnchor,
+        retention: Duration,
+    ) -> Result<()> {
+        let (mut state, now) = self.lock_at_now()?;
+        let ends_at = anchor_end(now, retention)?;
+        state.claim_anchors.settle(claim, to, ends_at, now);
+        Ok(())
+    }
+
     async fn replay_claim(&self, c: &ClaimRequest) -> Result<Option<Claimed>> {
         let (mut state, now) = self.lock_at_now()?;
         Ok(state.replay_of(c, now)?)
@@ -642,6 +664,12 @@ impl ShardableBackend for MemoryBackend {
                 detail: "a claim id was sent again with another batch or claim ttl".to_owned(),
             })
     }
+}
+
+fn anchor_end(now: Ts, retention: Duration) -> Result<Ts> {
+    expires_at(now, retention).map_err(|error| BackendError::Invalid {
+        detail: format!("the retention of the claim anchor is unusable: {error}"),
+    })
 }
 
 #[cfg(test)]

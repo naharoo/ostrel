@@ -8,6 +8,7 @@ use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
 use ostrel_values::{DekId, NodeId, Ts};
 
 use super::ShardedBackend;
+use super::anchor::Suspects;
 use super::claim_start::start_shard;
 use super::counts::merge_counts;
 use super::events::MergedEvents;
@@ -20,15 +21,16 @@ use super::routes::{
 use super::tagged::{tag, untag};
 use crate::types::quota_terms;
 use crate::types::{
-    Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
-    ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
-    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
-    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
-    SweepKind, Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
+    Admission, AnchoredClaim, AppendResult, AttemptProgress, AttemptResult, AttemptState,
+    AuditEvent, AuditFilter, CallFilter, CallRecord, CallSelector, CallStatus, CallSummary,
+    CancelRequest, CancelResult, Capabilities, Channel, ClaimAnchor, ClaimId, ClaimRequest,
+    Claimed, ClusterCounts, Completion, ContractChanges, ContractDeletion, DedupRecord,
+    Deregistration, DispatchSpec, DispatchedClaim, Event, EventStream, Expired, ExpiryId,
+    ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall, Next, NodeInfo, Page, Paged,
+    PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, ResolveTarget,
+    Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId,
+    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WaitAnswer, WaitEntry,
+    WrappedDek, check_wait_batch,
 };
 use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend};
 
@@ -109,17 +111,18 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     }
 
     /// The answer a shard of `order` already holds for the claim, if any does, whatever the shards before it hold
-    /// now: the first holder in the order answers. A shard that cannot be asked is passed, as a claim passes a
-    /// shard that is down, unless it is the shard this router answered the claim from: that one holds the entries
-    /// under the id, so a claim whose holder cannot answer is refused rather than started on a second shard.
+    /// now: the first holder in the order answers. Only the shards up to the last that `suspects` names are asked:
+    /// the others cannot hold entries under the id. A suspect that cannot be asked refuses the claim, as starting
+    /// it on another shard could give the id entries on two; a shard that is not a suspect and cannot be asked is
+    /// passed, as a claim passes a shard that is down.
     async fn held_claim(
         &self,
         order: &[ShardIndex],
         request: &ClaimRequest,
+        suspects: &Suspects,
     ) -> Result<Option<(ShardIndex, Claimed)>> {
-        let holder = self.holder_of(&request.claim_id);
         let mut passed_over = false;
-        for (position, shard) in order.iter().enumerate() {
+        for (position, shard) in order.iter().take(suspects.asked_of(order)).enumerate() {
             let asked = ClaimRequest {
                 continuation: if position == 0 {
                     request.continuation.clone()
@@ -130,7 +133,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             };
             let held = match self.at(*shard)?.replay_claim(&asked).await {
                 Ok(held) => held,
-                Err(error) if error.proves_not_executed() && Some(*shard) != holder => continue,
+                Err(error) if error.proves_not_executed() && !suspects.include(*shard) => continue,
                 Err(error) => return Err(error),
             };
             let Some(mut claimed) = held else { continue };
@@ -151,28 +154,69 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     async fn claim_from_visited(
         &self,
         first: ShardIndex,
-        mut request: ClaimRequest,
+        request: ClaimRequest,
     ) -> Result<Claimed> {
         let mut order: Vec<ShardIndex> = self.map.shards().collect();
         let at = order.iter().position(|shard| *shard == first).unwrap_or(0);
         order.rotate_left(at);
-        if let Some((shard, mut held)) = self.held_claim(&order, &request).await? {
-            self.reserve_credits_of(&request.reg_id, &request.claim_id, shard, request.max)
-                .await?;
-            self.settle_credits_of(
-                &request.reg_id,
-                &request.claim_id,
-                shard,
-                held.invocations.len(),
-            )
-            .await;
-            held.continuation = held
-                .continuation
-                .map(|inner| tagged_continuation(shard, inner.as_str()))
-                .transpose()?;
-            self.remember_holder(&request.claim_id, shard);
-            return Ok(held);
+        let claim = AnchoredClaim::Invocations(request.claim_id.clone());
+        let anchor = self.open_anchor(&claim).await?;
+        let suspects =
+            Suspects::of(anchor, self.map.shards()).with(self.holder_of(&request.claim_id));
+        if let Some((shard, held)) = self.held_claim(&order, &request, &suspects).await? {
+            if anchor != ClaimAnchor::Held(shard) {
+                self.settle_anchor(&claim, ClaimAnchor::Held(shard)).await;
+            }
+            return self.answer_replayed_claim(&request, shard, held).await;
         }
+        if matches!(anchor, ClaimAnchor::Held(_)) {
+            self.set_anchor(&claim, ClaimAnchor::Open).await?;
+        }
+        match self.claim_in_order(order, request).await {
+            Ok((claimed, held_on)) => {
+                self.settle_anchor(
+                    &claim,
+                    held_on.map_or(ClaimAnchor::Absent, ClaimAnchor::Held),
+                )
+                .await;
+                Ok(claimed)
+            }
+            Err(error) => {
+                self.settle_anchor_after(&claim, &error).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn answer_replayed_claim(
+        &self,
+        request: &ClaimRequest,
+        shard: ShardIndex,
+        mut held: Claimed,
+    ) -> Result<Claimed> {
+        self.reserve_credits_of(&request.reg_id, &request.claim_id, shard, request.max)
+            .await?;
+        self.settle_credits_of(
+            &request.reg_id,
+            &request.claim_id,
+            shard,
+            held.invocations.len(),
+        )
+        .await;
+        held.continuation = held
+            .continuation
+            .map(|inner| tagged_continuation(shard, inner.as_str()))
+            .transpose()?;
+        self.remember_holder(&request.claim_id, shard);
+        Ok(held)
+    }
+
+    /// Claims on the shards in turn until one answers entries: those, and the shard that holds them, or nothing.
+    async fn claim_in_order(
+        &self,
+        order: Vec<ShardIndex>,
+        mut request: ClaimRequest,
+    ) -> Result<(Claimed, Option<ShardIndex>)> {
         let mut passed_over = false;
         for shard in order {
             self.reserve_credits_of(&request.reg_id, &request.claim_id, shard, request.max)
@@ -202,15 +246,44 @@ impl<B: ShardableBackend> ShardedBackend<B> {
                     .continuation
                     .map(|inner| tagged_continuation(shard, inner.as_str()))
                     .transpose()?;
-                return Ok(claimed);
+                return Ok((claimed, Some(shard)));
             }
             request.continuation = None;
         }
-        Ok(Claimed {
-            invocations: Vec::new(),
-            continuation: None,
-            passed_over,
-        })
+        Ok((
+            Claimed {
+                invocations: Vec::new(),
+                continuation: None,
+                passed_over,
+            },
+            None,
+        ))
+    }
+
+    async fn claim_expired_in_order(
+        &self,
+        order: Vec<ShardIndex>,
+        claim_id: &ClaimId,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<(Vec<Expired>, Option<ShardIndex>)> {
+        for shard in order {
+            let due = match self
+                .at(shard)?
+                .claim_expired(claim_id.clone(), kind, batch, claim_ttl)
+                .await
+            {
+                Ok(due) => due,
+                Err(error) if error.proves_not_executed() => continue,
+                Err(error) => return Err(error),
+            };
+            if !due.is_empty() {
+                self.remember_holder(claim_id, shard);
+                return Ok((tagged_entries(shard, due)?, Some(shard)));
+            }
+        }
+        Ok((Vec::new(), None))
     }
 
     fn subscribe_by_shard(&self, channels: &[Channel]) -> Vec<(ShardIndex, Vec<Channel>)> {
@@ -622,38 +695,47 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
         }
         let _making = self.making_claim(&claim_id)?;
         let order = self.visit_order(&claim_id);
-        let holder = self.holder_of(&claim_id);
-        for shard in &order {
+        let claim = AnchoredClaim::Expired(kind, claim_id.clone());
+        let anchor = self.open_anchor(&claim).await?;
+        let suspects = Suspects::of(anchor, self.map.shards()).with(self.holder_of(&claim_id));
+        for shard in order.iter().take(suspects.asked_of(&order)) {
             let held = match self
                 .at(*shard)?
                 .replay_expired(&claim_id, kind, batch, claim_ttl)
                 .await
             {
                 Ok(held) => held,
-                Err(error) if error.proves_not_executed() && Some(*shard) != holder => continue,
+                Err(error) if error.proves_not_executed() && !suspects.include(*shard) => continue,
                 Err(error) => return Err(error),
             };
             if let Some(held) = held.filter(|entries| !entries.is_empty()) {
                 self.remember_holder(&claim_id, *shard);
+                if anchor != ClaimAnchor::Held(*shard) {
+                    self.settle_anchor(&claim, ClaimAnchor::Held(*shard)).await;
+                }
                 return tagged_entries(*shard, held);
             }
         }
-        for shard in order {
-            let due = match self
-                .at(shard)?
-                .claim_expired(claim_id.clone(), kind, batch, claim_ttl)
-                .await
-            {
-                Ok(due) => due,
-                Err(error) if error.proves_not_executed() => continue,
-                Err(error) => return Err(error),
-            };
-            if !due.is_empty() {
-                self.remember_holder(&claim_id, shard);
-                return tagged_entries(shard, due);
+        if matches!(anchor, ClaimAnchor::Held(_)) {
+            self.set_anchor(&claim, ClaimAnchor::Open).await?;
+        }
+        match self
+            .claim_expired_in_order(order, &claim_id, kind, batch, claim_ttl)
+            .await
+        {
+            Ok((due, held_on)) => {
+                self.settle_anchor(
+                    &claim,
+                    held_on.map_or(ClaimAnchor::Absent, ClaimAnchor::Held),
+                )
+                .await;
+                Ok(due)
+            }
+            Err(error) => {
+                self.settle_anchor_after(&claim, &error).await;
+                Err(error)
             }
         }
-        Ok(Vec::new())
     }
 
     async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {

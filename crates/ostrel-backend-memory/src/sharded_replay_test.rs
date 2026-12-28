@@ -63,7 +63,7 @@ async fn a_claim_sent_again_is_answered_what_it_took_though_a_shard_it_skipped_h
     rig.router.register(registration.clone()).await.unwrap();
     let on_third = rig.queue_in(3).await;
     down(&rig, 2);
-    let request = claim_request(&registration, STARTS_AT_TWO, 10);
+    let request = claim_request(&registration, STARTS_AT_ZERO, 10);
 
     let first = rig.router.claim_invocations(request.clone()).await.unwrap();
     up(&rig, 2);
@@ -71,7 +71,7 @@ async fn a_claim_sent_again_is_answered_what_it_took_though_a_shard_it_skipped_h
     let again = rig.router.claim_invocations(request).await.unwrap();
     let next = rig
         .router
-        .claim_invocations(claim_request(&registration, STARTS_AT_ZERO, 10))
+        .claim_invocations(claim_request(&registration, STARTS_AT_TWO, 10))
         .await
         .unwrap();
 
@@ -181,7 +181,7 @@ async fn an_expiry_claim_is_made_on_the_shards_that_are_up_while_another_is_down
     let claimed = rig
         .router
         .claim_expired(
-            ClaimId::try_from(STARTS_AT_TWO).unwrap(),
+            ClaimId::try_from(STARTS_AT_ZERO).unwrap(),
             ExpiryKind::Dispatch,
             10,
             Duration::from_secs(30),
@@ -203,7 +203,7 @@ async fn an_expiry_claim_sent_again_is_answered_what_it_holds_though_a_shard_it_
     let on_third = rig.admit_in(3).await;
     rig.clock.advance(Duration::from_secs(10)).unwrap();
     down(&rig, 2);
-    let claim = ClaimId::try_from(STARTS_AT_TWO).unwrap();
+    let claim = ClaimId::try_from(STARTS_AT_ZERO).unwrap();
     let ttl = Duration::from_secs(30);
 
     let first = rig
@@ -222,7 +222,7 @@ async fn an_expiry_claim_sent_again_is_answered_what_it_holds_though_a_shard_it_
     let next = rig
         .router
         .claim_expired(
-            ClaimId::try_from(STARTS_AT_ZERO).unwrap(),
+            ClaimId::try_from(STARTS_AT_TWO).unwrap(),
             ExpiryKind::Dispatch,
             10,
             ttl,

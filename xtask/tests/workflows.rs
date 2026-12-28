@@ -403,7 +403,8 @@ const PREFLIGHT_WAITS_FOR: [&str; 8] = [
 ];
 
 #[test]
-fn preflight_waits_for_exactly_the_approval_and_the_builds_and_dry_runs() -> Result<(), Box<dyn Error>> {
+fn preflight_waits_for_exactly_the_approval_and_the_builds_and_dry_runs()
+-> Result<(), Box<dyn Error>> {
     let (_, jobs) = jobs_of(RELEASE)?;
     let mut waited_for: Vec<&str> = jobs
         .get("preflight")
@@ -423,7 +424,8 @@ fn preflight_waits_for_exactly_the_approval_and_the_builds_and_dry_runs() -> Res
 /// Required reviewers live in the repository settings, which no test of the YAML can see: this pins the workflow
 /// side, that the only environments a job names are `release` and, for the `approve` job alone, `release-approval`.
 #[test]
-fn every_job_that_names_an_environment_names_release_but_the_approval() -> Result<(), Box<dyn Error>> {
+fn every_job_that_names_an_environment_names_release_but_the_approval() -> Result<(), Box<dyn Error>>
+{
     let (_, jobs) = jobs_of(RELEASE)?;
     let named: Vec<(&str, &str)> = jobs
         .iter()
@@ -435,7 +437,8 @@ fn every_job_that_names_an_environment_names_release_but_the_approval() -> Resul
             ))
         })
         .filter(|(name, environment)| {
-            !(*environment == "release" || (*name == "approve" && *environment == "release-approval"))
+            !(*environment == "release"
+                || (*name == "approve" && *environment == "release-approval"))
         })
         .collect();
     assert_eq!(named, Vec::<(&str, &str)>::new());

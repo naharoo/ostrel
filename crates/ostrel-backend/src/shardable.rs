@@ -5,10 +5,10 @@ use std::time::Duration;
 use crate::Result;
 use crate::backend::Backend;
 use crate::types::{
-    AdmissionPeek, ClaimId, ClaimRequest, Claimed, Confirmation, CreditDecision, CreditTaken,
-    DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, LocalClaim,
-    NewCall, PlacedAdmission, Placement, QuotaReservation, ReservationRequestId, Reserved,
-    SessionId, SlotHold, SlotHoldCursor,
+    AdmissionPeek, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest, Claimed, Confirmation,
+    CreditDecision, CreditTaken, DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim,
+    GatedDispatch, GroupRoom, LocalClaim, NewCall, PlacedAdmission, Placement, QuotaReservation,
+    ReservationRequestId, Reserved, SessionId, SlotHold, SlotHoldCursor,
 };
 
 /// A Backend that can be one shard of a sharded Backend: besides the port, it takes part in the steps that span
@@ -154,4 +154,24 @@ pub trait ShardableBackend: Backend {
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Option<Vec<Expired>>>;
+
+    /// On the shard that anchors `claim`: in one step, what it says of the claim, and where it says nothing, a mark
+    /// that a send of the claim began ([`ClaimAnchor::Open`]) until `retention` has passed on the clock of this
+    /// shard. A mark that is there is answered and not changed. The router calls it before any shard is asked to
+    /// claim, so that a claim sent again through another router, or after a restart, finds where its entries may be.
+    async fn open_claim_anchor(
+        &self,
+        claim: &AnchoredClaim,
+        retention: Duration,
+    ) -> Result<ClaimAnchor>;
+
+    /// Sets what the shard that anchors `claim` says of it, until `retention` has passed on the clock of this shard:
+    /// the shard its entries are on, or that it has none ([`ClaimAnchor::Absent`], which removes the mark), or that
+    /// any shard may hold them ([`ClaimAnchor::Open`]). Idempotent.
+    async fn settle_claim_anchor(
+        &self,
+        claim: &AnchoredClaim,
+        to: ClaimAnchor,
+        retention: Duration,
+    ) -> Result<()>;
 }
