@@ -651,6 +651,20 @@ async fn the_layout_version_is_the_one_every_shard_has() {
     );
 }
 
+#[tokio::test]
+async fn shards_of_different_layouts_are_refused_with_the_layout_of_each() {
+    let rig = rig(4);
+    rig.shard(1).migrate(4).await.unwrap();
+
+    let refused = rig.router.layout_version().await;
+
+    assert!(
+        matches!(&refused, Err(BackendError::Invalid { detail })
+            if detail == "the shards do not share one layout: shard 0 has none, shard 1 has layout 4, shard 2 has none, shard 3 has none"),
+        "{refused:?}"
+    );
+}
+
 mod quotas_across_shards {
     use ostrel_backend::types::{
         Placement, QuotaCheck, QuotaReservation, QuotaTerms, Reserved, SweepKind,

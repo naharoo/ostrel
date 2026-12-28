@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use ostrel_gateway_proto::identifiers::{SLOT_COUNT, Slot};
 
 use super::*;
@@ -136,7 +138,7 @@ fn a_slot_is_in_the_range_of_the_shard_that_holds_it() {
 
 #[test]
 fn shards_that_do_not_divide_the_slots_evenly_hold_these_literal_ranges() {
-    let held = |shards: u16| -> Vec<std::ops::Range<u16>> {
+    let held = |shards: u16| -> Vec<Range<u16>> {
         let map = map(shards);
         map.shards().map(|shard| map.slots_of(shard).unwrap()).collect()
     };

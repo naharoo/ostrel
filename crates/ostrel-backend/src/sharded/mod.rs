@@ -23,6 +23,25 @@ pub use reservation::RESERVATION_LEASE;
 use crate::types::{Capabilities, SlotHoldCursor};
 use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend, SlotMap};
 
+/// What the router can promise: a feature only when every shard has it, and the smallest payload any shard keeps.
+fn what_every_shard_has(shards: impl Iterator<Item = Capabilities>) -> Capabilities {
+    shards
+        .reduce(|all, one| Capabilities {
+            native_expiry: all.native_expiry && one.native_expiry,
+            notifications: all.notifications && one.notifications,
+            durable: all.durable && one.durable,
+            multi_node: all.multi_node && one.multi_node,
+            max_value_bytes: all.max_value_bytes.min(one.max_value_bytes),
+        })
+        .unwrap_or(Capabilities {
+            native_expiry: false,
+            notifications: false,
+            durable: false,
+            multi_node: false,
+            max_value_bytes: 0,
+        })
+}
+
 /// The shards of a deployment, one Backend each, in the order of their indices, and the map that says which
 /// shard holds which slot.
 #[derive(Debug)]
@@ -57,24 +76,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
                 found: shards.len(),
             });
         }
-        let capabilities = shards
-            .iter()
-            .map(Backend::capabilities)
-            .copied()
-            .reduce(|all, one| Capabilities {
-                native_expiry: all.native_expiry && one.native_expiry,
-                notifications: all.notifications && one.notifications,
-                durable: all.durable && one.durable,
-                multi_node: all.multi_node && one.multi_node,
-                max_value_bytes: all.max_value_bytes.min(one.max_value_bytes),
-            })
-            .unwrap_or(Capabilities {
-                native_expiry: false,
-                notifications: false,
-                durable: false,
-                multi_node: false,
-                max_value_bytes: 0,
-            });
+        let capabilities = what_every_shard_has(shards.iter().map(Backend::capabilities).copied());
         Ok(Self {
             map,
             shards,
@@ -137,3 +139,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         self.shards.len() == 1
     }
 }
+
+#[cfg(test)]
+#[path = "capabilities_test.rs"]
+mod capabilities_test;
