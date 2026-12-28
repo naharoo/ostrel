@@ -16,5 +16,5 @@ pub use clock::{
 };
 pub use error::{BackendError, BoxError, Result};
 pub use layout::{LAYOUT_VERSION, LayoutCheckError, check_layout};
-pub use sharded::{ShardedBackend, ShardedBackendError};
+pub use sharded::{RESERVATION_LEASE, ShardedBackend, ShardedBackendError};
 pub use slot_map::{ShardCount, ShardIndex, SlotMap, SlotMapError};

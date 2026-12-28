@@ -371,3 +371,13 @@ F492 a batch the Backend did not receive fails with no answer for any entry and 
 F493 an attempt whose call is gone counts as a member of its group until its lease lapses
 
 F494 `admit` answers the `admitted_at` and the deadline its own step stamped from its clock, a replay answers those of the first send, and a call whose timeout ends beyond the time range is Invalid and writes nothing
+
+F495 a shard that is down fails the operations of its slots as not executed and retryable while a call of another slot runs to its end, and the shard's calls are there when it answers again
+
+F496 a call expires by the clock of its own shard whatever the clock of the home shard reads, its admission and deadline stamped from the shard's clock, whether that clock runs ahead of the home shard's or behind it
+
+F497 a call whose id is not made in the slot of its key is refused as invalid and writes nothing, and a duplicate made in the slot of the key attaches to the original
+
+F498 a reservation a node left behind is taken by the admission it was made for, and an admission sent again takes no second slot
+
+F499 a reservation nobody confirms holds its quota until its lease lapses, no racing admission passes the limit meanwhile, and the reservation taken back is counted once

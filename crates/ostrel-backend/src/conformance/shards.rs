@@ -1,0 +1,268 @@
+//! What a Backend of several shards owes beyond what one does: a shard that is down takes only its own slots with
+//! it, no shard's decision waits on another's clock, and a call that names its key is made where its key is.
+
+use std::time::Duration;
+
+use ostrel_gateway_proto::identifiers::{CallId, Slot};
+use ostrel_values::NodeId;
+
+use super::dedup::{KEY, SCOPE, idempotent};
+use super::samples::{
+    CALL_TIMEOUT, claim_request, dispatch_to, group, new_call, op, registration, remade_in, session,
+};
+use super::scenarios::{CLAIM_TTL, GROUP, ok_result};
+use super::{BackendFactory, ConformanceError, ConformanceFixture};
+use crate::types::{Admission, ClaimId, ExpiryKind, Made, Next};
+use crate::{Backend, BackendError, ShardCount, ShardIndex, SlotMap};
+
+const ONE_MICROSECOND: Duration = Duration::from_micros(1);
+const TEN_MINUTES_MICROS: i64 = 10 * 60 * 1_000_000;
+
+fn setup(what: &'static str) -> ConformanceError {
+    ConformanceError::Setup { what }
+}
+
+/// The first slot of `shard` of a Backend of `shards` shards.
+fn first_slot_of(shards: u16, shard: u16) -> Result<Slot, ConformanceError> {
+    let map = SlotMap::new(ShardCount::new(shards).map_err(|_| setup("a count of shards"))?);
+    let slots = map
+        .slots_of(ShardIndex::new(shard))
+        .ok_or_else(|| setup("a shard of the map"))?;
+    Slot::new(slots.start).map_err(|_| setup("a slot of the map"))
+}
+
+fn deadline_of(admission: &Admission) -> Result<ostrel_values::Ts, ConformanceError> {
+    match admission {
+        Admission::Admitted { deadline, .. } => Ok(*deadline),
+        Admission::Attached { .. } | Admission::Conflict { .. } | Admission::Throttled { .. } => {
+            Err(setup("the call is admitted"))
+        }
+    }
+}
+
+pub async fn f495_a_shard_that_is_down_fails_the_operations_of_its_slots_as_not_executed_while_a_call_of_another_slot_runs_to_its_end<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let shards = factory.shard_count();
+    if shards < 2 {
+        return Ok(());
+    }
+    let down = shards - 1;
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let orders = op("acme.orders.v1.Orders/Create");
+    let started = backend.now().await?;
+
+    let stranded = remade_in(new_call(&orders, started), first_slot_of(shards, down)?);
+    let living = remade_in(new_call(&orders, started), first_slot_of(shards, 0)?);
+    backend.admit(stranded.clone()).await?;
+    let living_deadline = deadline_of(&backend.admit(living.clone()).await?)?;
+
+    factory
+        .fail_shard(backend.inner(), down)
+        .await
+        .map_err(|source| ConformanceError::Factory { source })?;
+
+    let read = backend.call(&stranded.call_id).await;
+    assert!(
+        matches!(read, Err(BackendError::NotExecuted { .. })),
+        "a read of a call of the shard that is down fails as not executed: {read:?}"
+    );
+    let another = remade_in(new_call(&orders, started), first_slot_of(shards, down)?);
+    let admitted = backend.admit(another.clone()).await;
+    assert!(
+        matches!(&admitted, Err(error) if error.proves_not_executed() && error.is_retryable()),
+        "an admission into the shard that is down fails as not executed and retryable: {admitted:?}"
+    );
+
+    let responder = registration(
+        &session("responder-session"),
+        NodeId::generate(),
+        &group(GROUP),
+        std::slice::from_ref(&orders),
+    );
+    backend.register(responder.clone()).await?;
+    let own = backend
+        .dispatch(
+            &living.call_id,
+            dispatch_to(&group(GROUP), living_deadline),
+        )
+        .await?;
+    assert!(
+        matches!(own, crate::types::Transition::Applied(_)),
+        "the call of a shard that is up is dispatched while another shard is down"
+    );
+    let mut claimed = backend
+        .claim_invocations(claim_request(&responder, "claim-while-down", 1))
+        .await?;
+    let invocation = claimed
+        .invocations
+        .pop()
+        .ok_or_else(|| setup("the responder claims the call of the shard that is up"))?;
+    assert_eq!(
+        invocation.attempt_ref.call_id, living.call_id,
+        "the claim hands out the call of the shard that is up"
+    );
+    backend
+        .complete(&invocation.attempt_ref, ok_result("done"), Next::Final)
+        .await?;
+    assert!(
+        backend.result(&living.call_id).await?.is_some(),
+        "the call of the shard that is up ended with its result while the other shard was down"
+    );
+
+    factory
+        .restore_shard(backend.inner(), down)
+        .await
+        .map_err(|source| ConformanceError::Factory { source })?;
+    assert!(
+        backend.call(&stranded.call_id).await?.is_some(),
+        "the call the shard held before it went down is there when it answers again"
+    );
+    assert_eq!(
+        backend.admit(another.clone()).await?,
+        Admission::Admitted {
+            call_id: another.call_id,
+            made: Made::New,
+            admitted_at: backend.now().await?,
+            deadline: crate::clock::instant_after(backend.now().await?, CALL_TIMEOUT)
+                .ok_or_else(|| setup("a deadline"))?,
+        },
+        "the admission that failed is made when it is sent again"
+    );
+    Ok(())
+}
+
+pub async fn f496_a_call_expires_by_the_clock_of_its_own_shard_whatever_the_clock_of_the_home_shard_reads<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let shards = factory.shard_count();
+    if shards < 2 {
+        return Ok(());
+    }
+    let orders = op("acme.orders.v1.Orders/Create");
+    for ahead in [true, false] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let offset = if ahead {
+            TEN_MINUTES_MICROS
+        } else {
+            -TEN_MINUTES_MICROS
+        };
+        factory
+            .skew_shard_clock(backend.inner(), shards - 1, offset)
+            .await
+            .map_err(|source| ConformanceError::Factory { source })?;
+        let home_reads = backend.now().await?;
+        let call = new_call(&orders, home_reads);
+        let admission = backend.admit(call.clone()).await?;
+        let deadline = deadline_of(&admission)?;
+        let Admission::Admitted { admitted_at, .. } = admission else {
+            return Err(setup("the call is admitted"));
+        };
+        assert_eq!(
+            admitted_at.unix_micros(),
+            home_reads.unix_micros() + offset,
+            "ahead={ahead}: the admission is stamped from the clock of the shard of the call"
+        );
+        assert_eq!(
+            deadline.unix_micros(),
+            admitted_at.unix_micros()
+                + i64::try_from(CALL_TIMEOUT.as_micros()).map_err(|_| setup("a timeout"))?,
+            "ahead={ahead}: the deadline is the admission plus the timeout, on the same clock"
+        );
+
+        let to_one_before = Duration::from_micros(
+            u64::try_from(deadline.unix_micros() - offset - home_reads.unix_micros())
+                .map_err(|_| setup("a time before the deadline"))?,
+        )
+        .saturating_sub(ONE_MICROSECOND);
+        fixture.clock().advance(to_one_before)?;
+        let early = backend
+            .claim_expired(
+                ClaimId::generate(),
+                ExpiryKind::CallDeadline,
+                10,
+                CLAIM_TTL,
+            )
+            .await?;
+        assert!(
+            early.is_empty(),
+            "ahead={ahead}: the deadline has not come on the clock of the shard of the call, whatever the home shard reads"
+        );
+        fixture.clock().advance(ONE_MICROSECOND)?;
+        let due = backend
+            .claim_expired(
+                ClaimId::generate(),
+                ExpiryKind::CallDeadline,
+                10,
+                CLAIM_TTL,
+            )
+            .await?;
+        assert_eq!(
+            due.len(),
+            1,
+            "ahead={ahead}: the deadline of the call has come on the clock of its own shard"
+        );
+    }
+    Ok(())
+}
+
+pub async fn f497_a_call_whose_id_is_not_made_in_the_slot_of_its_key_is_refused_as_invalid_and_writes_nothing<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let shards = factory.shard_count();
+    if shards < 2 {
+        return Ok(());
+    }
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let started = backend.now().await?;
+
+    let original = idempotent(started, "request-a");
+    let key_shard = {
+        let map = SlotMap::new(ShardCount::new(shards).map_err(|_| setup("a count of shards"))?);
+        map.shard_of(original.call_id.slot()).get()
+    };
+    let elsewhere = first_slot_of(shards, (key_shard + 1) % shards)?;
+    let mut misplaced = idempotent(started, "request-a");
+    misplaced.call_id = CallId::generate_in(elsewhere);
+    misplaced.record.call_id = misplaced.call_id.to_string();
+    let refused = backend.admit(misplaced.clone()).await;
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "a keyed call made in a slot that is not its key's is refused as invalid: {refused:?}"
+    );
+    assert_eq!(
+        backend.call(&misplaced.call_id).await?,
+        None,
+        "the refused call is stored nowhere"
+    );
+    assert_eq!(
+        backend
+            .dedup_record(&original.op, SCOPE, KEY)
+            .await?
+            .map(|record| record.call_id),
+        None,
+        "and the refused call claimed no dedup record"
+    );
+
+    assert_eq!(
+        backend.admit(original.clone()).await?,
+        super::dedup::admitted(&original),
+        "a call made in the slot of its key is admitted"
+    );
+    let duplicate = idempotent(started, "request-a");
+    assert_eq!(
+        backend.admit(duplicate).await?,
+        super::dedup::attached(&original, crate::types::DedupRecordState::InFlight),
+        "a duplicate made in the slot of the key finds the record of the original and attaches to it"
+    );
+    Ok(())
+}

@@ -47,6 +47,10 @@ impl<const SHARDS: u16> BackendFactory for ShardedMemoryFactory<SHARDS> {
         )
     }
 
+    fn shard_count(&self) -> u16 {
+        SHARDS
+    }
+
     fn deferred(&self) -> &'static [&'static str] {
         if SHARDS > 1 { KEYED_AND_LIMITED } else { &[] }
     }
