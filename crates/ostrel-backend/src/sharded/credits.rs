@@ -114,7 +114,8 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     }
 
     /// Counts what a claim that took invocations on a shard other than the one that keeps the credits of its
-    /// registration against them.
+    /// registration against them. A keeper that is down or whose answer is lost does not undo the claim, whose
+    /// attempts have started: its ledger is short until the registration renews and advertises its credits afresh.
     pub(super) async fn spend_credits_of(
         &self,
         reg_id: &RegId,
@@ -126,13 +127,18 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         if keeper == shard || claimed.invocations.is_empty() {
             return Ok(());
         }
-        self.at(keeper)?
+        let spent = self
+            .at(keeper)?
             .spend_credits(
                 reg_id,
                 claim_id,
                 u32::try_from(claimed.invocations.len()).unwrap_or(u32::MAX),
             )
-            .await
+            .await;
+        match spent {
+            Err(BackendError::NotExecuted { .. } | BackendError::Ambiguous { .. }) => Ok(()),
+            other => other,
+        }
     }
 
     /// The credits the live registrations have left, by op and group, each read where the credits of its
