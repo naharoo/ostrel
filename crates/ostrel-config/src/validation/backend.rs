@@ -69,6 +69,14 @@ fn check_redis(redis: &RedisConfig, report: &mut Report) {
         }
     }
     check_shards(&redis.endpoints, report);
+    if redis.mode == RedisMode::Sentinel && redis.endpoints.len() > 1 {
+        report.push(
+            "backend.redis.mode",
+            ViolationKind::NotAllowed {
+                when: Condition::RedisNamesSeveralShards,
+            },
+        );
+    }
     report.positive("backend.redis.pool_size", redis.pool_size);
     report.positive("backend.redis.pubsub_connections", redis.pubsub_connections);
     report.positive_duration("backend.redis.command_timeout", redis.command_timeout);
