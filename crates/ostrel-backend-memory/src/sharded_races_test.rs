@@ -881,7 +881,7 @@ mod group_lock {
 }
 
 mod credits {
-    use ostrel_backend::types::{DispatchedClaim, LeaseState, RegRenewal, Registration};
+    use ostrel_backend::types::{LeaseState, RegRenewal, Registration};
 
     use super::*;
     use crate::sharded_test::{is_claimed, local_claim, workers};

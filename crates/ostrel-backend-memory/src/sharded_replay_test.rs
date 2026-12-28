@@ -28,7 +28,7 @@ impl Gated {
     /// A registration whose credits are kept on a shard other than `shard`, so that a claim for it does not need
     /// that shard.
     fn workers_kept_off(&self, shard: u16) -> Registration {
-        (0..)
+        (0..64)
             .map(|number| Registration {
                 reg_id: pinned_reg_id(number),
                 ..workers()
