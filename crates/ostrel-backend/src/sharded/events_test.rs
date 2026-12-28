@@ -106,3 +106,12 @@ async fn no_stream_is_an_ended_stream() {
 
     assert_eq!(next(&mut merged).await, None);
 }
+
+#[tokio::test]
+async fn the_merged_stream_ends_when_one_stream_has_though_the_others_are_open() {
+    let (sender, open) = mpsc::unbounded_channel();
+    sender.send(event("B1")).unwrap();
+    let mut merged = MergedEvents::new(vec![ready(&[]), Box::pin(Channeled(open))]);
+
+    assert_eq!(next(&mut merged).await, None);
+}
