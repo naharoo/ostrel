@@ -130,7 +130,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             with_backend(&format!("{redis}    bogus: 1\n")),
-            "unknown field `bogus`, expected one of url, url_env, url_file, mode, sentinel, tls, key_prefix, pool_size, pubsub_connections, command_timeout",
+            "unknown field `bogus`, expected one of url, url_env, url_file, shards, mode, sentinel, tls, key_prefix, pool_size, pubsub_connections, command_timeout",
         ),
         (
             with_backend(&format!(

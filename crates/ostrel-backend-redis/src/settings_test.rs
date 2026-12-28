@@ -108,7 +108,10 @@ fn one_endpoint_in_the_shard_list_gives_the_settings_the_plain_config_gives() {
     let listed = shards_from_config(&standalone_config(), &secrets).unwrap();
 
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].target, plain.target);
+    assert_eq!(
+        standalone_info(&listed[0]).addr(),
+        standalone_info(&plain).addr()
+    );
     assert_eq!(listed[0].key_prefix, plain.key_prefix);
     assert_eq!(listed[0].pool_size, plain.pool_size);
     assert_eq!(listed[0].command_timeout, plain.command_timeout);

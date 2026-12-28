@@ -76,7 +76,12 @@ impl ClusterConfig {
     pub fn secret_references(&self) -> Vec<NamedSecretRef<'_>> {
         let mut candidates: Vec<(String, Option<&SecretRef>)> = Vec::new();
         if let Some(redis) = &self.backend.redis {
-            candidates.push(("backend.redis.url".to_owned(), Some(&redis.url)));
+            match redis.endpoints.as_slice() {
+                [url] => candidates.push(("backend.redis.url".to_owned(), Some(url))),
+                shards => candidates.extend(shards.iter().enumerate().map(|(index, url)| {
+                    (format!("backend.redis.shards[{index}].url"), Some(url))
+                })),
+            }
             let sentinel_password = redis
                 .sentinel
                 .as_ref()

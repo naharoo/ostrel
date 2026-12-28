@@ -1,5 +1,7 @@
 use super::{Condition, Report, ViolationKind};
-use crate::{BackendConfig, BackendKind, PostgresConfig, RedisConfig, RedisMode};
+use ostrel_gateway_proto::identifiers::SLOT_COUNT;
+
+use crate::{BackendConfig, BackendKind, PostgresConfig, RedisConfig, RedisMode, SecretRef};
 
 /// The most listen connections of a Postgres deployment: the Postgres channels its notices travel on are sixteen, and
 /// a connection past the last would listen on nothing.
@@ -66,6 +68,7 @@ fn check_redis(redis: &RedisConfig, report: &mut Report) {
             report.push("backend.redis.sentinel.nodes", ViolationKind::Empty);
         }
     }
+    check_shards(&redis.endpoints, report);
     report.positive("backend.redis.pool_size", redis.pool_size);
     report.positive("backend.redis.pubsub_connections", redis.pubsub_connections);
     report.positive_duration("backend.redis.command_timeout", redis.command_timeout);
@@ -158,3 +161,28 @@ fn check_postgres(postgres: &PostgresConfig, report: &mut Report) {
 #[cfg(test)]
 #[path = "backend_test.rs"]
 mod backend_test;
+
+/// One endpoint is the plain `url`; only a list can be empty, repeat an endpoint or outnumber the slots.
+fn check_shards(endpoints: &[SecretRef], report: &mut Report) {
+    if endpoints.is_empty() {
+        report.push("backend.redis.shards", ViolationKind::Empty);
+    }
+    if endpoints.len() > usize::from(SLOT_COUNT) {
+        report.push(
+            "backend.redis.shards",
+            ViolationKind::TooLarge {
+                limit: u64::from(SLOT_COUNT),
+            },
+        );
+    }
+    for (index, endpoint) in endpoints.iter().enumerate() {
+        if let Some(first) = endpoints[..index].iter().position(|earlier| earlier == endpoint) {
+            report.push(
+                format!("backend.redis.shards[{index}].url"),
+                ViolationKind::Duplicate {
+                    first_key: format!("backend.redis.shards[{first}].url"),
+                },
+            );
+        }
+    }
+}
