@@ -25,13 +25,13 @@ use crate::state::test_support::{
     idempotent_call, new_call, registration, ts,
 };
 
-struct Rig {
-    router: ShardedBackend<MemoryBackend>,
-    clock: Arc<ManualClock>,
-    map: SlotMap,
+pub(crate) struct Rig {
+    pub(crate) router: ShardedBackend<MemoryBackend>,
+    pub(crate) clock: Arc<ManualClock>,
+    pub(crate) map: SlotMap,
 }
 
-fn rig(shards: u16) -> Rig {
+pub(crate) fn rig(shards: u16) -> Rig {
     let clock = Arc::new(ManualClock::new(ts(1_000)));
     let map = SlotMap::new(ShardCount::new(shards).unwrap());
     let backends = (0..shards)
@@ -51,7 +51,7 @@ fn page(limit: u32) -> Page {
     }
 }
 
-fn calls_of(claimed: &Claimed) -> Vec<CallId> {
+pub(crate) fn calls_of(claimed: &Claimed) -> Vec<CallId> {
     claimed
         .invocations
         .iter()
@@ -64,16 +64,16 @@ fn listed(paged: &Paged<CallSummary>) -> Vec<CallId> {
 }
 
 impl Rig {
-    fn shard(&self, index: u16) -> &MemoryBackend {
+    pub(crate) fn shard(&self, index: u16) -> &MemoryBackend {
         self.router.shard(ShardIndex::new(index)).unwrap()
     }
 
-    fn slot_in(&self, shard: u16) -> Slot {
+    pub(crate) fn slot_in(&self, shard: u16) -> Slot {
         let first = self.map.slots_of(ShardIndex::new(shard)).unwrap().start;
         Slot::new(first).unwrap()
     }
 
-    fn call_in(&self, shard: u16) -> NewCall {
+    pub(crate) fn call_in(&self, shard: u16) -> NewCall {
         let mut call = new_call(&create(), ts(1_000_000));
         call.call_id = call.call_id.with_slot(self.slot_in(shard));
         call.record.call_id = call.call_id.to_string();
@@ -104,7 +104,7 @@ impl Rig {
     }
 }
 
-fn workers() -> Registration {
+pub(crate) fn workers() -> Registration {
     registration("s1", "workers", &[create()])
 }
 
@@ -943,7 +943,7 @@ mod quotas_across_shards {
     }
 }
 
-fn local_claim(registration: &Registration, claim_id: &str) -> LocalClaim {
+pub(crate) fn local_claim(registration: &Registration, claim_id: &str) -> LocalClaim {
     LocalClaim {
         claim_id: ClaimId::try_from(claim_id).unwrap(),
         reg_id: registration.reg_id,
@@ -954,7 +954,7 @@ fn local_claim(registration: &Registration, claim_id: &str) -> LocalClaim {
 }
 
 impl Rig {
-    async fn combined(
+    pub(crate) async fn combined(
         &self,
         call: &CallId,
         registration: &Registration,
@@ -971,14 +971,14 @@ impl Rig {
     }
 }
 
-fn because(answer: &DispatchedClaim) -> NotClaimed {
+pub(crate) fn because(answer: &DispatchedClaim) -> NotClaimed {
     match answer {
         DispatchedClaim::Dispatched { because, .. } => *because,
         DispatchedClaim::Claimed { .. } => panic!("the step claimed the call"),
     }
 }
 
-fn is_claimed(answer: &DispatchedClaim) -> bool {
+pub(crate) fn is_claimed(answer: &DispatchedClaim) -> bool {
     matches!(answer, DispatchedClaim::Claimed { .. })
 }
 

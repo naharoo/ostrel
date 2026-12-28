@@ -11,3 +11,7 @@ pub use error::{MemoryBackendError, UnsupportedFeature};
 #[cfg(test)]
 #[path = "sharded_test.rs"]
 mod sharded_test;
+
+#[cfg(test)]
+#[path = "sharded_group_limits_test.rs"]
+mod sharded_group_limits_test;
