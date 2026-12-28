@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ostrel_backend::conformance::{
-    BackendFactory, CONFORMANCE_RETENTION, FaultyBackend, StatusFact,
+    BackendFactory, CONFORMANCE_RETENTION, FaultyBackend, Hold, StatusFact,
 };
 use ostrel_backend::types::{QuotaCheck, QuotaReservation, QuotaTerms, ReservationRequestId};
 use ostrel_backend::{
@@ -153,6 +153,26 @@ impl<const SHARDS: u16> BackendFactory for ShardedRedisFactory<SHARDS> {
         )
     }
 
+    fn another_router(
+        &self,
+        backend: &Self::Backend,
+    ) -> impl Future<Output = Result<Self::Backend, BoxError>> + Send {
+        std::future::ready(Ok(backend.another_router()))
+    }
+
+    fn hold_limited_steps_of(
+        &self,
+        backend: &Self::Backend,
+        shard: u16,
+    ) -> impl Future<Output = Result<Arc<Hold>, BoxError>> + Send {
+        std::future::ready(
+            backend
+                .shard(ShardIndex::new(shard))
+                .map(|held| held.faults().hold_limited_steps())
+                .ok_or_else(|| "the vehicle has no such shard".into()),
+        )
+    }
+
     fn skew_shard_clock(
         &self,
         _backend: &Self::Backend,
@@ -258,3 +278,48 @@ mod valkey_two_shards {
 mod valkey_four_shards {
     ostrel_backend::run_conformance!(super::ShardedRedisFactory::<4>::new(super::Server::Valkey));
 }
+
+/// What the shard that anchors a claim id owes the routers that send it, on a server of each kind.
+macro_rules! anchor_scenarios {
+    ($module:ident, $server:expr; $($name:ident),+ $(,)?) => {
+        mod $module {
+            use std::sync::Arc;
+
+            use ostrel_backend::conformance::{BackendFactory, claim_anchor, conformance_start};
+            use ostrel_backend::{ManualClock, ShardIndex};
+
+            use super::{Server, ShardedRedisFactory};
+
+            $(
+                #[tokio::test]
+                async fn $name() {
+                    let clock = Arc::new(ManualClock::new(conformance_start()));
+                    let factory = ShardedRedisFactory::<1>::new($server);
+                    let backend = factory.create(Arc::clone(&clock)).await.unwrap();
+                    let shard = backend.shard(ShardIndex::new(0)).unwrap();
+                    claim_anchor::$name(shard, &clock).await.unwrap();
+                }
+            )+
+        }
+    };
+}
+
+anchor_scenarios!(redis_anchor_owners, Server::Redis;
+    a_mark_in_the_lease_of_another_owner_is_occupied_and_unchanged,
+    the_owner_that_opens_its_mark_again_finds_it_open_and_keeps_it,
+    a_settle_by_an_owner_that_does_not_hold_the_mark_changes_nothing,
+    a_mark_whose_lease_has_passed_is_taken_over_and_its_late_settle_changes_nothing,
+    an_owner_whose_lease_has_passed_settles_its_mark_while_no_one_has_taken_it,
+    a_mark_over_a_settled_one_answers_it_and_is_occupied_until_its_owner_settles,
+    a_mark_that_was_removed_and_one_whose_retention_has_passed_are_free_to_open,
+);
+
+anchor_scenarios!(valkey_anchor_owners, Server::Valkey;
+    a_mark_in_the_lease_of_another_owner_is_occupied_and_unchanged,
+    the_owner_that_opens_its_mark_again_finds_it_open_and_keeps_it,
+    a_settle_by_an_owner_that_does_not_hold_the_mark_changes_nothing,
+    a_mark_whose_lease_has_passed_is_taken_over_and_its_late_settle_changes_nothing,
+    an_owner_whose_lease_has_passed_settles_its_mark_while_no_one_has_taken_it,
+    a_mark_over_a_settled_one_answers_it_and_is_occupied_until_its_owner_settles,
+    a_mark_that_was_removed_and_one_whose_retention_has_passed_are_free_to_open,
+);

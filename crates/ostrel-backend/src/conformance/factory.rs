@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use ostrel_gateway_proto::identifiers::CallId;
 
+use super::Hold;
 use crate::types::QuotaCheck;
 use crate::{Backend, BoxError, ManualClock};
 
@@ -109,6 +110,28 @@ pub trait BackendFactory: Sync {
     ) -> impl Future<Output = Result<(), BoxError>> + Send {
         let _ = (backend, shard);
         std::future::ready(Err("this factory cannot bring a shard back".into()))
+    }
+
+    /// Another router over the shards of `backend`, that remembers nothing of it: another node of the deployment,
+    /// or this node after a restart.
+    fn another_router(
+        &self,
+        backend: &Self::Backend,
+    ) -> impl Future<Output = Result<Self::Backend, BoxError>> + Send {
+        let _ = backend;
+        std::future::ready(Err("this factory cannot make another router".into()))
+    }
+
+    /// Closes a gate in front of every later step of `shard` of `backend` that works under a group limit: each
+    /// waits there until the returned [`Hold`] is released. Another call for the same shard closes a gate of its own
+    /// and leaves the steps already held where they are.
+    fn hold_limited_steps_of(
+        &self,
+        backend: &Self::Backend,
+        shard: u16,
+    ) -> impl Future<Output = Result<Arc<Hold>, BoxError>> + Send {
+        let _ = (backend, shard);
+        std::future::ready(Err("this factory cannot hold the steps of a shard".into()))
     }
 
     /// Sets the clock of `shard` of `backend` `micros` ahead of the clock the tests move, or behind it when

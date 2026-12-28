@@ -16,6 +16,7 @@ mod call_status;
 mod cancel_by_key;
 mod cancellation;
 mod claim;
+pub mod claim_anchor;
 mod claim_bound;
 mod claim_passed_over;
 mod cluster_counts;
@@ -443,6 +444,8 @@ pub use shards::{
     f497_a_call_whose_id_is_not_made_in_the_slot_of_its_key_is_refused_as_invalid_and_writes_nothing,
     f500_a_claim_for_a_registration_whose_credits_are_kept_on_a_shard_that_is_down_is_refused_as_not_executed_and_starts_nothing,
     f501_calls_of_different_slots_are_claimed_by_one_registration_and_each_ends_with_its_own_result,
+    f502_a_claim_sent_again_through_another_router_or_after_a_restart_is_answered_by_the_shard_that_holds_its_entries,
+    f503_a_claim_sent_through_two_routers_at_once_is_started_by_one_and_the_other_is_refused_as_not_executed,
 };
 #[doc(hidden)]
 pub use subscribing::skips;
@@ -973,6 +976,8 @@ macro_rules! run_conformance {
             f499_a_reservation_nobody_confirms_holds_its_quota_until_its_lease_lapses_and_is_counted_when_taken_back,
             f500_a_claim_for_a_registration_whose_credits_are_kept_on_a_shard_that_is_down_is_refused_as_not_executed_and_starts_nothing,
             f501_calls_of_different_slots_are_claimed_by_one_registration_and_each_ends_with_its_own_result,
+            f502_a_claim_sent_again_through_another_router_or_after_a_restart_is_answered_by_the_shard_that_holds_its_entries,
+            f503_a_claim_sent_through_two_routers_at_once_is_started_by_one_and_the_other_is_refused_as_not_executed,
             f481_an_empty_batch_of_waits_is_refused_and_writes_nothing,
             f482_a_batch_of_the_bound_is_answered_whole_and_one_above_it_is_refused_whole,
             f483_an_entry_the_backend_cannot_keep_refuses_the_whole_batch_before_any_write,

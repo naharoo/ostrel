@@ -6,9 +6,11 @@ use std::time::Duration;
 use ostrel_gateway_proto::identifiers::{CallId, Slot};
 use ostrel_values::NodeId;
 
+use super::FaultyBackend;
 use super::dedup::{KEY, SCOPE, idempotent};
 use super::samples::{
-    CALL_TIMEOUT, claim_request, dispatch_to, group, new_call, op, registration, remade_in, session,
+    CALL_TIMEOUT, SampleDeadline, claim_request, dispatch_to, group, new_call, op, registration,
+    remade_in, session,
 };
 use super::scenarios::{CLAIM_TTL, GROUP, ok_result};
 use super::{BackendFactory, ConformanceError, ConformanceFixture};
@@ -421,6 +423,201 @@ pub async fn f497_a_call_whose_id_is_not_made_in_the_slot_of_its_key_is_refused_
         backend.admit(duplicate).await?,
         super::dedup::attached(&original, crate::types::DedupRecordState::InFlight),
         "a duplicate made in the slot of the key finds the record of the original and attaches to it"
+    );
+    Ok(())
+}
+
+/// A claim id, of the form `stem-N`, whose claim starts on `shard`, the first shard it visits.
+fn claim_starting_on(shards: u16, shard: u16, stem: &str) -> Result<String, ConformanceError> {
+    let count = ShardCount::new(shards).map_err(|_unused| setup("a count of shards"))?;
+    (0..256)
+        .map(|number| format!("{stem}-{number}"))
+        .find(|candidate| {
+            ClaimId::try_from(candidate.as_str()).is_ok_and(|claim_id| {
+                crate::sharded::start_shard(&claim_id, count) == ShardIndex::new(shard)
+            })
+        })
+        .ok_or_else(|| setup("a claim id that starts on the shard the test needs"))
+}
+
+/// The longest the test waits for the first send to reach its gate before it fails.
+const HELD_BOUND: Duration = Duration::from_secs(60);
+
+pub async fn f502_a_claim_sent_again_through_another_router_or_after_a_restart_is_answered_by_the_shard_that_holds_its_entries<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let shards = factory.shard_count();
+    if shards < 2 {
+        return Ok(());
+    }
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let orders = op("acme.orders.v1.Orders/Create");
+    let started = backend.now().await?;
+    let responder = registration(
+        &session("responder-session"),
+        NodeId::generate(),
+        &group(GROUP),
+        std::slice::from_ref(&orders),
+    );
+    backend.register(responder.clone()).await?;
+    let call = remade_in(
+        new_call(&orders, started),
+        first_slot_of(shards, shards - 1)?,
+    );
+    let deadline = deadline_of(&backend.admit(call.clone()).await?)?;
+    backend
+        .dispatch(&call.call_id, dispatch_to(&group(GROUP), deadline))
+        .await?;
+    let claim = claim_starting_on(shards, 0, "claim-across-routers")?;
+
+    let first = backend
+        .claim_invocations(claim_request(&responder, &claim, 1))
+        .await?;
+    assert_eq!(first.invocations.len(), 1, "the claim takes the call");
+
+    let other = FaultyBackend::new(
+        factory
+            .another_router(backend.inner())
+            .await
+            .map_err(|source| ConformanceError::Factory { source })?,
+    );
+    let through_another = other
+        .claim_invocations(claim_request(&responder, &claim, 1))
+        .await?;
+    assert_eq!(
+        through_another, first,
+        "a claim sent again through another router is answered what the first send took"
+    );
+    let another_claim = other
+        .claim_invocations(claim_request(&responder, "claim-of-another-id", 1))
+        .await?;
+    assert!(
+        another_claim.invocations.is_empty(),
+        "the call is not given twice: {another_claim:?}"
+    );
+    drop(other);
+
+    let restarted = FaultyBackend::new(
+        factory
+            .another_router(backend.inner())
+            .await
+            .map_err(|source| ConformanceError::Factory { source })?,
+    );
+    let after_restart = restarted
+        .claim_invocations(claim_request(&responder, &claim, 1))
+        .await?;
+    assert_eq!(
+        after_restart, first,
+        "a claim sent again by a router that remembers nothing is answered what the first send took"
+    );
+    Ok(())
+}
+
+pub async fn f503_a_claim_sent_through_two_routers_at_once_is_started_by_one_and_the_other_is_refused_as_not_executed<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let shards = factory.shard_count();
+    if shards < 2 {
+        return Ok(());
+    }
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let place = super::group_concurrency::place();
+    let responder = registration(
+        &session("responder-session"),
+        NodeId::generate(),
+        &group(GROUP),
+        std::slice::from_ref(&place),
+    );
+    backend.register(responder.clone()).await?;
+    let started = backend.now().await?;
+    let limited_on = |shard: u16| -> Result<_, ConformanceError> {
+        Ok(remade_in(
+            super::group_concurrency::limited(&place, started, 2),
+            first_slot_of(shards, shard)?,
+        ))
+    };
+    let on_second = limited_on(1)?;
+    backend.admit(on_second.clone()).await?;
+    backend
+        .dispatch(
+            &on_second.call_id,
+            dispatch_to(&group(GROUP), on_second.deadline()),
+        )
+        .await?;
+    let claim = claim_starting_on(shards, 0, "claim-through-two-routers")?;
+    let other = FaultyBackend::new(
+        factory
+            .another_router(backend.inner())
+            .await
+            .map_err(|source| ConformanceError::Factory { source })?,
+    );
+    let on_its_way = factory
+        .hold_limited_steps_of(backend.inner(), 1)
+        .await
+        .map_err(|source| ConformanceError::Factory { source })?;
+
+    let request = claim_request(&responder, &claim, 5);
+    let first_send = backend.claim_invocations(request.clone());
+    let meanwhile = async {
+        tokio::time::timeout(HELD_BOUND, on_its_way.until_calls(1))
+            .await
+            .map_err(|_elapsed| setup("the first send reaches the step of the second shard"))?;
+        factory
+            .hold_limited_steps_of(backend.inner(), 1)
+            .await
+            .map_err(|source| ConformanceError::Factory { source })?
+            .release();
+        let on_first = limited_on(0)?;
+        backend.admit(on_first.clone()).await?;
+        backend
+            .dispatch(
+                &on_first.call_id,
+                dispatch_to(&group(GROUP), on_first.deadline()),
+            )
+            .await?;
+        let rival = other.claim_invocations(request.clone()).await;
+        on_its_way.release();
+        Ok::<_, ConformanceError>((on_first, rival))
+    };
+    let (first, meanwhile) = tokio::join!(first_send, meanwhile);
+    let (on_first, rival) = meanwhile?;
+    let first = first?;
+
+    assert!(
+        matches!(&rival, Err(error) if error.proves_not_executed() && error.is_retryable()),
+        "the send of the same claim id through another router, while the first is on its way, is refused as not executed and retryable: {rival:?}"
+    );
+    assert_eq!(
+        first
+            .invocations
+            .iter()
+            .map(|invocation| invocation.attempt_ref.call_id)
+            .collect::<Vec<_>>(),
+        vec![on_second.call_id],
+        "the first send takes the call of the shard it was on"
+    );
+    let resent = other.claim_invocations(request).await?;
+    assert_eq!(
+        resent, first,
+        "once the first send has ended, the claim sent again is answered what it took"
+    );
+    let later = backend
+        .claim_invocations(claim_request(&responder, "claim-of-a-later-id", 5))
+        .await?;
+    assert_eq!(
+        later
+            .invocations
+            .iter()
+            .map(|invocation| invocation.attempt_ref.call_id)
+            .collect::<Vec<_>>(),
+        vec![on_first.call_id],
+        "the call of the first shard was left queued by the refused send"
     );
     Ok(())
 }

@@ -385,3 +385,7 @@ F499 a reservation nobody confirms holds its quota until its lease lapses, no ra
 F500 a claim for a registration whose credits are kept on a shard that is down is refused as not executed and retryable and starts nothing, and the call is claimed when the shard answers again
 
 F501 calls of different slots are claimed by one registration and each ends with its own result
+
+F502 a claim sent again through another router, or after a restart of the router, is answered by the shard that holds its entries and takes no entry of any other shard
+
+F503 a claim id sent through two routers at once is started by one, and the other is refused as not executed and retryable and takes nothing; sent again once the first has ended, it is answered what the first took

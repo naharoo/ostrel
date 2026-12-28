@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ostrel_backend::conformance::{
-    BackendFactory, CONFORMANCE_RETENTION, FaultyBackend, StatusFact,
+    BackendFactory, CONFORMANCE_RETENTION, FaultyBackend, Hold, StatusFact,
 };
 use ostrel_backend::types::{QuotaCheck, QuotaReservation, QuotaTerms};
 use ostrel_backend::{
@@ -188,6 +188,26 @@ impl<const SHARDS: u16, const APART_SECS: i64> BackendFactory
             backend
                 .shard(ostrel_backend::ShardIndex::new(shard))
                 .map(|held| held.faults().make_unavailable(0))
+                .ok_or_else(|| "the vehicle has no such shard".into()),
+        )
+    }
+
+    fn another_router(
+        &self,
+        backend: &Self::Backend,
+    ) -> impl Future<Output = Result<Self::Backend, BoxError>> + Send {
+        ready(Ok(backend.another_router()))
+    }
+
+    fn hold_limited_steps_of(
+        &self,
+        backend: &Self::Backend,
+        shard: u16,
+    ) -> impl Future<Output = Result<Arc<Hold>, BoxError>> + Send {
+        ready(
+            backend
+                .shard(ostrel_backend::ShardIndex::new(shard))
+                .map(|held| held.faults().hold_limited_steps())
                 .ok_or_else(|| "the vehicle has no such shard".into()),
         )
     }

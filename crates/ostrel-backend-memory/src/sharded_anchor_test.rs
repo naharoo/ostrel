@@ -360,3 +360,36 @@ mod marks {
         assert_eq!(says(&rig, 0, STARTS_AT_ZERO).await, ClaimAnchor::Absent);
     }
 }
+
+mod owners {
+    use std::sync::Arc;
+
+    use ostrel_backend::ManualClock;
+    use ostrel_backend::conformance::claim_anchor as scenario;
+
+    use crate::MemoryBackend;
+    use crate::state::test_support::ts;
+
+    fn shard() -> (MemoryBackend, Arc<ManualClock>) {
+        let clock = Arc::new(ManualClock::new(ts(1_000)));
+        (MemoryBackend::new(Arc::<ManualClock>::clone(&clock)), clock)
+    }
+
+    macro_rules! scenario_test {
+        ($name:ident) => {
+            #[tokio::test]
+            async fn $name() {
+                let (shard, clock) = shard();
+                scenario::$name(&shard, &clock).await.unwrap();
+            }
+        };
+    }
+
+    scenario_test!(a_mark_in_the_lease_of_another_owner_is_occupied_and_unchanged);
+    scenario_test!(the_owner_that_opens_its_mark_again_finds_it_open_and_keeps_it);
+    scenario_test!(a_settle_by_an_owner_that_does_not_hold_the_mark_changes_nothing);
+    scenario_test!(a_mark_whose_lease_has_passed_is_taken_over_and_its_late_settle_changes_nothing);
+    scenario_test!(an_owner_whose_lease_has_passed_settles_its_mark_while_no_one_has_taken_it);
+    scenario_test!(a_mark_over_a_settled_one_answers_it_and_is_occupied_until_its_owner_settles);
+    scenario_test!(a_mark_that_was_removed_and_one_whose_retention_has_passed_are_free_to_open);
+}
