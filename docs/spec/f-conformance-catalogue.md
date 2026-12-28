@@ -381,3 +381,5 @@ F497 a call whose id is not made in the slot of its key is refused as invalid an
 F498 a reservation a node left behind is taken by the admission it was made for, and an admission sent again takes no second slot
 
 F499 a reservation nobody confirms holds its quota until its lease lapses, no racing admission passes the limit meanwhile, and the reservation taken back is counted once
+
+F500 a claim for a registration whose credits are kept on a shard that is down is refused as not executed and retryable and starts nothing, and the call is claimed when the shard answers again
