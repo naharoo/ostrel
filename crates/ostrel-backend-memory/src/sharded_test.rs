@@ -877,7 +877,8 @@ mod quotas_across_shards {
     }
 
     #[tokio::test]
-    async fn the_sweep_of_registrations_answers_what_it_deleted_though_its_budget_ran_out_before_the_home_shard() {
+    async fn the_sweep_of_registrations_answers_what_it_deleted_though_its_budget_ran_out_before_the_home_shard()
+     {
         let rig = rig(4);
         rig.router.register(workers()).await.unwrap();
         assert_eq!(
