@@ -597,4 +597,19 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
         self.deliver(|| self.inner.unlock_group(op, group, holder))
             .await
     }
+
+    async fn replay_claim(&self, c: &ClaimRequest) -> Result<Option<Claimed>> {
+        self.deliver(|| self.inner.replay_claim(c)).await
+    }
+
+    async fn replay_expired(
+        &self,
+        claim_id: &ClaimId,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Option<Vec<Expired>>> {
+        self.deliver(|| self.inner.replay_expired(claim_id, kind, batch, claim_ttl))
+            .await
+    }
 }

@@ -106,6 +106,24 @@ impl State {
         Ok(self.claim_gated(request, None, now)?.claimed)
     }
 
+    /// What the claim was answered when it was made, if it is still replayable, with nothing written.
+    pub(crate) fn replay_of(
+        &mut self,
+        request: &ClaimRequest,
+        now: Ts,
+    ) -> Result<Option<Claimed>, ClaimError> {
+        let Some(mut replayed) =
+            self.claim_replays
+                .replay(request, ClaimedBy::ClaimInvocations, now)?
+        else {
+            return Ok(None);
+        };
+        for invocation in &mut replayed.invocations {
+            invocation.forwarded_token = self.calls.forwarded_token_of(&invocation.attempt_ref, now);
+        }
+        Ok(Some(replayed))
+    }
+
     /// As [`Self::claim`], with the attempts of limited ops that run on other shards counted as `room` says when
     /// there is one; the ops whose limited candidates the claim passed over for want of room are answered.
     pub(crate) fn claim_gated(
@@ -120,14 +138,7 @@ impl State {
             Some(continuation) => decode(continuation, &request.reg_id)?,
             None => Positions::default(),
         };
-        if let Some(mut replayed) =
-            self.claim_replays
-                .replay(&request, ClaimedBy::ClaimInvocations, now)?
-        {
-            for invocation in &mut replayed.invocations {
-                invocation.forwarded_token =
-                    self.calls.forwarded_token_of(&invocation.attempt_ref, now);
-            }
+        if let Some(replayed) = self.replay_of(&request, now)? {
             return Ok(GatedClaim {
                 claimed: replayed,
                 wanting: Vec::new(),

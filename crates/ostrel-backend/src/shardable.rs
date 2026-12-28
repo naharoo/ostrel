@@ -5,8 +5,8 @@ use std::time::Duration;
 use crate::Result;
 use crate::backend::Backend;
 use crate::types::{
-    AdmissionPeek, ClaimId, ClaimRequest, Confirmation, CreditDecision, CreditTaken, DispatchSpec,
-    Fence, GatedClaim, GatedDispatch, GroupRoom, LocalClaim, NewCall, PlacedAdmission, Placement,
+    AdmissionPeek, ClaimId, ClaimRequest, Claimed, Confirmation, CreditDecision, CreditTaken,
+    DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, LocalClaim, NewCall, PlacedAdmission, Placement,
     QuotaReservation, ReservationRequestId, Reserved, SessionId, SlotHold, SlotHoldCursor,
 };
 
@@ -125,4 +125,21 @@ pub trait ShardableBackend: Backend {
 
     /// Gives up the lock of `holder`; a lock another holder has, or nobody, is left as it is. Idempotent.
     async fn unlock_group(&self, op: &OpId, group: &GroupName, holder: &ClaimId) -> Result<()>;
+
+    /// What the shard answered the claim `c` when it was made, if the shard remembers it, and nothing written: a
+    /// claim that has none here, or whose window has passed, is answered `None`. A claim id used for another claim
+    /// is a [`crate::BackendError::Conflict`], as it is for `claim_invocations`. The router asks every shard before it
+    /// lets any claim afresh, so that a claim id is never given entries on two shards.
+    async fn replay_claim(&self, c: &ClaimRequest) -> Result<Option<Claimed>>;
+
+    /// The entries the live claim `claim_id` of `kind` still holds on this shard, earliest due first, and nothing
+    /// written; `None` when the shard has no live claim of that id. A `batch` or `claim_ttl` other than the claim's is
+    /// [`crate::BackendError::Invalid`], as it is for `claim_expired`.
+    async fn replay_expired(
+        &self,
+        claim_id: &ClaimId,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Option<Vec<Expired>>>;
 }

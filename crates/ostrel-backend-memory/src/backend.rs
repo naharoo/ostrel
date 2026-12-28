@@ -608,6 +608,28 @@ impl ShardableBackend for MemoryBackend {
         self.lock()?.group_locks.unlock(op, group, holder);
         Ok(())
     }
+
+    async fn replay_claim(&self, c: &ClaimRequest) -> Result<Option<Claimed>> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.replay_of(c, now)?)
+    }
+
+    async fn replay_expired(
+        &self,
+        claim_id: &ClaimId,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Option<Vec<Expired>>> {
+        let batch = positive_batch(batch, "a claim of expired entries")?;
+        let (mut state, now) = self.lock_at_now()?;
+        state
+            .expiry
+            .replay(claim_id, kind, now, batch, claim_ttl)
+            .map_err(|ClaimIdReused| BackendError::Invalid {
+                detail: "a claim id was sent again with another batch or claim ttl".to_owned(),
+            })
+    }
 }
 
 #[cfg(test)]

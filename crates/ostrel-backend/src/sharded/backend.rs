@@ -90,11 +90,53 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         Ok(busy)
     }
 
-    async fn claim_from(&self, first: ShardIndex, mut request: ClaimRequest) -> Result<Claimed> {
+    /// The answer a shard of `order` already holds for the claim, if any does, whatever the shards before it hold
+    /// now: the first holder in the order answers. A shard that cannot be asked is passed, as a claim passes a
+    /// shard that is down.
+    async fn held_claim(
+        &self,
+        order: &[ShardIndex],
+        request: &ClaimRequest,
+    ) -> Result<Option<(ShardIndex, Claimed)>> {
         let mut passed_over = false;
+        for (position, shard) in order.iter().enumerate() {
+            let asked = ClaimRequest {
+                continuation: if position == 0 {
+                    request.continuation.clone()
+                } else {
+                    None
+                },
+                ..request.clone()
+            };
+            let held = match self.at(*shard)?.replay_claim(&asked).await {
+                Ok(held) => held,
+                Err(error) if error.proves_not_executed() => continue,
+                Err(error) => return Err(error),
+            };
+            let Some(mut claimed) = held else { continue };
+            passed_over |= claimed.passed_over;
+            if !claimed.invocations.is_empty() || claimed.continuation.is_some() {
+                claimed.passed_over = passed_over;
+                return Ok(Some((*shard, claimed)));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn claim_from(&self, first: ShardIndex, mut request: ClaimRequest) -> Result<Claimed> {
         let mut order: Vec<ShardIndex> = self.map.shards().collect();
         let at = order.iter().position(|shard| *shard == first).unwrap_or(0);
         order.rotate_left(at);
+        if let Some((shard, mut held)) = self.held_claim(&order, &request).await? {
+            self.spend_credits_of(&request.reg_id, &request.claim_id, shard, &held)
+                .await?;
+            held.continuation = held
+                .continuation
+                .map(|inner| tagged_continuation(shard, inner.as_str()))
+                .transpose()?;
+            return Ok(held);
+        }
+        let mut passed_over = false;
         for shard in order {
             let mut claimed = match self.claim_on(shard, request.clone()).await {
                 Ok(claimed) => claimed,
@@ -134,6 +176,24 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         }
         per_shard.into_iter().collect()
     }
+}
+
+fn tagged_entries(shard: ShardIndex, entries: Vec<Expired>) -> Result<Vec<Expired>> {
+    entries
+        .into_iter()
+        .map(|expired| {
+            let id = ExpiryId::try_from(tag(shard, expired.id().as_str())).map_err(|error| {
+                BackendError::Internal {
+                    source: error.into(),
+                }
+            })?;
+            Expired::new(id, expired.kind(), expired.subject().clone()).map_err(|error| {
+                BackendError::Internal {
+                    source: error.into(),
+                }
+            })
+        })
+        .collect()
 }
 
 fn tagged_continuation(shard: ShardIndex, inner: &str) -> Result<crate::types::ClaimContinuation> {
@@ -498,31 +558,34 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                 .claim_expired(claim_id, kind, batch, claim_ttl)
                 .await;
         }
-        for shard in self.visit_order(&claim_id) {
-            let due = self
+        let order = self.visit_order(&claim_id);
+        for shard in &order {
+            let held = match self
+                .at(*shard)?
+                .replay_expired(&claim_id, kind, batch, claim_ttl)
+                .await
+            {
+                Ok(held) => held,
+                Err(error) if error.proves_not_executed() => continue,
+                Err(error) => return Err(error),
+            };
+            if let Some(held) = held.filter(|entries| !entries.is_empty()) {
+                return tagged_entries(*shard, held);
+            }
+        }
+        for shard in order {
+            let due = match self
                 .at(shard)?
                 .claim_expired(claim_id.clone(), kind, batch, claim_ttl)
-                .await?;
-            if due.is_empty() {
-                continue;
+                .await
+            {
+                Ok(due) => due,
+                Err(error) if error.proves_not_executed() => continue,
+                Err(error) => return Err(error),
+            };
+            if !due.is_empty() {
+                return tagged_entries(shard, due);
             }
-            let mut claimed = Vec::with_capacity(due.len());
-            for expired in due {
-                let id =
-                    ExpiryId::try_from(tag(shard, expired.id().as_str())).map_err(|error| {
-                        BackendError::Internal {
-                            source: error.into(),
-                        }
-                    })?;
-                claimed.push(
-                    Expired::new(id, expired.kind(), expired.subject().clone()).map_err(
-                        |error| BackendError::Internal {
-                            source: error.into(),
-                        },
-                    )?,
-                );
-            }
-            return Ok(claimed);
         }
         Ok(Vec::new())
     }
