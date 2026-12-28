@@ -624,27 +624,28 @@ impl ShardableBackend for MemoryBackend {
     async fn open_claim_anchor(
         &self,
         claim: &AnchoredClaim,
-        _owner: &AnchorOwner,
-        _lease: Duration,
+        owner: &AnchorOwner,
+        lease: Duration,
         retention: Duration,
     ) -> Result<AnchorOpening> {
         let (mut state, now) = self.lock_at_now()?;
+        let lease_ends_at = anchor_end(now, lease)?;
         let ends_at = anchor_end(now, retention)?;
-        Ok(AnchorOpening::Opened(
-            state.claim_anchors.open(claim, ends_at, now),
-        ))
+        Ok(state
+            .claim_anchors
+            .open(claim, owner, lease_ends_at, ends_at, now))
     }
 
     async fn settle_claim_anchor(
         &self,
         claim: &AnchoredClaim,
-        _owner: &AnchorOwner,
+        owner: &AnchorOwner,
         to: ClaimAnchor,
         retention: Duration,
     ) -> Result<()> {
         let (mut state, now) = self.lock_at_now()?;
         let ends_at = anchor_end(now, retention)?;
-        state.claim_anchors.settle(claim, to, ends_at, now);
+        state.claim_anchors.settle(claim, owner, to, ends_at, now);
         Ok(())
     }
 
@@ -673,7 +674,7 @@ impl ShardableBackend for MemoryBackend {
 
 fn anchor_end(now: Ts, retention: Duration) -> Result<Ts> {
     expires_at(now, retention).map_err(|error| BackendError::Invalid {
-        detail: format!("the retention of the claim anchor is unusable: {error}"),
+        detail: format!("the retention or lease of the claim anchor is unusable: {error}"),
     })
 }
 

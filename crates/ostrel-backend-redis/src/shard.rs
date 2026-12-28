@@ -371,18 +371,24 @@ impl ShardableBackend for RedisBackend {
     async fn open_claim_anchor(
         &self,
         claim: &AnchoredClaim,
-        _owner: &AnchorOwner,
-        _lease: Duration,
+        owner: &AnchorOwner,
+        lease: Duration,
         retention: Duration,
     ) -> Result<AnchorOpening> {
+        let lease = ttl(lease)?;
         let retention = ttl(retention)?;
-        let args = ScriptArgs::new().text(claim.key()).text(retention.micros());
+        let args = ScriptArgs::new()
+            .text(claim.key())
+            .text(owner.as_str())
+            .text(lease.micros())
+            .text(retention.micros());
         let mut reply = self.step(ScriptName::OpenClaimAnchor, args).await?;
         let tag = reply.text()?;
         let anchor = match tag.as_str() {
             "absent" => ClaimAnchor::Absent,
             "open" => ClaimAnchor::Open,
             "held" => ClaimAnchor::Held(ShardIndex::new(reply.number::<u16>()?)),
+            "occupied" => return reply.finish().map(|()| AnchorOpening::Occupied),
             "retention_unusable" => return Err(unusable("retention of the claim anchor")),
             _ => return Err(reply.unknown_tag(&tag)),
         };
@@ -392,7 +398,7 @@ impl ShardableBackend for RedisBackend {
     async fn settle_claim_anchor(
         &self,
         claim: &AnchoredClaim,
-        _owner: &AnchorOwner,
+        owner: &AnchorOwner,
         to: ClaimAnchor,
         retention: Duration,
     ) -> Result<()> {
@@ -404,6 +410,7 @@ impl ShardableBackend for RedisBackend {
         };
         let args = ScriptArgs::new()
             .text(claim.key())
+            .text(owner.as_str())
             .text(state)
             .text(shard)
             .text(retention.micros());

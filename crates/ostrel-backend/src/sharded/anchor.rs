@@ -75,30 +75,38 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         }
     }
 
-    pub(super) async fn set_anchor(&self, claim: &AnchoredClaim, to: ClaimAnchor) -> Result<()> {
-        self.at(self.anchor_of(claim.claim_id()))?
-            .settle_claim_anchor(
-                claim,
-                &AnchorOwner::of_router(&self.router),
-                to,
-                CLAIM_ANCHOR_RETENTION,
-            )
-            .await
-    }
-
-    /// Records where the claim ended up. A mark that cannot be settled stays open, which only makes a claim sent
-    /// again ask every shard: it is refused while one gives no answer, and never started on a second shard.
+    /// Ends this router's send of the claim and records where its entries are. A mark that cannot be settled stays
+    /// open and held by this router until its lease has passed, which only keeps another router's send of the
+    /// claim id away meanwhile and makes a claim sent again after it ask every shard: it is refused while one
+    /// gives no answer, and never started on a second shard.
     pub(super) async fn settle_anchor(&self, claim: &AnchoredClaim, to: ClaimAnchor) {
-        match self.set_anchor(claim, to).await {
+        let settled = match self.at(self.anchor_of(claim.claim_id())) {
+            Ok(shard) => {
+                shard
+                    .settle_claim_anchor(
+                        claim,
+                        &AnchorOwner::of_router(&self.router),
+                        to,
+                        CLAIM_ANCHOR_RETENTION,
+                    )
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        match settled {
             Ok(()) | Err(_) => {}
         }
     }
 
     /// Settles the anchor of a claim that ended in `error`: when the error proves nothing was executed, no shard
-    /// holds entries under the claim id and the mark is removed.
+    /// holds entries under the claim id and the mark is removed; otherwise any shard may hold them and the mark is
+    /// left open for whoever sends the claim next.
     pub(super) async fn settle_anchor_after(&self, claim: &AnchoredClaim, error: &BackendError) {
-        if error.proves_not_executed() {
-            self.settle_anchor(claim, ClaimAnchor::Absent).await;
-        }
+        let to = if error.proves_not_executed() {
+            ClaimAnchor::Absent
+        } else {
+            ClaimAnchor::Open
+        };
+        self.settle_anchor(claim, to).await;
     }
 }

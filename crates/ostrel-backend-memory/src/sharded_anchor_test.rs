@@ -175,6 +175,19 @@ mod marks {
         AnchoredClaim::Invocations(ClaimId::try_from(text).unwrap())
     }
 
+    /// Leaves the anchor shard of `text` saying `anchor`, as a send that ended there did.
+    async fn seed(rig: &Gated, text: &str, anchor: ClaimAnchor) {
+        let seeding = owner();
+        rig.shard(0)
+            .open_claim_anchor(&claim_of(text), &seeding, LEASE, RETENTION)
+            .await
+            .unwrap();
+        rig.shard(0)
+            .settle_claim_anchor(&claim_of(text), &seeding, anchor, RETENTION)
+            .await
+            .unwrap();
+    }
+
     fn owner() -> AnchorOwner {
         AnchorOwner::of_router(&NodeId::generate())
     }
@@ -261,15 +274,7 @@ mod marks {
         let registration = rig.workers_kept_off(3);
         rig.router.register(registration.clone()).await.unwrap();
         let on_first = rig.queue_in(1).await;
-        rig.shard(0)
-            .settle_claim_anchor(
-                &claim_of(STARTS_AT_ZERO),
-                &owner(),
-                ClaimAnchor::Open,
-                RETENTION,
-            )
-            .await
-            .unwrap();
+        seed(&rig, STARTS_AT_ZERO, ClaimAnchor::Open).await;
         down(&rig, 3);
         let request = claim_request(&registration, STARTS_AT_ZERO, 1);
 
@@ -291,15 +296,7 @@ mod marks {
         let registration = rig.workers_kept_off(3);
         rig.router.register(registration.clone()).await.unwrap();
         let on_first = rig.queue_in(1).await;
-        rig.shard(0)
-            .settle_claim_anchor(
-                &claim_of(STARTS_AT_ZERO),
-                &owner(),
-                ClaimAnchor::Held(ShardIndex::new(2)),
-                RETENTION,
-            )
-            .await
-            .unwrap();
+        seed(&rig, STARTS_AT_ZERO, ClaimAnchor::Held(ShardIndex::new(2))).await;
 
         let claimed = rig
             .router
@@ -317,15 +314,7 @@ mod marks {
     #[tokio::test]
     async fn a_mark_that_ended_with_the_replay_window_is_forgotten() {
         let rig = gated();
-        rig.shard(0)
-            .settle_claim_anchor(
-                &claim_of(STARTS_AT_ZERO),
-                &owner(),
-                ClaimAnchor::Held(ShardIndex::new(2)),
-                RETENTION,
-            )
-            .await
-            .unwrap();
+        seed(&rig, STARTS_AT_ZERO, ClaimAnchor::Held(ShardIndex::new(2))).await;
         rig.clock.advance(RETENTION).unwrap();
 
         assert_eq!(says(&rig, 0, STARTS_AT_ZERO).await, ClaimAnchor::Absent);

@@ -146,6 +146,32 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         Ok(None)
     }
 
+    /// The expired entries a live claim of the id still holds on a shard, if one does, asked as `held_claim` asks.
+    async fn held_expired(
+        &self,
+        order: &[ShardIndex],
+        claim_id: &ClaimId,
+        kind: ExpiryKind,
+        (batch, claim_ttl): (u32, Duration),
+        suspects: &Suspects,
+    ) -> Result<Option<(ShardIndex, Vec<Expired>)>> {
+        for shard in order.iter().take(suspects.asked_of(order)) {
+            let held = match self
+                .at(*shard)?
+                .replay_expired(claim_id, kind, batch, claim_ttl)
+                .await
+            {
+                Ok(held) => held,
+                Err(error) if error.proves_not_executed() && !suspects.include(*shard) => continue,
+                Err(error) => return Err(error),
+            };
+            if let Some(held) = held.filter(|entries| !entries.is_empty()) {
+                return Ok(Some((*shard, held)));
+            }
+        }
+        Ok(None)
+    }
+
     async fn claim_from(&self, first: ShardIndex, request: ClaimRequest) -> Result<Claimed> {
         let _making = self.making_claim(&request.claim_id).await;
         self.claim_from_visited(first, request).await
@@ -163,14 +189,16 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         let anchor = self.open_anchor(&claim).await?;
         let suspects =
             Suspects::of(anchor, self.map.shards()).with(self.holder_of(&request.claim_id));
-        if let Some((shard, held)) = self.held_claim(&order, &request, &suspects).await? {
-            if anchor != ClaimAnchor::Held(shard) {
+        match self.held_claim(&order, &request, &suspects).await {
+            Ok(Some((shard, held))) => {
                 self.settle_anchor(&claim, ClaimAnchor::Held(shard)).await;
+                return self.answer_replayed_claim(&request, shard, held).await;
             }
-            return self.answer_replayed_claim(&request, shard, held).await;
-        }
-        if matches!(anchor, ClaimAnchor::Held(_)) {
-            self.set_anchor(&claim, ClaimAnchor::Open).await?;
+            Ok(None) => {}
+            Err(error) => {
+                self.settle_anchor(&claim, anchor).await;
+                return Err(error);
+            }
         }
         match self.claim_in_order(order, request).await {
             Ok((claimed, held_on)) => {
@@ -698,26 +726,20 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
         let claim = AnchoredClaim::Expired(kind, claim_id.clone());
         let anchor = self.open_anchor(&claim).await?;
         let suspects = Suspects::of(anchor, self.map.shards()).with(self.holder_of(&claim_id));
-        for shard in order.iter().take(suspects.asked_of(&order)) {
-            let held = match self
-                .at(*shard)?
-                .replay_expired(&claim_id, kind, batch, claim_ttl)
-                .await
-            {
-                Ok(held) => held,
-                Err(error) if error.proves_not_executed() && !suspects.include(*shard) => continue,
-                Err(error) => return Err(error),
-            };
-            if let Some(held) = held.filter(|entries| !entries.is_empty()) {
-                self.remember_holder(&claim_id, *shard);
-                if anchor != ClaimAnchor::Held(*shard) {
-                    self.settle_anchor(&claim, ClaimAnchor::Held(*shard)).await;
-                }
-                return tagged_entries(*shard, held);
+        match self
+            .held_expired(&order, &claim_id, kind, (batch, claim_ttl), &suspects)
+            .await
+        {
+            Ok(Some((shard, held))) => {
+                self.remember_holder(&claim_id, shard);
+                self.settle_anchor(&claim, ClaimAnchor::Held(shard)).await;
+                return tagged_entries(shard, held);
             }
-        }
-        if matches!(anchor, ClaimAnchor::Held(_)) {
-            self.set_anchor(&claim, ClaimAnchor::Open).await?;
+            Ok(None) => {}
+            Err(error) => {
+                self.settle_anchor(&claim, anchor).await;
+                return Err(error);
+            }
         }
         match self
             .claim_expired_in_order(order, &claim_id, kind, batch, claim_ttl)
