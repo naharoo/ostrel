@@ -730,7 +730,7 @@ mod group_lock {
     }
 
     #[tokio::test]
-    async fn a_claim_sent_again_while_its_first_send_is_on_its_way_to_a_later_shard_is_refused_and_one_shard_holds_it()
+    async fn a_claim_sent_again_while_its_first_send_is_on_its_way_to_a_later_shard_waits_for_it_and_is_answered_what_it_took()
      {
         let rig = gated();
         let registration = long_lived();
@@ -757,9 +757,14 @@ mod group_lock {
         rig.faults(1).hold_limited_steps().release();
         let on_first = queue_limited(0).await;
 
-        let resent = rig.router.claim_invocations(request.clone()).await;
+        let resent = tokio::spawn({
+            let rig = Arc::clone(&rig);
+            let request = request.clone();
+            async move { rig.router.claim_invocations(request).await }
+        });
         on_its_way.release();
         let first = first.await.unwrap().unwrap();
+        let resent = resent.await.unwrap().unwrap();
         let again = rig.router.claim_invocations(request).await.unwrap();
         let holders = {
             let mut holders = Vec::new();
@@ -776,11 +781,11 @@ mod group_lock {
             holders
         };
 
-        assert!(
-            matches!(&resent, Err(error) if error.proves_not_executed()),
-            "the first send is still on its way: {resent:?}"
-        );
         assert_eq!(calls_of(&first), vec![on_second]);
+        assert_eq!(
+            resent, first,
+            "the resend waited for the first send and was given its answer"
+        );
         assert_eq!(again, first, "the replay answers the first send");
         assert_eq!(holders, vec![1], "one shard holds the entries of the id");
         assert_ne!(on_first, on_second);
