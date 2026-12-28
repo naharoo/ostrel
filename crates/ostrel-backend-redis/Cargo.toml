@@ -40,5 +40,9 @@ uuid = { workspace = true }
 name = "conformance"
 required-features = ["test-clock"]
 
+[[test]]
+name = "sharded_conformance"
+required-features = ["test-clock"]
+
 [lints]
 workspace = true
