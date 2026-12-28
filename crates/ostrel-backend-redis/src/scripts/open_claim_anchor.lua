@@ -8,7 +8,7 @@ local anchor = keys.claim_anchor(claim)
 local held = redis.call('HMGET', anchor, 'state', 'shard', 'until')
 if held[1] and tonumber(held[3]) > now then
   if held[1] == 'held' then
-    return {'held', held[2]}
+    return {'held', tonumber(held[2])}
   end
   return {'open'}
 end

@@ -147,7 +147,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     }
 
     async fn claim_from(&self, first: ShardIndex, request: ClaimRequest) -> Result<Claimed> {
-        let _making = self.making_claim(&request.claim_id)?;
+        let _making = self.making_claim(&request.claim_id).await;
         self.claim_from_visited(first, request).await
     }
 
@@ -693,7 +693,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                 .claim_expired(claim_id, kind, batch, claim_ttl)
                 .await;
         }
-        let _making = self.making_claim(&claim_id)?;
+        let _making = self.making_claim(&claim_id).await;
         let order = self.visit_order(&claim_id);
         let claim = AnchoredClaim::Expired(kind, claim_id.clone());
         let anchor = self.open_anchor(&claim).await?;

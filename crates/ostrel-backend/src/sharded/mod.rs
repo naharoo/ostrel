@@ -19,7 +19,7 @@ pub(crate) use claim_start::start_shard;
 pub(crate) use routes::slot_of_key;
 mod tagged;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -85,7 +85,7 @@ pub struct Shared<B> {
     router: NodeId,
     requests: AtomicU64,
     sweep_start: AtomicUsize,
-    making: Mutex<BTreeSet<ClaimId>>,
+    making: Mutex<BTreeMap<ClaimId, Making>>,
     holders: Mutex<Holders>,
     hold_cursors: Mutex<Vec<Option<SlotHoldCursor>>>,
 }
@@ -100,17 +100,29 @@ struct Holders {
     oldest_first: VecDeque<ClaimId>,
 }
 
+/// The sends of one claim id that are on their way: they take turns, so one claim id never has two sends on
+/// different shards at once.
+#[derive(Debug)]
+struct Making {
+    turn: Arc<tokio::sync::Mutex<()>>,
+    sends: usize,
+}
+
 struct MakingClaim<'a> {
-    making: &'a Mutex<BTreeSet<ClaimId>>,
+    making: &'a Mutex<BTreeMap<ClaimId, Making>>,
     claim_id: ClaimId,
+    turn: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 impl Drop for MakingClaim<'_> {
     fn drop(&mut self) {
-        self.making
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.claim_id);
+        let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = making.get_mut(&self.claim_id) {
+            entry.sends -= 1;
+            if entry.sends == 0 {
+                making.remove(&self.claim_id);
+            }
+        }
     }
 }
 
@@ -148,7 +160,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
                 router: NodeId::generate(),
                 requests: AtomicU64::new(0),
                 sweep_start: AtomicUsize::new(0),
-                making: Mutex::new(BTreeSet::new()),
+                making: Mutex::new(BTreeMap::new()),
                 holders: Mutex::new(Holders::default()),
                 hold_cursors: Mutex::new(vec![None; shard_count]),
             }),
@@ -220,17 +232,24 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     /// Marks the claim id as being made by this router until the returned guard drops. A claim sent again while its
     /// first send is still on its way is refused: that send may yet land on a shard the resend would pass, and an id
     /// never holds entries on two shards.
-    fn making_claim(&self, claim_id: &ClaimId) -> Result<MakingClaim<'_>> {
-        let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
-        if !making.insert(claim_id.clone()) {
-            return Err(BackendError::NotExecuted {
-                source: format!("claim {claim_id} is still being made").into(),
+    /// Waits for the sends of the claim id that are on their way before it, then holds the turn until dropped.
+    async fn making_claim(&self, claim_id: &ClaimId) -> MakingClaim<'_> {
+        let queue = {
+            let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+            let entry = making.entry(claim_id.clone()).or_insert_with(|| Making {
+                turn: Arc::default(),
+                sends: 0,
             });
-        }
-        Ok(MakingClaim {
+            entry.sends += 1;
+            Arc::clone(&entry.turn)
+        };
+        let mut making = MakingClaim {
             making: &self.making,
             claim_id: claim_id.clone(),
-        })
+            turn: None,
+        };
+        making.turn = Some(queue.lock_owned().await);
+        making
     }
 
     fn holder_of(&self, claim_id: &ClaimId) -> Option<ShardIndex> {
