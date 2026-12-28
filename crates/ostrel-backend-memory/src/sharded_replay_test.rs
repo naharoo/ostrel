@@ -12,22 +12,22 @@ use crate::sharded_test::{calls_of, pinned_reg_id, workers};
 use crate::state::test_support::{QUEUE_EXPIRES_AT, claim_request, dispatch_to, ts};
 
 /// The id of a claim whose visit order is the shards 2, 3, 0, 1.
-const STARTS_AT_TWO: &str = "claim-a";
+pub(crate) const STARTS_AT_TWO: &str = "claim-a";
 /// The id of a claim whose visit order is the shards 0, 1, 2, 3.
-const STARTS_AT_ZERO: &str = "claim-b";
+pub(crate) const STARTS_AT_ZERO: &str = "claim-b";
 
-fn down(rig: &Gated, shard: u16) {
+pub(crate) fn down(rig: &Gated, shard: u16) {
     rig.shard(shard).faults().make_unavailable(u32::MAX);
 }
 
-fn up(rig: &Gated, shard: u16) {
+pub(crate) fn up(rig: &Gated, shard: u16) {
     rig.shard(shard).faults().make_unavailable(0);
 }
 
 impl Gated {
     /// A registration whose credits are kept on a shard other than `shard`, so that a claim for it does not need
     /// that shard.
-    fn workers_kept_off(&self, shard: u16) -> Registration {
+    pub(crate) fn workers_kept_off(&self, shard: u16) -> Registration {
         (0..64)
             .map(|number| Registration {
                 reg_id: pinned_reg_id(number),
@@ -37,14 +37,14 @@ impl Gated {
             .unwrap()
     }
 
-    async fn admit_in(&self, shard: u16) -> CallId {
+    pub(crate) async fn admit_in(&self, shard: u16) -> CallId {
         let call = self.call_in(shard, Vec::new());
         let id = call.call_id;
         self.router.admit(call).await.unwrap();
         id
     }
 
-    async fn queue_in(&self, shard: u16) -> CallId {
+    pub(crate) async fn queue_in(&self, shard: u16) -> CallId {
         let id = self.admit_in(shard).await;
         let moved = self
             .router

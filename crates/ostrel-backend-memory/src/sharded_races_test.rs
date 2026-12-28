@@ -18,7 +18,7 @@ use tokio::task::JoinHandle;
 use crate::MemoryBackend;
 use crate::state::test_support::{create, idempotent_call, new_call, rate_check, slots_check, ts};
 
-type Shard = FaultyBackend<MemoryBackend>;
+pub(crate) type Shard = FaultyBackend<MemoryBackend>;
 
 pub(crate) struct Gated {
     pub(crate) router: ShardedBackend<Shard>,

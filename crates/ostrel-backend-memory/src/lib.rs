@@ -27,3 +27,7 @@ mod sharded_races_test;
 #[cfg(test)]
 #[path = "sharded_replay_test.rs"]
 mod sharded_replay_test;
+
+#[cfg(test)]
+#[path = "sharded_anchor_test.rs"]
+mod sharded_anchor_test;

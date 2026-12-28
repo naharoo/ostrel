@@ -281,7 +281,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
 
     async fn layout_version(&self) -> Result<Option<u32>> {
         let mut found = Vec::with_capacity(self.shards.len());
-        for shard in &self.shards {
+        for shard in self.shards.iter() {
             found.push(shard.layout_version().await?);
         }
         agreed_layout(&found)
@@ -350,7 +350,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
 
     async fn cluster_counts(&self) -> Result<ClusterCounts> {
         let mut per_shard = Vec::with_capacity(self.shards.len());
-        for shard in &self.shards {
+        for shard in self.shards.iter() {
             per_shard.push(shard.cluster_counts().await?);
         }
         let merged = merge_counts(per_shard);
@@ -538,7 +538,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
             return self.home()?.calls(f, page).await;
         }
         let mut fetched = Vec::with_capacity(self.shards.len());
-        for shard in &self.shards {
+        for shard in self.shards.iter() {
             let paged = shard.calls(f.clone(), page.clone()).await?;
             fetched.push(Fetched {
                 items: paged.items,
@@ -601,7 +601,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
 
     async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>> {
         let mut calls = BTreeSet::new();
-        for shard in &self.shards {
+        for shard in self.shards.iter() {
             calls.extend(shard.streaming_calls_of(node_id).await?);
         }
         Ok(calls.into_iter().collect())
@@ -657,7 +657,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
     }
 
     async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
-        for shard in &self.shards {
+        for shard in self.shards.iter() {
             shard.release_expired(kind, claim_id).await?;
         }
         Ok(())

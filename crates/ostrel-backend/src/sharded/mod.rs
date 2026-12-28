@@ -76,7 +76,7 @@ impl<B> Deref for ShardedBackend<B> {
 #[derive(Debug)]
 pub struct Shared<B> {
     map: SlotMap,
-    shards: Vec<B>,
+    shards: Arc<[B]>,
     capabilities: Capabilities,
     reclaimed: AtomicU64,
     router: NodeId,
@@ -124,7 +124,6 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     /// [`ShardedBackendError::ShardCount`] when `shards` is not one Backend for every shard of `map`.
     pub fn new(map: SlotMap, shards: Vec<B>) -> std::result::Result<Self, ShardedBackendError> {
         let expected = map.shard_count().get();
-        let expected_shards = usize::from(expected);
         if shards.len() != usize::from(expected) {
             return Err(ShardedBackendError::ShardCount {
                 expected,
@@ -132,7 +131,12 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             });
         }
         let capabilities = what_every_shard_has(shards.iter().map(Backend::capabilities).copied());
-        Ok(Self {
+        Ok(Self::over(map, Arc::from(shards), capabilities))
+    }
+
+    fn over(map: SlotMap, shards: Arc<[B]>, capabilities: Capabilities) -> Self {
+        let shard_count = shards.len();
+        Self {
             shared: Arc::new(Shared {
                 map,
                 shards,
@@ -143,10 +147,23 @@ impl<B: ShardableBackend> ShardedBackend<B> {
                 sweep_start: AtomicUsize::new(0),
                 making: Mutex::new(BTreeSet::new()),
                 holders: Mutex::new(Holders::default()),
-                hold_cursors: Mutex::new(vec![None; expected_shards]),
+                hold_cursors: Mutex::new(vec![None; shard_count]),
             }),
             lock_retry: LockRetry::never(),
-        })
+        }
+    }
+
+    /// A router over the same shards that remembers nothing of this one: another node of the deployment, or this
+    /// node after a restart.
+    #[cfg(feature = "conformance")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn another_router(&self) -> Self {
+        Self::over(
+            self.map,
+            Arc::clone(&self.shards),
+            self.capabilities,
+        )
     }
 
     /// How the router asks again for a group lock another claim holds; by default it asks once.
