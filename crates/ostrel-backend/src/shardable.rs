@@ -5,10 +5,10 @@ use std::time::Duration;
 use crate::Result;
 use crate::backend::Backend;
 use crate::types::{
-    AdmissionPeek, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest, Claimed, Confirmation,
-    CreditDecision, CreditTaken, DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim,
-    GatedDispatch, GroupRoom, LocalClaim, NewCall, PlacedAdmission, Placement, QuotaReservation,
-    ReservationRequestId, Reserved, SessionId, SlotHold, SlotHoldCursor,
+    AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest,
+    Claimed, Confirmation, CreditDecision, CreditTaken, DispatchSpec, Expired, ExpiryKind, Fence,
+    GatedClaim, GatedDispatch, GroupRoom, LocalClaim, NewCall, PlacedAdmission, Placement,
+    QuotaReservation, ReservationRequestId, Reserved, SessionId, SlotHold, SlotHoldCursor,
 };
 
 /// A Backend that can be one shard of a sharded Backend: besides the port, it takes part in the steps that span
@@ -155,22 +155,29 @@ pub trait ShardableBackend: Backend {
         claim_ttl: Duration,
     ) -> Result<Option<Vec<Expired>>>;
 
-    /// On the shard that anchors `claim`: in one step, what it says of the claim, and where it says nothing, a mark
-    /// that a send of the claim began ([`ClaimAnchor::Open`]) until `retention` has passed on the clock of this
-    /// shard. A mark that is there is answered and not changed. The router calls it before any shard is asked to
-    /// claim, so that a claim sent again through another router, or after a restart, finds where its entries may be.
+    /// On the shard that anchors `claim`, in one step: where no live mark of the claim is held by another owner's
+    /// send, the mark becomes `owner`'s, [`ClaimAnchor::Open`] until `lease` has passed on the clock of this shard
+    /// and kept for `retention`, and what the shard said of the claim before is answered
+    /// ([`AnchorOpening::Opened`]); where another owner's mark is still within its lease, nothing is changed and
+    /// the answer is [`AnchorOpening::Occupied`]. The router calls it before any shard is asked to claim, so that
+    /// one claim id is sent through one router at a time, and a claim sent again through another router, or after
+    /// a restart, finds where its entries may be.
     async fn open_claim_anchor(
         &self,
         claim: &AnchoredClaim,
+        owner: &AnchorOwner,
+        lease: Duration,
         retention: Duration,
-    ) -> Result<ClaimAnchor>;
+    ) -> Result<AnchorOpening>;
 
-    /// Sets what the shard that anchors `claim` says of it, until `retention` has passed on the clock of this shard:
-    /// the shard its entries are on, or that it has none ([`ClaimAnchor::Absent`], which removes the mark), or that
-    /// any shard may hold them ([`ClaimAnchor::Open`]). Idempotent.
+    /// Ends the send of `owner` on the shard that anchors `claim`: the mark says where the entries are on, or that
+    /// it has none ([`ClaimAnchor::Absent`], which removes it), or that any shard may hold them
+    /// ([`ClaimAnchor::Open`]), kept for `retention` on the clock of this shard. A mark that is not `owner`'s, or
+    /// is not there, is left as it is. Idempotent.
     async fn settle_claim_anchor(
         &self,
         claim: &AnchoredClaim,
+        owner: &AnchorOwner,
         to: ClaimAnchor,
         retention: Duration,
     ) -> Result<()>;

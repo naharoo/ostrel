@@ -1,3 +1,5 @@
+use ostrel_values::NodeId;
+
 use crate::ShardIndex;
 
 use super::{ClaimId, ExpiryKind};
@@ -35,4 +37,27 @@ pub enum ClaimAnchor {
     Open,
     /// The claim id was answered from this shard; no other holds entries under it.
     Held(ShardIndex),
+}
+
+/// Who made a mark of an anchor: the router that sends the claim. Only the owner of a mark settles it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnchorOwner(String);
+
+impl AnchorOwner {
+    pub fn of_router(router: &NodeId) -> Self {
+        Self(router.to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What opening the anchor of a claim found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnchorOpening {
+    /// The opener now owns the mark, and the shard said this of the claim before.
+    Opened(ClaimAnchor),
+    /// Another owner's send of the claim is on its way: nothing was changed.
+    Occupied,
 }

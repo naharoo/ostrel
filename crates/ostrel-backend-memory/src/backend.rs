@@ -15,9 +15,9 @@ use ostrel_backend::types::{
     Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
 };
 use ostrel_backend::types::{
-    AdmissionPeek, AnchoredClaim, ClaimAnchor, Confirmation, CreditDecision, CreditTaken, Fence,
-    GatedClaim, GatedDispatch, GroupRoom, PlacedAdmission, Placement, QuotaReservation,
-    ReservationRequestId, Reserved, SlotHold, SlotHoldCursor,
+    AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, Confirmation,
+    CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch, GroupRoom, PlacedAdmission,
+    Placement, QuotaReservation, ReservationRequestId, Reserved, SlotHold, SlotHoldCursor,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result, ShardableBackend};
 use ostrel_gateway_proto::identifiers::{
@@ -624,16 +624,21 @@ impl ShardableBackend for MemoryBackend {
     async fn open_claim_anchor(
         &self,
         claim: &AnchoredClaim,
+        _owner: &AnchorOwner,
+        _lease: Duration,
         retention: Duration,
-    ) -> Result<ClaimAnchor> {
+    ) -> Result<AnchorOpening> {
         let (mut state, now) = self.lock_at_now()?;
         let ends_at = anchor_end(now, retention)?;
-        Ok(state.claim_anchors.open(claim, ends_at, now))
+        Ok(AnchorOpening::Opened(
+            state.claim_anchors.open(claim, ends_at, now),
+        ))
     }
 
     async fn settle_claim_anchor(
         &self,
         claim: &AnchoredClaim,
+        _owner: &AnchorOwner,
         to: ClaimAnchor,
         retention: Duration,
     ) -> Result<()> {

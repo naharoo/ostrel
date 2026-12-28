@@ -159,25 +159,41 @@ async fn an_expiry_claim_sent_again_through_another_router_while_its_holder_is_d
 }
 
 mod marks {
-    use ostrel_backend::types::{AnchoredClaim, ClaimAnchor, ClaimId, Registration};
+    use ostrel_backend::types::{
+        AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClaimId, Registration,
+    };
     use ostrel_backend::{Backend, CLAIM_REPLAY_WINDOW, ShardIndex, ShardableBackend};
+    use ostrel_values::NodeId;
 
     use super::*;
     use crate::sharded_test::{pinned_reg_id, workers};
 
     const RETENTION: Duration = CLAIM_REPLAY_WINDOW.saturating_mul(2);
+    const LEASE: Duration = Duration::from_secs(30);
 
     fn claim_of(text: &str) -> AnchoredClaim {
         AnchoredClaim::Invocations(ClaimId::try_from(text).unwrap())
     }
 
+    fn owner() -> AnchorOwner {
+        AnchorOwner::of_router(&NodeId::generate())
+    }
+
+    async fn opened(shard: &Shard, claim: &AnchoredClaim) -> ClaimAnchor {
+        match shard
+            .open_claim_anchor(claim, &owner(), LEASE, RETENTION)
+            .await
+            .unwrap()
+        {
+            AnchorOpening::Opened(anchor) => anchor,
+            AnchorOpening::Occupied => panic!("the mark was occupied"),
+        }
+    }
+
     /// What the anchor shard of `text` says of its claim now; asking marks an absent claim open, which the tests
     /// that read twice undo.
     async fn says(rig: &Gated, anchor: u16, text: &str) -> ClaimAnchor {
-        rig.shard(anchor)
-            .open_claim_anchor(&claim_of(text), RETENTION)
-            .await
-            .unwrap()
+        opened(rig.shard(anchor), &claim_of(text)).await
     }
 
     #[tokio::test]
@@ -246,7 +262,12 @@ mod marks {
         rig.router.register(registration.clone()).await.unwrap();
         let on_first = rig.queue_in(1).await;
         rig.shard(0)
-            .settle_claim_anchor(&claim_of(STARTS_AT_ZERO), ClaimAnchor::Open, RETENTION)
+            .settle_claim_anchor(
+                &claim_of(STARTS_AT_ZERO),
+                &owner(),
+                ClaimAnchor::Open,
+                RETENTION,
+            )
             .await
             .unwrap();
         down(&rig, 3);
@@ -273,6 +294,7 @@ mod marks {
         rig.shard(0)
             .settle_claim_anchor(
                 &claim_of(STARTS_AT_ZERO),
+                &owner(),
                 ClaimAnchor::Held(ShardIndex::new(2)),
                 RETENTION,
             )
@@ -298,6 +320,7 @@ mod marks {
         rig.shard(0)
             .settle_claim_anchor(
                 &claim_of(STARTS_AT_ZERO),
+                &owner(),
                 ClaimAnchor::Held(ShardIndex::new(2)),
                 RETENTION,
             )
@@ -327,13 +350,11 @@ mod marks {
             .unwrap();
 
         assert_eq!(
-            rig.shard(0)
-                .open_claim_anchor(
-                    &AnchoredClaim::Expired(ExpiryKind::Dispatch, claim),
-                    RETENTION
-                )
-                .await
-                .unwrap(),
+            opened(
+                rig.shard(0),
+                &AnchoredClaim::Expired(ExpiryKind::Dispatch, claim)
+            )
+            .await,
             ClaimAnchor::Held(ShardIndex::new(2))
         );
         assert_eq!(says(&rig, 0, STARTS_AT_ZERO).await, ClaimAnchor::Absent);

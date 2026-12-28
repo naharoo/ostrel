@@ -24,9 +24,9 @@ use crate::types::{
     WaitAnswer, WaitEntry, WrappedDek,
 };
 use crate::types::{
-    AdmissionPeek, AnchoredClaim, ClaimAnchor, Confirmation, CreditDecision, CreditTaken, Fence,
-    GatedClaim, GatedDispatch, GroupRoom, PlacedAdmission, Placement, QuotaReservation,
-    ReservationRequestId, Reserved, SlotHold, SlotHoldCursor,
+    AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, Confirmation,
+    CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch, GroupRoom, PlacedAdmission,
+    Placement, QuotaReservation, ReservationRequestId, Reserved, SlotHold, SlotHoldCursor,
 };
 use crate::{Backend, BackendError, Result, ShardableBackend};
 
@@ -534,19 +534,22 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
     async fn open_claim_anchor(
         &self,
         claim: &AnchoredClaim,
+        owner: &AnchorOwner,
+        lease: Duration,
         retention: Duration,
-    ) -> Result<ClaimAnchor> {
-        self.deliver(|| self.inner.open_claim_anchor(claim, retention))
+    ) -> Result<AnchorOpening> {
+        self.deliver(|| self.inner.open_claim_anchor(claim, owner, lease, retention))
             .await
     }
 
     async fn settle_claim_anchor(
         &self,
         claim: &AnchoredClaim,
+        owner: &AnchorOwner,
         to: ClaimAnchor,
         retention: Duration,
     ) -> Result<()> {
-        self.deliver(|| self.inner.settle_claim_anchor(claim, to, retention))
+        self.deliver(|| self.inner.settle_claim_anchor(claim, owner, to, retention))
             .await
     }
 

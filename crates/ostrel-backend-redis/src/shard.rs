@@ -4,10 +4,10 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    AdmissionPeek, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest, Claimed, Confirmation,
-    CreditDecision, CreditTaken, DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim,
-    GatedDispatch, GroupRoom, HoldState, LocalClaim, NewCall, PlacedAdmission, Placement,
-    QuotaReservation, QuotaTerms, ReservationRequestId, Reserved, SessionId, SlotHold,
+    AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest,
+    Claimed, Confirmation, CreditDecision, CreditTaken, DispatchSpec, Expired, ExpiryKind, Fence,
+    GatedClaim, GatedDispatch, GroupRoom, HoldState, LocalClaim, NewCall, PlacedAdmission,
+    Placement, QuotaReservation, QuotaTerms, ReservationRequestId, Reserved, SessionId, SlotHold,
     SlotHoldCursor,
 };
 use ostrel_backend::{BackendError, Result, ShardIndex, ShardableBackend};
@@ -371,8 +371,10 @@ impl ShardableBackend for RedisBackend {
     async fn open_claim_anchor(
         &self,
         claim: &AnchoredClaim,
+        _owner: &AnchorOwner,
+        _lease: Duration,
         retention: Duration,
-    ) -> Result<ClaimAnchor> {
+    ) -> Result<AnchorOpening> {
         let retention = ttl(retention)?;
         let args = ScriptArgs::new().text(claim.key()).text(retention.micros());
         let mut reply = self.step(ScriptName::OpenClaimAnchor, args).await?;
@@ -384,12 +386,13 @@ impl ShardableBackend for RedisBackend {
             "retention_unusable" => return Err(unusable("retention of the claim anchor")),
             _ => return Err(reply.unknown_tag(&tag)),
         };
-        reply.finish().map(|()| anchor)
+        reply.finish().map(|()| AnchorOpening::Opened(anchor))
     }
 
     async fn settle_claim_anchor(
         &self,
         claim: &AnchoredClaim,
+        _owner: &AnchorOwner,
         to: ClaimAnchor,
         retention: Duration,
     ) -> Result<()> {

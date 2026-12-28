@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use crate::types::{AnchoredClaim, ClaimAnchor, ClaimId};
-use crate::{CLAIM_REPLAY_WINDOW, Result, ShardIndex, ShardableBackend};
+use crate::types::{AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClaimId};
+use crate::{BackendError, CLAIM_REPLAY_WINDOW, Result, ShardIndex, ShardableBackend};
 
 use super::ShardedBackend;
 use super::claim_start::start_shard;
@@ -10,6 +10,10 @@ use super::claim_start::start_shard;
 /// How long the shard that anchors a claim id keeps its mark: longer than the claim is replayable, because the mark
 /// is made before the claim is.
 pub(super) const CLAIM_ANCHOR_RETENTION: Duration = CLAIM_REPLAY_WINDOW.saturating_mul(2);
+
+/// How long a send holds the mark of its claim id before another owner's send may take it over: longer than a send
+/// takes, so that a send that never settled blocks a resend for no longer than this.
+pub(super) const CLAIM_ANCHOR_LEASE: Duration = Duration::from_secs(30);
 
 /// The shards that may hold entries under a claim id, and so must answer before a claim of that id goes on.
 #[derive(Debug, Default)]
@@ -54,14 +58,31 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     /// What the anchor shard says of the claim, marking it begun where it says nothing. A shard that gives no
     /// definite answer refuses the claim: its entries may be on any shard.
     pub(super) async fn open_anchor(&self, claim: &AnchoredClaim) -> Result<ClaimAnchor> {
-        self.at(self.anchor_of(claim.claim_id()))?
-            .open_claim_anchor(claim, CLAIM_ANCHOR_RETENTION)
-            .await
+        let opening = self
+            .at(self.anchor_of(claim.claim_id()))?
+            .open_claim_anchor(
+                claim,
+                &AnchorOwner::of_router(&self.router),
+                CLAIM_ANCHOR_LEASE,
+                CLAIM_ANCHOR_RETENTION,
+            )
+            .await?;
+        match opening {
+            AnchorOpening::Opened(anchor) => Ok(anchor),
+            AnchorOpening::Occupied => Err(BackendError::NotExecuted {
+                source: "another send of the claim id is on its way".into(),
+            }),
+        }
     }
 
     pub(super) async fn set_anchor(&self, claim: &AnchoredClaim, to: ClaimAnchor) -> Result<()> {
         self.at(self.anchor_of(claim.claim_id()))?
-            .settle_claim_anchor(claim, to, CLAIM_ANCHOR_RETENTION)
+            .settle_claim_anchor(
+                claim,
+                &AnchorOwner::of_router(&self.router),
+                to,
+                CLAIM_ANCHOR_RETENTION,
+            )
             .await
     }
 
@@ -75,11 +96,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
 
     /// Settles the anchor of a claim that ended in `error`: when the error proves nothing was executed, no shard
     /// holds entries under the claim id and the mark is removed.
-    pub(super) async fn settle_anchor_after(
-        &self,
-        claim: &AnchoredClaim,
-        error: &crate::BackendError,
-    ) {
+    pub(super) async fn settle_anchor_after(&self, claim: &AnchoredClaim, error: &BackendError) {
         if error.proves_not_executed() {
             self.settle_anchor(claim, ClaimAnchor::Absent).await;
         }
