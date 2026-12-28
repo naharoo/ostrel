@@ -25,6 +25,17 @@ fn up(rig: &Gated, shard: u16) {
 }
 
 impl Gated {
+    /// A registration whose credits are kept on a shard other than `shard`, so that a claim for it does not need
+    /// that shard.
+    fn workers_kept_off(&self, shard: u16) -> ostrel_backend::types::Registration {
+        loop {
+            let candidate = workers();
+            if self.router.shard_of_credits(&candidate.reg_id).get() != shard {
+                return candidate;
+            }
+        }
+    }
+
     async fn admit_in(&self, shard: u16) -> CallId {
         let call = self.call_in(shard, Vec::new());
         let id = call.call_id;
@@ -47,7 +58,7 @@ impl Gated {
 #[tokio::test]
 async fn a_claim_sent_again_is_answered_what_it_took_though_a_shard_it_skipped_has_work_now() {
     let rig = gated();
-    let registration = workers();
+    let registration = rig.workers_kept_off(2);
     rig.router.register(registration.clone()).await.unwrap();
     let on_third = rig.queue_in(3).await;
     down(&rig, 2);
