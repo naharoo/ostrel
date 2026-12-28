@@ -2,6 +2,7 @@
 //! flags its admission carried says, so that a node reads the record of a call that ended for its spans only when
 //! its trace is sampled. Every scenario compares the first answer with the answer to the same request sent again.
 
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::AttemptRef;
@@ -58,7 +59,7 @@ pub(super) async fn admitted_with<B: Backend>(
         backend
             .dispatch(
                 &call.call_id,
-                broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline),
+                broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline()),
             )
             .await?;
         backend
@@ -72,7 +73,7 @@ pub(super) async fn admitted_with<B: Backend>(
         backend
             .dispatch(
                 &call.call_id,
-                dispatch_to(&group("billing-eu"), call.deadline),
+                dispatch_to(&group("billing-eu"), call.deadline()),
             )
             .await?;
         backend

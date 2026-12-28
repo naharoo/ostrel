@@ -1,6 +1,7 @@
 //! The call deadline and the pending end of another attempt of one branch of a Broadcast: the branch is told the
 //! outcome the call deadline decides, and a result its responder produced is never thrown away for it.
 
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
@@ -58,7 +59,7 @@ impl Standing {
             AnotherEnd::QueueExpired(_) => later(retry_at, QUEUE_WAIT),
             AnotherEnd::HandlerFailed
             | AnotherEnd::LeaseLost
-            | AnotherEnd::RetryableErrorWithNoRetryLeft => fleet.call.deadline,
+            | AnotherEnd::RetryableErrorWithNoRetryLeft => fleet.call.deadline(),
         };
         let dispatched = backend
             .dispatch(&fleet.call_id(), retry_branch("eu", 2, queue_expires_at))
@@ -167,7 +168,7 @@ async fn assert_both_orders_end_with<F: BackendFactory>(
             let fixture = ConformanceFixture::new(factory).await?;
             let backend = fixture.backend();
             let standing = Standing::with(&fixture, end).await?;
-            let deadline = standing.fleet.call.deadline;
+            let deadline = standing.fleet.call.deadline();
             let (now, when) = if after_the_deadline {
                 (later(deadline, AFTER_THE_DEADLINE), "after the deadline")
             } else {
@@ -251,7 +252,7 @@ pub async fn f318_one_microsecond_before_the_call_deadline_the_end_of_the_stoppi
         let standing = Standing::with(&fixture, end).await?;
         fixture
             .clock()
-            .set(earlier(standing.fleet.call.deadline, ONE_MICROSECOND))?;
+            .set(earlier(standing.fleet.call.deadline(), ONE_MICROSECOND))?;
 
         assert_eq!(
             standing
@@ -262,7 +263,7 @@ pub async fn f318_one_microsecond_before_the_call_deadline_the_end_of_the_stoppi
             end.what()
         );
         assert!(
-            standing.retry_at < standing.fleet.call.deadline,
+            standing.retry_at < standing.fleet.call.deadline(),
             "the retry was before the deadline"
         );
     }

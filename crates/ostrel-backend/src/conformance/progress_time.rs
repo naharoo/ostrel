@@ -1,5 +1,6 @@
 //! The time of a progress report: the Backend's own, as it records the report.
 
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::ostrel::gateway::v1::Progress;
@@ -251,7 +252,7 @@ pub async fn f279_a_report_id_of_one_attempt_is_a_new_report_on_the_next_attempt
             &running.attempt(),
             app_error(true),
             Next::Redeliver {
-                queue_expires_at: running.call.deadline,
+                queue_expires_at: running.call.deadline(),
                 span_id: span_id("the second attempt"),
             },
         )

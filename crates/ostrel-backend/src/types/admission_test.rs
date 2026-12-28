@@ -44,7 +44,7 @@ fn call() -> NewCall {
             ..CallRecordInit::default()
         },
         forwarded_token: None,
-        deadline: Ts::try_from(2_000_000).unwrap(),
+        timeout: Duration::from_secs(2),
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),

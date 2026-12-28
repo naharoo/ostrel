@@ -194,6 +194,29 @@ impl ExpiryState {
         Ok(entries)
     }
 
+    /// The entries the live claim `claim_id` still holds, with nothing changed; `None` when it has no live claim.
+    pub(crate) fn replay(
+        &mut self,
+        claim_id: &ClaimId,
+        kind: ExpiryKind,
+        now: Ts,
+        batch: NonZeroU32,
+        claim_ttl: Duration,
+    ) -> Result<Option<Vec<Expired>>, ClaimIdReused> {
+        self.claims.retain(|_, live| live.hidden_until > now);
+        let Some(live) = self.claims.get(&(kind, claim_id.clone())) else {
+            return Ok(None);
+        };
+        if live.batch != batch || live.claim_ttl != claim_ttl {
+            return Err(ClaimIdReused);
+        }
+        Ok(Some(
+            self.indexes
+                .get(&kind)
+                .map_or_default(|index| index.held_by(claim_id)),
+        ))
+    }
+
     /// Makes due at `now` the entries the live claim `claim_id` still holds, and forgets the claim.
     pub(crate) fn release(&mut self, kind: ExpiryKind, claim_id: &ClaimId, now: Ts) {
         let Some(live) = self.claims.remove(&(kind, claim_id.clone())) else {

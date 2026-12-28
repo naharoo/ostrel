@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use ostrel_gateway_proto::identifiers::CallId;
 
+use crate::types::QuotaCheck;
 use crate::{Backend, BoxError, ManualClock};
 
 /// Creates the Backends the conformance suite runs against: a new one, without state, for every test.
@@ -27,6 +28,13 @@ pub trait BackendFactory: Sync {
     /// one that does not.
     fn publishes_notifications(&self) -> bool {
         true
+    }
+
+    /// The catalogue tests, by their test names, this factory does not run yet: each is a known gap with a cause
+    /// the factory's owner has recorded, and leaves the list when the cause is gone. A test that is listed counts
+    /// as run in the suite's totals, so the list stays short and is read in review.
+    fn deferred(&self) -> &'static [&'static str] {
+        &[]
     }
 
     /// A new Backend like [`Self::create`]'s whose layout was never set up, for the one test that sets it up
@@ -65,6 +73,76 @@ pub trait BackendFactory: Sync {
         let _ = (backend, call_id, facts);
         std::future::ready(Err(
             "this factory cannot forget the facts of a status".into()
+        ))
+    }
+
+    /// How many shards the Backends this makes have. The tests of what several shards do, a shard that is down, a
+    /// shard whose clock is not the others' and a reservation, run on a factory of two or more and are a pass
+    /// of nothing on one.
+    fn shard_count(&self) -> u16 {
+        1
+    }
+
+    /// Whether the clocks of this factory's shards read different times from the start. A suite that runs on
+    /// such a factory takes the times a call's shard stamped as the times the call was admitted at, so that
+    /// every absolute a test then sends is derived from a time the shard that holds the call returned.
+    fn clocks_apart(&self) -> bool {
+        false
+    }
+
+    /// Makes every operation routed to `shard` of `backend` fail as not executed, as a dead connection does,
+    /// until [`Self::restore_shard`].
+    fn fail_shard(
+        &self,
+        backend: &Self::Backend,
+        shard: u16,
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        let _ = (backend, shard);
+        std::future::ready(Err("this factory cannot take a shard down".into()))
+    }
+
+    /// Lets `shard` of `backend` answer again after [`Self::fail_shard`].
+    fn restore_shard(
+        &self,
+        backend: &Self::Backend,
+        shard: u16,
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        let _ = (backend, shard);
+        std::future::ready(Err("this factory cannot bring a shard back".into()))
+    }
+
+    /// Sets the clock of `shard` of `backend` `micros` ahead of the clock the tests move, or behind it when
+    /// negative, and keeps it there as that clock moves.
+    fn skew_shard_clock(
+        &self,
+        backend: &Self::Backend,
+        shard: u16,
+        micros: i64,
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        let _ = (backend, shard, micros);
+        std::future::ready(Err("this factory cannot skew the clock of a shard".into()))
+    }
+
+    /// Takes the reservation of `quota` for `holder` on the shard that enforces it and does nothing else, as a
+    /// node that died between the two steps of an admission leaves it.
+    fn strand_reservation(
+        &self,
+        backend: &Self::Backend,
+        holder: &CallId,
+        quota: &QuotaCheck,
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        let _ = (backend, holder, quota);
+        std::future::ready(Err("this factory cannot strand a reservation".into()))
+    }
+
+    /// How many lapsed reservations `backend` has taken back.
+    fn reclaimed_reservations(
+        &self,
+        backend: &Self::Backend,
+    ) -> impl Future<Output = Result<u64, BoxError>> + Send {
+        let _ = backend;
+        std::future::ready(Err(
+            "this factory does not count reclaimed reservations".into()
         ))
     }
 }

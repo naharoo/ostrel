@@ -43,6 +43,6 @@
 - R1. Calls are addressed by `call_id`, never by connection. Any node can serve any step of any call.
 - R2. Nodes never talk to each other directly. All coordination goes through the backend (state + notifications).
 - R3. Notifications are hints. Every waiting component also polls ([§22.4](22-clustering-reapers.md)) and MUST converge without notifications.
-- R4. Time comparisons for expiry happen inside the backend using the backend's clock ([§19.2](19-backend-abstraction.md)).
+- R4. Time comparisons for expiry happen inside the backend using the backend's clock ([§19.2](19-backend-abstraction.md)). With more than one shard each shard has its own clock: a time is stamped on the shard that stores it, from a duration, or derived from a time that same shard returned, and no transition compares times read from two shards.
 - R5. The core owns policy; the backend owns state.
 - R6. Every request is fully authenticated, authorized and validated before any backend write except rate-limit accounting.

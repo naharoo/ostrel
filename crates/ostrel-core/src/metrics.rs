@@ -453,6 +453,16 @@ fn unconfirmed_admissions_counter(registry: &mut Registry) -> Counter {
     unconfirmed
 }
 
+fn quota_reservations_reclaimed_counter(registry: &mut Registry) -> Counter {
+    let reclaimed = Counter::default();
+    registry.register(
+        "ostrel_quota_reservations_reclaimed",
+        "Reservations of a quota that lapsed without a confirmation and whose call was never admitted, taken back",
+        reclaimed.clone(),
+    );
+    reclaimed
+}
+
 fn open_gauges(registry: &mut Registry) -> (Family<ListenerLabels, Gauge>, Gauge) {
     let connections = Family::<ListenerLabels, Gauge>::default();
     registry.register(
@@ -549,6 +559,7 @@ pub struct Metrics {
     backend_requests: HistogramFamily<MethodLabels>,
     backend_errors: Family<MethodFailureLabels, Counter>,
     registry_invalid_ops: Gauge,
+    quota_reservations_reclaimed: Counter,
     connections: Family<ListenerLabels, Gauge>,
     listener_gauges: Mutex<BTreeMap<String, Gauge>>,
     sessions: Gauge,
@@ -579,11 +590,9 @@ impl Metrics {
         let backend_requests =
             Family::new_with_constructor(request_duration_histogram as fn() -> DurationHistogram);
         let backend_errors = Family::default();
-        let reaper_claims = Family::default();
-        let reaper_passes = Family::default();
-        let sweeper_passes = Family::default();
         let kms_requests = kms_counter(&mut registry);
         let registry_invalid_ops = registry_gauges(&mut registry, build);
+        let quota_reservations_reclaimed = quota_reservations_reclaimed_counter(&mut registry);
         let (connections, sessions) = open_gauges(&mut registry);
         let auth_failures = auth_failures_counter(&mut registry);
         let token_throttles = token_throttle_counter(&mut registry);
@@ -616,20 +625,20 @@ impl Metrics {
             "Backend method calls that failed",
             backend_errors.clone(),
         );
-        registry.register(
+        let reaper_claims = counters(
+            &mut registry,
             "ostrel_reaper_claims",
             "Due entries claimed by the reapers of this node",
-            reaper_claims.clone(),
         );
-        registry.register(
+        let reaper_passes = counters(
+            &mut registry,
             "ostrel_reaper_passes",
             "Passes of the reapers of this node that are over: the claim was answered and the entries it claimed were handled",
-            reaper_passes.clone(),
         );
-        registry.register(
+        let sweeper_passes = counters(
+            &mut registry,
             "ostrel_sweeper_passes",
             "Passes of the sweepers of this node that the Backend answered",
-            sweeper_passes.clone(),
         );
         Self {
             housekeeping: HousekeepingCounters::registered(&mut registry),
@@ -654,6 +663,7 @@ impl Metrics {
             backend_requests,
             backend_errors,
             registry_invalid_ops,
+            quota_reservations_reclaimed,
             connections,
             sessions,
             auth_failures,
@@ -968,6 +978,11 @@ impl Metrics {
     /// Shows none of the four sampled gauges.
     pub(crate) fn hide_cluster_counts(&self) {
         self.cluster.hide();
+    }
+
+    /// `count` more reservations of a quota were taken back.
+    pub fn quota_reservations_reclaimed(&self, count: u64) {
+        self.quota_reservations_reclaimed.inc_by(count);
     }
 
     #[expect(

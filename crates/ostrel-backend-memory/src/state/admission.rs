@@ -1,5 +1,10 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{Admission, DedupSpec, ExpiryKind, Made, NewCall, check_time_range};
+use std::time::Duration;
+
+use ostrel_backend::types::{
+    Admission, AdmissionPeek, DedupSpec, ExpiryKind, Fence, Made, NewCall, PlacedAdmission,
+    Placement, check_time_range,
+};
 use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_values::Ts;
 
@@ -14,23 +19,28 @@ use super::time::{TtlError, expires_at};
 pub(crate) enum AdmitError {
     #[error(transparent)]
     Call(#[from] AdmitCallError),
-    #[error("the deadline {deadline} of call {call_id} is beyond the backend time range")]
-    DeadlineBeyondRange { call_id: CallId, deadline: Ts },
+    #[error("the timeout of the call is unusable: {0}")]
+    Timeout(TtlError),
     #[error("the dispatch grace is unusable: {0}")]
     DispatchGrace(#[from] TtlError),
     #[error("the dedup window is unusable: {0}")]
     DedupWindow(TtlError),
+    #[error("the admission of call {call_id} was fenced: the place reserved for it was taken back")]
+    Fenced { call_id: CallId },
 }
 
 impl From<AdmitError> for BackendError {
     fn from(error: AdmitError) -> Self {
         match error {
             AdmitError::Call(call) => call.into(),
-            AdmitError::DeadlineBeyondRange { .. }
-            | AdmitError::DispatchGrace(_)
-            | AdmitError::DedupWindow(_) => Self::Invalid {
+            AdmitError::Fenced { .. } => Self::Conflict {
                 detail: error.to_string(),
             },
+            AdmitError::Timeout(_) | AdmitError::DispatchGrace(_) | AdmitError::DedupWindow(_) => {
+                Self::Invalid {
+                    detail: error.to_string(),
+                }
+            }
         }
     }
 }
@@ -46,15 +56,20 @@ impl State {
     /// refused by any quota, consumes none of them and is stored nowhere.
     pub(crate) fn admit(&mut self, call: NewCall, now: Ts) -> Result<Admission, AdmitError> {
         let call_id = call.call_id;
-        check_time_range(call.deadline).map_err(|beyond| AdmitError::DeadlineBeyondRange {
-            call_id,
-            deadline: beyond.at,
+        let deadline = expires_at(now, call.timeout).map_err(AdmitError::Timeout)?;
+        check_time_range(deadline).map_err(|_beyond| {
+            AdmitError::Timeout(TtlError::EndsBeyondRange {
+                from: now,
+                ttl: call.timeout,
+            })
         })?;
         let dispatch_due = expires_at(now, call.dispatch_grace)?;
-        if self.calls.is_replay(&call, now)? {
+        if let Some((admitted_at, deadline)) = self.calls.replayed_times(&call, now)? {
             return Ok(Admission::Admitted {
                 call_id,
                 made: Made::Replay,
+                admitted_at,
+                deadline,
             });
         }
         if let Some(answer) = self.dedup.answer(&call, now)? {
@@ -68,7 +83,7 @@ impl State {
         let claim = match self.claim_of(&call, &snapshot, now)? {
             Claim::Answered(admission) => {
                 self.quotas.consume_rates(rates);
-                self.dedup.remember(&call, &admission);
+                self.dedup.remember(&call, &admission, deadline);
                 return Ok(admission);
             }
             claim @ (Claim::Holds(_) | Claim::None) => claim,
@@ -81,8 +96,7 @@ impl State {
             return Ok(throttle.into());
         }
         let op = call.op.clone();
-        let deadline = call.deadline;
-        self.calls.admit(call, now)?;
+        self.calls.admit(call, deadline, now)?;
         self.quotas.consume_rates(rates);
         self.quotas.take_slots(&snapshot.quotas, call_id);
         self.expiry
@@ -96,7 +110,77 @@ impl State {
         Ok(Admission::Admitted {
             call_id,
             made: Made::New,
+            admitted_at: now,
+            deadline,
         })
+    }
+
+    /// Admits a call whose quotas were reserved on other shards: refused if its admission was fenced, and, when it
+    /// was to attach to the call that holds its key, not admitted if nobody holds the key any more.
+    pub(crate) fn admit_placed(
+        &mut self,
+        call: NewCall,
+        placement: Placement,
+        now: Ts,
+    ) -> Result<PlacedAdmission, AdmitError> {
+        if self.fences.is_fenced(&call.call_id, now) {
+            return Err(AdmitError::Fenced {
+                call_id: call.call_id,
+            });
+        }
+        if placement == Placement::Attaching
+            && self.peek_admission(&call, now)? == AdmissionPeek::Open
+        {
+            return Ok(PlacedAdmission::KeyFree);
+        }
+        Ok(PlacedAdmission::Admitted(self.admit(call, now)?))
+    }
+
+    /// Whether a record of the call exists; if not, refuses its admission until `retention` has passed.
+    pub(crate) fn fence_admission(
+        &mut self,
+        call_id: &CallId,
+        retention: Duration,
+        now: Ts,
+    ) -> Result<Fence, TtlError> {
+        if self.calls.live(call_id, now).is_some() {
+            return Ok(Fence::Exists);
+        }
+        self.fences
+            .fence(*call_id, expires_at(now, retention)?, now);
+        Ok(Fence::Fenced)
+    }
+
+    /// What admitting `call` would come to as far as quotas are concerned, without changing anything.
+    pub(crate) fn peek_admission(
+        &self,
+        call: &NewCall,
+        now: Ts,
+    ) -> Result<AdmissionPeek, AdmitError> {
+        let call_id = call.call_id;
+        if let Some((admitted_at, deadline)) = self.calls.replayed_times(call, now)? {
+            return Ok(AdmissionPeek::Answered(Admission::Admitted {
+                call_id,
+                made: Made::Replay,
+                admitted_at,
+                deadline,
+            }));
+        }
+        if let Some(answer) = self.dedup.answer(call, now)? {
+            return Ok(AdmissionPeek::Answered(answer));
+        }
+        let Some(spec) = call.dedup else {
+            return Ok(AdmissionPeek::Open);
+        };
+        let calls = &self.calls;
+        Ok(self
+            .dedup
+            .record(&RecordKey::of(&call.op, &spec), now, |held| {
+                calls.live(held, now).is_some()
+            })
+            .map_or(AdmissionPeek::Open, |held| {
+                AdmissionPeek::KeyHeld(held.call_id)
+            }))
     }
 
     /// What the key `call` claims, if any, means for it: nobody holds it, or the call that holds it gives the

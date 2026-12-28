@@ -10,9 +10,10 @@ use crate::state::call_snapshot::CallSnapshotError;
 use super::*;
 use crate::state::dedup::RecordKey;
 use crate::state::test_support::{
-    BEFORE_EXPIRY, DEDUP_KEY, DEDUP_SCOPE, DEDUP_WINDOW_MS, attempt, create, due, idempotent_call,
-    new_call, quoted_call, rate_check, run, slots_check, ts,
+    BEFORE_EXPIRY, DEDUP_KEY, DEDUP_SCOPE, DEDUP_WINDOW_MS, attempt, create, deadline_after, due,
+    idempotent_call, new_call, quoted_call, rate_check, run, slots_check, ts,
 };
+use ostrel_gateway_proto::identifiers::CallId;
 
 #[test]
 fn admitting_stores_the_call_with_its_dispatch_watchdog_and_call_deadline_entries() {
@@ -25,7 +26,9 @@ fn admitting_stores_the_call_with_its_dispatch_watchdog_and_call_deadline_entrie
         admission,
         Admission::Admitted {
             call_id: call.call_id,
-            made: Made::New
+            made: Made::New,
+            admitted_at: ts(10),
+            deadline: deadline_after(&call, ts(10)),
         }
     );
     assert_eq!(
@@ -41,11 +44,11 @@ fn admitting_stores_the_call_with_its_dispatch_watchdog_and_call_deadline_entrie
         vec![ExpirySubject::Call(call.call_id)]
     );
     assert_eq!(
-        due(&mut state, ExpiryKind::CallDeadline, ts(499)),
+        due(&mut state, ExpiryKind::CallDeadline, ts(509)),
         Vec::new()
     );
     assert_eq!(
-        due(&mut state, ExpiryKind::CallDeadline, ts(500)),
+        due(&mut state, ExpiryKind::CallDeadline, ts(510)),
         vec![ExpirySubject::Call(call.call_id)]
     );
 }
@@ -65,7 +68,9 @@ fn a_replayed_admission_schedules_nothing_again() {
         replay,
         Admission::Admitted {
             call_id: call.call_id,
-            made: Made::Replay
+            made: Made::Replay,
+            admitted_at: ts(10),
+            deadline: deadline_after(&call, ts(10)),
         }
     );
     assert_eq!(
@@ -162,7 +167,9 @@ fn admitting_a_call_that_claims_a_key_makes_a_call_and_an_in_flight_record_it_na
         admission,
         Admission::Admitted {
             call_id: call.call_id,
-            made: Made::New
+            made: Made::New,
+            admitted_at: ts(10),
+            deadline: deadline_after(&call, ts(10)),
         }
     );
     let record = record_of(&state, 11).unwrap();
@@ -271,7 +278,9 @@ fn the_call_that_owns_the_key_sent_again_is_a_replay_that_keeps_its_record() {
         replay,
         Admission::Admitted {
             call_id: original.call_id,
-            made: Made::Replay
+            made: Made::Replay,
+            admitted_at: ts(10),
+            deadline: deadline_after(&original, ts(10)),
         }
     );
     assert_eq!(record_of(&state, 21).unwrap().admitted_at, ts(10));
@@ -422,6 +431,8 @@ fn admitted(call: &NewCall) -> Admission {
     Admission::Admitted {
         call_id: call.call_id,
         made: Made::New,
+        admitted_at: ts(0),
+        deadline: deadline_after(call, ts(0)),
     }
 }
 
@@ -470,7 +481,15 @@ fn the_slot_of_a_call_whose_deadline_completed_it_is_free_again() {
     state.calls.complete_at_deadline(&first.call_id, ts(500));
     let next = quoted_call(&create(), ts(900), quotas());
 
-    assert_eq!(state.admit(next.clone(), ts(600)).unwrap(), admitted(&next));
+    assert_eq!(
+        state.admit(next.clone(), ts(600)).unwrap(),
+        Admission::Admitted {
+            call_id: next.call_id,
+            made: Made::New,
+            admitted_at: ts(600),
+            deadline: deadline_after(&next, ts(600)),
+        }
+    );
 }
 
 #[test]
@@ -526,7 +545,9 @@ fn a_replayed_admission_consumes_no_quota_again() {
         state.admit(call.clone(), ts(0)).unwrap(),
         Admission::Admitted {
             call_id: call.call_id,
-            made: Made::Replay
+            made: Made::Replay,
+            admitted_at: ts(0),
+            deadline: deadline_after(&call, ts(0)),
         }
     );
 

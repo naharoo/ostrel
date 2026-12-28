@@ -658,6 +658,17 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
+    fn quotas_of(
+        &self,
+        op: &OpId,
+        policy: &EffectiveOpPolicy,
+        context: &CallContext<'_>,
+    ) -> Result<Vec<AppliedQuota>, Rejection> {
+        let quotas = applicable_quotas(op, policy, &self.cluster_quotas)
+            .map_err(Rejection::QuotaDefinition)?;
+        resolve_quotas(&quotas, context, self.cel)
+    }
+
     async fn admit_call(
         &self,
         request: &AdmissionRequest,
@@ -697,12 +708,10 @@ impl<'a> AdmissionPipeline<'a> {
         let scope = resolve_scope(&policy, &caller, &op.id, self.cel)?;
         let claim = Claim::of(key, &scope, &payload)?;
         let selection = self.selection(&policy, &context, &tightened)?;
-        let quotas = applicable_quotas(&op.id, &policy, &self.cluster_quotas)
-            .map_err(Rejection::QuotaDefinition)?;
-        let quotas = resolve_quotas(&quotas, &context, self.cel)?;
+        let quotas = self.quotas_of(&op.id, &policy, &context)?;
         let group_limits = group_limits_of(&snapshot)?;
         trail.opening = opening_of(&op, &policy.stream, request);
-        let call_id = CallId::generate();
+        let call_id = call_id_for(claim.as_ref());
         let plan = plan_of(call_id, &snapshot)?;
         let mut new_call = self.new_call(
             request,
@@ -712,7 +721,7 @@ impl<'a> AdmissionPipeline<'a> {
             &metadata,
             scope,
             call_id,
-            deadline,
+            tightened.timeout,
             &selection,
             claim.as_ref(),
         );
@@ -723,6 +732,7 @@ impl<'a> AdmissionPipeline<'a> {
             .admit_with_retries(&op, &quotas, &new_call, &snapshot, deadline)
             .await?;
         self.dedup_observed(&op.id, answer, claim.is_some());
+        let (admitted_at, deadline) = answer.times().unwrap_or((admitted_at, deadline));
         let waits_on = self.joined(answer, call_id, &op).await?;
         if snapshot.log_payloads && !matches!(waits_on, WaitsOn::Joined(_)) {
             log_request_payload(&op, &caller, request, &payload, call_id, new_call.span_id);
@@ -851,7 +861,7 @@ impl<'a> AdmissionPipeline<'a> {
         op: &ResolvedOp,
     ) -> Result<WaitsOn, AdmissionError> {
         match answer {
-            AdmitAnswer::New => Ok(WaitsOn::Own(own)),
+            AdmitAnswer::New { .. } => Ok(WaitsOn::Own(own)),
             AdmitAnswer::Attached {
                 call_id,
                 record_state,
@@ -1136,7 +1146,7 @@ impl<'a> AdmissionPipeline<'a> {
         metadata: &CallMetadata,
         scope: String,
         call_id: CallId,
-        deadline: Ts,
+        timeout: Duration,
         selection: &GroupSelection,
         claim: Option<&Claim>,
     ) -> NewCall {
@@ -1193,7 +1203,7 @@ impl<'a> AdmissionPipeline<'a> {
             op: op.id.clone(),
             record,
             forwarded_token: forwarded_token(snapshot, request),
-            deadline,
+            timeout,
             dispatch_grace: self.housekeeping.dispatch_grace.as_duration(),
             dedup: claim.map(|claim| claim.dedup),
             quotas: Vec::new(),
@@ -1238,6 +1248,13 @@ impl Claim {
         let dedup = DedupSpec::of(scope, key.as_str(), request_hash(request));
         Ok(Some(Self { key, dedup }))
     }
+}
+
+/// A new call id, in the slot of the key the call claims, if it claims one.
+fn call_id_for(claim: Option<&Claim>) -> CallId {
+    claim.map_or_else(CallId::generate, |claim| {
+        CallId::generate_in(claim.dedup.slot())
+    })
 }
 
 /// The key the call claims, from where its op reads it.
@@ -1408,7 +1425,7 @@ impl OpLabels {
 /// key, as a call without one creates no record; none for it otherwise.
 fn dedup_result(answer: AdmitAnswer, claims_key: bool) -> Option<DedupResult> {
     match answer {
-        AdmitAnswer::New => claims_key.then_some(DedupResult::New),
+        AdmitAnswer::New { .. } => claims_key.then_some(DedupResult::New),
         AdmitAnswer::Attached { record_state, .. } => Some(match record_state {
             DedupRecordState::InFlight => DedupResult::Attached,
             DedupRecordState::Completed { cached: true } => DedupResult::Cached,

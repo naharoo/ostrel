@@ -1,4 +1,4 @@
-local call_id, op, init, deadline = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
+local call_id, op, init, timeout = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
 local dispatch_grace, attempt_timeout, progress_interval, stop_grace = ARGV[5], ARGV[6], ARGV[7], ARGV[8]
 local result_retention, tenant, scope, client_id = ARGV[9], ARGV[10], ARGV[11], ARGV[12]
 local dedup, request_hash, dedup_window, max_cached = ARGV[13], ARGV[14], ARGV[15], ARGV[16]
@@ -15,17 +15,24 @@ local trace_id = ARGV[26 + 5 * #quotas]
 local timeout_ms, encrypt = ARGV[27 + 5 * #quotas], ARGV[28 + 5 * #quotas]
 local call = keys.call(call_id)
 local now = backend_now()
-local admitted = redis.call('HMGET', call, 'init', 'deadline', 'dispatch_grace', 'expires_at', 'dedup', 'request_hash')
+local admitted = redis.call('HMGET', call, 'init', 'timeout', 'dispatch_grace', 'expires_at', 'dedup', 'request_hash',
+  'admitted_at', 'deadline')
 if admitted[1] and not has_expired(admitted[4], now) then
-  return {'exists', admitted[1], tonumber(admitted[2]), tonumber(admitted[3]), admitted[5] or '', admitted[6] or ''}
+  return {'exists', admitted[1], tonumber(admitted[2]), tonumber(admitted[3]), admitted[5] or '', admitted[6] or '',
+    tonumber(admitted[7]), tonumber(admitted[8])}
 end
 
 local answer_key = keys.answer(call_id)
-local answer = redis.call('HMGET', answer_key, 'kind', 'call_id', 'state', 'cached', 'init', 'deadline',
+local answer = redis.call('HMGET', answer_key, 'kind', 'call_id', 'state', 'cached', 'init', 'timeout',
   'dispatch_grace', 'request_hash', 'expires_at')
 if answer[1] and not has_expired(answer[9], now) then
   return {'answered', answer[1], answer[2], answer[3], answer[4], answer[5], tonumber(answer[6]), tonumber(answer[7]),
     answer[8]}
+end
+
+local deadline = lease_end(now, tonumber(timeout))
+if not deadline then
+  return {'timeout_beyond_time_range', now}
 end
 
 local rates, throttled = check_rates(quotas, now)
@@ -44,8 +51,8 @@ if dedup ~= '' then
       kind = 'attached'
     end
     redis.call('HSET', answer_key, 'kind', kind, 'call_id', held.call_id, 'state', held.state, 'cached', held.cached,
-      'init', init, 'deadline', deadline, 'dispatch_grace', dispatch_grace, 'request_hash', request_hash,
-      'expires_at', deadline)
+      'init', init, 'timeout', timeout, 'dispatch_grace', dispatch_grace, 'request_hash', request_hash,
+      'expires_at', digits(deadline))
     redis.call('ZADD', keys.dedup_expiry(), deadline, 'answer:' .. call_id)
     set_native_expiry(answer_key, tonumber(deadline))
     consume_rates(rates)
@@ -66,7 +73,7 @@ if throttled then
 end
 local unicast = ''
 purge_call(call_id)
-redis.call('HSET', call, 'op', op, 'init', init, 'admitted_at', digits(now), 'deadline', deadline,
+redis.call('HSET', call, 'op', op, 'init', init, 'admitted_at', digits(now), 'timeout', timeout, 'deadline', digits(deadline),
   'dispatch_grace', dispatch_grace, 'result_retention', result_retention, 'state', 'ADMITTED',
   branch_field(unicast, 'state'), 'ADMITTED', branch_field(unicast, 'current_attempt'), '1', branch_field(unicast, 'begun'), '0',
   branch_field(unicast, 'retries'), '0', branch_field(unicast, 'redeliveries'), '0',
@@ -114,4 +121,4 @@ redis.call('ZADD', keys.calls(), 0, call_id)
 consume_rates(rates)
 take_slots(quotas, call_id, now)
 reconcile_parties(call_id)
-return {'admitted'}
+return {'admitted', now, deadline}

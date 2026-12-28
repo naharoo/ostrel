@@ -627,3 +627,22 @@ fn a_registration_sweep_removes_at_most_its_batch() {
     assert_eq!(membership.sweep(ts(100), batch(1)).len(), 1);
     assert_eq!(membership.sweep(ts(100), batch(1)), Vec::new());
 }
+
+#[test]
+fn settling_a_claim_lowers_what_it_counted_once_and_never_raises_it() {
+    let mut membership = MembershipState::default();
+    let r = registration("s1", "default", &[create()]);
+    membership.register(r.clone(), ts(0)).unwrap();
+    membership
+        .renew(&session("s1"), &[renewal(&r, 5)], ts(10))
+        .unwrap();
+    let claim = ClaimId::try_from("claim-1").unwrap();
+    membership.spend(&r.reg_id, &claim, 4);
+
+    membership.settle(&r.reg_id, &claim, 1);
+    assert_eq!(membership.free_credits_of(&r.reg_id, ts(20)), 4);
+    membership.settle(&r.reg_id, &claim, 1);
+    assert_eq!(membership.free_credits_of(&r.reg_id, ts(20)), 4);
+    membership.settle(&r.reg_id, &claim, 3);
+    assert_eq!(membership.free_credits_of(&r.reg_id, ts(20)), 4);
+}

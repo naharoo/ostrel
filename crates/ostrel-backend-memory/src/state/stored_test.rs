@@ -2,13 +2,13 @@ use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_gateway_proto::ostrel::Dispatch;
 
 use super::*;
-use crate::state::test_support::{create, group, new_call, ts};
+use crate::state::test_support::{create, deadline_after, group, new_call, ts};
 
 fn admitted(dispatch: Dispatch) -> Stored {
     let mut call = new_call(&create(), ts(10_000));
     call.record.policy.as_mut().unwrap().dispatch = dispatch.into();
     let snapshot = CallSnapshot::parse(&call).unwrap();
-    Stored::admit(call, snapshot, ts(0))
+    Stored::admit(call.clone(), snapshot, deadline_after(&call, ts(0)), ts(0))
 }
 
 #[test]

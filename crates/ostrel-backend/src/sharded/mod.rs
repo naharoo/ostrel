@@ -1,0 +1,208 @@
+//! A Backend made of several shards, each an independent Backend of its own, behind one `Backend`.
+
+mod backend;
+mod claim_start;
+mod counts;
+mod credits;
+mod events;
+mod group_limits;
+mod layout_agreement;
+mod listing;
+mod reservation;
+mod routes;
+#[cfg(feature = "conformance")]
+pub(crate) use routes::slot_of_key;
+mod tagged;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicU64, AtomicUsize};
+use std::sync::{Mutex, PoisonError};
+
+use ostrel_gateway_proto::identifiers::{CallId, Slot};
+use ostrel_values::NodeId;
+pub use reservation::RESERVATION_LEASE;
+
+use crate::types::{Capabilities, ClaimId, SlotHoldCursor};
+use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend, SlotMap};
+
+/// What the router can promise: a feature only when every shard has it, and the smallest payload any shard keeps.
+fn what_every_shard_has(shards: impl Iterator<Item = Capabilities>) -> Capabilities {
+    shards
+        .reduce(|all, one| Capabilities {
+            native_expiry: all.native_expiry && one.native_expiry,
+            notifications: all.notifications && one.notifications,
+            durable: all.durable && one.durable,
+            multi_node: all.multi_node && one.multi_node,
+            max_value_bytes: all.max_value_bytes.min(one.max_value_bytes),
+        })
+        .unwrap_or(Capabilities {
+            native_expiry: false,
+            notifications: false,
+            durable: false,
+            multi_node: false,
+            max_value_bytes: 0,
+        })
+}
+
+/// The shards of a deployment, one Backend each, in the order of their indices, and the map that says which
+/// shard holds which slot.
+#[derive(Debug)]
+pub struct ShardedBackend<B> {
+    map: SlotMap,
+    shards: Vec<B>,
+    capabilities: Capabilities,
+    reclaimed: AtomicU64,
+    router: NodeId,
+    requests: AtomicU64,
+    sweep_start: AtomicUsize,
+    making: Mutex<BTreeSet<ClaimId>>,
+    holders: Mutex<Holders>,
+    hold_cursors: Mutex<Vec<Option<SlotHoldCursor>>>,
+}
+
+/// How many claim ids a router remembers the shard of; the oldest is forgotten first.
+const HOLDERS_KEPT: usize = 8192;
+
+/// The shard each recent claim id was answered from, in the order they were remembered.
+#[derive(Debug, Default)]
+struct Holders {
+    by_claim: BTreeMap<ClaimId, ShardIndex>,
+    oldest_first: VecDeque<ClaimId>,
+}
+
+struct MakingClaim<'a> {
+    making: &'a Mutex<BTreeSet<ClaimId>>,
+    claim_id: ClaimId,
+}
+
+impl Drop for MakingClaim<'_> {
+    fn drop(&mut self) {
+        self.making
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.claim_id);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ShardedBackendError {
+    #[error("the slot map has {expected} shards and {found} backends were given")]
+    ShardCount { expected: u16, found: usize },
+}
+
+impl<B: ShardableBackend> ShardedBackend<B> {
+    /// # Errors
+    ///
+    /// [`ShardedBackendError::ShardCount`] when `shards` is not one Backend for every shard of `map`.
+    pub fn new(map: SlotMap, shards: Vec<B>) -> std::result::Result<Self, ShardedBackendError> {
+        let expected = map.shard_count().get();
+        let expected_shards = usize::from(expected);
+        if shards.len() != usize::from(expected) {
+            return Err(ShardedBackendError::ShardCount {
+                expected,
+                found: shards.len(),
+            });
+        }
+        let capabilities = what_every_shard_has(shards.iter().map(Backend::capabilities).copied());
+        Ok(Self {
+            map,
+            shards,
+            capabilities,
+            reclaimed: AtomicU64::new(0),
+            router: NodeId::generate(),
+            requests: AtomicU64::new(0),
+            sweep_start: AtomicUsize::new(0),
+            making: Mutex::new(BTreeSet::new()),
+            holders: Mutex::new(Holders::default()),
+            hold_cursors: Mutex::new(vec![None; expected_shards]),
+        })
+    }
+
+    pub fn shard(&self, index: ShardIndex) -> Option<&B> {
+        self.shards.get(usize::from(index.get()))
+    }
+
+    pub fn map(&self) -> SlotMap {
+        self.map
+    }
+
+    fn at(&self, index: ShardIndex) -> Result<&B> {
+        self.shard(index).ok_or_else(|| BackendError::Internal {
+            source: format!("the router has no shard {index}").into(),
+        })
+    }
+
+    fn of_slot(&self, slot: Slot) -> Result<&B> {
+        self.at(self.map.shard_of(slot))
+    }
+
+    fn of_call(&self, call_id: &CallId) -> Result<&B> {
+        self.of_slot(call_id.slot())
+    }
+
+    fn home(&self) -> Result<&B> {
+        self.at(self.map.home_shard())
+    }
+
+    fn hold_cursor(&self, shard: usize) -> Option<SlotHoldCursor> {
+        self.hold_cursors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(shard)
+            .copied()
+            .flatten()
+    }
+
+    fn set_hold_cursor(&self, shard: usize, cursor: Option<SlotHoldCursor>) {
+        if let Some(held) = self
+            .hold_cursors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(shard)
+        {
+            *held = cursor;
+        }
+    }
+
+    /// Marks the claim id as being made by this router until the returned guard drops. A claim sent again while its
+    /// first send is still on its way is refused: that send may yet land on a shard the resend would pass, and an id
+    /// never holds entries on two shards.
+    fn making_claim(&self, claim_id: &ClaimId) -> Result<MakingClaim<'_>> {
+        let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+        if !making.insert(claim_id.clone()) {
+            return Err(BackendError::NotExecuted {
+                source: format!("claim {claim_id} is still being made").into(),
+            });
+        }
+        Ok(MakingClaim {
+            making: &self.making,
+            claim_id: claim_id.clone(),
+        })
+    }
+
+    fn holder_of(&self, claim_id: &ClaimId) -> Option<ShardIndex> {
+        let holders = self.holders.lock().unwrap_or_else(PoisonError::into_inner);
+        holders.by_claim.get(claim_id).copied()
+    }
+
+    fn remember_holder(&self, claim_id: &ClaimId, shard: ShardIndex) {
+        let mut holders = self.holders.lock().unwrap_or_else(PoisonError::into_inner);
+        if holders.by_claim.insert(claim_id.clone(), shard).is_none() {
+            holders.oldest_first.push_back(claim_id.clone());
+            if holders.oldest_first.len() > HOLDERS_KEPT
+                && let Some(forgotten) = holders.oldest_first.pop_front()
+            {
+                holders.by_claim.remove(&forgotten);
+            }
+        }
+    }
+
+    fn only_shard(&self) -> bool {
+        self.shards.len() == 1
+    }
+}
+
+#[cfg(test)]
+#[path = "capabilities_test.rs"]
+mod capabilities_test;

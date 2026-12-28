@@ -14,8 +14,15 @@ use ostrel_backend::types::{
     SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
     Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
 };
-use ostrel_backend::{Backend, BackendError, Clock, Result};
-use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
+use ostrel_backend::types::{
+    AdmissionPeek, Confirmation, CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch,
+    GroupRoom, PlacedAdmission, Placement, QuotaReservation, ReservationRequestId, Reserved,
+    SlotHold, SlotHoldCursor,
+};
+use ostrel_backend::{Backend, BackendError, Clock, Result, ShardableBackend};
+use ostrel_gateway_proto::identifiers::{
+    AttemptRef, CallId, ContractPackage, GroupName, OpId, RegId,
+};
 use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
 use ostrel_values::{DekId, NodeId, Ts};
 
@@ -447,6 +454,193 @@ impl Backend for MemoryBackend {
     async fn audit(&self, f: AuditFilter, page: Page) -> Result<Paged<AuditEvent>> {
         let (state, now) = self.lock_at_now()?;
         Ok(state.audit.list(&f, &page, now)?)
+    }
+}
+
+#[async_trait::async_trait]
+impl ShardableBackend for MemoryBackend {
+    async fn reserve_quota(&self, r: QuotaReservation) -> Result<Reserved> {
+        let (mut state, now) = self.lock_at_now()?;
+        let State {
+            reservations,
+            quotas,
+            ..
+        } = &mut *state;
+        reservations
+            .reserve(quotas, &r, now)
+            .map_err(|error| BackendError::Invalid {
+                detail: format!("the lease of the reservation is unusable: {error}"),
+            })
+    }
+
+    async fn confirm_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<Confirmation> {
+        Ok(self.lock()?.reservations.confirm(&key_hash, holder))
+    }
+
+    async fn release_quota(
+        &self,
+        key_hash: [u8; 32],
+        holder: &CallId,
+        request: &ReservationRequestId,
+    ) -> Result<bool> {
+        let mut state = self.lock()?;
+        let State {
+            reservations,
+            quotas,
+            ..
+        } = &mut *state;
+        Ok(reservations.release(quotas, &key_hash, holder, request))
+    }
+
+    async fn free_place(&self, key_hash: [u8; 32], holder: &CallId) -> Result<bool> {
+        let mut state = self.lock()?;
+        let State {
+            reservations,
+            quotas,
+            ..
+        } = &mut *state;
+        Ok(reservations.free(quotas, &key_hash, holder))
+    }
+
+    async fn slot_holds(&self, after: Option<SlotHoldCursor>, batch: u32) -> Result<Vec<SlotHold>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state
+            .reservations
+            .slot_holds(after, usize::try_from(batch).unwrap_or(usize::MAX), now))
+    }
+
+    async fn peek_admission(&self, c: &NewCall) -> Result<AdmissionPeek> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.peek_admission(c, now)?)
+    }
+
+    async fn admit_placed(&self, c: NewCall, placement: Placement) -> Result<PlacedAdmission> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.admit_placed(c, placement, now)?)
+    }
+
+    async fn fence_admission(&self, call_id: &CallId, retention: Duration) -> Result<Fence> {
+        let (mut state, now) = self.lock_at_now()?;
+        state
+            .fence_admission(call_id, retention, now)
+            .map_err(|error| BackendError::Invalid {
+                detail: format!("the retention of the fence is unusable: {error}"),
+            })
+    }
+
+    async fn take_credit(
+        &self,
+        reg_id: &RegId,
+        session: &SessionId,
+        claim_id: &ClaimId,
+    ) -> Result<CreditTaken> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.membership.take_credit(reg_id, session, claim_id, now))
+    }
+
+    async fn give_credit(&self, reg_id: &RegId, claim_id: &ClaimId) -> Result<()> {
+        self.lock()?.membership.give_credit(reg_id, claim_id);
+        Ok(())
+    }
+
+    async fn settle_credits(
+        &self,
+        reg_id: &RegId,
+        claim_id: &ClaimId,
+        invocations: u32,
+    ) -> Result<()> {
+        self.lock()?
+            .membership
+            .settle(reg_id, claim_id, invocations);
+        Ok(())
+    }
+
+    async fn spend_credits(
+        &self,
+        reg_id: &RegId,
+        claim_id: &ClaimId,
+        invocations: u32,
+    ) -> Result<()> {
+        self.lock()?.membership.spend(reg_id, claim_id, invocations);
+        Ok(())
+    }
+
+    async fn free_credits(&self, reg_ids: &[RegId]) -> Result<Vec<u32>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(reg_ids
+            .iter()
+            .map(|reg_id| state.membership.free_credits_of(reg_id, now))
+            .collect())
+    }
+
+    async fn dispatch_and_claim_gated(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+        credit: Option<CreditDecision>,
+        room: &GroupRoom,
+    ) -> Result<GatedDispatch> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.dispatch_and_claim_gated(call, &d, &claim, credit, Some(&room.at(now)), now)?)
+    }
+
+    async fn claim_invocations_gated(
+        &self,
+        c: ClaimRequest,
+        room: &GroupRoom,
+    ) -> Result<GatedClaim> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.claim_gated(c, Some(&room.at(now)), now)?)
+    }
+
+    async fn group_running(&self, op: &OpId, group: &GroupName) -> Result<u32> {
+        let (state, now) = self.lock_at_now()?;
+        let running = state
+            .places
+            .running(op, group, |held| state.calls.holds_group_place(held, now));
+        Ok(u32::try_from(running).unwrap_or(u32::MAX))
+    }
+
+    async fn lock_group(
+        &self,
+        op: &OpId,
+        group: &GroupName,
+        holder: &ClaimId,
+        lease: Duration,
+    ) -> Result<bool> {
+        let (mut state, now) = self.lock_at_now()?;
+        let lapses_at = expires_at(now, lease).map_err(|error| BackendError::Invalid {
+            detail: format!("the lease of the group lock is unusable: {error}"),
+        })?;
+        Ok(state.group_locks.lock(op, group, holder, lapses_at, now))
+    }
+
+    async fn unlock_group(&self, op: &OpId, group: &GroupName, holder: &ClaimId) -> Result<()> {
+        self.lock()?.group_locks.unlock(op, group, holder);
+        Ok(())
+    }
+
+    async fn replay_claim(&self, c: &ClaimRequest) -> Result<Option<Claimed>> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.replay_of(c, now)?)
+    }
+
+    async fn replay_expired(
+        &self,
+        claim_id: &ClaimId,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Option<Vec<Expired>>> {
+        let batch = positive_batch(batch, "a claim of expired entries")?;
+        let (mut state, now) = self.lock_at_now()?;
+        state
+            .expiry
+            .replay(claim_id, kind, now, batch, claim_ttl)
+            .map_err(|ClaimIdReused| BackendError::Invalid {
+                detail: "a claim id was sent again with another batch or claim ttl".to_owned(),
+            })
     }
 }
 

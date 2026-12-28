@@ -1,3 +1,4 @@
+use crate::conformance::samples::SampleDeadline as _;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -121,7 +122,7 @@ pub async fn f395_a_call_is_in_flight_from_its_admission_until_every_way_it_can_
         "a cancel of a call nobody claimed ends it at once"
     );
 
-    fixture.clock().set(third.deadline)?;
+    fixture.clock().set(third.deadline())?;
     backend.resolve(resolved_at_deadline(third.call_id)).await?;
     assert_eq!(
         flight().await?,
@@ -283,7 +284,7 @@ pub async fn f397_a_queue_holds_an_invocation_from_its_dispatch_until_a_claim_a_
         "a queue expiry that ends the call deletes its invocation, and an emptied queue has no entry"
     );
 
-    fixture.clock().set(elsewhere.deadline)?;
+    fixture.clock().set(elsewhere.deadline())?;
     for call in [&elsewhere, &unassigned] {
         backend.resolve(resolved_at_deadline(call.call_id)).await?;
     }
@@ -501,7 +502,7 @@ pub async fn f400_a_broadcast_is_one_call_in_flight_and_one_invocation_in_the_qu
     backend
         .dispatch(
             &call.call_id,
-            broadcast_to(&["blue", "green"], Some(CollectRule::All), call.deadline),
+            broadcast_to(&["blue", "green"], Some(CollectRule::All), call.deadline()),
         )
         .await?;
     let started = counts(backend).await?;
@@ -666,7 +667,7 @@ pub async fn f402_a_retry_and_a_redelivery_keep_the_call_in_flight_and_queue_the
     let dispatched = backend
         .dispatch(
             &retried.call_id(),
-            super::retrying::dispatch_attempt(2, retried.call.deadline),
+            super::retrying::dispatch_attempt(2, retried.call.deadline()),
         )
         .await?;
     assert!(
@@ -717,7 +718,7 @@ pub async fn f403_a_broadcast_whose_collect_policy_is_satisfied_ends_and_empties
             broadcast_to(
                 &["blue", "green"],
                 Some(CollectRule::FirstOk),
-                call.deadline,
+                call.deadline(),
             ),
         )
         .await?;

@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::{Notify, watch};
@@ -14,6 +14,7 @@ use crate::types::{ExpiryId, ExpiryKind, SweepKind};
 pub struct Faults {
     plan: Mutex<FaultPlan>,
     clock_still: tokio::sync::Mutex<()>,
+    follows_stamped_times: AtomicBool,
 }
 
 #[derive(Debug, Default)]
@@ -26,6 +27,12 @@ struct FaultPlan {
     subscription_hold: Option<Arc<Hold>>,
     audit_hold: Option<Arc<Hold>>,
     record_read_hold: Option<Arc<Hold>>,
+    admission_hold: Option<Arc<Hold>>,
+    group_count_hold: Option<Arc<Hold>>,
+    limited_step_hold: Option<Arc<Hold>>,
+    failed_admissions: u32,
+    lost_step_answers: u32,
+    lost_limited_step_answers: u32,
     pass_holds: BTreeMap<PassOf, Arc<Hold>>,
     pass_blocks: BTreeMap<PassOf, Arc<Block>>,
     pass_panics: BTreeMap<PassOf, u32>,
@@ -202,6 +209,8 @@ impl Drop for Waiting<'_> {
 pub enum InjectedFault {
     #[error("the backend is unavailable (injected fault)")]
     Unavailable,
+    #[error("the answer was lost on its way back (injected fault)")]
+    AnswerLost,
 }
 
 /// How the next call reaches the wrapped Backend.
@@ -229,6 +238,16 @@ pub(crate) enum NotificationDelivery {
 }
 
 impl Faults {
+    /// From now on the time a sample call is admitted at is the time its admission answered, not the time the
+    /// test set: for Backends whose shards do not read one clock.
+    pub fn follow_stamped_times(&self) {
+        self.follows_stamped_times.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn follows_stamped_times(&self) -> bool {
+        self.follows_stamped_times.load(Ordering::SeqCst)
+    }
+
     /// The next `calls` calls fail with `NotExecuted` without reaching the wrapped Backend.
     pub fn make_unavailable(&self, calls: u32) {
         self.plan().unavailable_calls = calls;
@@ -285,6 +304,52 @@ impl Faults {
         let hold = Arc::new(Hold::closed());
         self.plan().record_read_hold = Some(Arc::clone(&hold));
         hold
+    }
+
+    /// Closes a gate in front of every later `admit_placed`, which alone waits there until the returned [`Hold`]
+    /// is released; every other call passes. A request held there has taken the places of its quotas and not yet
+    /// admitted its call.
+    pub fn hold_admissions(&self) -> Arc<Hold> {
+        let hold = Arc::new(Hold::closed());
+        self.plan().admission_hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    /// Closes a gate in front of every later `group_running`, which alone waits there until the returned [`Hold`]
+    /// is released; every other call passes. A claim held there has locked its group limit and not yet counted
+    /// the attempts of the other shards.
+    pub fn hold_group_counts(&self) -> Arc<Hold> {
+        let hold = Arc::new(Hold::closed());
+        self.plan().group_count_hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    /// Closes a gate in front of every later `dispatch_and_claim_gated` or `claim_invocations_gated` that carries a
+    /// room naming an op, which alone waits there until the returned [`Hold`] is released; every other call
+    /// passes. A step held there is a send whose lock is taken and whose attempts have not started: it lands late,
+    /// when the test releases it, as a step delayed on the network would.
+    pub fn hold_limited_steps(&self) -> Arc<Hold> {
+        let hold = Arc::new(Hold::closed());
+        self.plan().limited_step_hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    /// The next `calls` `dispatch_and_claim_gated` or `claim_invocations_gated` calls execute and answer
+    /// `Ambiguous`, as a reply lost on the way back would, which replaces the remaining count.
+    pub fn lose_step_answers(&self, calls: u32) {
+        self.plan().lost_step_answers = calls;
+    }
+
+    /// As [`Self::lose_step_answers`], for the calls that carry a room naming an op, which are the ones made under
+    /// the lock of a group limit.
+    pub fn lose_limited_step_answers(&self, calls: u32) {
+        self.plan().lost_limited_step_answers = calls;
+    }
+
+    /// The next `calls` `admit_placed` calls fail with `NotExecuted` without reaching the wrapped Backend, which
+    /// replaces the remaining count.
+    pub fn fail_admissions(&self, calls: u32) {
+        self.plan().failed_admissions = calls;
     }
 
     /// Closes a gate in front of every later pass of `pass`, which alone waits there until the returned [`Hold`] is
@@ -381,6 +446,28 @@ impl Faults {
 
     pub(crate) fn record_read_hold(&self) -> Option<Arc<Hold>> {
         self.plan().record_read_hold.clone()
+    }
+
+    pub(crate) fn admission_hold(&self) -> Option<Arc<Hold>> {
+        self.plan().admission_hold.clone()
+    }
+
+    pub(crate) fn group_count_hold(&self) -> Option<Arc<Hold>> {
+        self.plan().group_count_hold.clone()
+    }
+
+    pub(crate) fn limited_step_hold(&self) -> Option<Arc<Hold>> {
+        self.plan().limited_step_hold.clone()
+    }
+
+    pub(crate) fn take_lost_step_answer(&self, limited: bool) -> bool {
+        let mut plan = self.plan();
+        (limited && take_one(&mut plan.lost_limited_step_answers))
+            || take_one(&mut plan.lost_step_answers)
+    }
+
+    pub(crate) fn take_failed_admission(&self) -> bool {
+        take_one(&mut self.plan().failed_admissions)
     }
 
     pub(crate) fn audit_hold(&self) -> Option<Arc<Hold>> {

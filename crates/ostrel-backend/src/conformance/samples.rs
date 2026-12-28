@@ -154,7 +154,11 @@ pub(crate) const ATTEMPT_LEASE_TTL: Duration = Duration::from_secs(30);
 /// interval or idempotency key, and its request,
 /// metadata, forward blob and trace name the call, so every call's are its own.
 pub(crate) fn new_call(op: &OpId, admitted_at: Ts) -> NewCall {
-    let call_id = CallId::generate();
+    let call_id = CallId::generate_in(sample_slot());
+    intended_admissions()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(call_id, admitted_at);
     NewCall {
         call_id,
         op: op.clone(),
@@ -187,7 +191,7 @@ pub(crate) fn new_call(op: &OpId, admitted_at: Ts) -> NewCall {
             ..CallRecordInit::default()
         },
         forwarded_token: None,
-        deadline: later(admitted_at, CALL_TIMEOUT),
+        timeout: CALL_TIMEOUT,
         dispatch_grace: DISPATCH_GRACE,
         dedup: None,
         quotas: Vec::new(),
@@ -370,3 +374,100 @@ where
 #[cfg(test)]
 #[path = "samples_test.rs"]
 mod samples_test;
+
+/// The time each sample call is meant to be admitted at, which its test sets the clock to before it admits the
+/// call. Entries are only ever added, under the lock, for a call id `new_call` has just generated, so tests running
+/// in parallel never write or read an entry of another's call; the map is as long as the calls the process makes.
+fn intended_admissions() -> &'static std::sync::Mutex<std::collections::HashMap<CallId, Ts>> {
+    static INTENDED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<CallId, Ts>>> =
+        std::sync::OnceLock::new();
+    INTENDED.get_or_init(Default::default)
+}
+
+/// Sets the time a sample call is admitted at to the one its admission answered, for a call a shard whose
+/// clock is not the test's admitted. A call no sample made is left alone.
+pub(crate) fn admitted_at_stamp(call_id: CallId, admitted_at: Ts) {
+    if let Some(known) = intended_admissions()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_mut(&call_id)
+    {
+        *known = admitted_at;
+    }
+}
+
+/// What a test expects of a sample call from the time it was made for.
+pub(crate) trait SampleDeadline {
+    /// The time the call is admitted at: the one its test made it for. A call that `new_call` did not make has none, and
+    /// asking for it panics.
+    fn admitted_at(&self) -> Ts;
+
+    /// The deadline the call has when it is admitted at [`Self::admitted_at`].
+    fn deadline(&self) -> Ts;
+}
+
+impl SampleDeadline for NewCall {
+    #[expect(
+        clippy::panic,
+        reason = "a call no sample made has no time it was meant for, and a silent default would hide the misuse"
+    )]
+    fn admitted_at(&self) -> Ts {
+        intended_admissions()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&self.call_id)
+            .copied()
+            .unwrap_or_else(|| panic!("call {} was not made by new_call", self.call_id))
+    }
+
+    fn deadline(&self) -> Ts {
+        later(self.admitted_at(), self.timeout)
+    }
+}
+
+/// The slot every sample call is made in, so that the calls of one test share one shard and a Backend of
+/// several shards answers the single queue, the group limits and the quotas that tests read as one. It is the
+/// last slot: the shard of a Backend of several that the home shard, which holds what belongs to no call, is not.
+pub(crate) fn sample_slot() -> ostrel_gateway_proto::identifiers::Slot {
+    ostrel_gateway_proto::identifiers::Slot::new(ostrel_gateway_proto::identifiers::SLOT_COUNT - 1)
+        .unwrap_or(ostrel_gateway_proto::identifiers::Slot::HOME)
+}
+
+/// `call` made in `slot`: the same call with a call id of that slot, admitted when it was meant to be.
+pub(crate) fn remade_in(
+    mut call: NewCall,
+    slot: ostrel_gateway_proto::identifiers::Slot,
+) -> NewCall {
+    let admitted_at = call.admitted_at();
+    call.call_id = call.call_id.with_slot(slot);
+    call.record.call_id = call.call_id.to_string();
+    intended_admissions()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(call.call_id, admitted_at);
+    call
+}
+
+/// What `admit` answers for `call` made at `admitted_at`, the time of the step that admitted it.
+pub(crate) fn admission_of(
+    call: &NewCall,
+    made: crate::types::Made,
+    admitted_at: Ts,
+) -> crate::types::Admission {
+    crate::types::Admission::Admitted {
+        call_id: call.call_id,
+        made,
+        admitted_at,
+        deadline: later(admitted_at, call.timeout),
+    }
+}
+
+/// The timeout that puts the deadline of a call admitted at the start of a conformance run at `deadline`.
+pub(crate) fn timeout_from_start_to(deadline: Ts) -> Duration {
+    Duration::from_micros(
+        deadline
+            .unix_micros()
+            .saturating_sub(conformance_start().unix_micros())
+            .unsigned_abs(),
+    )
+}

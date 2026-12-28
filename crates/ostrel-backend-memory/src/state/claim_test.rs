@@ -503,3 +503,36 @@ fn a_claim_of_a_call_with_a_group_limit_forgets_the_places_of_its_op_whose_lease
         "another op's lapsed places are not this claim's to forget"
     );
 }
+
+#[test]
+fn a_claim_that_was_made_is_replayed_by_replay_of_and_one_that_was_not_is_not() {
+    let mut state = State::default();
+    let (r, _call) = one_queued(&mut state, |_| {});
+    let request = claim_request(&r, "claim-1", 10);
+
+    assert_eq!(state.replay_of(&request, ts(40)).unwrap(), None);
+    let claimed = state.claim(request.clone(), ts(41)).unwrap();
+    let replayed = state.replay_of(&request, ts(42)).unwrap();
+
+    assert_eq!(replayed, Some(claimed));
+    assert_eq!(
+        state
+            .replay_of(&claim_request(&r, "claim-2", 10), ts(42))
+            .unwrap(),
+        None,
+        "a claim id nobody used is replayed by nothing"
+    );
+}
+
+#[test]
+fn replay_of_after_the_replay_window_answers_none_and_a_claim_of_another_shape_is_refused() {
+    let mut state = State::default();
+    let (r, _call) = one_queued(&mut state, |_| {});
+    let request = claim_request(&r, "claim-1", 10);
+    state.claim(request.clone(), ts(41)).unwrap();
+    let other_shape = claim_request(&r, "claim-1", 5);
+
+    assert!(state.replay_of(&other_shape, ts(42)).is_err());
+    let past = ts(41 + 60_000_000);
+    assert_eq!(state.replay_of(&request, past).unwrap(), None);
+}

@@ -275,7 +275,12 @@ pub(crate) enum Renewed {
 }
 
 impl StoredCall {
-    pub(crate) fn new(mut admitted: NewCall, snapshot: CallSnapshot, now: Ts) -> Self {
+    pub(crate) fn new(
+        mut admitted: NewCall,
+        snapshot: CallSnapshot,
+        deadline: Ts,
+        now: Ts,
+    ) -> Self {
         let record = CallRecord {
             init: admitted.record.clone(),
             forwarded_token: admitted.forwarded_token.take(),
@@ -284,7 +289,7 @@ impl StoredCall {
                 key_hash: spec.key_hash,
             }),
             admitted_at: now,
-            deadline: admitted.deadline,
+            deadline,
             wait_until: None,
             state: CallState::Admitted,
             cancel: None,
@@ -338,12 +343,18 @@ impl StoredCall {
         snapshot: CallSnapshot,
         branch: Branch,
         retries: u32,
+        deadline: Ts,
         now: Ts,
     ) -> Self {
-        let mut stored = Self::new(admitted, snapshot, now);
+        let mut stored = Self::new(admitted, snapshot, deadline, now);
         stored.branch.branch = branch;
         stored.branch.retries = retries;
         stored
+    }
+
+    /// The deadline the call's shard stamped when it admitted the call.
+    pub(crate) fn deadline(&self) -> Ts {
+        self.record.deadline
     }
 
     /// The call as admitted, without its forwarded token, which only [`Self::forwarded_token`] reads.
@@ -439,7 +450,7 @@ impl StoredCall {
             scope: init.scope.clone(),
             client_id: init.client_id.clone(),
             admitted_at: self.record.admitted_at,
-            deadline: self.admitted.deadline,
+            deadline: self.record.deadline,
             outcome: self.branch.outcome.clone(),
         }
     }
@@ -697,7 +708,7 @@ impl StoredCall {
         let place = self
             .waiting
             .filter(|_| self.branch.state == CallState::Waiting)?;
-        (place.until <= now && now < self.admitted.deadline).then_some(())?;
+        (place.until <= now && now < self.record.deadline).then_some(())?;
         Some(self.end_unclaimed(&of_code(OutcomeCode::NoResponders), next, now))
     }
 
@@ -895,7 +906,7 @@ impl StoredCall {
             .as_ref()
             .filter(|_| self.branch.state == CallState::Queued)
             .filter(|_| *attempt_ref == self.current_attempt())?;
-        (place.expires_at <= now && now < self.admitted.deadline).then_some(())?;
+        (place.expires_at <= now && now < self.record.deadline).then_some(())?;
         Some(self.end_unclaimed(source, next, now))
     }
 
@@ -918,7 +929,7 @@ impl StoredCall {
         else {
             return Ok(None);
         };
-        if !(place.expires_at <= now && now < self.admitted.deadline) {
+        if !(place.expires_at <= now && now < self.record.deadline) {
             return Ok(None);
         }
         let QueueGroup::Group(left) = &place.group else {
@@ -1172,7 +1183,7 @@ impl StoredCall {
     /// call deadline the `DEADLINE_EXCEEDED` the call deadline decides, whether or not the deadline was applied
     /// yet.
     fn end_yielding_at_deadline(&mut self, now: Ts) {
-        if self.pending_kind.yields_at_deadline() && now >= self.admitted.deadline {
+        if self.pending_kind.yields_at_deadline() && now >= self.record.deadline {
             self.branch.pending_outcome = None;
             self.offer_pending(&of_code(OutcomeCode::DeadlineExceeded), PendingKind::Firm);
         }
@@ -1313,7 +1324,7 @@ impl StoredCall {
             && !waiting_still
             && self.branch.current_attempt == attempt
             && !self.retry_is_pending(now)
-            && now < self.admitted.deadline;
+            && now < self.record.deadline;
         applies.then_some(())?;
         self.fail(source, next, now)
     }

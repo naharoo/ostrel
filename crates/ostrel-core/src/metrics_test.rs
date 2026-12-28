@@ -14,7 +14,7 @@ const OP: &str = "acme.orders.v1.Orders/Create";
 
 /// The table of the metrics spec, row by row: name, type, labels, and whether a node of this release
 /// exposes it. A metric that is not shipped must not be exposed at all, so that nothing is half there.
-const TABLE: [(&str, &str, &[&str], bool); 33] = [
+const TABLE: [(&str, &str, &[&str], bool); 34] = [
     (
         "ostrel_calls_total",
         "counter",
@@ -172,6 +172,12 @@ const TABLE: [(&str, &str, &[&str], bool); 33] = [
         true,
     ),
     ("ostrel_registry_invalid_ops", "gauge", &["node"], true),
+    (
+        "ostrel_quota_reservations_reclaimed_total",
+        "counter",
+        &["node"],
+        true,
+    ),
     (
         "ostrel_kms_requests_total",
         "counter",
@@ -1542,5 +1548,22 @@ fn a_restart_and_a_give_up_of_a_housekeeping_kind_are_counted_under_its_name() {
     assert_eq!(
         value("ostrel_housekeeping_given_up_total", "reaper:dispatch"),
         None
+    );
+}
+
+#[test]
+fn reclaimed_quota_reservations_add_up_as_the_router_reports_them() {
+    let node = node();
+    let metrics = metrics_of(node);
+
+    metrics.quota_reservations_reclaimed(2);
+    metrics.quota_reservations_reclaimed(3);
+
+    assert_eq!(
+        exposed(&metrics.render()).value(
+            "ostrel_quota_reservations_reclaimed_total",
+            &[("node", &node.to_string())]
+        ),
+        Some(5.0)
     );
 }

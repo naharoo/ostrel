@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 
 use crate::keyspace::{BackendKind, Keyspace};
 use bytes::Bytes;
-use ostrel_backend::Backend;
 use ostrel_backend::types::Retention;
 use ostrel_backend::types::{
-    AttemptResult, BranchTarget, ClaimId, ClaimRequest, CollectRule, DispatchSpec, NewCall, Next,
-    Registration, SessionId, SpanId, Target,
+    Admission, AttemptResult, BranchTarget, ClaimId, ClaimRequest, CollectRule, DispatchSpec,
+    NewCall, Next, Registration, SessionId, SpanId, Target,
 };
+use ostrel_backend::{Backend, BackendError};
 use ostrel_backend_postgres::{PostgresBackend, PostgresSettings};
 use ostrel_backend_redis::{KeyPrefix, RedisBackend, RedisSettings, RedisTarget};
 use ostrel_bench::postgres::{SCHEMA_ID_LENGTH, schema_of};
@@ -117,15 +117,28 @@ fn schema_id(id: &str) -> String {
     tail.into_iter().collect()
 }
 
-pub(crate) fn micros(at: Ts, by: Duration) -> Result<Ts, BenchError> {
-    Ok(Ts::try_from(
-        at.unix_micros() + i64::try_from(by.as_micros())?,
-    )?)
+/// Admits `call` and answers the admission time and the deadline its shard stamped on it.
+pub(crate) async fn admit_for_times(
+    backend: &dyn Backend,
+    call: &NewCall,
+) -> Result<(Ts, Ts), BackendError> {
+    match backend.admit(call.clone()).await? {
+        Admission::Admitted {
+            admitted_at,
+            deadline,
+            ..
+        } => Ok((admitted_at, deadline)),
+        other @ (Admission::Attached { .. }
+        | Admission::Conflict { .. }
+        | Admission::Throttled { .. }) => Err(BackendError::Invalid {
+            detail: format!("the benchmark call was not admitted: {other:?}"),
+        }),
+    }
 }
 
 pub(crate) fn call_of(
     op: &OpId,
-    admitted_at: Ts,
+    _admitted_at: Ts,
     dispatch: Dispatch,
 ) -> Result<NewCall, BenchError> {
     let call_id = CallId::generate();
@@ -156,7 +169,7 @@ pub(crate) fn call_of(
             caller_node: "caller-node".to_owned(),
             ..CallRecordInit::default()
         },
-        deadline: micros(admitted_at, CALL_LIFETIME)?,
+        timeout: CALL_LIFETIME,
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
@@ -208,7 +221,7 @@ pub(crate) async fn queue_for(
     target: Target,
 ) -> Result<CallId, BenchError> {
     let call = call_of(op, backend.now().await?, Dispatch::Unicast)?;
-    backend.admit(call.clone()).await?;
+    let (_, deadline) = admit_for_times(backend, &call).await?;
     backend
         .dispatch(
             &call.call_id,
@@ -216,7 +229,7 @@ pub(crate) async fn queue_for(
                 prefer: None,
                 target,
                 attempt: AttemptNumber::FIRST,
-                queue_expires_at: call.deadline,
+                queue_expires_at: deadline,
                 avoid_session: None,
                 collect: None,
             },
@@ -348,9 +361,9 @@ pub(crate) async fn branch_reads(keys: Keyspace<'_>) -> Result<Vec<Row>, BenchEr
             backend.register(registration.clone()).await?;
         }
         let call = call_of(&op, backend.now().await?, Dispatch::Broadcast)?;
-        backend.admit(call.clone()).await?;
+        let (_, deadline) = admit_for_times(backend.as_ref(), &call).await?;
         backend
-            .dispatch(&call.call_id, broadcast_spec(&groups, call.deadline))
+            .dispatch(&call.call_id, broadcast_spec(&groups, deadline))
             .await?;
         let nothing_ended = BTreeSet::new();
         rows.push(

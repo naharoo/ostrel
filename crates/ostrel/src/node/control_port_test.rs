@@ -1346,7 +1346,7 @@ mod bindings {
                 ..CallRecordInit::default()
             },
             forwarded_token: None,
-            deadline: Ts::try_from(4_102_444_800_000_000_i64).unwrap(),
+            timeout: Duration::from_secs(2_000_000_000),
             dispatch_grace: Duration::from_secs(10),
             dedup: dedup.map(|(scope, key)| DedupSpec::of(scope, key, [7; 32])),
             quotas: Vec::new(),

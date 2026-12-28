@@ -7,7 +7,7 @@ use crate::admission::{START, call};
 use crate::contention::{Rig, registration, rig};
 use crate::queues::{calls_of, claiming, to_group};
 use ostrel_backend::types::{
-    Admission, CallState, ClaimId, DispatchedClaim, LocalClaim, Made, NotClaimed, Transition,
+    CallState, ClaimId, DispatchedClaim, LocalClaim, Made, NotClaimed, Transition,
 };
 use ostrel_backend::{Backend, BoxError};
 use ostrel_gateway_proto::identifiers::CallId;
@@ -56,13 +56,7 @@ async fn a_call_id_admitted_again_after_its_expiry_leaves_nothing_of_the_first_c
 
     let again = rig.backend.admit(new.clone()).await?;
 
-    assert_eq!(
-        again,
-        Admission::Admitted {
-            call_id: new.call_id,
-            made: Made::New
-        }
-    );
+    assert_eq!(again, crate::admission::admission_of(&new, Made::New)?);
     for table in ["attempts", "dispatched_attempts", "invocations"] {
         assert_eq!(
             rows(&rig, table, &new.call_id).await?,
