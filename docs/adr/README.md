@@ -963,3 +963,10 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [1505](1505-a-sharded-backend-routes-each-operation-by-the-slot-of-its-call-or-fans-out-or-asks-the-home-shard.md) | A sharded Backend routes each operation by the slot of its call, fans it out, or asks the home shard | Accepted |
 | [1506](1506-a-claim-visits-the-shards-in-rotation-from-a-start-shard-of-its-claim-id-and-hands-out-tagged-ids.md) | A claim visits the shards in rotation from a start shard of its claim id and hands out tagged ids | Accepted |
 | [1507](1507-limits-and-quotas-are-counted-per-shard-until-the-reservation-protocol.md) | Limits and quotas are counted per shard until the reservation protocol | Accepted |
+| [1508](1508-a-quota-reservation-is-held-for-a-lease-and-taken-by-the-admission-it-was-made-for.md) | A quota reservation is held for a lease and taken by the admission it was made for | Accepted |
+| [1509](1509-the-shardable-backend-trait-is-what-a-shard-adds-to-a-backend.md) | The ShardableBackend trait is what a shard adds to a Backend | Accepted |
+| [1510](1510-credits-are-kept-on-one-shard-and-taken-before-a-claim-starts.md) | Credits are kept on one shard and taken before a claim starts | Accepted |
+| [1511](1511-a-group-limit-is-enforced-through-a-room-and-a-lock-of-each-send.md) | A group limit is enforced through a room and a lock of each send | Accepted |
+| [1512](1512-a-claim-sent-again-is-answered-by-the-shard-that-holds-its-entries.md) | A claim sent again is answered by the shard that holds its entries | Accepted |
+| [1513](1513-a-write-fanned-out-to-every-shard-asks-every-shard.md) | A write fanned out to every shard asks every shard and answers the first refusal after the last | Accepted |
+| [1514](1514-a-contract-deletion-is-decided-by-the-home-shard-before-the-use-of-its-ops-is-looked-at.md) | A contract deletion is decided by the home shard before the use of its ops is looked at | Accepted |
