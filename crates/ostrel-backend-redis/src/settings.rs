@@ -219,13 +219,11 @@ impl RedisSettings {
     fn keyspace(&self) -> String {
         match &self.target {
             RedisTarget::Standalone(info) => {
-                let place = match info.addr() {
-                    ConnectionAddr::Tcp(host, port) | ConnectionAddr::TcpTls { host, port, .. } => {
-                        format!("{}:{port}", host.to_ascii_lowercase())
-                    }
-                    other => other.to_string(),
-                };
-                format!("{place}/{}", info.redis_settings().db())
+                format!(
+                    "{}/{}",
+                    info.addr().to_string().to_ascii_lowercase(),
+                    info.redis_settings().db()
+                )
             }
             RedisTarget::Sentinel { master_name, .. } => format!("sentinel:{master_name}"),
         }
