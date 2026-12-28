@@ -644,6 +644,35 @@ mod group_lock {
     }
 
     #[tokio::test]
+    async fn a_claim_that_meets_the_lock_of_another_claim_takes_nothing_and_the_limit_holds() {
+        let rig = gated();
+        let registration = long_lived();
+        rig.router.register(registration.clone()).await.unwrap();
+        let counting = rig.faults(3).hold_group_counts();
+        let slow = {
+            let rig = Arc::clone(&rig);
+            let registration = registration.clone();
+            tokio::spawn(async move {
+                combined(&rig, limited_in(&rig, 0), &registration, "claim-slow").await
+            })
+        };
+        counting.until_calls(1).await;
+
+        let quick = combined(&rig, limited_in(&rig, 1), &registration, "claim-quick").await;
+        counting.release();
+        let slow = slow.await.unwrap();
+
+        assert!(
+            !is_claimed(&quick),
+            "the lock is held by the claim that is counting: {quick:?}"
+        );
+        assert!(
+            is_claimed(&slow),
+            "the claim that holds the lock starts: {slow:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_claim_whose_lock_lapsed_while_it_counted_does_not_start_beside_the_claim_that_took_the_lock()
      {
         let rig = gated();

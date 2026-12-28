@@ -108,7 +108,7 @@ async fn a_group_limit_of_one_admits_one_of_two_queued_calls_on_different_shards
     let rig = rig(4);
     let registration = workers();
     rig.router.register(registration.clone()).await.unwrap();
-    let first = rig.limited_queued_in(1, 1).await;
+    rig.limited_queued_in(1, 1).await;
     let second = rig.limited_queued_in(2, 1).await;
 
     let a = rig.claim(&registration, "claim-a", 5).await;
@@ -117,7 +117,11 @@ async fn a_group_limit_of_one_admits_one_of_two_queued_calls_on_different_shards
     let mut running = calls_of(&a);
     running.extend(calls_of(&b));
     assert_eq!(running.len(), 1, "the group runs one attempt of the op");
-    assert!(running == vec![first] || running == vec![second]);
+    assert_eq!(
+        running,
+        vec![second],
+        "claim-a visits the shards from the one its id names"
+    );
 }
 
 #[tokio::test]
