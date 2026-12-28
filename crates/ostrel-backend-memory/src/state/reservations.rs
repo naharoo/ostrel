@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use ostrel_backend::types::{
@@ -27,9 +27,9 @@ enum Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Hold {
     kind: Kind,
-    /// How many requests asked for the place and have not given it up: the place is freed when the last gives it
+    /// The requests that asked for the place and have not given it up: the place is freed when the last gives it
     /// up, if nobody confirmed it.
-    claims: u32,
+    claims: BTreeSet<ReservationRequestId>,
     confirmed: bool,
     /// Where the lease of an unconfirmed place, and of a rate place however confirmed, ends.
     lapses_at: Ts,
@@ -63,7 +63,7 @@ impl ReservationsState {
             .get_mut(&key)
             .and_then(|holds| holds.get_mut(&request.holder))
         {
-            hold.claims = hold.claims.saturating_add(1);
+            hold.claims.insert(request.request.clone());
             hold.lapses_at = hold.lapses_at.max(lapses_at);
             return Ok(Reserved::Taken);
         }
@@ -77,7 +77,13 @@ impl ReservationsState {
                         lapsed_holders: self.holders_where(&key, |hold| hold.lapsed(now)),
                     });
                 }
-                self.insert(key, request.holder, Kind::Slot, lapses_at);
+                self.insert(
+                    key,
+                    request.holder,
+                    request.request.clone(),
+                    Kind::Slot,
+                    lapses_at,
+                );
             }
             QuotaTerms::Rate { .. } => {
                 let before = quotas.arrival_of(&key);
@@ -93,7 +99,13 @@ impl ReservationsState {
                 };
                 quotas.consume_rates(taken);
                 let after = quotas.arrival_of(&key).unwrap_or_default();
-                self.insert(key, request.holder, Kind::Rate { before, after }, lapses_at);
+                self.insert(
+                    key,
+                    request.holder,
+                    request.request.clone(),
+                    Kind::Rate { before, after },
+                    lapses_at,
+                );
             }
         }
         Ok(Reserved::Taken)
@@ -120,7 +132,7 @@ impl ReservationsState {
         quotas: &mut QuotasState,
         key: &KeyHash,
         holder: &CallId,
-        _request: &ReservationRequestId,
+        request: &ReservationRequestId,
     ) -> bool {
         let Some(hold) = self
             .holds
@@ -132,8 +144,8 @@ impl ReservationsState {
         if hold.confirmed {
             return false;
         }
-        hold.claims = hold.claims.saturating_sub(1);
-        if hold.claims > 0 {
+        hold.claims.remove(request);
+        if !hold.claims.is_empty() {
             return false;
         }
         let Some(Hold { kind, .. }) = self.remove(key, holder) else {
@@ -198,12 +210,19 @@ impl ReservationsState {
             .collect()
     }
 
-    fn insert(&mut self, key: KeyHash, holder: CallId, kind: Kind, lapses_at: Ts) {
+    fn insert(
+        &mut self,
+        key: KeyHash,
+        holder: CallId,
+        request: ReservationRequestId,
+        kind: Kind,
+        lapses_at: Ts,
+    ) {
         self.holds.entry(key).or_default().insert(
             holder,
             Hold {
                 kind,
-                claims: 1,
+                claims: BTreeSet::from([request]),
                 confirmed: false,
                 lapses_at,
             },

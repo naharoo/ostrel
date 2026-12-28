@@ -886,7 +886,7 @@ mod quotas_across_shards {
             .reserve_quota(QuotaReservation {
                 terms: terms.clone(),
                 holder,
-                request: ostrel_backend::types::ReservationRequestId::new("test", 0),
+                request: ostrel_backend::types::ReservationRequestId::new("test", 1),
                 lease: RESERVATION_LEASE,
             })
             .await
@@ -898,7 +898,7 @@ mod quotas_across_shards {
                 .release_quota(
                     terms.key_hash(),
                     &holder,
-                    &ostrel_backend::types::ReservationRequestId::new("test", 0)
+                    &ostrel_backend::types::ReservationRequestId::new("test", 1)
                 )
                 .await
                 .unwrap()
