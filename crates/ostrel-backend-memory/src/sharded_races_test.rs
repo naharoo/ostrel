@@ -811,8 +811,7 @@ mod credits {
     }
 
     #[tokio::test]
-    async fn a_claim_that_started_attempts_is_answered_though_the_shard_that_keeps_the_credits_is_down()
-     {
+    async fn a_claim_is_refused_up_front_while_the_shard_that_keeps_the_credits_is_down_and_starts_nothing() {
         let rig = gated();
         let registration = Registration {
             lease_ttl: Duration::from_secs(3_600),
@@ -828,18 +827,57 @@ mod credits {
             .dispatch(&id, dispatch_to("workers", ts(10_000_000_000)))
             .await
             .unwrap();
-        rig.faults(keeper).make_unavailable(1_000);
+        rig.faults(keeper).make_unavailable(1);
+
+        let refused = rig
+            .router
+            .claim_invocations(claim_request(&registration, "claim-down-keeper", 5))
+            .await;
+
+        assert!(
+            matches!(refused, Err(BackendError::NotExecuted { .. })),
+            "{refused:?}"
+        );
+        let claimed = rig
+            .router
+            .claim_invocations(claim_request(&registration, "claim-up-keeper", 5))
+            .await
+            .unwrap();
+        assert_eq!(claimed.invocations.len(), 1, "nothing was started by the refused claim");
+    }
+
+    #[tokio::test]
+    async fn a_claim_keeps_only_the_credits_of_the_invocations_it_took() {
+        let rig = gated();
+        let registration = Registration {
+            lease_ttl: Duration::from_secs(3_600),
+            ..workers()
+        };
+        rig.router.register(registration.clone()).await.unwrap();
+        let keeper = rig.router.shard_of_credits(&registration.reg_id).get();
+        let owner = (0..4).find(|shard| *shard != keeper).unwrap();
+        let call = rig.call_in(owner, Vec::new());
+        let id = call.call_id;
+        rig.router.admit(call).await.unwrap();
+        rig.router
+            .dispatch(&id, dispatch_to("workers", ts(10_000_000_000)))
+            .await
+            .unwrap();
+        let free = async |rig: &Gated| {
+            rig.shard(keeper)
+                .free_credits(&[registration.reg_id])
+                .await
+                .unwrap()[0]
+        };
+        let before = free(&rig).await;
 
         let claimed = rig
             .router
-            .claim_invocations(claim_request(&registration, "claim-down-keeper", 5))
+            .claim_invocations(claim_request(&registration, "claim-a", 5))
             .await
             .unwrap();
 
-        assert_eq!(
-            claimed.invocations.len(),
-            1,
-            "the attempt started on a shard that is up is not stranded by the shard that keeps the credits"
-        );
+        assert_eq!(claimed.invocations.len(), 1);
+        assert_eq!(free(&rig).await, before - 1, "the credits it asked for and did not use are given back");
     }
 }
