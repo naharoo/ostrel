@@ -993,3 +993,115 @@ mod credits {
         assert_eq!(free(&rig).await, before - 1, "the credits it asked for and did not use are given back");
     }
 }
+
+mod fan_out {
+    use ostrel_backend::types::{Deregistration, RegRenewal, Registration};
+
+    use super::*;
+    use crate::sharded_test::workers;
+
+    fn long_lived() -> Registration {
+        Registration {
+            lease_ttl: Duration::from_secs(3_600),
+            ..workers()
+        }
+    }
+
+    async fn is_held_by(rig: &Gated, shard: u16, registration: &Registration) -> bool {
+        !rig.shard(shard)
+            .members(&create(), &registration.node_id)
+            .await
+            .unwrap()
+            .is_empty()
+    }
+
+    async fn holders(rig: &Gated, registration: &Registration) -> Vec<bool> {
+        let mut held = Vec::new();
+        for shard in 0..4 {
+            held.push(is_held_by(rig, shard, registration).await);
+        }
+        held
+    }
+
+    #[tokio::test]
+    async fn a_registration_a_shard_refuses_is_made_on_the_others_and_made_everywhere_when_sent_again() {
+        let rig = gated();
+        let registration = long_lived();
+        rig.faults(1).make_unavailable(1_000);
+
+        let refused = rig.router.register(registration.clone()).await;
+
+        assert!(
+            matches!(refused, Err(BackendError::NotExecuted { .. })),
+            "{refused:?}"
+        );
+        rig.faults(1).make_unavailable(0);
+        assert_eq!(
+            holders(&rig, &registration).await,
+            vec![true, false, true, true],
+            "the shards after the one that refused were asked too"
+        );
+        rig.router.register(registration.clone()).await.unwrap();
+        assert_eq!(holders(&rig, &registration).await, vec![true; 4]);
+    }
+
+    #[tokio::test]
+    async fn a_renewal_a_shard_refuses_renews_the_others_and_answers_the_refusal() {
+        let rig = gated();
+        let registration = Registration {
+            lease_ttl: Duration::from_secs(60),
+            ..workers()
+        };
+        rig.router.register(registration.clone()).await.unwrap();
+        rig.clock.advance(Duration::from_secs(50)).unwrap();
+        rig.faults(1).make_unavailable(1_000);
+
+        let renewed = rig
+            .router
+            .renew(
+                &registration.session_id,
+                &[RegRenewal {
+                    reg_id: registration.reg_id,
+                    advertised_credits: 1,
+                }],
+            )
+            .await;
+
+        assert!(
+            matches!(renewed, Err(BackendError::NotExecuted { .. })),
+            "{renewed:?}"
+        );
+        rig.faults(1).make_unavailable(0);
+        rig.clock.advance(Duration::from_secs(20)).unwrap();
+        assert_eq!(
+            holders(&rig, &registration).await,
+            vec![true, false, true, true],
+            "the shards the renewal reached hold the registration past its first lease"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deregistration_a_shard_refuses_removes_it_from_the_others_and_removes_the_rest_when_sent_again() {
+        let rig = gated();
+        let registration = long_lived();
+        rig.router.register(registration.clone()).await.unwrap();
+        rig.faults(1).make_unavailable(1_000);
+
+        let refused = rig.router.deregister(&registration.reg_id).await;
+
+        assert!(
+            matches!(refused, Err(BackendError::NotExecuted { .. })),
+            "{refused:?}"
+        );
+        rig.faults(1).make_unavailable(0);
+        assert_eq!(
+            holders(&rig, &registration).await,
+            vec![false, true, false, false]
+        );
+        assert_eq!(
+            rig.router.deregister(&registration.reg_id).await.unwrap(),
+            Deregistration::Removed
+        );
+        assert_eq!(holders(&rig, &registration).await, vec![false; 4]);
+    }
+}
