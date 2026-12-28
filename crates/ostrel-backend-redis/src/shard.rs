@@ -4,12 +4,13 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    AdmissionPeek, ClaimId, ClaimRequest, Claimed, Confirmation, CreditDecision, CreditTaken,
-    DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, HoldState,
-    LocalClaim, NewCall, PlacedAdmission, Placement, QuotaReservation, QuotaTerms,
-    ReservationRequestId, Reserved, SessionId, SlotHold, SlotHoldCursor,
+    AdmissionPeek, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest, Claimed, Confirmation,
+    CreditDecision, CreditTaken, DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim,
+    GatedDispatch, GroupRoom, HoldState, LocalClaim, NewCall, PlacedAdmission, Placement,
+    QuotaReservation, QuotaTerms, ReservationRequestId, Reserved, SessionId, SlotHold,
+    SlotHoldCursor,
 };
-use ostrel_backend::{BackendError, Result, ShardableBackend};
+use ostrel_backend::{BackendError, Result, ShardIndex, ShardableBackend};
 use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, RegId};
 use redis::Value;
 
@@ -365,6 +366,51 @@ impl ShardableBackend for RedisBackend {
     async fn unlock_group(&self, op: &OpId, group: &GroupName, holder: &ClaimId) -> Result<()> {
         let args = ScriptArgs::new().text(op).text(group).text(holder);
         self.acknowledged(ScriptName::UnlockGroup, args).await
+    }
+
+    async fn open_claim_anchor(
+        &self,
+        claim: &AnchoredClaim,
+        retention: Duration,
+    ) -> Result<ClaimAnchor> {
+        let retention = ttl(retention)?;
+        let args = ScriptArgs::new().text(claim.key()).text(retention.micros());
+        let mut reply = self.step(ScriptName::OpenClaimAnchor, args).await?;
+        let tag = reply.text()?;
+        let anchor = match tag.as_str() {
+            "absent" => ClaimAnchor::Absent,
+            "open" => ClaimAnchor::Open,
+            "held" => ClaimAnchor::Held(ShardIndex::new(reply.number::<u16>()?)),
+            "retention_unusable" => return Err(unusable("retention of the claim anchor")),
+            _ => return Err(reply.unknown_tag(&tag)),
+        };
+        reply.finish().map(|()| anchor)
+    }
+
+    async fn settle_claim_anchor(
+        &self,
+        claim: &AnchoredClaim,
+        to: ClaimAnchor,
+        retention: Duration,
+    ) -> Result<()> {
+        let retention = ttl(retention)?;
+        let (state, shard) = match to {
+            ClaimAnchor::Absent => ("absent", 0),
+            ClaimAnchor::Open => ("open", 0),
+            ClaimAnchor::Held(shard) => ("held", shard.get()),
+        };
+        let args = ScriptArgs::new()
+            .text(claim.key())
+            .text(state)
+            .text(shard)
+            .text(retention.micros());
+        let mut reply = self.step(ScriptName::SettleClaimAnchor, args).await?;
+        let tag = reply.text()?;
+        match tag.as_str() {
+            "ok" => reply.finish(),
+            "retention_unusable" => Err(unusable("retention of the claim anchor")),
+            _ => Err(reply.unknown_tag(&tag)),
+        }
     }
 
     async fn replay_claim(&self, c: &ClaimRequest) -> Result<Option<Claimed>> {

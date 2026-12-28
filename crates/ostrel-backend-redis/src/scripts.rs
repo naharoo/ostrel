@@ -80,11 +80,13 @@ pub(crate) enum ScriptName {
     LockGroup,
     UnlockGroup,
     GroupRunning,
+    OpenClaimAnchor,
+    SettleClaimAnchor,
 }
 
 impl ScriptName {
     /// Every script, in declaration order.
-    pub(crate) const ALL: [Self; 67] = [
+    pub(crate) const ALL: [Self; 69] = [
         Self::Now,
         Self::Migrate,
         Self::PutRevision,
@@ -152,6 +154,8 @@ impl ScriptName {
         Self::LockGroup,
         Self::UnlockGroup,
         Self::GroupRunning,
+        Self::OpenClaimAnchor,
+        Self::SettleClaimAnchor,
     ];
 
     pub(crate) fn as_str(self) -> &'static str {
@@ -213,6 +217,8 @@ impl ScriptName {
             Self::LockGroup => "lock_group",
             Self::UnlockGroup => "unlock_group",
             Self::GroupRunning => "group_running",
+            Self::OpenClaimAnchor => "open_claim_anchor",
+            Self::SettleClaimAnchor => "settle_claim_anchor",
             Self::Calls => "calls",
             Self::SweepDedup => "sweep_dedup",
             Self::SweepQuotas => "sweep_quotas",
@@ -297,6 +303,8 @@ impl ScriptName {
             Self::LockGroup => include_str!("scripts/lock_group.lua"),
             Self::UnlockGroup => include_str!("scripts/unlock_group.lua"),
             Self::GroupRunning => include_str!("scripts/group_running.lua"),
+            Self::OpenClaimAnchor => include_str!("scripts/open_claim_anchor.lua"),
+            Self::SettleClaimAnchor => include_str!("scripts/settle_claim_anchor.lua"),
             Self::Calls => include_str!("scripts/calls.lua"),
             Self::SweepDedup => include_str!("scripts/sweep_dedup.lua"),
             Self::SweepQuotas => include_str!("scripts/sweep_quotas.lua"),

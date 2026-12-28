@@ -112,6 +112,8 @@ fn every_script_has_a_distinct_name() {
             "lock_group",
             "unlock_group",
             "group_running",
+            "open_claim_anchor",
+            "settle_claim_anchor",
         ]
     );
 }

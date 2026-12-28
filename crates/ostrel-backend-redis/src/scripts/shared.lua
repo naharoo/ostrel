@@ -77,6 +77,7 @@ local keys = {
   fence = function(call_id) return key('fence:' .. call_id) end,
   credited = function(reg_id) return key('credited:' .. reg_id) end,
   group_lock = function(op, group) return key('glock:' .. op .. ':' .. group) end,
+  claim_anchor = function(claim) return key('anchor:' .. claim) end,
 }
 
 -- The notification channels of the calls and queues a script finds in the state it reads.

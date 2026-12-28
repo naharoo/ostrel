@@ -14,6 +14,8 @@ mod listing;
 mod reservation;
 mod routes;
 #[cfg(feature = "conformance")]
+pub(crate) use claim_start::start_shard;
+#[cfg(feature = "conformance")]
 pub(crate) use routes::slot_of_key;
 mod tagged;
 

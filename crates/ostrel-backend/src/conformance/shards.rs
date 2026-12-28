@@ -72,6 +72,20 @@ fn registration_kept(
     ))
 }
 
+/// A claim id, of the form `stem-N`, whose claim is anchored on a shard other than `down`: a claim whose anchor
+/// shard is down is refused whatever else is true of it.
+fn claim_anchored_off(shards: u16, down: u16, stem: &str) -> Result<String, ConformanceError> {
+    let count = ShardCount::new(shards).map_err(|_unused| setup("a count of shards"))?;
+    (0..256)
+        .map(|number| format!("{stem}-{number}"))
+        .find(|candidate| {
+            ClaimId::try_from(candidate.as_str()).is_ok_and(|claim_id| {
+                crate::sharded::start_shard(&claim_id, count) != ShardIndex::new(down)
+            })
+        })
+        .ok_or_else(|| setup("a claim id anchored on a shard that is up"))
+}
+
 fn deadline_of(admission: &Admission) -> Result<ostrel_values::Ts, ConformanceError> {
     match admission {
         Admission::Admitted { deadline, .. } => Ok(*deadline),
@@ -127,8 +141,9 @@ pub async fn f495_a_shard_that_is_down_fails_the_operations_of_its_slots_as_not_
         matches!(own, crate::types::Transition::Applied(_)),
         "the call of a shard that is up is dispatched while another shard is down"
     );
+    let claim_id = claim_anchored_off(shards, down, "claim-while-down")?;
     let mut claimed = backend
-        .claim_invocations(claim_request(&responder, "claim-while-down", 1))
+        .claim_invocations(claim_request(&responder, &claim_id, 1))
         .await?;
     let invocation = claimed
         .invocations
@@ -195,8 +210,9 @@ pub async fn f500_a_claim_for_a_registration_whose_credits_are_kept_on_a_shard_t
         .fail_shard(backend.inner(), down)
         .await
         .map_err(|source| ConformanceError::Factory { source })?;
+    let claim_id = claim_anchored_off(shards, down, "claim-credits-down")?;
     let refused = backend
-        .claim_invocations(claim_request(&responder, "claim-credits-down", 1))
+        .claim_invocations(claim_request(&responder, &claim_id, 1))
         .await;
     assert!(
         matches!(&refused, Err(error) if error.proves_not_executed() && error.is_retryable()),
