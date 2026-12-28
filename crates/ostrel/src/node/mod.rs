@@ -25,6 +25,7 @@ pub mod ops_port;
 mod payload_seal;
 pub mod readiness;
 pub mod serving;
+pub mod shard_view;
 mod start;
 mod startup;
 pub mod tls;
