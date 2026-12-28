@@ -135,16 +135,20 @@ fn a_slot_is_in_the_range_of_the_shard_that_holds_it() {
 }
 
 #[test]
-fn the_map_depends_on_the_shard_count_alone() {
-    for shards in [1u16, 2, 3, 4, 7, 64, 1000, 1024] {
-        let (first, second) = (map(shards), SlotMap::new(ShardCount::new(shards).unwrap()));
-        for value in 0..SLOT_COUNT {
-            assert_eq!(
-                first.shard_of(slot(value)),
-                second.shard_of(slot(value)),
-                "{shards} shards, slot {value}"
-            );
-        }
+fn shards_that_do_not_divide_the_slots_evenly_hold_these_literal_ranges() {
+    let held = |shards: u16| -> Vec<std::ops::Range<u16>> {
+        let map = map(shards);
+        map.shards().map(|shard| map.slots_of(shard).unwrap()).collect()
+    };
+
+    assert_eq!(held(3), vec![0..342, 342..683, 683..1024]);
+    assert_eq!(
+        held(5),
+        vec![0..205, 205..410, 410..615, 615..820, 820..1024]
+    );
+    let map = map(3);
+    for (value, shard) in [(341, 0), (342, 1), (682, 1), (683, 2), (1023, 2)] {
+        assert_eq!(map.shard_of(slot(value)), ShardIndex::new(shard), "slot {value}");
     }
 }
 
