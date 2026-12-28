@@ -486,6 +486,14 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
     }
 
     async fn admit_placed(&self, c: NewCall, placement: Placement) -> Result<PlacedAdmission> {
+        if let Some(hold) = self.faults.admission_hold() {
+            hold.pass().await;
+        }
+        if self.faults.take_failed_admission() {
+            return Err(BackendError::NotExecuted {
+                source: Box::new(InjectedFault::Unavailable),
+            });
+        }
         self.deliver(|| self.inner.admit_placed(c.clone(), placement))
             .await
     }
@@ -549,6 +557,9 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
     }
 
     async fn group_running(&self, op: &OpId, group: &GroupName) -> Result<u32> {
+        if let Some(hold) = self.faults.group_count_hold() {
+            hold.pass().await;
+        }
         self.deliver(|| self.inner.group_running(op, group)).await
     }
 

@@ -26,6 +26,9 @@ struct FaultPlan {
     subscription_hold: Option<Arc<Hold>>,
     audit_hold: Option<Arc<Hold>>,
     record_read_hold: Option<Arc<Hold>>,
+    admission_hold: Option<Arc<Hold>>,
+    group_count_hold: Option<Arc<Hold>>,
+    failed_admissions: u32,
     pass_holds: BTreeMap<PassOf, Arc<Hold>>,
     pass_blocks: BTreeMap<PassOf, Arc<Block>>,
     pass_panics: BTreeMap<PassOf, u32>,
@@ -287,6 +290,30 @@ impl Faults {
         hold
     }
 
+    /// Closes a gate in front of every later `admit_placed`, which alone waits there until the returned [`Hold`]
+    /// is released; every other call passes. A request held there has taken the places of its quotas and not yet
+    /// admitted its call.
+    pub fn hold_admissions(&self) -> Arc<Hold> {
+        let hold = Arc::new(Hold::closed());
+        self.plan().admission_hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    /// Closes a gate in front of every later `group_running`, which alone waits there until the returned [`Hold`]
+    /// is released; every other call passes. A claim held there has locked its group limit and not yet counted
+    /// the attempts of the other shards.
+    pub fn hold_group_counts(&self) -> Arc<Hold> {
+        let hold = Arc::new(Hold::closed());
+        self.plan().group_count_hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    /// The next `calls` `admit_placed` calls fail with `NotExecuted` without reaching the wrapped Backend, which
+    /// replaces the remaining count.
+    pub fn fail_admissions(&self, calls: u32) {
+        self.plan().failed_admissions = calls;
+    }
+
     /// Closes a gate in front of every later pass of `pass`, which alone waits there until the returned [`Hold`] is
     /// released; every other call passes. A reaper pass is its `claim_expired`, a sweeper pass its `sweep`.
     pub fn hold_pass_of(&self, pass: PassOf) -> Arc<Hold> {
@@ -381,6 +408,18 @@ impl Faults {
 
     pub(crate) fn record_read_hold(&self) -> Option<Arc<Hold>> {
         self.plan().record_read_hold.clone()
+    }
+
+    pub(crate) fn admission_hold(&self) -> Option<Arc<Hold>> {
+        self.plan().admission_hold.clone()
+    }
+
+    pub(crate) fn group_count_hold(&self) -> Option<Arc<Hold>> {
+        self.plan().group_count_hold.clone()
+    }
+
+    pub(crate) fn take_failed_admission(&self) -> bool {
+        take_one(&mut self.plan().failed_admissions)
     }
 
     pub(crate) fn audit_hold(&self) -> Option<Arc<Hold>> {

@@ -15,3 +15,7 @@ mod sharded_test;
 #[cfg(test)]
 #[path = "sharded_group_limits_test.rs"]
 mod sharded_group_limits_test;
+
+#[cfg(test)]
+#[path = "sharded_races_test.rs"]
+mod sharded_races_test;

@@ -1,0 +1,516 @@
+//! The windows between the steps of an admission that spans shards, each held open at the step that follows it
+//! while a competing request or the sweep lands in it.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_backend::conformance::{Faults, FaultyBackend};
+use ostrel_backend::types::{
+    Admission, CallSelector, CancelRequest, Made, QuotaCheck, QuotaTerms, SweepKind,
+};
+use ostrel_backend::{
+    Backend, BackendError, ManualClock, RESERVATION_LEASE, ShardCount, ShardIndex,
+    ShardableBackend, ShardedBackend, SlotMap,
+};
+use ostrel_gateway_proto::identifiers::{CallId, Slot};
+use tokio::task::JoinHandle;
+
+use crate::MemoryBackend;
+use crate::state::test_support::{create, idempotent_call, new_call, rate_check, slots_check, ts};
+
+type Shard = FaultyBackend<MemoryBackend>;
+
+pub(crate) struct Gated {
+    pub(crate) router: ShardedBackend<Shard>,
+    pub(crate) clock: Arc<ManualClock>,
+    pub(crate) map: SlotMap,
+}
+
+pub(crate) fn gated() -> Arc<Gated> {
+    let clock = Arc::new(ManualClock::new(ts(1_000)));
+    let map = SlotMap::new(ShardCount::new(4).unwrap());
+    let shards = (0..4)
+        .map(|_| FaultyBackend::new(MemoryBackend::new(Arc::<ManualClock>::clone(&clock))))
+        .collect();
+    Arc::new(Gated {
+        router: ShardedBackend::new(map, shards).unwrap(),
+        clock,
+        map,
+    })
+}
+
+impl Gated {
+    fn shard(&self, index: u16) -> &Shard {
+        self.router.shard(ShardIndex::new(index)).unwrap()
+    }
+
+    fn faults(&self, index: u16) -> &Faults {
+        self.shard(index).faults()
+    }
+
+    fn call_in(&self, shard: u16, quotas: Vec<QuotaCheck>) -> ostrel_backend::types::NewCall {
+        let first = self.map.slots_of(ShardIndex::new(shard)).unwrap().start;
+        let mut call = new_call(&create(), ts(1_000_000));
+        call.call_id = call.call_id.with_slot(Slot::new(first).unwrap());
+        call.record.call_id = call.call_id.to_string();
+        call.quotas = quotas;
+        call
+    }
+
+    /// The shard that enforces `quota` and `how_many` shards that do not, in the order of their index.
+    fn apart_from(&self, quota: &QuotaCheck, how_many: usize) -> (u16, Vec<u16>) {
+        let terms = QuotaTerms::of(quota).unwrap();
+        let enforcing = self.router.shard_of_quota(&terms.key_hash()).get();
+        let others = (0..4)
+            .filter(|shard| *shard != enforcing)
+            .take(how_many)
+            .collect();
+        (enforcing, others)
+    }
+
+    async fn end(&self, call: CallId) {
+        self.router
+            .cancel(
+                CallSelector::CallId(call),
+                CancelRequest {
+                    reason: "done".to_owned(),
+                    by: "tests".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+}
+
+fn admitting(
+    rig: &Arc<Gated>,
+    call: ostrel_backend::types::NewCall,
+) -> JoinHandle<ostrel_backend::Result<Admission>> {
+    let rig = Arc::clone(rig);
+    tokio::spawn(async move { rig.router.admit(call).await })
+}
+
+fn the_slot() -> QuotaCheck {
+    slots_check("per-client", "client-a", 1)
+}
+
+fn throttled(quota: &str) -> Admission {
+    Admission::Throttled {
+        quota: quota.to_owned(),
+        retry_after: Duration::ZERO,
+    }
+}
+
+fn is_admitted(admission: &Admission) -> bool {
+    matches!(admission, Admission::Admitted { .. })
+}
+
+#[tokio::test]
+async fn the_sweep_leaves_the_place_of_a_call_whose_admission_is_still_on_its_way() {
+    let rig = gated();
+    let (_, shards) = rig.apart_from(&the_slot(), 2);
+    let on_its_way = rig.faults(shards[0]).hold_admissions();
+    let call = rig.call_in(shards[0], vec![the_slot()]);
+    let call_id = call.call_id;
+    let first = admitting(&rig, call);
+    on_its_way.until_calls(1).await;
+
+    let swept = rig.router.sweep(SweepKind::Quotas, 10).await.unwrap();
+    let rival = rig
+        .router
+        .admit(rig.call_in(shards[1], vec![the_slot()]))
+        .await;
+    on_its_way.release();
+    let admitted = first.await.unwrap().unwrap();
+
+    assert_eq!(swept, 0, "a place whose lease has not lapsed is not swept");
+    assert_eq!(rival.unwrap(), throttled("per-client"));
+    assert!(is_admitted(&admitted), "{admitted:?}");
+    assert_eq!(
+        rig.router
+            .admit(rig.call_in(shards[1], vec![the_slot()]))
+            .await
+            .unwrap(),
+        throttled("per-client"),
+        "the confirmed place is kept while the call lives"
+    );
+    rig.end(call_id).await;
+    assert!(is_admitted(
+        &rig.router
+            .admit(rig.call_in(shards[1], vec![the_slot()]))
+            .await
+            .unwrap()
+    ));
+}
+
+#[tokio::test]
+async fn a_call_admitted_after_its_place_was_taken_back_is_refused_and_the_taker_keeps_the_place() {
+    let rig = gated();
+    let (_, shards) = rig.apart_from(&the_slot(), 2);
+    let on_its_way = rig.faults(shards[0]).hold_admissions();
+    let late = rig.call_in(shards[0], vec![the_slot()]);
+    let late_id = late.call_id;
+    let first = admitting(&rig, late);
+    on_its_way.until_calls(1).await;
+    rig.clock.advance(RESERVATION_LEASE).unwrap();
+
+    let taker = rig
+        .router
+        .admit(rig.call_in(shards[1], vec![the_slot()]))
+        .await
+        .unwrap();
+    on_its_way.release();
+    let refused = first.await.unwrap();
+
+    assert!(is_admitted(&taker), "{taker:?}");
+    assert_eq!(rig.router.reclaimed_reservations(), 1);
+    assert!(
+        matches!(refused, Err(BackendError::Conflict { .. })),
+        "the late admission must not run outside its quota: {refused:?}"
+    );
+    assert!(rig.router.call(&late_id).await.unwrap().is_none());
+    assert_eq!(
+        rig.router
+            .admit(rig.call_in(shards[0], vec![the_slot()]))
+            .await
+            .unwrap(),
+        throttled("per-client"),
+        "the refused request left the place of the taker alone"
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_fails_after_taking_a_place_a_twin_request_also_holds_leaves_the_place_to_the_twin()
+ {
+    let rig = gated();
+    let (_, shards) = rig.apart_from(&the_slot(), 2);
+    let on_its_way = rig.faults(shards[0]).hold_admissions();
+    let call = rig.call_in(shards[0], vec![the_slot()]);
+    let first = admitting(&rig, call.clone());
+    on_its_way.until_calls(1).await;
+    let passing = rig.faults(shards[0]).hold_admissions();
+    passing.release();
+    rig.faults(shards[0]).fail_admissions(1);
+
+    let twin = rig.router.admit(call).await;
+    let rival = rig
+        .router
+        .admit(rig.call_in(shards[1], vec![the_slot()]))
+        .await;
+    on_its_way.release();
+    let admitted = first.await.unwrap().unwrap();
+
+    assert!(
+        matches!(twin, Err(BackendError::NotExecuted { .. })),
+        "{twin:?}"
+    );
+    assert_eq!(
+        rival.unwrap(),
+        throttled("per-client"),
+        "the twin that gave up its claim did not free the place the first request holds"
+    );
+    assert!(is_admitted(&admitted), "{admitted:?}");
+}
+
+#[tokio::test]
+async fn a_request_that_fails_after_taking_the_token_a_twin_request_took_does_not_refund_it() {
+    let rig = gated();
+    let rate = rate_check("per-tenant", "acme", 1.0, 1);
+    let (_, shards) = rig.apart_from(&rate, 2);
+    let on_its_way = rig.faults(shards[0]).hold_admissions();
+    let call = rig.call_in(shards[0], vec![rate.clone()]);
+    let first = admitting(&rig, call.clone());
+    on_its_way.until_calls(1).await;
+    let passing = rig.faults(shards[0]).hold_admissions();
+    passing.release();
+    rig.faults(shards[0]).fail_admissions(1);
+
+    let twin = rig.router.admit(call).await;
+    let rival = rig.router.admit(rig.call_in(shards[1], vec![rate])).await;
+    on_its_way.release();
+    first.await.unwrap().unwrap();
+
+    assert!(
+        matches!(twin, Err(BackendError::NotExecuted { .. })),
+        "{twin:?}"
+    );
+    assert_eq!(
+        rival.unwrap(),
+        Admission::Throttled {
+            quota: "per-tenant".to_owned(),
+            retry_after: Duration::from_secs(1),
+        },
+        "the one token was consumed by the first request, and the twin's failure refunded nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_admission_gives_its_place_back_at_once() {
+    let rig = gated();
+    let (_, shards) = rig.apart_from(&the_slot(), 2);
+    rig.faults(shards[0]).fail_admissions(1);
+
+    let failed = rig
+        .router
+        .admit(rig.call_in(shards[0], vec![the_slot()]))
+        .await;
+    let next = rig
+        .router
+        .admit(rig.call_in(shards[1], vec![the_slot()]))
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert!(
+        is_admitted(&next),
+        "the place did not wait for its lease: {next:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_admission_whose_place_is_gone_while_its_call_lives_fails_loudly() {
+    let rig = gated();
+    let (enforcing, shards) = rig.apart_from(&the_slot(), 1);
+    let on_its_way = rig.faults(shards[0]).hold_admissions();
+    let call = rig.call_in(shards[0], vec![the_slot()]);
+    let call_id = call.call_id;
+    let first = admitting(&rig, call);
+    on_its_way.until_calls(1).await;
+    let terms = QuotaTerms::of(&the_slot()).unwrap();
+    assert!(
+        rig.shard(enforcing)
+            .free_place(terms.key_hash(), &call_id)
+            .await
+            .unwrap()
+    );
+    on_its_way.release();
+
+    let answer = first.await.unwrap();
+
+    let Err(BackendError::Internal { source }) = answer else {
+        panic!("the call runs outside its quota and must be reported: {answer:?}");
+    };
+    assert_eq!(
+        source.to_string(),
+        format!("the place of call {call_id} under quota per-client is gone while the call lives")
+    );
+}
+
+#[tokio::test]
+async fn a_confirmed_rate_place_makes_a_resent_reservation_attach_and_consume_nothing_more() {
+    let rig = gated();
+    let rate = rate_check("per-tenant", "acme", 1.0, 1);
+    let terms = QuotaTerms::of(&rate).unwrap();
+    let (enforcing, shards) = rig.apart_from(&rate, 1);
+    let holder = rig.call_in(shards[0], Vec::new()).call_id;
+    let reservation = ostrel_backend::types::QuotaReservation {
+        terms: terms.clone(),
+        holder,
+        lease: RESERVATION_LEASE,
+    };
+    let shard = rig.shard(enforcing);
+    assert_eq!(
+        shard.reserve_quota(reservation.clone()).await.unwrap(),
+        ostrel_backend::types::Reserved::Taken
+    );
+    shard
+        .confirm_quota(terms.key_hash(), &holder)
+        .await
+        .unwrap();
+
+    let resent = shard.reserve_quota(reservation).await.unwrap();
+
+    assert_eq!(
+        resent,
+        ostrel_backend::types::Reserved::Taken,
+        "the one token was consumed once and the resent reservation attaches to it"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_reservation_asks_the_shards_of_at_most_eight_confirmed_places() {
+    let rig = gated();
+    let full = slots_check("per-client", "client-a", 10);
+    let (_, shards) = rig.apart_from(&full, 3);
+    for _ in 0..10 {
+        let admitted = rig
+            .router
+            .admit(rig.call_in(shards[0], vec![full.clone()]))
+            .await
+            .unwrap();
+        assert!(is_admitted(&admitted));
+    }
+    let asked = rig.faults(shards[0]).hold_calls();
+    asked.release();
+
+    let refused = rig
+        .router
+        .admit(rig.call_in(shards[1], vec![full]))
+        .await
+        .unwrap();
+
+    assert_eq!(refused, throttled("per-client"));
+    assert_eq!(
+        asked.calls(),
+        8,
+        "of ten confirmed places only the oldest eight are asked about"
+    );
+}
+
+#[tokio::test]
+async fn the_sweep_of_confirmed_places_resumes_where_the_last_pass_stopped() {
+    let rig = gated();
+    let full = slots_check("per-client", "client-a", 4);
+    let (enforcing, shards) = rig.apart_from(&full, 1);
+    let mut holders = Vec::new();
+    for _ in 0..4 {
+        let call = rig.call_in(shards[0], vec![full.clone()]);
+        holders.push(call.call_id);
+        assert!(is_admitted(&rig.router.admit(call).await.unwrap()));
+    }
+    let terms = QuotaTerms::of(&full).unwrap();
+    let listed = rig.shard(enforcing).slot_holds(None, 10).await.unwrap();
+    let later: Vec<CallId> = listed.iter().skip(2).map(|hold| hold.holder).collect();
+    assert_eq!(listed.len(), 4);
+    assert!(listed.iter().all(|hold| hold.key_hash == terms.key_hash()));
+    for holder in &later {
+        rig.end(*holder).await;
+    }
+
+    let first = rig.router.sweep(SweepKind::Quotas, 2).await.unwrap();
+    let second = rig.router.sweep(SweepKind::Quotas, 2).await.unwrap();
+
+    assert_eq!(first, 0, "the two oldest places belong to calls that live");
+    assert_eq!(
+        second, 2,
+        "the next pass starts after the places the first one looked at"
+    );
+}
+
+fn keyed(request: u8, quotas: Vec<QuotaCheck>) -> ostrel_backend::types::NewCall {
+    let mut call = idempotent_call(&create(), ts(1_000_000), request);
+    call.call_id = call.call_id.with_slot(call.dedup.as_ref().unwrap().slot());
+    call.record.call_id = call.call_id.to_string();
+    call.quotas = quotas;
+    call
+}
+
+#[tokio::test]
+async fn a_call_that_was_to_attach_to_the_holder_of_its_key_takes_a_slot_when_the_holder_ends_meanwhile()
+ {
+    let rig = gated();
+    let key_shard = rig.map.shard_of(keyed(7, Vec::new()).call_id.slot()).get();
+    let slot = (0..)
+        .map(|n| slots_check("per-client", &format!("client-{n}"), 1))
+        .find(|slot| rig.apart_from(slot, 1).0 != key_shard)
+        .unwrap();
+    let (enforcing, _) = rig.apart_from(&slot, 0);
+    let rival_shard = (0..4)
+        .find(|shard| *shard != key_shard && *shard != enforcing)
+        .unwrap();
+    let first = keyed(7, vec![slot.clone()]);
+    let holder_id = first.call_id;
+    assert!(is_admitted(&rig.router.admit(first).await.unwrap()));
+    let on_its_way = rig.faults(key_shard).hold_admissions();
+    let second = keyed(7, vec![slot.clone()]);
+    let second_id = second.call_id;
+    let attaching = admitting(&rig, second);
+    on_its_way.until_calls(1).await;
+    rig.end(holder_id).await;
+    on_its_way.release();
+
+    let answer = attaching.await.unwrap().unwrap();
+
+    let rival = rig
+        .router
+        .admit(rig.call_in(rival_shard, vec![slot.clone()]))
+        .await
+        .unwrap();
+    assert!(
+        matches!(&answer, Admission::Admitted { call_id, made: Made::New, .. } if *call_id == second_id),
+        "{answer:?}"
+    );
+    assert_eq!(
+        rival,
+        throttled("per-client"),
+        "the call that took the key over holds the slot"
+    );
+    rig.end(second_id).await;
+    assert!(is_admitted(
+        &rig.router
+            .admit(rig.call_in(rival_shard, vec![slot]))
+            .await
+            .unwrap()
+    ));
+}
+
+mod group_lock {
+    use ostrel_backend::types::{DispatchedClaim, Registration};
+
+    use super::*;
+    use crate::sharded_test::{is_claimed, local_claim, workers};
+    use crate::state::test_support::{dispatch_to, with_group_limit};
+
+    fn limited_in(rig: &Gated, shard: u16) -> ostrel_backend::types::NewCall {
+        let mut call = with_group_limit(rig.call_in(shard, Vec::new()), 1);
+        call.timeout = Duration::from_secs(3_600);
+        call
+    }
+
+    async fn combined(
+        rig: &Gated,
+        call: ostrel_backend::types::NewCall,
+        registration: &Registration,
+        claim_id: &str,
+    ) -> DispatchedClaim {
+        let id = call.call_id;
+        rig.router.admit(call).await.unwrap();
+        rig.router
+            .dispatch_and_claim(
+                &id,
+                dispatch_to("workers", ts(10_000_000_000)),
+                local_claim(registration, claim_id),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_claim_whose_lock_lapsed_while_it_counted_does_not_start_beside_the_claim_that_took_the_lock()
+     {
+        let rig = gated();
+        let registration = Registration {
+            lease_ttl: Duration::from_secs(3_600),
+            ..workers()
+        };
+        rig.router.register(registration.clone()).await.unwrap();
+        let counting = rig.faults(3).hold_group_counts();
+        let slow = {
+            let rig = Arc::clone(&rig);
+            let registration = registration.clone();
+            tokio::spawn(async move {
+                combined(&rig, limited_in(&rig, 0), &registration, "claim-slow").await
+            })
+        };
+        counting.until_calls(1).await;
+        rig.clock.advance(RESERVATION_LEASE).unwrap();
+        let passing = rig.faults(3).hold_group_counts();
+        passing.release();
+
+        let quick = combined(&rig, limited_in(&rig, 1), &registration, "claim-quick").await;
+        counting.release();
+        let slow = slow.await.unwrap();
+
+        assert!(
+            is_claimed(&quick),
+            "the claim that holds the lock starts: {quick:?}"
+        );
+        assert!(
+            !is_claimed(&slow),
+            "the limit of one holds though the first claim's lock lapsed while it counted"
+        );
+    }
+}
