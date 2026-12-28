@@ -11,7 +11,7 @@ use crate::{BackendError, Result, ShardIndex, ShardableBackend};
 
 /// What a group whose lock another claim holds, or whose attempts on another shard cannot be counted, is told of
 /// the attempts that run elsewhere: more than any limit, so that no limited attempt starts.
-const NO_ROOM: u32 = u32::MAX;
+pub(super) const NO_ROOM: u32 = u32::MAX;
 
 /// How long a room is good on the shard it is given to: half the lease of the locks it rests on, so that a lock
 /// that lapsed while the router was slow, or whose shard's clock runs a little fast, is never relied on.
