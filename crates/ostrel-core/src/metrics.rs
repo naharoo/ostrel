@@ -549,6 +549,7 @@ pub struct Metrics {
     backend_requests: HistogramFamily<MethodLabels>,
     backend_errors: Family<MethodFailureLabels, Counter>,
     registry_invalid_ops: Gauge,
+    quota_reservations_reclaimed: Counter,
     connections: Family<ListenerLabels, Gauge>,
     listener_gauges: Mutex<BTreeMap<String, Gauge>>,
     sessions: Gauge,
@@ -584,6 +585,12 @@ impl Metrics {
         let sweeper_passes = Family::default();
         let kms_requests = kms_counter(&mut registry);
         let registry_invalid_ops = registry_gauges(&mut registry, build);
+        let quota_reservations_reclaimed = Counter::default();
+        registry.register(
+            "ostrel_quota_reservations_reclaimed",
+            "Reservations of a quota that lapsed without a confirmation and whose call was never admitted, taken back",
+            quota_reservations_reclaimed.clone(),
+        );
         let (connections, sessions) = open_gauges(&mut registry);
         let auth_failures = auth_failures_counter(&mut registry);
         let token_throttles = token_throttle_counter(&mut registry);
@@ -654,6 +661,7 @@ impl Metrics {
             backend_requests,
             backend_errors,
             registry_invalid_ops,
+            quota_reservations_reclaimed,
             connections,
             sessions,
             auth_failures,
@@ -968,6 +976,11 @@ impl Metrics {
     /// Shows none of the four sampled gauges.
     pub(crate) fn hide_cluster_counts(&self) {
         self.cluster.hide();
+    }
+
+    /// `count` more reservations of a quota were taken back.
+    pub fn quota_reservations_reclaimed(&self, count: u64) {
+        self.quota_reservations_reclaimed.inc_by(count);
     }
 
     #[expect(
