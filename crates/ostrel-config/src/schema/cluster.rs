@@ -81,7 +81,7 @@ impl ClusterConfig {
                 shards => {
                     candidates.extend(shards.iter().enumerate().map(|(index, url)| {
                         (format!("backend.redis.shards[{index}].url"), Some(url))
-                    }))
+                    }));
                 }
             }
             let sentinel_password = redis
