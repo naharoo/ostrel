@@ -181,6 +181,58 @@ fn two_endpoints_that_resolve_to_one_url_are_refused_naming_both() {
 }
 
 #[test]
+fn two_endpoints_that_are_one_server_and_database_written_differently_are_refused() {
+    let spellings = [
+        ("redis://redis-a:6379", "redis://redis-a:6379/0"),
+        ("redis://redis-a:6379", "redis://:s3cret@redis-a:6379"),
+        (
+            "redis://redis-a:6379",
+            "redis://ostrel:s3cret@redis-a:6379/0",
+        ),
+        ("redis://redis-a", "redis://redis-a:6379"),
+        ("redis://redis-a:6379", "redis://REDIS-A:6379"),
+        (
+            "redis://redis-a:6379/3",
+            "redis://redis-a:6379/3?protocol=resp3",
+        ),
+        ("redis://redis-a:6379", "rediss://redis-a:6379"),
+    ];
+    for (first, second) in spellings {
+        let secrets = shard_urls(&[first, second]);
+        assert_eq!(
+            shards_from_config(&sharded_config(2), &secrets).unwrap_err(),
+            SettingsError::DuplicateShard {
+                first: 0,
+                second: 1
+            },
+            "{first} and {second}"
+        );
+    }
+}
+
+#[test]
+fn two_endpoints_of_one_server_in_different_databases_are_two_shards() {
+    let secrets = shard_urls(&["redis://redis-a:6379/0", "redis://redis-a:6379/1"]);
+
+    let settings = shards_from_config(&sharded_config(2), &secrets).unwrap();
+
+    assert_eq!(settings.len(), 2);
+}
+
+#[test]
+fn two_endpoints_of_different_ports_or_hosts_are_two_shards() {
+    let secrets = shard_urls(&[
+        "redis://redis-a:6379",
+        "redis://redis-a:6380",
+        "redis://redis-b:6379",
+    ]);
+
+    let settings = shards_from_config(&sharded_config(3), &secrets).unwrap();
+
+    assert_eq!(settings.len(), 3);
+}
+
+#[test]
 fn a_shard_whose_url_cannot_be_read_is_named_by_its_place() {
     let secrets = FakeSecrets::default().with_env("SHARD_0", "redis://redis-a");
     assert_eq!(
