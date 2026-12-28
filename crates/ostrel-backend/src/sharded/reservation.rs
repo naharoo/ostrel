@@ -5,8 +5,8 @@ use ostrel_gateway_proto::identifiers::{CallId, Slot};
 
 use super::ShardedBackend;
 use crate::types::{
-    Admission, AdmissionPeek, Confirmation, Fence, NewCall, PlacedAdmission, Placement,
-    QuotaReservation, QuotaTerms, Reserved, SlotHold, SlotHoldCursor, HoldState,
+    Admission, AdmissionPeek, Confirmation, Fence, HoldState, NewCall, PlacedAdmission, Placement,
+    QuotaReservation, QuotaTerms, Reserved, SlotHold, SlotHoldCursor,
 };
 use crate::{BackendError, Result, ShardIndex, ShardableBackend};
 
@@ -73,10 +73,14 @@ impl<B: ShardableBackend> ShardedBackend<B> {
                     self.settle(&quotas, call_id, &answer).await?;
                     return Ok(answer);
                 }
-                Ok(PlacedAdmission::KeyFree) => self.give_up(&held, call_id).await,
+                Ok(PlacedAdmission::KeyFree) => {
+                    self.give_up(&held, call_id).await;
+                }
                 Err(error) => {
-                    if !matches!(error, BackendError::Ambiguous { .. } | BackendError::Internal { .. })
-                    {
+                    if !matches!(
+                        error,
+                        BackendError::Ambiguous { .. } | BackendError::Internal { .. }
+                    ) {
                         self.give_up(&held, call_id).await;
                     }
                     return Err(error);
@@ -84,7 +88,10 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             }
         }
         Err(BackendError::Internal {
-            source: format!("the key of call {call_id} changed hands between every step of its admission").into(),
+            source: format!(
+                "the key of call {call_id} changed hands between every step of its admission"
+            )
+            .into(),
         })
     }
 
@@ -98,7 +105,8 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     ) -> Result<Reservations<'q>> {
         let wanted = quotas.iter().filter(|quota| {
             matches!(quota, QuotaTerms::Rate { .. })
-                || (placement == Placement::Reserved && matches!(quota, QuotaTerms::Concurrency { .. }))
+                || (placement == Placement::Reserved
+                    && matches!(quota, QuotaTerms::Concurrency { .. }))
         });
         let mut held: Vec<&QuotaTerms> = Vec::with_capacity(quotas.len());
         for quota in wanted {
@@ -114,15 +122,19 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         Ok(Reservations::Held(held))
     }
 
-    /// Gives up the claim a request had on each of `held`; a place that fails to be given back lapses with its
-    /// lease.
-    async fn give_up(&self, held: &[&QuotaTerms], holder: CallId) {
+    /// Gives up the claim a request had on each of `held`; how many it could not give up, whose places lapse with
+    /// their lease.
+    async fn give_up(&self, held: &[&QuotaTerms], holder: CallId) -> usize {
+        let mut left = 0;
         for quota in held {
             let key = quota.key_hash();
-            if let Ok(enforcing) = self.at(self.shard_of_quota(&key)) {
-                enforcing.release_quota(key, &holder).await.ok();
-            }
+            let released = match self.at(self.shard_of_quota(&key)) {
+                Ok(enforcing) => enforcing.release_quota(key, &holder).await.is_ok(),
+                Err(_) => false,
+            };
+            left += usize::from(!released);
         }
+        left
     }
 
     /// Takes the place of `holder` under `quota`, first freeing the places of calls that no longer hold them; how
@@ -137,15 +149,15 @@ impl<B: ShardableBackend> ShardedBackend<B> {
                 holder,
                 lease: RESERVATION_LEASE,
             };
-            let (retry_after, confirmed, lapsed) = match enforcing.reserve_quota(reservation).await?
-            {
-                Reserved::Taken => return Ok(None),
-                Reserved::Refused {
-                    retry_after,
-                    confirmed_holders,
-                    lapsed_holders,
-                } => (retry_after, confirmed_holders, lapsed_holders),
-            };
+            let (retry_after, confirmed, lapsed) =
+                match enforcing.reserve_quota(reservation).await? {
+                    Reserved::Taken => return Ok(None),
+                    Reserved::Refused {
+                        retry_after,
+                        confirmed_holders,
+                        lapsed_holders,
+                    } => (retry_after, confirmed_holders, lapsed_holders),
+                };
             let mut changed = false;
             for suspect in confirmed.into_iter().take(CONFIRMED_PLACES_PROBED) {
                 if self.holds_slot(&suspect).await? == Some(false) {
@@ -172,7 +184,11 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         holder: CallId,
     ) -> Result<bool> {
         let enforcing = self.at(enforcing)?;
-        match self.of_call(&holder)?.fence_admission(&holder, FENCE_RETENTION).await? {
+        match self
+            .of_call(&holder)?
+            .fence_admission(&holder, FENCE_RETENTION)
+            .await?
+        {
             Fence::Exists => {
                 if self.holds_slot(&holder).await? == Some(false) {
                     return enforcing.free_place(key, &holder).await;
@@ -195,7 +211,8 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     pub(super) async fn sweep_slot_holds(&self, batch: u32) -> Result<u64> {
         let mut given_back = 0_u64;
         for (at, shard) in self.shards.iter().enumerate() {
-            let left = u32::try_from(u64::from(batch).saturating_sub(given_back)).unwrap_or(u32::MAX);
+            let left =
+                u32::try_from(u64::from(batch).saturating_sub(given_back)).unwrap_or(u32::MAX);
             if left == 0 {
                 break;
             }
@@ -241,7 +258,9 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     /// be reached, as a sweep leaves such a place for later.
     async fn holds_slot(&self, call_id: &CallId) -> Result<Option<bool>> {
         match self.of_call(call_id)?.call_status(call_id).await {
-            Ok(status) => Ok(Some(status.is_some_and(|status| !status.state.is_terminal()))),
+            Ok(status) => Ok(Some(
+                status.is_some_and(|status| !status.state.is_terminal()),
+            )),
             Err(error) if error.proves_not_executed() => Ok(None),
             Err(error) => Err(error),
         }
@@ -250,7 +269,12 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     /// Confirms what an admission that happened keeps, and gives back the slots of a call that took none: an
     /// attachment or a conflict consumes rate and no slot. A place that is gone while its call lives is an error:
     /// the call runs outside its quota.
-    async fn settle(&self, quotas: &[QuotaTerms], holder: CallId, answer: &Admission) -> Result<()> {
+    async fn settle(
+        &self,
+        quotas: &[QuotaTerms],
+        holder: CallId,
+        answer: &Admission,
+    ) -> Result<()> {
         let holds_slots = matches!(answer, Admission::Admitted { .. });
         for quota in quotas {
             let key = quota.key_hash();

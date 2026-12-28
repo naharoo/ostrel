@@ -475,11 +475,7 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
             .await
     }
 
-    async fn slot_holds(
-        &self,
-        after: Option<SlotHoldCursor>,
-        batch: u32,
-    ) -> Result<Vec<SlotHold>> {
+    async fn slot_holds(&self, after: Option<SlotHoldCursor>, batch: u32) -> Result<Vec<SlotHold>> {
         self.deliver(|| self.inner.slot_holds(after, batch)).await
     }
 

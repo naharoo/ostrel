@@ -494,17 +494,11 @@ impl ShardableBackend for MemoryBackend {
         Ok(reservations.free(quotas, &key_hash, holder))
     }
 
-    async fn slot_holds(
-        &self,
-        after: Option<SlotHoldCursor>,
-        batch: u32,
-    ) -> Result<Vec<SlotHold>> {
+    async fn slot_holds(&self, after: Option<SlotHoldCursor>, batch: u32) -> Result<Vec<SlotHold>> {
         let (state, now) = self.lock_at_now()?;
-        Ok(state.reservations.slot_holds(
-            after,
-            usize::try_from(batch).unwrap_or(usize::MAX),
-            now,
-        ))
+        Ok(state
+            .reservations
+            .slot_holds(after, usize::try_from(batch).unwrap_or(usize::MAX), now))
     }
 
     async fn peek_admission(&self, c: &NewCall) -> Result<AdmissionPeek> {

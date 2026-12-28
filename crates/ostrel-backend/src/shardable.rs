@@ -5,9 +5,9 @@ use std::time::Duration;
 use crate::Result;
 use crate::backend::Backend;
 use crate::types::{
-    AdmissionPeek, Confirmation, CreditDecision, CreditTaken, DispatchSpec, DispatchedClaim, Fence,
-    ClaimId, LocalClaim, NewCall, PlacedAdmission, Placement, QuotaReservation, Reserved, SessionId,
-    SlotHold, SlotHoldCursor,
+    AdmissionPeek, ClaimId, Confirmation, CreditDecision, CreditTaken, DispatchSpec,
+    DispatchedClaim, Fence, LocalClaim, NewCall, PlacedAdmission, Placement, QuotaReservation,
+    Reserved, SessionId, SlotHold, SlotHoldCursor,
 };
 
 /// A Backend that can be one shard of a sharded Backend: besides the port, it takes part in the steps that span
@@ -72,7 +72,12 @@ pub trait ShardableBackend: Backend {
 
     /// Counts the `invocations` the claim `claim_id` took on another shard against the credits of the
     /// registration, as a claim does. Idempotent by claim id.
-    async fn spend_credits(&self, reg_id: &RegId, claim_id: &ClaimId, invocations: u32) -> Result<()>;
+    async fn spend_credits(
+        &self,
+        reg_id: &RegId,
+        claim_id: &ClaimId,
+        invocations: u32,
+    ) -> Result<()>;
 
     /// The credits each registration has left on this shard, in the order asked; zero for one it does not hold.
     async fn free_credits(&self, reg_ids: &[RegId]) -> Result<Vec<u32>>;

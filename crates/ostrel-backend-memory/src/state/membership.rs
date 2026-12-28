@@ -4,8 +4,8 @@ use std::ops::Bound;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    ClaimId, CreditTaken, Cursor, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, SessionId,
+    ClaimId, CreditTaken, Cursor, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, SessionId,
 };
 use ostrel_gateway_proto::identifiers::{GroupName, OpId, RegId};
 use ostrel_values::{NodeId, Ts};
@@ -302,9 +302,7 @@ impl MembershipState {
         if let Some(lease) = self.registrations.get_mut(reg_id) {
             lease.claimed_since_advertised =
                 lease.claimed_since_advertised.saturating_add(invocations);
-            lease
-                .spent_by_claims
-                .insert(claim_id.clone(), invocations);
+            lease.spent_by_claims.insert(claim_id.clone(), invocations);
         }
     }
 

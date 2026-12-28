@@ -1,7 +1,7 @@
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    CallState, Claimed, CreditDecision, DispatchSpec, DispatchedClaim, LocalClaim, NotClaimed, Target,
-    Transition,
+    CallState, Claimed, CreditDecision, DispatchSpec, DispatchedClaim, LocalClaim, NotClaimed,
+    Target, Transition,
 };
 use ostrel_gateway_proto::identifiers::{Branch, CallId, GroupName, OpId, RegId};
 use ostrel_values::Ts;

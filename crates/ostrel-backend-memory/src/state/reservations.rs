@@ -144,7 +144,12 @@ impl ReservationsState {
     }
 
     /// Frees the holder's place whatever claims and confirmation it has; whether it held one.
-    pub(crate) fn free(&mut self, quotas: &mut QuotasState, key: &KeyHash, holder: &CallId) -> bool {
+    pub(crate) fn free(
+        &mut self,
+        quotas: &mut QuotasState,
+        key: &KeyHash,
+        holder: &CallId,
+    ) -> bool {
         let Some(Hold { kind, .. }) = self.remove(key, holder) else {
             return false;
         };

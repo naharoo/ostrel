@@ -2,8 +2,8 @@ use ostrel_backend::BackendError;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    Admission, AdmissionPeek, DedupSpec, ExpiryKind, Fence, Made, NewCall, PlacedAdmission, Placement,
-    check_time_range,
+    Admission, AdmissionPeek, DedupSpec, ExpiryKind, Fence, Made, NewCall, PlacedAdmission,
+    Placement, check_time_range,
 };
 use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_values::Ts;
@@ -146,7 +146,8 @@ impl State {
         if self.calls.live(call_id, now).is_some() {
             return Ok(Fence::Exists);
         }
-        self.fences.fence(*call_id, expires_at(now, retention)?, now);
+        self.fences
+            .fence(*call_id, expires_at(now, retention)?, now);
         Ok(Fence::Fenced)
     }
 

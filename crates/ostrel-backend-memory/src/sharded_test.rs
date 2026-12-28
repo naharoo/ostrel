@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    Admission, AttemptResult, CallFilter, DispatchedClaim, LocalClaim, NotClaimed, CallSelector, CallSummary, CancelRequest, CancelResult,
-    Channel, ClaimId, Claimed, Completion, Deregistration, Event, EventStream, ExpiryId,
-    ExpiryKind, ExpirySubject, LeaseState, NewCall, Next, NodeInfo, Page, Paged, QueueGroup,
-    RegFilter, RegRenewal, Registration, SamplerLease, Transition, WaitAnswer, WaitEntry,
+    Admission, AttemptResult, CallFilter, CallSelector, CallSummary, CancelRequest, CancelResult,
+    Channel, ClaimId, Claimed, Completion, Deregistration, DispatchedClaim, Event, EventStream,
+    ExpiryId, ExpiryKind, ExpirySubject, LeaseState, LocalClaim, NewCall, Next, NodeInfo,
+    NotClaimed, Page, Paged, QueueGroup, RegFilter, RegRenewal, Registration, SamplerLease,
+    Transition, WaitAnswer, WaitEntry,
 };
 use ostrel_backend::{
     Backend, BackendError, ManualClock, ShardCount, ShardIndex, ShardableBackend, ShardedBackend,
@@ -651,7 +652,9 @@ async fn the_layout_version_is_the_one_every_shard_has() {
 }
 
 mod quotas_across_shards {
-    use ostrel_backend::types::{QuotaCheck, QuotaReservation, QuotaTerms, Reserved};
+    use ostrel_backend::types::{
+        Placement, QuotaCheck, QuotaReservation, QuotaTerms, Reserved, SweepKind,
+    };
     use ostrel_backend::{Backend, RESERVATION_LEASE};
 
     use super::*;
@@ -797,6 +800,119 @@ mod quotas_across_shards {
         assert_eq!(rig.router.reclaimed_reservations(), 1);
     }
 
+    async fn reserve(rig: &Rig, holder: CallId) -> QuotaTerms {
+        let terms = QuotaTerms::of(&the_slot()).unwrap();
+        let enforcing = rig
+            .router
+            .shard(rig.router.shard_of_quota(&terms.key_hash()))
+            .unwrap();
+        assert_eq!(
+            enforcing
+                .reserve_quota(QuotaReservation {
+                    terms: terms.clone(),
+                    holder,
+                    lease: RESERVATION_LEASE,
+                })
+                .await
+                .unwrap(),
+            Reserved::Taken
+        );
+        terms
+    }
+
+    #[tokio::test]
+    async fn the_admission_of_a_call_whose_reservation_was_taken_back_is_refused_for_good() {
+        let rig = rig(4);
+        let late = limited(&rig, 1, vec![the_slot()]);
+        reserve(&rig, late.call_id).await;
+        rig.clock.advance(RESERVATION_LEASE).unwrap();
+        let rival = limited(&rig, 2, vec![the_slot()]);
+        assert!(matches!(
+            rig.router.admit(rival).await.unwrap(),
+            Admission::Admitted { .. }
+        ));
+        assert_eq!(
+            rig.router.reclaimed_reservations(),
+            1,
+            "the place of the call that never arrived was taken back"
+        );
+
+        let mut unquotaed = late.clone();
+        unquotaed.quotas = Vec::new();
+        let refused = rig
+            .shard(1)
+            .admit_placed(unquotaed, Placement::Reserved)
+            .await;
+        assert!(
+            matches!(refused, Err(BackendError::Conflict { .. })),
+            "a late admission must not run outside the quota: {refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_sweep_of_quotas_takes_back_the_lapsed_place_of_a_call_that_never_arrived() {
+        let rig = rig(4);
+        let ghost = rig.call_in(1).call_id;
+        reserve(&rig, ghost).await;
+        assert_eq!(
+            rig.router.sweep(SweepKind::Quotas, 10).await.unwrap(),
+            0,
+            "a place whose lease has not lapsed is left alone"
+        );
+        rig.clock.advance(RESERVATION_LEASE).unwrap();
+
+        assert_eq!(rig.router.sweep(SweepKind::Quotas, 10).await.unwrap(), 1);
+        assert_eq!(rig.router.reclaimed_reservations(), 1);
+        let rival = limited(&rig, 2, vec![the_slot()]);
+        assert!(matches!(
+            rig.router.admit(rival).await.unwrap(),
+            Admission::Admitted { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_place_asked_for_by_two_requests_is_kept_until_both_have_given_it_up() {
+        let rig = rig(4);
+        let holder = rig.call_in(1).call_id;
+        let terms = reserve(&rig, holder).await;
+        let enforcing = rig
+            .router
+            .shard(rig.router.shard_of_quota(&terms.key_hash()))
+            .unwrap();
+        let again = enforcing
+            .reserve_quota(QuotaReservation {
+                terms: terms.clone(),
+                holder,
+                lease: RESERVATION_LEASE,
+            })
+            .await
+            .unwrap();
+        assert_eq!(again, Reserved::Taken);
+
+        assert!(
+            !enforcing
+                .release_quota(terms.key_hash(), &holder)
+                .await
+                .unwrap()
+        );
+        let rival = limited(&rig, 2, vec![the_slot()]);
+        assert_eq!(
+            rig.router.admit(rival.clone()).await.unwrap(),
+            throttled("per-client", Duration::ZERO),
+            "one request gave up its claim, the other still holds the place"
+        );
+        assert!(
+            enforcing
+                .release_quota(terms.key_hash(), &holder)
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            rig.router.admit(rival).await.unwrap(),
+            Admission::Admitted { .. }
+        ));
+    }
+
     #[tokio::test]
     async fn a_repeated_admission_of_a_call_with_a_quota_takes_nothing_more() {
         let rig = rig(4);
@@ -855,9 +971,9 @@ impl Rig {
     }
 }
 
-fn because(answer: DispatchedClaim) -> NotClaimed {
+fn because(answer: &DispatchedClaim) -> NotClaimed {
     match answer {
-        DispatchedClaim::Dispatched { because, .. } => because,
+        DispatchedClaim::Dispatched { because, .. } => *because,
         DispatchedClaim::Claimed { .. } => panic!("the step claimed the call"),
     }
 }
@@ -878,7 +994,10 @@ async fn the_credits_of_a_registration_are_not_exceeded_by_steps_that_land_on_di
 
     let mut answers = Vec::new();
     for (at, call) in calls.iter().enumerate() {
-        answers.push(rig.combined(call, &registration, &format!("claim-{at}")).await);
+        answers.push(
+            rig.combined(call, &registration, &format!("claim-{at}"))
+                .await,
+        );
     }
 
     let claimed = answers.iter().filter(|answer| is_claimed(answer)).count();
@@ -886,7 +1005,7 @@ async fn the_credits_of_a_registration_are_not_exceeded_by_steps_that_land_on_di
     let refused: Vec<NotClaimed> = answers
         .into_iter()
         .filter(|answer| !is_claimed(answer))
-        .map(because)
+        .map(|answer| because(&answer))
         .collect();
     assert_eq!(refused, vec![NotClaimed::NoCredits]);
 }
@@ -909,13 +1028,17 @@ async fn a_step_that_claims_nothing_keeps_the_credit_it_was_given_on_every_shard
     }
 
     for (at, call) in queued.iter().enumerate() {
-        let answer = rig.combined(call, &registration, &format!("stale-{at}")).await;
-        assert_eq!(because(answer), NotClaimed::CallNotAdmitted);
+        let answer = rig
+            .combined(call, &registration, &format!("stale-{at}"))
+            .await;
+        assert_eq!(because(&answer), NotClaimed::CallNotAdmitted);
     }
     let mut claimed = 0;
     for shard in 0..4 {
         let call = rig.admit_in(shard).await;
-        let answer = rig.combined(&call, &registration, &format!("real-{shard}")).await;
+        let answer = rig
+            .combined(&call, &registration, &format!("real-{shard}"))
+            .await;
         claimed += usize::from(is_claimed(&answer));
     }
 
@@ -930,7 +1053,9 @@ async fn the_free_credits_count_what_claims_on_every_shard_used() {
     let stepped = rig.admit_in(1).await;
     let _unclaimed = rig.queue_in(2).await;
     let key = (create(), registration.group.clone());
-    assert!(is_claimed(&rig.combined(&stepped, &registration, "step-1").await));
+    assert!(is_claimed(
+        &rig.combined(&stepped, &registration, "step-1").await
+    ));
 
     let claimed = rig
         .router
@@ -946,5 +1071,8 @@ async fn the_free_credits_count_what_claims_on_every_shard_used() {
 
     assert_eq!(claimed.invocations.len(), 1);
     assert_eq!(counts.free_credits.get(&key), Some(&1));
-    assert_eq!(members[0].advertised_credits, 3, "advertised credits are what the node last said");
+    assert_eq!(
+        members[0].advertised_credits, 3,
+        "advertised credits are what the node last said"
+    );
 }

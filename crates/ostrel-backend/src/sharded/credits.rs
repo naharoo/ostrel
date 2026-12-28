@@ -78,9 +78,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
 
     /// The credits the live registrations have left, by op and group, each read where the credits of its
     /// registration are kept.
-    pub(super) async fn free_credits_by_group(
-        &self,
-    ) -> Result<BTreeMap<(OpId, GroupName), u64>> {
+    pub(super) async fn free_credits_by_group(&self) -> Result<BTreeMap<(OpId, GroupName), u64>> {
         let mut by_keeper: BTreeMap<ShardIndex, Vec<(RegId, GroupName, Vec<OpId>)>> =
             BTreeMap::new();
         let mut after = None;
@@ -95,11 +93,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
                 by_keeper
                     .entry(self.shard_of_credits(&registration.reg_id))
                     .or_default()
-                    .push((
-                        registration.reg_id,
-                        registration.group,
-                        registration.ops,
-                    ));
+                    .push((registration.reg_id, registration.group, registration.ops));
             }
             match listed.next {
                 Some(next) => after = Some(next),
