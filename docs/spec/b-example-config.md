@@ -160,3 +160,32 @@ auth:
     signing_keys_env: OSTREL_SIGNING_KEYS
   authz: { default_call: "false", default_serve: "false" }
 ```
+
+A third example shows the Redis Backend made of several shards: `backend.redis.shards` lists one endpoint per shard in shard order, each by the environment variable that holds its URL, and takes the place of `url`/`url_env` ([§21](21-backend-redis.md)):
+
+```yaml
+cluster:
+  name: prod-eu
+
+backend:
+  kind: redis
+  redis:
+    shards:
+      - url_env: OSTREL_REDIS_URL
+      - url_env: OSTREL_REDIS_URL_1
+
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 0.0.0.0:7700
+    expose: [internal]
+    require_client_auth: true
+    serve_oauth: true
+
+auth:
+  client:
+    issuer: https://ostrel.internal.acme.com
+    audience: ostrel-prod
+    signing_keys_env: OSTREL_SIGNING_KEYS
+  authz: { default_call: "false", default_serve: "false" }
+```
