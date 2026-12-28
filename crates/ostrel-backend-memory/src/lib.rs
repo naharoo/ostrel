@@ -19,3 +19,7 @@ mod sharded_group_limits_test;
 #[cfg(test)]
 #[path = "sharded_races_test.rs"]
 mod sharded_races_test;
+
+#[cfg(test)]
+#[path = "sharded_replay_test.rs"]
+mod sharded_replay_test;

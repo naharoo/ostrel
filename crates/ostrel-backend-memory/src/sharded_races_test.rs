@@ -40,7 +40,7 @@ pub(crate) fn gated() -> Arc<Gated> {
 }
 
 impl Gated {
-    fn shard(&self, index: u16) -> &Shard {
+    pub(crate) fn shard(&self, index: u16) -> &Shard {
         self.router.shard(ShardIndex::new(index)).unwrap()
     }
 
@@ -48,7 +48,7 @@ impl Gated {
         self.shard(index).faults()
     }
 
-    fn call_in(&self, shard: u16, quotas: Vec<QuotaCheck>) -> ostrel_backend::types::NewCall {
+    pub(crate) fn call_in(&self, shard: u16, quotas: Vec<QuotaCheck>) -> ostrel_backend::types::NewCall {
         let first = self.map.slots_of(ShardIndex::new(shard)).unwrap().start;
         let mut call = new_call(&create(), ts(1_000_000));
         call.call_id = call.call_id.with_slot(Slot::new(first).unwrap());
