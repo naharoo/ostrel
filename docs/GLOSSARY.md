@@ -33,6 +33,11 @@ The allowed uses of "provider" are **Key provider**, the implementation of the `
 | **Home shard** | The shard that holds what belongs to no call: contracts, keys, the audit log and node records; the shard of slot 0. |
 | **Designated shard** | The shard that enforces one group limit or exact quota, the shard of the hash of its limit key, so that the calls of the limit reserve on one shard. |
 | **Reservation** | A hold taken on one shard for a step that needs the answer of another shard before it commits. |
+| **Per-shard time** | The time one shard's clock reads. A time is stamped on the shard that stores it, from a duration, or derived from a time that same shard returned; no transition compares times read from two shards. |
+| **Room** | The places a group claim may take on a shard for the ops of a group limit, which the router grants after it holds the limit's lock; it is good for a time of the claiming shard's own clock. |
+| **Admission fence** | The mark a reclaimed reservation leaves on the shard of its call, so that an admission arriving after the reclaim is refused. |
+| **Credit keeper** | The shard that counts the free credits of one registration, the shard of the hash of the registration id; a claim takes its credits there before its attempts start. |
+| **Lock token** | The holder name one send of a claim presents when it takes a group limit's lock, so that a send again can neither re-take nor free the lock an earlier send holds. |
 | **Backend** | The pluggable adapter holding all shared state and moving invocations, results and stream items. One concept; adapters declare **Capabilities**. Adapters: `memory`, `redis`, `postgres`. |
 | **Listener** | One edge transport endpoint (a bound port speaking one protocol). Kinds: `grpc`, `http`. |
 | **Edge** | All data-plane listeners together. |

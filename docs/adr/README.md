@@ -970,3 +970,4 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [1512](1512-a-claim-sent-again-is-answered-by-the-shard-that-holds-its-entries.md) | A claim sent again is answered by the shard that holds its entries | Accepted |
 | [1513](1513-a-write-fanned-out-to-every-shard-asks-every-shard.md) | A write fanned out to every shard asks every shard and answers the first refusal after the last | Accepted |
 | [1514](1514-a-contract-deletion-is-decided-by-the-home-shard-before-the-use-of-its-ops-is-looked-at.md) | A contract deletion is decided by the home shard before the use of its ops is looked at | Accepted |
+| [1515](1515-the-catalogue-runs-on-shards-whose-clocks-are-apart-with-the-keyed-calls-listed-as-deferred.md) | The catalogue runs on shards whose clocks are apart, with the keyed calls listed as deferred | Accepted |
