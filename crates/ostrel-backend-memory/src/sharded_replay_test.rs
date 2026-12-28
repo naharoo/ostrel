@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{ClaimId, ExpiryKind, ExpirySubject, Transition};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, ShardableBackend};
 use ostrel_gateway_proto::identifiers::CallId;
 
 use crate::sharded_races_test::{Gated, gated};
@@ -80,6 +80,86 @@ async fn a_claim_sent_again_is_answered_what_it_took_though_a_shard_it_skipped_h
         calls_of(&next),
         vec![on_second],
         "the replay took nothing of the shard it had skipped"
+    );
+}
+
+#[tokio::test]
+async fn a_claim_sent_again_while_the_shard_holding_its_entries_is_down_is_refused_not_started_elsewhere()
+ {
+    let rig = gated();
+    let registration = rig.workers_kept_off(2);
+    rig.router.register(registration.clone()).await.unwrap();
+    let on_second = rig.queue_in(2).await;
+    let on_third = rig.queue_in(3).await;
+    let request = claim_request(&registration, STARTS_AT_TWO, 1);
+    let first = rig.router.claim_invocations(request.clone()).await.unwrap();
+    let keeper = rig.router.shard_of_credits(&registration.reg_id).get();
+    let free = async |rig: &Gated| {
+        rig.shard(keeper)
+            .free_credits(&[registration.reg_id])
+            .await
+            .unwrap()[0]
+    };
+    let free_before = free(&rig).await;
+    down(&rig, 2);
+
+    let refused = rig.router.claim_invocations(request.clone()).await;
+    let free_after_refusal = free(&rig).await;
+    up(&rig, 2);
+    let again = rig.router.claim_invocations(request).await.unwrap();
+    let next = rig
+        .router
+        .claim_invocations(claim_request(&registration, STARTS_AT_ZERO, 10))
+        .await
+        .unwrap();
+
+    assert_eq!(calls_of(&first), vec![on_second]);
+    assert!(
+        matches!(&refused, Err(error) if error.proves_not_executed()),
+        "a shard that may hold the entries gave no answer: {refused:?}"
+    );
+    assert_eq!(
+        free_after_refusal, free_before,
+        "the refusal counted nothing"
+    );
+    assert_eq!(again, first, "the replay answers the original entries");
+    assert_eq!(
+        calls_of(&next),
+        vec![on_third],
+        "the refused send took nothing of the other shards"
+    );
+}
+
+#[tokio::test]
+async fn an_expiry_claim_is_refused_while_a_shard_that_may_hold_entries_under_its_id_is_down() {
+    let rig = gated();
+    let on_third = rig.admit_in(3).await;
+    rig.clock.advance(Duration::from_secs(10)).unwrap();
+    down(&rig, 2);
+    let claim = ClaimId::try_from(STARTS_AT_TWO).unwrap();
+    let ttl = Duration::from_secs(30);
+
+    let refused = rig
+        .router
+        .claim_expired(claim.clone(), ExpiryKind::Dispatch, 10, ttl)
+        .await;
+    up(&rig, 2);
+    let claimed = rig
+        .router
+        .claim_expired(claim, ExpiryKind::Dispatch, 10, ttl)
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(&refused, Err(error) if error.proves_not_executed()),
+        "{refused:?}"
+    );
+    assert_eq!(
+        claimed
+            .iter()
+            .map(|entry| entry.subject().clone())
+            .collect::<Vec<_>>(),
+        vec![ExpirySubject::Call(on_third)]
     );
 }
 

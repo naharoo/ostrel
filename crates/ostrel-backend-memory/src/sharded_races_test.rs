@@ -570,7 +570,7 @@ mod group_lock {
     use ostrel_backend::types::{ClaimId, DispatchedClaim, NotClaimed, Registration};
 
     use super::*;
-    use crate::sharded_test::{is_claimed, local_claim, workers};
+    use crate::sharded_test::{calls_of, is_claimed, local_claim, workers};
     use crate::state::test_support::{claim_request, dispatch_to, with_group_limit};
 
     fn limited_in(rig: &Gated, shard: u16) -> ostrel_backend::types::NewCall {
@@ -720,6 +720,57 @@ mod group_lock {
         assert!(
             is_claimed(&first) || matches!(first, DispatchedClaim::Dispatched { .. }),
             "{first:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claim_sent_again_while_its_first_send_is_on_its_way_to_a_later_shard_is_refused_and_one_shard_holds_it()
+     {
+        let rig = gated();
+        let registration = long_lived();
+        rig.router.register(registration.clone()).await.unwrap();
+        let queue_limited = async |shard: u16| {
+            let call = limited_in(&rig, shard);
+            let id = call.call_id;
+            rig.router.admit(call).await.unwrap();
+            rig.router
+                .dispatch(&id, dispatch_to("workers", ts(10_000_000_000)))
+                .await
+                .unwrap();
+            id
+        };
+        let on_second = queue_limited(1).await;
+        let on_its_way = rig.faults(1).hold_limited_steps();
+        let request = claim_request(&registration, "claim-b", 5);
+        let first = tokio::spawn({
+            let rig = Arc::clone(&rig);
+            let request = request.clone();
+            async move { rig.router.claim_invocations(request).await }
+        });
+        on_its_way.until_calls(1).await;
+        rig.faults(1).hold_limited_steps().release();
+        let on_first = queue_limited(0).await;
+
+        let resent = rig.router.claim_invocations(request.clone()).await;
+        on_its_way.release();
+        let first = first.await.unwrap().unwrap();
+        let again = rig.router.claim_invocations(request).await.unwrap();
+        let next = rig
+            .router
+            .claim_invocations(claim_request(&registration, "claim-a", 5))
+            .await
+            .unwrap();
+
+        assert!(
+            matches!(&resent, Err(error) if error.proves_not_executed()),
+            "the first send is still on its way: {resent:?}"
+        );
+        assert_eq!(calls_of(&first), vec![on_second]);
+        assert_eq!(again, first, "the replay answers the first send");
+        assert_eq!(
+            calls_of(&next),
+            vec![on_first],
+            "the work of the shard the first send had passed was not taken under its id"
         );
     }
 

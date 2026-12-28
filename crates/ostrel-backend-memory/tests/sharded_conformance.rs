@@ -68,7 +68,8 @@ const KEYED_CALLS_ON_A_CLOCK_OF_THEIR_OWN: &[&str] = &[
 
 /// The factory of one test: when its shards' clocks are `APART_SECS` apart, the shard that holds the sample calls
 /// reads the time the tests move, so that what the catalogue says of a call's own times holds, and every other
-/// shard, the home shard among them, reads a time that many seconds apart per shard from it.  the clocks of the shards it made are the ones its tests skew.
+/// shard reads a time that many seconds apart per shard from it. The home shard reads the time the tests move, so the
+/// divergence of a call's shard from the home shard is exercised only by the tests that skew one clock.
 struct ShardedMemoryFactory<const SHARDS: u16, const APART_SECS: i64 = 0> {
     clocks: Mutex<Vec<Arc<ShiftedClock>>>,
 }
