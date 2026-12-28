@@ -15,8 +15,9 @@ mod routes;
 pub(crate) use routes::slot_of_key;
 mod tagged;
 
+use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ostrel_gateway_proto::identifiers::{CallId, Slot};
 use ostrel_values::NodeId;
@@ -26,9 +27,33 @@ use crate::types::{Capabilities, SlotHoldCursor};
 use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend, SlotMap};
 
 /// The shards of a deployment, one Backend each, in the order of their indices, and the map that says which
-/// shard holds which slot.
+/// shard holds which slot. A clone is another handle on the same shards and counters, which is how a node serves
+/// calls through one handle and reads the health of the shards through another.
 #[derive(Debug)]
 pub struct ShardedBackend<B> {
+    shared: Arc<Shared<B>>,
+    lock_retry: LockRetry,
+}
+
+impl<B> Clone for ShardedBackend<B> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+            lock_retry: self.lock_retry.clone(),
+        }
+    }
+}
+
+impl<B> Deref for ShardedBackend<B> {
+    type Target = Shared<B>;
+
+    fn deref(&self) -> &Shared<B> {
+        &self.shared
+    }
+}
+
+#[derive(Debug)]
+pub struct Shared<B> {
     map: SlotMap,
     shards: Vec<B>,
     capabilities: Capabilities,
@@ -37,7 +62,6 @@ pub struct ShardedBackend<B> {
     requests: AtomicU64,
     sweep_start: AtomicUsize,
     hold_cursors: Mutex<Vec<Option<SlotHoldCursor>>>,
-    lock_retry: LockRetry,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -79,14 +103,16 @@ impl<B: ShardableBackend> ShardedBackend<B> {
                 max_value_bytes: 0,
             });
         Ok(Self {
-            map,
-            shards,
-            capabilities,
-            reclaimed: AtomicU64::new(0),
-            router: NodeId::generate(),
-            requests: AtomicU64::new(0),
-            sweep_start: AtomicUsize::new(0),
-            hold_cursors: Mutex::new(vec![None; expected_shards]),
+            shared: Arc::new(Shared {
+                map,
+                shards,
+                capabilities,
+                reclaimed: AtomicU64::new(0),
+                router: NodeId::generate(),
+                requests: AtomicU64::new(0),
+                sweep_start: AtomicUsize::new(0),
+                hold_cursors: Mutex::new(vec![None; expected_shards]),
+            }),
             lock_retry: LockRetry::never(),
         })
     }
