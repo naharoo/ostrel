@@ -602,7 +602,7 @@ mod credits {
 
     use super::*;
     use crate::sharded_test::{is_claimed, local_claim, workers};
-    use crate::state::test_support::dispatch_to;
+    use crate::state::test_support::{claim_request, dispatch_to};
 
     #[tokio::test]
     async fn a_resent_step_that_fails_does_not_give_back_the_credit_the_first_send_runs_on() {
@@ -658,5 +658,38 @@ mod credits {
         );
         let attached = send("claim-a").await.unwrap();
         assert!(is_claimed(&attached) || matches!(attached, DispatchedClaim::Dispatched { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_started_attempts_is_answered_though_the_shard_that_keeps_the_credits_is_down()
+     {
+        let rig = gated();
+        let registration = Registration {
+            lease_ttl: Duration::from_secs(3_600),
+            ..workers()
+        };
+        rig.router.register(registration.clone()).await.unwrap();
+        let keeper = rig.router.shard_of_credits(&registration.reg_id).get();
+        let owner = (0..4).find(|shard| *shard != keeper).unwrap();
+        let call = rig.call_in(owner, Vec::new());
+        let id = call.call_id;
+        rig.router.admit(call).await.unwrap();
+        rig.router
+            .dispatch(&id, dispatch_to("workers", ts(10_000_000_000)))
+            .await
+            .unwrap();
+        rig.faults(keeper).make_unavailable(1_000);
+
+        let claimed = rig
+            .router
+            .claim_invocations(claim_request(&registration, "claim-down-keeper", 5))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            claimed.invocations.len(),
+            1,
+            "the attempt started on a shard that is up is not stranded by the shard that keeps the credits"
+        );
     }
 }

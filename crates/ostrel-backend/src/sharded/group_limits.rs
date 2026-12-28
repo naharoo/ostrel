@@ -5,8 +5,8 @@ use ostrel_gateway_proto::identifiers::{GroupName, OpId};
 use super::ShardedBackend;
 use super::reservation::RESERVATION_LEASE;
 use super::routes::slot_of_key;
-use crate::types::{ClaimId, ClaimRequest, Claimed, GatedClaim, GroupRoom};
 use crate::types::expires_at;
+use crate::types::{ClaimId, ClaimRequest, Claimed, GatedClaim, GroupRoom};
 use crate::{BackendError, Result, ShardIndex, ShardableBackend};
 
 /// What a group whose lock another claim holds, or whose attempts on another shard cannot be counted, is told of
@@ -45,9 +45,10 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         wanting: &[(OpId, GroupName)],
     ) -> Result<(GroupRoom, Locked)> {
         let begun = self.at(claiming)?.now().await?;
-        let good_until = expires_at(begun, ROOM_VALIDITY).map_err(|error| BackendError::Internal {
-            source: error.into(),
-        })?;
+        let good_until =
+            expires_at(begun, ROOM_VALIDITY).map_err(|error| BackendError::Internal {
+                source: error.into(),
+            })?;
         let mut room = GroupRoom::default().good_until(good_until);
         let mut locked = Locked {
             holder: holder.clone(),
