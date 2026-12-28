@@ -384,6 +384,18 @@ fn intended_admissions() -> &'static std::sync::Mutex<std::collections::HashMap<
     INTENDED.get_or_init(Default::default)
 }
 
+/// Sets the time a sample call is admitted at to the one its admission answered, for a call a shard whose
+/// clock is not the test's admitted. A call no sample made is left alone.
+pub(crate) fn admitted_at_stamp(call_id: CallId, admitted_at: Ts) {
+    if let Some(known) = intended_admissions()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_mut(&call_id)
+    {
+        *known = admitted_at;
+    }
+}
+
 /// What a test expects of a sample call from the time it was made for.
 pub(crate) trait SampleDeadline {
     /// The time the call is admitted at: the one its test made it for. A call that `new_call` did not make has none, and

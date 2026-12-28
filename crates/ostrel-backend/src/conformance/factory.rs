@@ -83,6 +83,13 @@ pub trait BackendFactory: Sync {
         1
     }
 
+    /// Whether the clocks of this factory's shards read different times from the start. A suite that runs on
+    /// such a factory takes the times a call's shard stamped as the times the call was admitted at, so that
+    /// every absolute a test then sends is derived from a time the shard that holds the call returned.
+    fn clocks_apart(&self) -> bool {
+        false
+    }
+
     /// Makes every operation routed to `shard` of `backend` fail as not executed, as a dead connection does,
     /// until [`Self::restore_shard`].
     fn fail_shard(

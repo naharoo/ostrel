@@ -508,3 +508,13 @@ async fn a_call_at_the_hold_of_limited_steps_waits_until_released() {
         .expect("the call passed once released")
         .unwrap();
 }
+
+#[test]
+fn stamped_times_are_followed_only_once_asked_for() {
+    let faults = Faults::default();
+    assert!(!faults.follows_stamped_times());
+
+    faults.follow_stamped_times();
+
+    assert!(faults.follows_stamped_times());
+}

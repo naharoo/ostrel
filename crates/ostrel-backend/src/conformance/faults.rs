@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::{Notify, watch};
@@ -14,6 +14,7 @@ use crate::types::{ExpiryId, ExpiryKind, SweepKind};
 pub struct Faults {
     plan: Mutex<FaultPlan>,
     clock_still: tokio::sync::Mutex<()>,
+    follows_stamped_times: AtomicBool,
 }
 
 #[derive(Debug, Default)]
@@ -237,6 +238,16 @@ pub(crate) enum NotificationDelivery {
 }
 
 impl Faults {
+    /// From now on the time a sample call is admitted at is the time its admission answered, not the time the
+    /// test set: for Backends whose shards do not read one clock.
+    pub fn follow_stamped_times(&self) {
+        self.follows_stamped_times.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn follows_stamped_times(&self) -> bool {
+        self.follows_stamped_times.load(Ordering::SeqCst)
+    }
+
     /// The next `calls` calls fail with `NotExecuted` without reaching the wrapped Backend.
     pub fn make_unavailable(&self, calls: u32) {
         self.plan().unavailable_calls = calls;
