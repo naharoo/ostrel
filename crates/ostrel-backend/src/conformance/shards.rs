@@ -220,6 +220,70 @@ pub async fn f500_a_claim_for_a_registration_whose_credits_are_kept_on_a_shard_t
     Ok(())
 }
 
+pub async fn f501_calls_of_different_slots_are_claimed_by_one_registration_and_each_ends_with_its_own_result<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let shards = factory.shard_count();
+    if shards < 2 {
+        return Ok(());
+    }
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let orders = op("acme.orders.v1.Orders/Create");
+    let started = backend.now().await?;
+    let responder = registration(
+        &session("responder-session"),
+        NodeId::generate(),
+        &group(GROUP),
+        std::slice::from_ref(&orders),
+    );
+    backend.register(responder.clone()).await?;
+
+    let mut calls = Vec::new();
+    for shard in [0, shards - 1] {
+        let call = remade_in(new_call(&orders, started), first_slot_of(shards, shard)?);
+        let deadline = deadline_of(&backend.admit(call.clone()).await?)?;
+        backend
+            .dispatch(&call.call_id, dispatch_to(&group(GROUP), deadline))
+            .await?;
+        calls.push(call.call_id);
+    }
+
+    let mut invocations = Vec::new();
+    for claim in ["claim-two-slots-a", "claim-two-slots-b"] {
+        invocations.extend(
+            backend
+                .claim_invocations(claim_request(&responder, claim, 2))
+                .await?
+                .invocations,
+        );
+    }
+    let mut claimed_calls: Vec<CallId> = invocations
+        .iter()
+        .map(|invocation| invocation.attempt_ref.call_id)
+        .collect();
+    claimed_calls.sort();
+    calls.sort();
+    assert_eq!(
+        claimed_calls, calls,
+        "the claims hand out the calls of both slots, one each"
+    );
+    for invocation in &invocations {
+        backend
+            .complete(&invocation.attempt_ref, ok_result("done"), Next::Final)
+            .await?;
+    }
+    for call in &calls {
+        assert!(
+            backend.result(call).await?.is_some(),
+            "the call {call} ended with its own result"
+        );
+    }
+    Ok(())
+}
+
 pub async fn f496_a_call_expires_by_the_clock_of_its_own_shard_whatever_the_clock_of_the_home_shard_reads<
     F: BackendFactory,
 >(

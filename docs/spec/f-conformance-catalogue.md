@@ -383,3 +383,5 @@ F498 a reservation a node left behind is taken by the admission it was made for,
 F499 a reservation nobody confirms holds its quota until its lease lapses, no racing admission passes the limit meanwhile, and the reservation taken back is counted once
 
 F500 a claim for a registration whose credits are kept on a shard that is down is refused as not executed and retryable and starts nothing, and the call is claimed when the shard answers again
+
+F501 calls of different slots are claimed by one registration and each ends with its own result
