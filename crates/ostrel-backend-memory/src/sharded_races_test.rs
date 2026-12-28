@@ -9,7 +9,7 @@ use ostrel_backend::types::{
     Admission, CallSelector, CancelRequest, Made, QuotaCheck, QuotaTerms, SweepKind,
 };
 use ostrel_backend::{
-    Backend, BackendError, ManualClock, RESERVATION_LEASE, ShardCount, ShardIndex,
+    Backend, BackendError, Clock, ManualClock, RESERVATION_LEASE, ShardCount, ShardIndex,
     ShardableBackend, ShardedBackend, SlotMap,
 };
 use ostrel_gateway_proto::identifiers::{CallId, Slot};
@@ -26,11 +26,46 @@ pub(crate) struct Gated {
     pub(crate) map: SlotMap,
 }
 
+/// A clock that moves forward by a fixed step every time it is read, so that a shard on it ages between two
+/// steps of one claim without a test moving it.
+struct SteppingClock {
+    now: ManualClock,
+    step: Duration,
+}
+
+impl Clock for SteppingClock {
+    fn now(&self) -> ostrel_values::Ts {
+        self.now.advance(self.step).unwrap();
+        self.now.now()
+    }
+
+    fn sleep_until(&self, until: ostrel_values::Ts) -> ostrel_backend::Sleep<'_> {
+        self.now.sleep_until(until)
+    }
+}
+
 pub(crate) fn gated() -> Arc<Gated> {
+    gated_with(None)
+}
+
+/// The rig with the clock of one shard stepping by `step` at every read.
+fn gated_stepping(shard: u16, step: Duration) -> Arc<Gated> {
+    gated_with(Some((shard, step)))
+}
+
+fn gated_with(stepping: Option<(u16, Duration)>) -> Arc<Gated> {
     let clock = Arc::new(ManualClock::new(ts(1_000)));
     let map = SlotMap::new(ShardCount::new(4).unwrap());
     let shards = (0..4)
-        .map(|_| FaultyBackend::new(MemoryBackend::new(Arc::<ManualClock>::clone(&clock))))
+        .map(|index| match stepping {
+            Some((shard, step)) if shard == index => {
+                FaultyBackend::new(MemoryBackend::new(Arc::new(SteppingClock {
+                    now: ManualClock::new(ts(1_000)),
+                    step,
+                })))
+            }
+            _ => FaultyBackend::new(MemoryBackend::new(Arc::<ManualClock>::clone(&clock))),
+        })
         .collect();
     Arc::new(Gated {
         router: ShardedBackend::new(map, shards).unwrap(),
@@ -528,7 +563,7 @@ async fn a_shard_that_is_down_does_not_stop_the_sweep_of_the_holds_the_other_sha
 }
 
 mod group_lock {
-    use ostrel_backend::types::{ClaimId, DispatchedClaim, Registration};
+    use ostrel_backend::types::{ClaimId, DispatchedClaim, NotClaimed, Registration};
 
     use super::*;
     use crate::sharded_test::{is_claimed, local_claim, workers};
@@ -682,6 +717,36 @@ mod group_lock {
             is_claimed(&first) || matches!(first, DispatchedClaim::Dispatched { .. }),
             "{first:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_claim_on_a_shard_that_ages_past_every_room_it_is_given_claims_nothing_and_gives_back_the_credit() {
+        let registration = long_lived();
+        let keeper = gated().router.shard_of_credits(&registration.reg_id).get();
+        let owner = (0..4).find(|shard| *shard != keeper).unwrap();
+        let rig = gated_stepping(owner, Duration::from_secs(20));
+        rig.router.register(registration.clone()).await.unwrap();
+        let free = async |rig: &Gated| {
+            rig.shard(keeper)
+                .free_credits(&[registration.reg_id])
+                .await
+                .unwrap()[0]
+        };
+        let before = free(&rig).await;
+
+        let answer = combined(&rig, limited_in(&rig, owner), &registration, "claim-aging").await;
+
+        assert!(
+            matches!(
+                answer,
+                DispatchedClaim::Dispatched {
+                    because: NotClaimed::GroupAtLimit,
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+        assert_eq!(free(&rig).await, before, "the credit it took is given back");
     }
 
     #[tokio::test]
