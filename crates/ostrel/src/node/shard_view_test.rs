@@ -191,6 +191,34 @@ async fn one_shard_answering_keeps_the_node_ready_and_none_answering_does_not() 
 }
 
 #[tokio::test]
+async fn the_home_shard_not_answering_leaves_the_node_unready_though_another_shard_answers() {
+    let (view, router) = view_of(2);
+    let (metrics, _node) = metrics();
+    let (readiness, _clock) = readiness_waiting_for_the_backend();
+    down(&router, 0);
+
+    let result = probe_shards_once(&view, &metrics, &readiness).await;
+
+    assert!(result.is_err());
+    assert_eq!(readiness.failing(), vec![ReadinessCheck::BackendReachable]);
+    let health: Vec<_> = view.listing().iter().map(|shard| shard.reachable).collect();
+    assert_eq!(health, vec![false, true]);
+}
+
+#[tokio::test]
+async fn a_shard_other_than_the_home_shard_not_answering_keeps_the_node_ready() {
+    let (view, router) = view_of(2);
+    let (metrics, _node) = metrics();
+    let (readiness, _clock) = readiness_waiting_for_the_backend();
+    down(&router, 1);
+
+    let result = probe_shards_once(&view, &metrics, &readiness).await;
+
+    assert!(result.is_ok());
+    assert_eq!(readiness.failing(), Vec::new());
+}
+
+#[tokio::test]
 async fn what_the_router_reclaimed_is_counted_once_however_often_it_is_published() {
     let (view, _router) = view_of(2);
     let (metrics, node) = metrics();
