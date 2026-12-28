@@ -64,8 +64,9 @@ Call metrics use **only** the labels `op`, `group`, `exchange_pattern`, `outcome
 | `ostrel_sessions` | gauge | node |
 | `ostrel_auth_failures_total` | counter | surface, reason, node |
 | `ostrel_token_requests_throttled_total` | counter | limit (`source`, `client`), client, node |
-| `ostrel_backend_requests_seconds` | histogram | method, node |
-| `ostrel_backend_errors_total` | counter | method, kind, node |
+| `ostrel_backend_requests_seconds` | histogram | shard, method, node ([SD]: `shard` is `all` for a Backend request as the node makes it and the index of the shard for the probe of that shard) |
+| `ostrel_backend_errors_total` | counter | shard, method, kind, node ([SD]: as above) |
+| `ostrel_backend_shard_up` | gauge | shard, node ([SD]: 1 while the shard answered the node's last probe, 0 when it did not; present only for a Backend of several shards) |
 | `ostrel_unconfirmed_admissions_total` | counter | node ([SD]: exposed from the start, at zero) |
 | `ostrel_admission_queue_depth` | gauge | node ([SD]: admissions waiting under the admission cap) |
 | `ostrel_admission_queue_wait_seconds` | histogram | node ([SD]: how long admissions that waited were queued, on the node's clock; deadline-refused leavers count, admissions refused at the door and dropped waiters do not) |

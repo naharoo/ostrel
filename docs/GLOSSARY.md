@@ -32,6 +32,7 @@ The allowed uses of "provider" are **Key provider**, the implementation of the `
 | **Slot map** | The assignment of every slot to one shard, owned by Ostrel, as contiguous ranges. |
 | **Home shard** | The shard that holds what belongs to no call: contracts, keys, the audit log and node records; the shard of slot 0. |
 | **Designated shard** | The shard that enforces one group limit or exact quota, the shard of the hash of its limit key, so that the calls of the limit reserve on one shard. |
+| **Shard endpoint** | The `backend.redis.shards` entry that names where one shard is; its place in the list is the shard's index. |
 | **Reservation** | A hold taken on one shard for a step that needs the answer of another shard before it commits. |
 | **Backend** | The pluggable adapter holding all shared state and moving invocations, results and stream items. One concept; adapters declare **Capabilities**. Adapters: `memory`, `redis`, `postgres`. |
 | **Listener** | One edge transport endpoint (a bound port speaking one protocol). Kinds: `grpc`, `http`. |
