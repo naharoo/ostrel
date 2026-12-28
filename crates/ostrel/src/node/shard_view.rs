@@ -29,7 +29,7 @@ pub struct ShardView<B> {
 
 /// A [`ShardView`] without the type of its shards.
 pub trait ShardReport: Send + Sync {
-    /// Asks every shard for its time, records which answered, and says whether any did.
+    /// Asks every shard for its time, records which answered, and says whether the home shard did.
     fn probe<'a>(&'a self, metrics: &'a Metrics)
     -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
@@ -58,7 +58,8 @@ impl<B: ShardableBackend> ShardView<B> {
     }
 
     pub async fn probe(&self, metrics: &Metrics) -> bool {
-        let mut any = false;
+        let home = self.router.map().home_shard();
+        let mut home_answered = false;
         for (index, reachable) in (0_u16..).zip(&self.reachable) {
             let Some(shard) = self.router.shard(ShardIndex::new(index)) else {
                 continue;
@@ -70,9 +71,11 @@ impl<B: ShardableBackend> ShardView<B> {
             let up = answered.is_ok();
             reachable.store(up, Ordering::SeqCst);
             metrics.set_backend_shard_up(&label, up);
-            any |= up;
+            if ShardIndex::new(index) == home {
+                home_answered = up;
+            }
         }
-        any
+        home_answered
     }
 
     pub fn listing(&self) -> Vec<ShardInfo> {
@@ -115,8 +118,8 @@ impl<B: ShardableBackend> ShardReport for ShardView<B> {
     }
 }
 
-/// Probes every shard and records that the Backend answered when any did: the node serves the slots of the shards
-/// that are up, and is unready only when none is.
+/// Probes every shard and records that the Backend answered when the home shard did: the node serves the slots of
+/// the shards that are up, but its heartbeat, contracts, members and Backend clock live on the home shard alone.
 pub async fn probe_shards_once(
     view: &(impl ShardReport + ?Sized),
     metrics: &Metrics,
@@ -129,7 +132,7 @@ pub async fn probe_shards_once(
         Ok(())
     } else {
         Err(BackendError::NotExecuted {
-            source: "no shard of the Backend answered".into(),
+            source: "the home shard of the Backend did not answer".into(),
         })
     }
 }

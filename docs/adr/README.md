@@ -965,5 +965,5 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [1507](1507-limits-and-quotas-are-counted-per-shard-until-the-reservation-protocol.md) | Limits and quotas are counted per shard until the reservation protocol | Accepted |
 | [1520](1520-the-redis-adapter-implements-the-shardable-surface-in-one-script-per-step-and-a-redis-of-several-endpoints-is-one-sharded-backend.md) | The Redis adapter implements the shardable surface in one script per step, and a Redis of several endpoints is one sharded Backend | Accepted |
 | [1521](1521-a-claim-that-finds-a-group-lock-taken-asks-again-on-the-clock-port-and-a-backend-of-one-shard-does-not.md) | A claim that finds a group lock taken asks again on the clock port, and a Backend of one shard does not | Accepted |
-| [1522](1522-a-node-is-ready-while-any-shard-answers-and-shows-each-shards-health.md) | A node is ready while any shard answers, and shows each shard's health | Accepted |
+| [1522](1522-a-node-is-ready-while-its-home-shard-answers-and-shows-each-shards-health.md) | A node is ready while its home shard answers, and shows each shard's health | Accepted |
 | [1523](1523-backend-redis-names-its-shards-by-a-list-of-endpoints-and-a-list-of-one-is-the-plain-key.md) | `backend.redis` names its shards by a list of endpoints, and a list of one is the plain key | Accepted |

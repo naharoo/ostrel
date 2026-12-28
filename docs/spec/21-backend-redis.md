@@ -98,7 +98,7 @@ What a shard does for the router is the `ShardableBackend` surface: reserving, c
 
 A group lock that a claim finds taken is asked again by the router, up to 400 times five milliseconds apart, on the node's clock; a claim that never finds room within that answers no room, as a full group does ([ADR 1521](../adr/1521-a-claim-that-finds-a-group-lock-taken-asks-again-on-the-clock-port-and-a-backend-of-one-shard-does-not.md)).
 
-A node is ready while any shard answers its probe and unready when none does; a shard that does not answer fails the operations of its own slots as not executed while the calls of the others run to their end, and `GET /api/v1/shards` and `ostrel_backend_shard_up` say which ([ADR 1522](../adr/1522-a-node-is-ready-while-any-shard-answers-and-shows-each-shards-health.md)).
+A node is ready while its home shard answers its probe and unready when it does not, whatever the other shards do; a shard that does not answer fails the operations of its own slots as not executed while the calls of the others run to their end, and `GET /api/v1/shards` and `ostrel_backend_shard_up` say which ([ADR 1522](../adr/1522-a-node-is-ready-while-its-home-shard-answers-and-shows-each-shards-health.md)).
 
 ## 21.5 Operational notes
 

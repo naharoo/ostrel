@@ -69,7 +69,7 @@ pub async fn probe_backend(
     }
 }
 
-/// Probes every shard of a sharded Backend every interval, which keeps the node ready while any shard answers.
+/// Probes every shard of a sharded Backend every interval, which keeps the node ready while the home shard answers.
 pub async fn probe_shards(
     shards: &dyn ShardReport,
     metrics: &Metrics,

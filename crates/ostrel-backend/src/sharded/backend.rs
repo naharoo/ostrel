@@ -40,6 +40,16 @@ fn refused(detail: impl Into<String>) -> BackendError {
     }
 }
 
+/// A shard that cannot be reached holds no copy of a registration, which can only make its claims find fewer
+/// Responders; any other failure is a defect and propagates.
+fn skipping_unreachable<T>(answer: Result<T>) -> Result<Option<T>> {
+    match answer {
+        Ok(answered) => Ok(Some(answered)),
+        Err(error) if error.is_retryable() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn resolve_call(target: &ResolveTarget) -> CallId {
     match target {
         ResolveTarget::Attempt(attempt) => attempt.call_id,
@@ -313,24 +323,22 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {
-        let mut reg_id = None;
-        for shard in &self.shards {
-            let made = shard.register(r.clone()).await?;
-            reg_id.get_or_insert(made);
+        let home = self.map.home_shard();
+        let reg_id = self.home()?.register(r.clone()).await?;
+        for shard in self.map.shards().filter(|shard| *shard != home) {
+            skipping_unreachable(self.at(shard)?.register(r.clone()).await)?;
         }
-        reg_id.ok_or_else(|| BackendError::Internal {
-            source: "the router has no shard".into(),
-        })
+        Ok(reg_id)
     }
 
     async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
-        let mut renewed: Vec<LeaseState> = Vec::new();
-        for (at, shard) in self.shards.iter().enumerate() {
-            let states = shard.renew(session, regs).await?;
-            if at == 0 {
-                renewed = states;
+        let home = self.map.home_shard();
+        let mut renewed = self.home()?.renew(session, regs).await?;
+        for shard in self.map.shards().filter(|shard| *shard != home) {
+            let Some(states) = skipping_unreachable(self.at(shard)?.renew(session, regs).await)?
+            else {
                 continue;
-            }
+            };
             if states.len() != renewed.len() {
                 return Err(BackendError::Internal {
                     source: "shards renewed different numbers of registrations".into(),

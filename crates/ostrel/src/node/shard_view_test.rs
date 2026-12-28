@@ -170,12 +170,12 @@ async fn the_requests_of_a_probe_are_counted_under_the_shard_that_answered_them(
 }
 
 #[tokio::test]
-async fn one_shard_answering_keeps_the_node_ready_and_none_answering_does_not() {
+async fn the_home_shard_answering_keeps_the_node_ready_and_none_answering_does_not() {
     let (view, router) = view_of(2);
     let (metrics, _node) = metrics();
     let (readiness, _clock) = readiness_waiting_for_the_backend();
 
-    down(&router, 0);
+    down(&router, 1);
     let one_answered = probe_shards_once(&view, &metrics, &readiness).await;
     let failing_after_one = readiness.failing();
 
