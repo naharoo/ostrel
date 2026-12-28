@@ -907,15 +907,26 @@ fn a_call_id_admitted_with_another_record_deadline_or_grace_is_a_conflict() {
     }
 }
 
-#[test]
-fn a_call_stored_by_layout_three_has_no_timeout_and_is_an_unexpected_reply_not_a_replay() {
-    let call = sample_call();
-    let reply = Value::Array(vec![
+/// The reply layout three gave for a call id admitted already: the record, the absolute deadline in the place
+/// where layout four keeps the timeout, the dispatch grace, and the claim and request hash of the dedup record.
+/// It has no admission time and no deadline stamped after them.
+fn stored_by_layout_three(call: &NewCall) -> Value {
+    Value::Array(vec![
         text("exists"),
         Value::BulkString(call.record.encode_to_vec()),
-    ]);
+        Value::Int(STORED_AT_MICROS + i64::try_from(call.timeout.as_micros()).unwrap()),
+        Value::Int(i64::try_from(call.dispatch_grace.as_micros()).unwrap()),
+        text(""),
+        text(""),
+    ])
+}
 
-    let error = outcome(&call, reply).unwrap_err();
+#[test]
+fn a_call_stored_by_layout_three_ends_before_the_admission_time_and_is_an_unexpected_reply_not_a_replay()
+ {
+    let call = sample_call();
+
+    let error = outcome(&call, stored_by_layout_three(&call)).unwrap_err();
 
     assert_eq!(
         internal(&error),
