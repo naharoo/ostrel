@@ -11,7 +11,7 @@ local continuation = ''
 local now = backend_now()
 -- What the keeper of the registration's credits decided, when it is not this shard: `granted`, `exhausted`, or
 -- nothing for this shard's own copy to decide.
-local credit = ARGV[20] or ''
+local credit = ARG_COUNT >= 20 and ARGV[20] or ''
 -- The attempts of limited ops that run on other shards, when the step was given room.
 local room = parse_room(21, now)
 local lease_expires_at = lease_end(now, lease_ttl)

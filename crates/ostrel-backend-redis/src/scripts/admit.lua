@@ -16,7 +16,7 @@ local timeout_ms, encrypt = ARGV[27 + 5 * #quotas], ARGV[28 + 5 * #quotas]
 -- How the step admits: as `admit` does (empty), `peek` to tell what admitting would come to and change nothing,
 -- `placed` for a call whose quotas were reserved elsewhere, `attaching` for one that was also to attach to the call
 -- holding its key.
-local mode = ARGV[29 + 5 * #quotas]
+local mode = ARG_COUNT >= 29 + 5 * #quotas and ARGV[29 + 5 * #quotas] or ''
 local call = keys.call(call_id)
 local now = backend_now()
 if (mode == 'placed' or mode == 'attaching') and is_fenced(call_id, now) then

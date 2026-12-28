@@ -1,6 +1,9 @@
 -- Each connection hands its scripts its own clock reading, and two scripts can run in the opposite order to their
 -- readings, which Redis `TIME` never allows. The latest reading any script of the prefix was given is kept, and a
 -- script given an earlier one runs at the latest.
+-- The arguments the caller sent: the time appended after them is not one, so a script never reads it as an
+-- optional argument it was not sent.
+local ARG_COUNT = #ARGV - 1
 local injected_now
 local function backend_now()
   if not injected_now then

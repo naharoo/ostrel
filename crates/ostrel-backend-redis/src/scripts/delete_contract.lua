@@ -53,7 +53,7 @@ end
 
 local now = backend_now()
 local in_use = {'in_use'}
-for i = 4, #ARGV do
+for i = 4, ARG_COUNT do
   if is_served(ARGV[i], now) or has_open_call(ARGV[i], now) then
     table.insert(in_use, ARGV[i])
   end
