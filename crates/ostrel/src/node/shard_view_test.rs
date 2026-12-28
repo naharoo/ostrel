@@ -58,7 +58,7 @@ fn readiness_waiting_for_the_backend() -> (Readiness, Arc<ManualClock>) {
 }
 
 fn gauge(metrics: &Metrics, node: NodeId, shard: &str) -> Option<String> {
-    let wanted = format!("ostrel_backend_shard_up{{shard=\"{shard}\",node=\"{node}\"}} ");
+    let wanted = format!("ostrel_backend_shard_up{{node=\"{node}\",shard=\"{shard}\"}} ");
     metrics
         .render()
         .lines()
@@ -69,7 +69,9 @@ fn gauge(metrics: &Metrics, node: NodeId, shard: &str) -> Option<String> {
 fn the_endpoints_must_be_one_per_shard() {
     let (_view, router) = view_of(2);
 
-    let refused = ShardView::new(router, vec!["redis-0:6379".to_owned()]).unwrap_err();
+    let refused = ShardView::new(router, vec!["redis-0:6379".to_owned()])
+        .err()
+        .expect("one endpoint cannot name two shards");
 
     assert_eq!(
         refused,
@@ -158,12 +160,12 @@ async fn the_requests_of_a_probe_are_counted_under_the_shard_that_answered_them(
     let text = metrics.render();
     for shard in ["0", "1"] {
         let wanted = format!(
-            "ostrel_backend_requests_seconds_count{{shard=\"{shard}\",method=\"now\",node=\"{node}\"}} 1"
+            "ostrel_backend_requests_seconds_count{{node=\"{node}\",shard=\"{shard}\",method=\"now\"}} 1"
         );
         assert!(text.contains(&wanted), "{shard}: {text}");
     }
     assert!(text.contains(&format!(
-        "ostrel_backend_errors_total{{shard=\"1\",method=\"now\",kind=\"not_executed\",node=\"{node}\"}} 1"
+        "ostrel_backend_errors_total{{node=\"{node}\",shard=\"1\",method=\"now\",kind=\"not_executed\"}} 1"
     )));
 }
 

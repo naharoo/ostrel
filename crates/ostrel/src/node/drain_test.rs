@@ -216,6 +216,7 @@ impl Node {
             &metrics,
         );
         let loops = housekeeping_loops(Loops {
+            shards: None,
             kinds_report: Arc::new(crate::node::kind_tasks::KindsReport::new(Arc::clone(
                 &metrics,
             ))),

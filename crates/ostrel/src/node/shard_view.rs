@@ -1,11 +1,12 @@
 //! What a node knows of the shards of a sharded Backend: where each is, which slots it holds, whether it answered
 //! the node's last probe, and how many reservations the router took back.
 
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use ostrel_backend::{Backend, BackendError, ShardIndex, ShardableBackend, ShardedBackend};
+use ostrel_backend::{BackendError, ShardIndex, ShardableBackend, ShardedBackend};
 use ostrel_core::membership_listing::ShardInfo;
 use ostrel_core::metrics::Metrics;
 
@@ -18,6 +19,7 @@ pub enum ShardViewError {
 }
 
 /// The shards of one node's Backend, as the probe loop and the control plane see them.
+#[derive(Debug)]
 pub struct ShardView<B> {
     router: ShardedBackend<B>,
     endpoints: Vec<String>,
@@ -31,7 +33,7 @@ pub trait ShardReport: Send + Sync {
     fn probe<'a>(
         &'a self,
         metrics: &'a Metrics,
-    ) -> Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
     /// Every shard in the order of its index, as last probed.
     fn listing(&self) -> Vec<ShardInfo>;
@@ -102,7 +104,7 @@ impl<B: ShardableBackend> ShardReport for ShardView<B> {
     fn probe<'a>(
         &'a self,
         metrics: &'a Metrics,
-    ) -> Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(Self::probe(self, metrics))
     }
 
