@@ -1088,3 +1088,110 @@ async fn the_free_credits_count_what_claims_on_every_shard_used() {
         "advertised credits are what the node last said"
     );
 }
+
+mod contracts_across_shards {
+    use std::collections::BTreeSet;
+
+    use ostrel_backend::types::{
+        ContractDeletion, PutRevision, RevisionNumber, RevisionWrite, Seq,
+    };
+    use ostrel_gateway_proto::identifiers::ContractPackage;
+
+    use super::*;
+
+    fn orders() -> ContractPackage {
+        "acme.orders.v1".parse().unwrap()
+    }
+
+    fn pushed() -> RevisionWrite {
+        RevisionWrite {
+            package: orders(),
+            content_hash: format!("sha256:{:1<64}", "").parse().unwrap(),
+            descriptor_set: Bytes::from_static(b"one"),
+            pushed_by: "admin".to_owned(),
+            forced: false,
+            change_summary: String::new(),
+        }
+    }
+
+    fn the_ops() -> BTreeSet<ostrel_gateway_proto::identifiers::OpId> {
+        BTreeSet::from([create()])
+    }
+
+    fn seq(number: u64) -> Seq {
+        Seq::from(number)
+    }
+
+    async fn a_contract_with_a_call_on_another_shard() -> Rig {
+        let rig = rig(4);
+        rig.router.put_revision(pushed(), seq(0)).await.unwrap();
+        rig.admit_in(2).await;
+        rig
+    }
+
+    #[tokio::test]
+    async fn an_op_with_a_call_on_another_shard_than_the_home_shard_is_in_use() {
+        let rig = a_contract_with_a_call_on_another_shard().await;
+
+        let refused = rig
+            .router
+            .delete_contract(&orders(), seq(1), &the_ops())
+            .await
+            .unwrap();
+
+        assert_eq!(refused, ContractDeletion::InUse { ops: the_ops() });
+    }
+
+    #[tokio::test]
+    async fn a_contract_that_was_deleted_is_answered_unchanged_whatever_its_ops_use_on_other_shards() {
+        let rig = rig(4);
+        rig.router.put_revision(pushed(), seq(0)).await.unwrap();
+        rig.router
+            .delete_contract(&orders(), seq(1), &BTreeSet::new())
+            .await
+            .unwrap();
+        rig.admit_in(2).await;
+
+        let answer = rig
+            .router
+            .delete_contract(&orders(), seq(2), &the_ops())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            answer,
+            ContractDeletion::Decided(PutRevision::Unchanged {
+                revision: RevisionNumber::try_from(1).unwrap()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_sequence_is_answered_as_a_mismatch_whatever_the_use_of_the_ops_on_other_shards() {
+        let rig = a_contract_with_a_call_on_another_shard().await;
+
+        let answer = rig
+            .router
+            .delete_contract(&orders(), seq(0), &the_ops())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            answer,
+            ContractDeletion::Decided(PutRevision::SeqMismatch { current: seq(1) })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_contract_is_invalid_whatever_the_use_of_the_ops_on_other_shards() {
+        let rig = rig(4);
+        rig.admit_in(2).await;
+
+        let answer = rig
+            .router
+            .delete_contract(&orders(), seq(0), &the_ops())
+            .await;
+
+        assert!(matches!(answer, Err(BackendError::Invalid { .. })), "{answer:?}");
+    }
+}
