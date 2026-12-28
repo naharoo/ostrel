@@ -60,14 +60,18 @@ impl<'r> Claiming<'r> {
     }
 
     pub(crate) fn args(&self) -> ScriptArgs {
-        self.args_in("claim", None)
+        self.base_args()
     }
 
     /// The arguments of the step that claims, or with `replay` only answers what the claim was answered, and the
     /// room it was given for the limited ops that run on other shards.
     pub(crate) fn args_in(&self, mode: &str, room: Option<&GroupRoom>) -> ScriptArgs {
+        room_args(room, self.base_args().text(mode))
+    }
+
+    fn base_args(&self) -> ScriptArgs {
         let r = self.request;
-        let args = ScriptArgs::new()
+        ScriptArgs::new()
             .text(&r.claim_id)
             .text(r.reg_id)
             .text(&r.session_id)
@@ -81,8 +85,6 @@ impl<'r> Claiming<'r> {
                     .as_ref()
                     .map_or("", ClaimContinuation::as_str),
             )
-            .text(mode);
-        room_args(room, args)
     }
 
     fn continuation_not_served(&self) -> BackendError {

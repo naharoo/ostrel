@@ -98,6 +98,20 @@ fn every_script_has_a_distinct_name() {
             "sweep_revisions",
             "put_dek",
             "dek",
+            "reserve_quota",
+            "confirm_quota",
+            "release_quota",
+            "free_place",
+            "slot_holds",
+            "fence_admission",
+            "take_credit",
+            "give_credit",
+            "spend_credits",
+            "settle_credits",
+            "free_credits",
+            "lock_group",
+            "unlock_group",
+            "group_running",
         ]
     );
 }

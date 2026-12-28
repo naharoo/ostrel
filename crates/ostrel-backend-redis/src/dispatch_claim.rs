@@ -61,7 +61,7 @@ impl<'c> DispatchClaiming<'c> {
     }
 
     pub(crate) fn args(&self) -> ScriptArgs {
-        self.args_gated(None, None)
+        self.base_args()
     }
 
     /// The arguments with the decision of the keeper of the registration's credits and the room of the limited ops
@@ -76,8 +76,11 @@ impl<'c> DispatchClaiming<'c> {
             Some(CreditDecision::Granted) => "granted",
             Some(CreditDecision::Exhausted) => "exhausted",
         };
-        let args = self
-            .dispatching
+        room_args(room, self.base_args().text(credit))
+    }
+
+    fn base_args(&self) -> ScriptArgs {
+        self.dispatching
             .args()
             .text(&self.claim.claim_id)
             .text(self.claim.reg_id)
@@ -86,8 +89,6 @@ impl<'c> DispatchClaiming<'c> {
             .text(self.lease_ttl.micros())
             .text(ostrel_backend::CLAIM_REPLAY_WINDOW.as_micros())
             .text(ostrel_backend::CLAIM_PASS_BOUND)
-            .text(credit);
-        room_args(room, args)
     }
 
     /// What a gated step answered: the limited op it wants room named for, or what the step answers.
