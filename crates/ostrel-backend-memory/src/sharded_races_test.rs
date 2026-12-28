@@ -404,7 +404,7 @@ async fn a_call_that_was_to_attach_to_the_holder_of_its_key_takes_a_slot_when_th
  {
     let rig = gated();
     let key_shard = rig.map.shard_of(keyed(7, Vec::new()).call_id.slot()).get();
-    let slot = (0..)
+    let slot = (0..1_000_u32)
         .map(|n| slots_check("per-client", &format!("client-{n}"), 1))
         .find(|slot| rig.apart_from(slot, 1).0 != key_shard)
         .unwrap();
@@ -452,12 +452,12 @@ async fn a_call_that_was_to_attach_to_the_holder_of_its_key_takes_a_slot_when_th
 async fn an_admission_whose_second_quota_cannot_be_reached_gives_back_the_place_it_took_under_the_first()
  {
     let rig = gated();
-    let first = (0..)
+    let first = (0..1_000_u32)
         .map(|n| slots_check("per-client", &format!("first-{n}"), 1))
         .next()
         .unwrap();
     let (enforcing_first, _) = rig.apart_from(&first, 0);
-    let second = (0..)
+    let second = (0..1_000_u32)
         .map(|n| slots_check("per-region", &format!("second-{n}"), 1))
         .find(|check| rig.apart_from(check, 0).0 != enforcing_first)
         .unwrap();
@@ -492,7 +492,7 @@ async fn a_shard_that_is_down_does_not_stop_the_sweep_of_the_holds_the_other_sha
     let rig = gated();
     let low = slots_check("per-client", "client-a", 1);
     let (low_shard, _) = rig.apart_from(&low, 0);
-    let high = (0..)
+    let high = (0..1_000_u32)
         .map(|n| slots_check("per-region", &format!("region-{n}"), 1))
         .find(|check| rig.apart_from(check, 0).0 > low_shard)
         .unwrap();
@@ -515,7 +515,7 @@ async fn a_shard_that_is_down_does_not_stop_the_sweep_of_the_holds_the_other_sha
         rig.shard(shard).reserve_quota(reservation).await.unwrap();
     }
     rig.clock.advance(RESERVATION_LEASE).unwrap();
-    rig.faults(low_shard).make_unavailable(1);
+    rig.faults(low_shard).make_unavailable(2);
 
     let swept = rig.router.sweep(SweepKind::Quotas, 10).await.unwrap();
     let later = rig.router.sweep(SweepKind::Quotas, 10).await.unwrap();

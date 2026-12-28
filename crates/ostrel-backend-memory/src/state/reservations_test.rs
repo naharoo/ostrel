@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_backend::types::{QuotaReservation, QuotaTerms, Reserved};
+use ostrel_backend::types::{QuotaReservation, QuotaTerms, ReservationRequestId, Reserved};
 use ostrel_gateway_proto::identifiers::CallId;
 
 use super::*;
@@ -17,15 +17,15 @@ fn rate() -> QuotaTerms {
     terms(&rate_check("tenant-rate", "acme", 1.0, 1))
 }
 
-fn request() -> ostrel_backend::types::ReservationRequestId {
-    ostrel_backend::types::ReservationRequestId::new("test", 0)
+fn request() -> ReservationRequestId {
+    ReservationRequestId::new("test", 0)
 }
 
 fn ask(terms: &QuotaTerms, holder: CallId) -> QuotaReservation {
     QuotaReservation {
         terms: terms.clone(),
         holder,
-        request: ostrel_backend::types::ReservationRequestId::new("test", 0),
+        request: ReservationRequestId::new("test", 0),
         lease: LEASE,
     }
 }
@@ -217,7 +217,7 @@ fn a_lease_beyond_backend_time_is_refused() {
     let request = QuotaReservation {
         terms: slots(1),
         holder: CallId::generate(),
-        request: ostrel_backend::types::ReservationRequestId::new("test", 0),
+        request: ReservationRequestId::new("test", 0),
         lease: Duration::MAX,
     };
 
@@ -226,7 +226,6 @@ fn a_lease_beyond_backend_time_is_refused() {
 
 #[test]
 fn a_release_delivered_twice_gives_up_one_claim_and_leaves_the_claim_of_another_request() {
-    use ostrel_backend::types::ReservationRequestId;
     let (mut state, mut quotas) = (ReservationsState::default(), QuotasState::default());
     let (a, b) = (CallId::generate(), CallId::generate());
     let quota = slots(1);

@@ -19,8 +19,8 @@ pub const RESERVATION_LEASE: Duration = Duration::from_secs(30);
 /// record of the call: far longer than any request that reserved may stall.
 pub(super) const FENCE_RETENTION: Duration = Duration::from_secs(3_600);
 
-/// How many of the confirmed places of a full quota a refused reservation asks the calls' shards about: the oldest
-/// first, which are the likeliest to have ended. The sweep gives back the rest.
+/// How many of the confirmed places of a full quota a refused reservation asks the calls' shards about: the first
+/// of them in the order of their call ids. The sweep gives back the rest.
 const CONFIRMED_PLACES_PROBED: usize = 8;
 
 /// How often an admission starts over because the call that held its key ended between its steps.
@@ -238,9 +238,12 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     }
 
     /// Gives back, from up to `batch` holds the shards keep for calls of other shards, those of calls that are gone
-    /// or ended, resuming each shard where the last sweep stopped; how many it gave back.
+    /// or ended, resuming each shard where the last sweep stopped; how many it gave back. A shard or a hold that
+    /// cannot be reached is left for a later sweep and does not stop the others; the error is returned only when
+    /// nothing was given back.
     pub(super) async fn sweep_slot_holds(&self, batch: u32) -> Result<u64> {
         let mut given_back = 0_u64;
+        let mut failed = None;
         for (at, shard) in self.shards.iter().enumerate() {
             let left =
                 u32::try_from(u64::from(batch).saturating_sub(given_back)).unwrap_or(u32::MAX);
@@ -248,7 +251,13 @@ impl<B: ShardableBackend> ShardedBackend<B> {
                 break;
             }
             let after = self.hold_cursor(at);
-            let holds = shard.slot_holds(after, left).await?;
+            let holds = match shard.slot_holds(after, left).await {
+                Ok(holds) => holds,
+                Err(error) => {
+                    failed.get_or_insert(error);
+                    continue;
+                }
+            };
             let listed = holds.len();
             self.set_hold_cursor(
                 at,
@@ -262,12 +271,19 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             );
             let index = ShardIndex::new(u16::try_from(at).unwrap_or(u16::MAX));
             for hold in holds {
-                if self.sweep_hold(index, shard, hold).await? {
-                    given_back += 1;
+                match self.sweep_hold(index, shard, hold).await {
+                    Ok(true) => given_back += 1,
+                    Ok(false) => {}
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                    }
                 }
             }
         }
-        Ok(given_back)
+        match failed {
+            Some(error) if given_back == 0 => Err(error),
+            Some(_) | None => Ok(given_back),
+        }
     }
 
     async fn sweep_hold(&self, index: ShardIndex, shard: &B, hold: SlotHold) -> Result<bool> {

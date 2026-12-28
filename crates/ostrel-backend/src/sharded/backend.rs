@@ -574,6 +574,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
         }
         let mut deleted = 0_u64;
         let mut at_home = 0_u64;
+        let mut unreachable_shard = None;
         let first = self.sweep_start.fetch_add(1, Ordering::SeqCst);
         let count = self.shards.len();
         for step in 0..count {
@@ -582,14 +583,20 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                 break;
             }
             let at = first.wrapping_add(step) % count;
-            let swept = self
-                .shards
-                .get(at)
-                .ok_or_else(|| BackendError::Internal {
-                    source: "the router has no shard to sweep".into(),
-                })?
+            let shard = self.shards.get(at).ok_or_else(|| BackendError::Internal {
+                source: "the router has no shard to sweep".into(),
+            })?;
+            let swept = match shard
                 .sweep(kind, u32::try_from(left).unwrap_or(u32::MAX))
-                .await?;
+                .await
+            {
+                Ok(swept) => swept,
+                Err(error) if matches!(kind, SweepKind::Quotas) && error.proves_not_executed() => {
+                    unreachable_shard.get_or_insert(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             if at == usize::from(self.map.home_shard().get()) {
                 at_home = swept;
             }
@@ -597,9 +604,19 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
         }
         if matches!(kind, SweepKind::Quotas) && !self.only_shard() {
             let left = u64::from(batch).saturating_sub(deleted);
-            deleted += self
+            match self
                 .sweep_slot_holds(u32::try_from(left).unwrap_or(u32::MAX))
-                .await?;
+                .await
+            {
+                Ok(given_back) => deleted += given_back,
+                Err(error) if deleted == 0 => return Err(error),
+                Err(_) => {}
+            }
+        }
+        if deleted == 0
+            && let Some(error) = unreachable_shard
+        {
+            return Err(error);
         }
         Ok(if matches!(kind, SweepKind::Registrations) {
             at_home
