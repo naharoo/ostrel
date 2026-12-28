@@ -157,3 +157,185 @@ async fn an_expiry_claim_sent_again_through_another_router_while_its_holder_is_d
     assert!(refused_not_executed(&refused), "{refused:?}");
     assert_eq!(again, first);
 }
+
+mod marks {
+    use ostrel_backend::types::{AnchoredClaim, ClaimAnchor, ClaimId, Registration};
+    use ostrel_backend::{Backend, CLAIM_REPLAY_WINDOW, ShardIndex, ShardableBackend};
+
+    use super::*;
+    use crate::sharded_test::{pinned_reg_id, workers};
+
+    const RETENTION: Duration = CLAIM_REPLAY_WINDOW.saturating_mul(2);
+
+    fn claim_of(text: &str) -> AnchoredClaim {
+        AnchoredClaim::Invocations(ClaimId::try_from(text).unwrap())
+    }
+
+    /// What the anchor shard of `text` says of its claim now; asking marks an absent claim open, which the tests
+    /// that read twice undo.
+    async fn says(rig: &Gated, anchor: u16, text: &str) -> ClaimAnchor {
+        rig.shard(anchor)
+            .open_claim_anchor(&claim_of(text), RETENTION)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_took_entries_leaves_its_holder_on_the_anchor_shard() {
+        let rig = gated();
+        let registration = rig.workers_kept_off(2);
+        rig.router.register(registration.clone()).await.unwrap();
+        rig.queue_in(2).await;
+
+        rig.router
+            .claim_invocations(claim_request(&registration, STARTS_AT_ZERO, 1))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            says(&rig, 0, STARTS_AT_ZERO).await,
+            ClaimAnchor::Held(ShardIndex::new(2))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_took_nothing_leaves_no_mark() {
+        let rig = gated();
+        let registration = rig.workers_kept_off(2);
+        rig.router.register(registration.clone()).await.unwrap();
+
+        let claimed = rig
+            .router
+            .claim_invocations(claim_request(&registration, STARTS_AT_ZERO, 1))
+            .await
+            .unwrap();
+
+        assert_eq!(calls_of(&claimed), vec![]);
+        assert_eq!(says(&rig, 0, STARTS_AT_ZERO).await, ClaimAnchor::Absent);
+    }
+
+    #[tokio::test]
+    async fn a_claim_refused_before_anything_started_leaves_no_mark() {
+        let rig = gated();
+        let registration = (0..64)
+            .map(|number| Registration {
+                reg_id: pinned_reg_id(number),
+                ..workers()
+            })
+            .find(|candidate| rig.router.shard_of_credits(&candidate.reg_id).get() == 1)
+            .unwrap();
+        rig.router.register(registration.clone()).await.unwrap();
+        rig.queue_in(2).await;
+        down(&rig, 1);
+
+        let refused = rig
+            .router
+            .claim_invocations(claim_request(&registration, STARTS_AT_ZERO, 1))
+            .await;
+        up(&rig, 1);
+
+        assert!(refused_not_executed(&refused), "{refused:?}");
+        assert_eq!(says(&rig, 0, STARTS_AT_ZERO).await, ClaimAnchor::Absent);
+    }
+
+    #[tokio::test]
+    async fn a_claim_whose_mark_is_open_is_refused_while_any_shard_gives_no_answer_and_goes_on_when_all_do()
+     {
+        let rig = gated();
+        let registration = rig.workers_kept_off(3);
+        rig.router.register(registration.clone()).await.unwrap();
+        let on_first = rig.queue_in(1).await;
+        rig.shard(0)
+            .settle_claim_anchor(&claim_of(STARTS_AT_ZERO), ClaimAnchor::Open, RETENTION)
+            .await
+            .unwrap();
+        down(&rig, 3);
+        let request = claim_request(&registration, STARTS_AT_ZERO, 1);
+
+        let refused = rig.router.claim_invocations(request.clone()).await;
+        up(&rig, 3);
+        let claimed = rig.router.claim_invocations(request).await.unwrap();
+
+        assert!(refused_not_executed(&refused), "{refused:?}");
+        assert_eq!(calls_of(&claimed), vec![on_first]);
+        assert_eq!(
+            says(&rig, 0, STARTS_AT_ZERO).await,
+            ClaimAnchor::Held(ShardIndex::new(1))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claim_whose_holder_forgot_it_is_claimed_afresh_and_marked_open_until_it_ends() {
+        let rig = gated();
+        let registration = rig.workers_kept_off(3);
+        rig.router.register(registration.clone()).await.unwrap();
+        let on_first = rig.queue_in(1).await;
+        rig.shard(0)
+            .settle_claim_anchor(
+                &claim_of(STARTS_AT_ZERO),
+                ClaimAnchor::Held(ShardIndex::new(2)),
+                RETENTION,
+            )
+            .await
+            .unwrap();
+
+        let claimed = rig
+            .router
+            .claim_invocations(claim_request(&registration, STARTS_AT_ZERO, 1))
+            .await
+            .unwrap();
+
+        assert_eq!(calls_of(&claimed), vec![on_first]);
+        assert_eq!(
+            says(&rig, 0, STARTS_AT_ZERO).await,
+            ClaimAnchor::Held(ShardIndex::new(1))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mark_that_ended_with_the_replay_window_is_forgotten() {
+        let rig = gated();
+        rig.shard(0)
+            .settle_claim_anchor(
+                &claim_of(STARTS_AT_ZERO),
+                ClaimAnchor::Held(ShardIndex::new(2)),
+                RETENTION,
+            )
+            .await
+            .unwrap();
+        rig.clock.advance(RETENTION).unwrap();
+
+        assert_eq!(says(&rig, 0, STARTS_AT_ZERO).await, ClaimAnchor::Absent);
+    }
+
+    #[tokio::test]
+    async fn an_expiry_claim_leaves_its_holder_on_the_anchor_shard_and_the_claim_of_invocations_of_that_id_is_apart()
+     {
+        let rig = gated();
+        rig.admit_in(2).await;
+        rig.clock.advance(Duration::from_secs(10)).unwrap();
+        let claim = ClaimId::try_from(STARTS_AT_ZERO).unwrap();
+
+        rig.router
+            .claim_expired(
+                claim.clone(),
+                ExpiryKind::Dispatch,
+                1,
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            rig.shard(0)
+                .open_claim_anchor(
+                    &AnchoredClaim::Expired(ExpiryKind::Dispatch, claim),
+                    RETENTION
+                )
+                .await
+                .unwrap(),
+            ClaimAnchor::Held(ShardIndex::new(2))
+        );
+        assert_eq!(says(&rig, 0, STARTS_AT_ZERO).await, ClaimAnchor::Absent);
+    }
+}
