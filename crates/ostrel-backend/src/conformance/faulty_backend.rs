@@ -497,17 +497,28 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
             .await
     }
 
-    async fn take_credit(&self, reg_id: &RegId, session: &SessionId) -> Result<CreditTaken> {
-        self.deliver(|| self.inner.take_credit(reg_id, session))
+    async fn take_credit(
+        &self,
+        reg_id: &RegId,
+        session: &SessionId,
+        claim_id: &ClaimId,
+    ) -> Result<CreditTaken> {
+        self.deliver(|| self.inner.take_credit(reg_id, session, claim_id))
             .await
     }
 
-    async fn give_credit(&self, reg_id: &RegId) -> Result<()> {
-        self.deliver(|| self.inner.give_credit(reg_id)).await
+    async fn give_credit(&self, reg_id: &RegId, claim_id: &ClaimId) -> Result<()> {
+        self.deliver(|| self.inner.give_credit(reg_id, claim_id))
+            .await
     }
 
-    async fn spend_credits(&self, reg_id: &RegId, invocations: u32) -> Result<()> {
-        self.deliver(|| self.inner.spend_credits(reg_id, invocations))
+    async fn spend_credits(
+        &self,
+        reg_id: &RegId,
+        claim_id: &ClaimId,
+        invocations: u32,
+    ) -> Result<()> {
+        self.deliver(|| self.inner.spend_credits(reg_id, claim_id, invocations))
             .await
     }
 

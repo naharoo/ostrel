@@ -4,7 +4,7 @@ use std::ops::Bound;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    CreditTaken, Cursor, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal, Registration,
+    ClaimId, CreditTaken, Cursor, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal, Registration,
     RegistrationInfo, SessionId,
 };
 use ostrel_gateway_proto::identifiers::{GroupName, OpId, RegId};
@@ -29,6 +29,9 @@ struct RegistrationLease {
     advertised_credits: u32,
     /// The invocations claimed for the registration since it last advertised, which its free credits are less.
     claimed_since_advertised: u32,
+    /// What each claim that counted against the credits since they were last advertised took, so that a resent
+    /// claim counts once and a claim that took nothing gives its credit back.
+    spent_by_claims: BTreeMap<ClaimId, u32>,
     expires_at: Ts,
 }
 
@@ -116,7 +119,7 @@ impl MembershipState {
             .registrations
             .get(&r.reg_id)
             .filter(|lease| lease.is_live(now));
-        let (advertised_credits, claimed_since_advertised) = match live {
+        let (advertised_credits, claimed_since_advertised, spent_by_claims) = match live {
             Some(lease) if lease.registration.client_id != r.client_id => {
                 return Err(MembershipError::OtherOwner { reg_id: r.reg_id });
             }
@@ -125,8 +128,12 @@ impl MembershipState {
             {
                 return Err(MembershipError::Redefined { reg_id: r.reg_id });
             }
-            Some(lease) => (lease.advertised_credits, lease.claimed_since_advertised),
-            None => (r.capacity, 0),
+            Some(lease) => (
+                lease.advertised_credits,
+                lease.claimed_since_advertised,
+                lease.spent_by_claims.clone(),
+            ),
+            None => (r.capacity, 0, BTreeMap::new()),
         };
         self.registrations.insert(
             r.reg_id,
@@ -134,6 +141,7 @@ impl MembershipState {
                 registration: r,
                 advertised_credits,
                 claimed_since_advertised,
+                spent_by_claims,
                 expires_at,
             },
         );
@@ -158,6 +166,7 @@ impl MembershipState {
                     lease.expires_at = expires_at(now, lease.registration.lease_ttl)?;
                     lease.advertised_credits = renewal.advertised_credits;
                     lease.claimed_since_advertised = 0;
+                    lease.spent_by_claims.clear();
                     LeaseState::Ok {
                         expires_at: lease.expires_at,
                     }
@@ -254,29 +263,55 @@ impl MembershipState {
             .is_some_and(|lease| lease.advertised_credits > lease.claimed_since_advertised)
     }
 
-    /// Takes one credit of the registration for a step on another shard, if the registration is live, held by
-    /// `session` and has one left.
+    /// Takes one credit of the registration for the claim, if the registration is live, held by `session` and has
+    /// one left; a claim that holds a credit already is given it again.
     pub(crate) fn take_credit(
         &mut self,
         reg_id: &RegId,
         session: &SessionId,
+        claim_id: &ClaimId,
         now: Ts,
     ) -> CreditTaken {
         if self.held(reg_id, session, now).is_none() {
             return CreditTaken::RegistrationNotLive;
         }
+        if self.credited(reg_id, claim_id) {
+            return CreditTaken::Taken;
+        }
         if !self.has_free_credit(reg_id) {
             return CreditTaken::NoCredits;
         }
-        self.use_credits(reg_id, 1);
+        self.spend(reg_id, claim_id, 1);
         CreditTaken::Taken
     }
 
-    /// Gives back a credit taken for a step that claimed nothing.
-    pub(crate) fn give_credit(&mut self, reg_id: &RegId) {
-        if let Some(lease) = self.registrations.get_mut(reg_id) {
-            lease.claimed_since_advertised = lease.claimed_since_advertised.saturating_sub(1);
+    /// Gives back the credits the claim took.
+    pub(crate) fn give_credit(&mut self, reg_id: &RegId, claim_id: &ClaimId) {
+        if let Some(lease) = self.registrations.get_mut(reg_id)
+            && let Some(spent) = lease.spent_by_claims.remove(claim_id)
+        {
+            lease.claimed_since_advertised = lease.claimed_since_advertised.saturating_sub(spent);
         }
+    }
+
+    /// Counts what the claim took against the registration's credits, once.
+    pub(crate) fn spend(&mut self, reg_id: &RegId, claim_id: &ClaimId, invocations: u32) {
+        if self.credited(reg_id, claim_id) {
+            return;
+        }
+        if let Some(lease) = self.registrations.get_mut(reg_id) {
+            lease.claimed_since_advertised =
+                lease.claimed_since_advertised.saturating_add(invocations);
+            lease
+                .spent_by_claims
+                .insert(claim_id.clone(), invocations);
+        }
+    }
+
+    fn credited(&self, reg_id: &RegId, claim_id: &ClaimId) -> bool {
+        self.registrations
+            .get(reg_id)
+            .is_some_and(|lease| lease.spent_by_claims.contains_key(claim_id))
     }
 
     /// The credits the registration has left; zero for one that is not live.

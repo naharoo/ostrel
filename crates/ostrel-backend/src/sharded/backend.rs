@@ -106,6 +106,8 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             };
             passed_over |= claimed.passed_over;
             if !claimed.invocations.is_empty() || claimed.continuation.is_some() {
+                self.spend_credits_of(&request.reg_id, &request.claim_id, shard, &claimed)
+                    .await?;
                 claimed.passed_over = passed_over;
                 claimed.continuation = claimed
                     .continuation
@@ -227,7 +229,11 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
         for shard in &self.shards {
             per_shard.push(shard.cluster_counts().await?);
         }
-        Ok(merge_counts(per_shard))
+        let merged = merge_counts(per_shard);
+        if self.only_shard() {
+            return Ok(merged);
+        }
+        self.counts_with_credits(merged).await
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {
@@ -366,7 +372,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
         d: DispatchSpec,
         claim: LocalClaim,
     ) -> Result<DispatchedClaim> {
-        self.of_call(call)?.dispatch_and_claim(call, d, claim).await
+        self.dispatch_and_claim_with_credit(call, d, claim).await
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {

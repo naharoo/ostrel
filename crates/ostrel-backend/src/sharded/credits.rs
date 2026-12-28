@@ -1,0 +1,135 @@
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+
+use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, RegId};
+
+use super::ShardedBackend;
+use super::routes::slot_of_key;
+use crate::types::{
+    ClaimId, Claimed, ClusterCounts, CreditDecision, CreditTaken, DispatchSpec, DispatchedClaim,
+    LocalClaim, Page, RegFilter,
+};
+use crate::{Backend, Result, ShardIndex, ShardableBackend};
+
+const REGISTRATIONS_PER_PAGE: u32 = 256;
+
+impl<B: ShardableBackend> ShardedBackend<B> {
+    /// The shard that keeps the credits of a registration: every claim for it counts there, whatever shard the
+    /// claim lands on.
+    pub fn shard_of_credits(&self, reg_id: &RegId) -> ShardIndex {
+        self.map.shard_of(slot_of_key(&reg_id.to_string()))
+    }
+
+    /// `dispatch_and_claim` on the shard of the call, with the credit of the registration decided where its
+    /// credits are kept: taken before the step, and given back when the step claims nothing.
+    pub(super) async fn dispatch_and_claim_with_credit(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+    ) -> Result<DispatchedClaim> {
+        let owner = self.of_call(call)?;
+        let keeper = self.shard_of_credits(&claim.reg_id);
+        if self.only_shard() || keeper == self.map.shard_of(call.slot()) {
+            return owner.dispatch_and_claim(call, d, claim).await;
+        }
+        let keeping = self.at(keeper)?;
+        let credit = match keeping
+            .take_credit(&claim.reg_id, &claim.session_id, &claim.claim_id)
+            .await?
+        {
+            CreditTaken::Taken => CreditDecision::Granted,
+            CreditTaken::NoCredits | CreditTaken::RegistrationNotLive => CreditDecision::Exhausted,
+        };
+        let reg_id = claim.reg_id;
+        let claim_id = claim.claim_id.clone();
+        let answer = owner
+            .dispatch_and_claim_credited(call, d, claim, credit)
+            .await;
+        let claimed = matches!(answer, Ok(DispatchedClaim::Claimed { .. }));
+        let unknown = matches!(&answer, Err(error) if !error.proves_not_executed());
+        if credit == CreditDecision::Granted && !claimed && !unknown {
+            keeping.give_credit(&reg_id, &claim_id).await?;
+        }
+        answer
+    }
+
+    /// Counts what a claim that took invocations on a shard other than the one that keeps the credits of its
+    /// registration against them.
+    pub(super) async fn spend_credits_of(
+        &self,
+        reg_id: &RegId,
+        claim_id: &ClaimId,
+        shard: ShardIndex,
+        claimed: &Claimed,
+    ) -> Result<()> {
+        let keeper = self.shard_of_credits(reg_id);
+        if keeper == shard || claimed.invocations.is_empty() {
+            return Ok(());
+        }
+        self.at(keeper)?
+            .spend_credits(
+                reg_id,
+                claim_id,
+                u32::try_from(claimed.invocations.len()).unwrap_or(u32::MAX),
+            )
+            .await
+    }
+
+    /// The credits the live registrations have left, by op and group, each read where the credits of its
+    /// registration are kept.
+    pub(super) async fn free_credits_by_group(
+        &self,
+    ) -> Result<BTreeMap<(OpId, GroupName), u64>> {
+        let mut by_keeper: BTreeMap<ShardIndex, Vec<(RegId, GroupName, Vec<OpId>)>> =
+            BTreeMap::new();
+        let mut after = None;
+        loop {
+            let page = Page {
+                after: after.take(),
+                limit: NonZeroU32::MIN.saturating_add(REGISTRATIONS_PER_PAGE - 1),
+            };
+            let listed = self.registrations(RegFilter::default(), page).await?;
+            for info in listed.items {
+                let registration = info.registration;
+                by_keeper
+                    .entry(self.shard_of_credits(&registration.reg_id))
+                    .or_default()
+                    .push((
+                        registration.reg_id,
+                        registration.group,
+                        registration.ops,
+                    ));
+            }
+            match listed.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        let mut free: BTreeMap<(OpId, GroupName), u64> = BTreeMap::new();
+        for (keeper, registrations) in by_keeper {
+            let ids: Vec<RegId> = registrations.iter().map(|(id, _, _)| *id).collect();
+            let credits = self.at(keeper)?.free_credits(&ids).await?;
+            for ((_, group, ops), credit) in registrations.into_iter().zip(credits) {
+                for op in ops {
+                    *free.entry((op, group.clone())).or_default() += u64::from(credit);
+                }
+            }
+        }
+        Ok(free)
+    }
+
+    /// The counts of every shard, with the credits read from the shards that keep them.
+    pub(super) async fn counts_with_credits(
+        &self,
+        mut counts: ClusterCounts,
+    ) -> Result<ClusterCounts> {
+        let live = self.free_credits_by_group().await?;
+        counts.free_credits = counts
+            .registrations
+            .keys()
+            .map(|key| (key.clone(), live.get(key).copied().unwrap_or(0)))
+            .collect();
+        Ok(counts)
+    }
+}

@@ -526,20 +526,28 @@ impl ShardableBackend for MemoryBackend {
             })
     }
 
-    async fn take_credit(&self, reg_id: &RegId, session: &SessionId) -> Result<CreditTaken> {
+    async fn take_credit(
+        &self,
+        reg_id: &RegId,
+        session: &SessionId,
+        claim_id: &ClaimId,
+    ) -> Result<CreditTaken> {
         let (mut state, now) = self.lock_at_now()?;
-        Ok(state.membership.take_credit(reg_id, session, now))
+        Ok(state.membership.take_credit(reg_id, session, claim_id, now))
     }
 
-    async fn give_credit(&self, reg_id: &RegId) -> Result<()> {
-        self.lock()?.membership.give_credit(reg_id);
+    async fn give_credit(&self, reg_id: &RegId, claim_id: &ClaimId) -> Result<()> {
+        self.lock()?.membership.give_credit(reg_id, claim_id);
         Ok(())
     }
 
-    async fn spend_credits(&self, reg_id: &RegId, invocations: u32) -> Result<()> {
-        self.lock()?
-            .membership
-            .use_credits(reg_id, usize::try_from(invocations).unwrap_or(usize::MAX));
+    async fn spend_credits(
+        &self,
+        reg_id: &RegId,
+        claim_id: &ClaimId,
+        invocations: u32,
+    ) -> Result<()> {
+        self.lock()?.membership.spend(reg_id, claim_id, invocations);
         Ok(())
     }
 

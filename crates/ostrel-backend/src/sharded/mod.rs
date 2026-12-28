@@ -3,6 +3,7 @@
 mod backend;
 mod claim_start;
 mod counts;
+mod credits;
 mod events;
 mod layout_agreement;
 mod listing;

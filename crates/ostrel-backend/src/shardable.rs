@@ -6,7 +6,7 @@ use crate::Result;
 use crate::backend::Backend;
 use crate::types::{
     AdmissionPeek, Confirmation, CreditDecision, CreditTaken, DispatchSpec, DispatchedClaim, Fence,
-    LocalClaim, NewCall, PlacedAdmission, Placement, QuotaReservation, Reserved, SessionId,
+    ClaimId, LocalClaim, NewCall, PlacedAdmission, Placement, QuotaReservation, Reserved, SessionId,
     SlotHold, SlotHoldCursor,
 };
 
@@ -56,15 +56,23 @@ pub trait ShardableBackend: Backend {
     /// admission from now on until `retention` has passed on the clock of this shard.
     async fn fence_admission(&self, call_id: &CallId, retention: Duration) -> Result<Fence>;
 
-    /// On the shard that keeps the credits of a registration: takes one if the registration is live, held by
-    /// `session` and has one left.
-    async fn take_credit(&self, reg_id: &RegId, session: &SessionId) -> Result<CreditTaken>;
+    /// On the shard that keeps the credits of a registration: takes one for the claim `claim_id` if the
+    /// registration is live, held by `session` and has one left. Asking again with the same claim id attaches to
+    /// the credit it holds and takes no second one.
+    async fn take_credit(
+        &self,
+        reg_id: &RegId,
+        session: &SessionId,
+        claim_id: &ClaimId,
+    ) -> Result<CreditTaken>;
 
-    /// Gives back a credit taken for a step that claimed nothing.
-    async fn give_credit(&self, reg_id: &RegId) -> Result<()>;
+    /// Gives back the credit taken for `claim_id` when the step it was taken for claimed nothing. Idempotent; a
+    /// claim that holds no credit changes nothing.
+    async fn give_credit(&self, reg_id: &RegId, claim_id: &ClaimId) -> Result<()>;
 
-    /// Counts `invocations` claimed on another shard against the credits of the registration, as a claim does.
-    async fn spend_credits(&self, reg_id: &RegId, invocations: u32) -> Result<()>;
+    /// Counts the `invocations` the claim `claim_id` took on another shard against the credits of the
+    /// registration, as a claim does. Idempotent by claim id.
+    async fn spend_credits(&self, reg_id: &RegId, claim_id: &ClaimId, invocations: u32) -> Result<()>;
 
     /// The credits each registration has left on this shard, in the order asked; zero for one it does not hold.
     async fn free_credits(&self, reg_ids: &[RegId]) -> Result<Vec<u32>>;
