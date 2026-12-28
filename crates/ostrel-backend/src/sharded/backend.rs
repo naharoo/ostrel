@@ -197,6 +197,22 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     }
 }
 
+/// Awaits the call to every shard, in order, and answers what each answered, or the first error once every shard
+/// was asked: a write that one shard refuses is still made on the others, and made whole when sent again.
+async fn collect_from_every<T>(calls: impl Iterator<Item = impl Future<Output = Result<T>>>) -> Result<Vec<T>> {
+    let mut answers = Vec::new();
+    let mut refused = None;
+    for call in calls {
+        match call.await {
+            Ok(answer) => answers.push(answer),
+            Err(error) => {
+                refused.get_or_insert(error);
+            }
+        }
+    }
+    refused.map_or(Ok(answers), Err)
+}
+
 fn tagged_entries(shard: ShardIndex, entries: Vec<Expired>) -> Result<Vec<Expired>> {
     entries
         .into_iter()
@@ -242,10 +258,9 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
     }
 
     async fn migrate(&self, to: u32) -> Result<()> {
-        for shard in &self.shards {
-            shard.migrate(to).await?;
-        }
-        Ok(())
+        collect_from_every(self.shards.iter().map(|shard| shard.migrate(to)))
+            .await
+            .map(|_every| ())
     }
 
     async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {
@@ -316,24 +331,19 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {
-        let mut reg_id = None;
-        for shard in &self.shards {
-            let made = shard.register(r.clone()).await?;
-            reg_id.get_or_insert(made);
-        }
-        reg_id.ok_or_else(|| BackendError::Internal {
+        let made = collect_from_every(self.shards.iter().map(|shard| shard.register(r.clone())))
+            .await?;
+        made.into_iter().next().ok_or_else(|| BackendError::Internal {
             source: "the router has no shard".into(),
         })
     }
 
     async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
-        let mut renewed: Vec<LeaseState> = Vec::new();
-        for (at, shard) in self.shards.iter().enumerate() {
-            let states = shard.renew(session, regs).await?;
-            if at == 0 {
-                renewed = states;
-                continue;
-            }
+        let answers =
+            collect_from_every(self.shards.iter().map(|shard| shard.renew(session, regs))).await?;
+        let mut answers = answers.into_iter();
+        let mut renewed = answers.next().unwrap_or_default();
+        for states in answers {
             if states.len() != renewed.len() {
                 return Err(BackendError::Internal {
                     source: "shards renewed different numbers of registrations".into(),
@@ -354,13 +364,13 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
     }
 
     async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration> {
-        let mut outcome = Deregistration::Absent;
-        for shard in &self.shards {
-            if shard.deregister(reg_id).await? == Deregistration::Removed {
-                outcome = Deregistration::Removed;
-            }
-        }
-        Ok(outcome)
+        let answers =
+            collect_from_every(self.shards.iter().map(|shard| shard.deregister(reg_id))).await?;
+        Ok(if answers.contains(&Deregistration::Removed) {
+            Deregistration::Removed
+        } else {
+            Deregistration::Absent
+        })
     }
 
     async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
