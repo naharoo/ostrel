@@ -802,6 +802,37 @@ mod quotas_across_shards {
         assert_eq!(rig.router.reclaimed_reservations(), 1);
     }
 
+    #[tokio::test]
+    async fn a_clone_of_the_router_counts_what_the_original_reclaims_and_holds_the_same_shards() {
+        let rig = rig(4);
+        let watcher = rig.router.clone();
+        let ghost = rig.call_in(1).call_id;
+        let terms = QuotaTerms::of(&the_slot()).unwrap();
+        rig.router
+            .shard(rig.router.shard_of_quota(&terms.key_hash()))
+            .unwrap()
+            .reserve_quota(QuotaReservation {
+                terms,
+                holder: ghost,
+                request: ostrel_backend::types::ReservationRequestId::new("test", 0),
+                lease: RESERVATION_LEASE,
+            })
+            .await
+            .unwrap();
+        rig.clock.advance(RESERVATION_LEASE).unwrap();
+        let rival = limited(&rig, 2, vec![the_slot()]);
+        assert!(matches!(
+            rig.router.admit(rival).await.unwrap(),
+            Admission::Admitted { .. }
+        ));
+
+        assert_eq!(watcher.reclaimed_reservations(), 1);
+        assert!(std::ptr::eq(
+            watcher.shard(ShardIndex::new(2)).unwrap(),
+            rig.router.shard(ShardIndex::new(2)).unwrap()
+        ));
+    }
+
     async fn reserve(rig: &Rig, holder: CallId) -> QuotaTerms {
         let terms = QuotaTerms::of(&the_slot()).unwrap();
         let enforcing = rig
