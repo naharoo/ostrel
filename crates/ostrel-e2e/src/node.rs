@@ -278,6 +278,7 @@ impl Node {
             .arg(&config_path)
             .arg("serve")
             .envs(launch.extra.backend.environment(&backend_url))
+            .envs(launch.extra.more_shards_environment())
             .env(SIGNING_KEYS_VAR, launch.extra.options.signing_keys_json())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

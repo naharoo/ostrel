@@ -682,8 +682,14 @@ fn the_environment_of_the_shards_after_the_first_is_one_variable_per_url_in_orde
     assert_eq!(
         extra.more_shards_environment(),
         [
-            ("OSTREL_E2E_REDIS_URL_1".to_owned(), "redis://second".to_owned()),
-            ("OSTREL_E2E_REDIS_URL_2".to_owned(), "redis://third".to_owned()),
+            (
+                "OSTREL_E2E_REDIS_URL_1".to_owned(),
+                "redis://second".to_owned()
+            ),
+            (
+                "OSTREL_E2E_REDIS_URL_2".to_owned(),
+                "redis://third".to_owned()
+            ),
         ]
     );
     assert_eq!(Extra::default().more_shards_environment(), []);
