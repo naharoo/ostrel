@@ -61,7 +61,7 @@ impl<'c> DispatchClaiming<'c> {
     }
 
     pub(crate) fn args(&self) -> ScriptArgs {
-        self.base_args()
+        self.args_gated(None, None)
     }
 
     /// The arguments with the decision of the keeper of the registration's credits and the room of the limited ops

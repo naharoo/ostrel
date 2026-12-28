@@ -45,7 +45,7 @@ fn claim() -> LocalClaim {
 }
 
 #[test]
-fn the_step_sends_the_dispatch_of_one_group_and_then_the_claim() {
+fn the_step_sends_the_dispatch_of_one_group_then_the_claim_then_no_credit_decision_and_no_room() {
     let spec = to_default();
     let claim = claim();
     let step = DispatchClaiming::new(call_id(), &spec, &claim).unwrap();
@@ -62,6 +62,8 @@ fn the_step_sends_the_dispatch_of_one_group_and_then_the_claim() {
             .text(30_000_000)
             .text(ostrel_backend::CLAIM_REPLAY_WINDOW.as_micros())
             .text(ostrel_backend::CLAIM_PASS_BOUND)
+            .text("")
+            .text(0)
     );
 }
 
