@@ -20,6 +20,7 @@ mod listeners;
 mod login;
 mod mcp_gate;
 mod nodes;
+mod shards;
 mod ops;
 mod path;
 mod payload;
@@ -79,6 +80,7 @@ const CALL_PAYLOAD_PATH: &str = "/api/v1/calls/{id}/payload";
 const CONFIG_PATH: &str = "/api/v1/config";
 const COUNTS_PATH: &str = "/api/v1/counts";
 const NODES_PATH: &str = "/api/v1/nodes";
+const SHARDS_PATH: &str = "/api/v1/shards";
 const LISTENERS_PATH: &str = "/api/v1/listeners";
 const CLIENTS_PATH: &str = "/api/v1/clients";
 const DEDUP_PATH: &str = "/api/v1/dedup";
@@ -348,6 +350,14 @@ fn listing_routes() -> Router<AdminApiState> {
                 Verb::Get,
                 ControlRole::Viewer,
                 |state, _caller, request| async move { nodes::nodes(&state, request.uri()).await },
+            ),
+        )
+        .route(
+            SHARDS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move { shards::shards(&state, request.uri()).await },
             ),
         )
         .route(
