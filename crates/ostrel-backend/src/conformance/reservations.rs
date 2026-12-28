@@ -5,7 +5,8 @@ use ostrel_gateway_proto::identifiers::{CallId, Slot};
 
 use super::dedup::concurrently;
 use super::quotas::{admit_under, slots, throttled};
-use super::samples::{new_call, op};
+use super::samples::{new_call, op, remade_in};
+use super::shards::first_slot_of;
 use super::{BackendFactory, ConformanceError, ConformanceFixture};
 use crate::types::{Admission, Made, NewCall, QuotaCheck};
 use crate::{Backend, RESERVATION_LEASE};
@@ -34,10 +35,11 @@ pub async fn f498_a_reservation_a_node_left_behind_is_taken_by_the_admission_it_
     if factory.shard_count() < 2 {
         return Ok(());
     }
+    let shards = factory.shard_count();
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let started = backend.now().await?;
-    let mut call = new_call(&orders(), started);
+    let mut call = remade_in(new_call(&orders(), started), first_slot_of(shards, shards - 1)?);
     call.quotas = one_at_a_time();
 
     factory
@@ -93,13 +95,16 @@ pub async fn f499_a_reservation_nobody_confirms_holds_its_quota_until_its_lease_
         .map_err(factory_error)?;
 
     let started = backend.now().await?;
-    let racers: Vec<NewCall> = (0..RACERS)
-        .map(|_| {
-            let mut call = new_call(&orders(), started);
-            call.quotas = one_at_a_time();
-            call
-        })
-        .collect();
+    let shards = factory.shard_count();
+    let mut racers: Vec<NewCall> = Vec::with_capacity(RACERS);
+    for racer in 0..RACERS {
+        let on = u16::try_from(racer).map_err(|_unused| ConformanceError::Setup {
+            what: "a racer of a shard",
+        })? % shards;
+        let mut call = remade_in(new_call(&orders(), started), first_slot_of(shards, on)?);
+        call.quotas = one_at_a_time();
+        racers.push(call);
+    }
     let during = concurrently(
         racers
             .iter()

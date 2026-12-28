@@ -23,7 +23,7 @@ fn setup(what: &'static str) -> ConformanceError {
 }
 
 /// The first slot of `shard` of a Backend of `shards` shards.
-fn first_slot_of(shards: u16, shard: u16) -> Result<Slot, ConformanceError> {
+pub(super) fn first_slot_of(shards: u16, shard: u16) -> Result<Slot, ConformanceError> {
     let map = SlotMap::new(ShardCount::new(shards).map_err(|_unused| setup("a count of shards"))?);
     let slots = map
         .slots_of(ShardIndex::new(shard))
