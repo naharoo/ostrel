@@ -56,8 +56,9 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         };
         for (op, group) in wanting {
             let enforcing = self.at(self.shard_of_group_limit(op, group))?;
-            let running = match enforcing
-                .lock_group(op, group, &locked.holder, RESERVATION_LEASE)
+            let running = match self
+                .lock_retry
+                .until_granted(|| enforcing.lock_group(op, group, &locked.holder, RESERVATION_LEASE))
                 .await
             {
                 Ok(true) => {

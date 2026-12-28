@@ -11,7 +11,7 @@ use ostrel_backend::conformance::{
 };
 use ostrel_backend::types::{QuotaCheck, QuotaReservation, QuotaTerms, ReservationRequestId};
 use ostrel_backend::{
-    BoxError, Clock, ManualClock, RESERVATION_LEASE, ShardCount, ShardIndex, ShardableBackend,
+    BoxError, Clock, LockRetry, ManualClock, RESERVATION_LEASE, ShardCount, ShardIndex, ShardableBackend,
     ShardedBackend, Sleep, SlotMap,
 };
 use ostrel_backend_redis::RedisBackend;
@@ -108,7 +108,8 @@ impl<const SHARDS: u16> BackendFactory for ShardedRedisFactory<SHARDS> {
             shards.push(FaultyBackend::new(backend));
         }
         *self.clocks.lock().unwrap_or_else(PoisonError::into_inner) = clocks;
-        Ok(ShardedBackend::new(SlotMap::new(count), shards)?)
+        Ok(ShardedBackend::new(SlotMap::new(count), shards)?
+            .with_lock_retry(LockRetry::on(Arc::new(NoWaiting)).asks(LOCK_ASKS)))
     }
 
     fn shard_count(&self) -> u16 {
@@ -198,6 +199,23 @@ impl<const SHARDS: u16> BackendFactory for ShardedRedisFactory<SHARDS> {
             .into());
         }
         Ok(())
+    }
+}
+
+/// The asks of a claim for a group lock another claim holds: counted, never timed, so that the outcome of a test
+/// does not depend on how long a holder takes.
+const LOCK_ASKS: u32 = 100_000;
+
+/// A clock whose waits are over at once, for a retry that is bounded by its count of asks.
+struct NoWaiting;
+
+impl Clock for NoWaiting {
+    fn now(&self) -> Ts {
+        Ts::try_from(1).expect("a time after the epoch")
+    }
+
+    fn sleep_until(&self, _until: Ts) -> Sleep<'_> {
+        Box::pin(std::future::ready(()))
     }
 }
 

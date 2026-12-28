@@ -7,6 +7,8 @@ mod credits;
 mod events;
 mod group_limits;
 mod layout_agreement;
+mod lock_retry;
+pub use lock_retry::LockRetry;
 mod listing;
 mod reservation;
 mod routes;
@@ -35,6 +37,7 @@ pub struct ShardedBackend<B> {
     requests: AtomicU64,
     sweep_start: AtomicUsize,
     hold_cursors: Mutex<Vec<Option<SlotHoldCursor>>>,
+    lock_retry: LockRetry,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -84,7 +87,14 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             requests: AtomicU64::new(0),
             sweep_start: AtomicUsize::new(0),
             hold_cursors: Mutex::new(vec![None; expected_shards]),
+            lock_retry: LockRetry::never(),
         })
+    }
+
+    /// How the router asks again for a group lock another claim holds; by default it asks once.
+    #[must_use]
+    pub fn with_lock_retry(self, lock_retry: LockRetry) -> Self {
+        Self { lock_retry, ..self }
     }
 
     pub fn shard(&self, index: ShardIndex) -> Option<&B> {
