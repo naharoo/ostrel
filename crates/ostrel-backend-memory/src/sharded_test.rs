@@ -1325,3 +1325,161 @@ mod merged_answers {
         assert_eq!(renewed, vec![LeaseState::Gone]);
     }
 }
+
+mod continuation_and_sweep {
+    use ostrel_backend::CLAIM_PASS_BOUND;
+    use ostrel_backend::types::{DispatchSpec, SweepKind, Target};
+
+    use super::*;
+    use crate::state::test_support::{dispatch_to, group};
+
+    /// Queues a call of `shard` in the unassigned queue of its op that only the group `elsewhere` may claim.
+    async fn queue_junk_in(rig: &Rig, shard: u16) {
+        let call = rig.call_in(shard);
+        let id = call.call_id;
+        rig.router.admit(call).await.unwrap();
+        let spec = DispatchSpec {
+            target: Target::Unassigned {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+                allowed_groups: Some(vec![group("elsewhere")]),
+            },
+            ..dispatch_to("workers", ts(QUEUE_EXPIRES_AT))
+        };
+        let moved = rig.router.dispatch(&id, spec).await.unwrap();
+        assert!(matches!(moved, Transition::Applied(_)));
+    }
+
+    /// Queues a call of `shard` in the unassigned queue of its op that any group may claim.
+    async fn queue_takeable_in(rig: &Rig, shard: u16) -> CallId {
+        let call = rig.call_in(shard);
+        let id = call.call_id;
+        rig.router.admit(call).await.unwrap();
+        let spec = DispatchSpec {
+            target: Target::Unassigned {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+                allowed_groups: None,
+            },
+            ..dispatch_to("workers", ts(QUEUE_EXPIRES_AT))
+        };
+        let moved = rig.router.dispatch(&id, spec).await.unwrap();
+        assert!(matches!(moved, Transition::Applied(_)));
+        id
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_goes_on_from_a_continuation_drops_it_when_it_passes_on_to_the_next_shard()
+    {
+        let rig = rig(4);
+        let registration = workers();
+        rig.router.register(registration.clone()).await.unwrap();
+        let bound = usize::try_from(CLAIM_PASS_BOUND).unwrap();
+        for _ in 0..=bound {
+            queue_junk_in(&rig, 2).await;
+        }
+        for _ in 0..3 {
+            queue_junk_in(&rig, 3).await;
+        }
+        let takeable = queue_takeable_in(&rig, 3).await;
+
+        let stopped = rig
+            .router
+            .claim_invocations(claim_request(&registration, "claim-a", 5))
+            .await
+            .unwrap();
+        let mut carrying = claim_request(&registration, "claim-b", 5);
+        carrying.continuation = stopped.continuation.clone();
+        let passed_on = rig.router.claim_invocations(carrying).await.unwrap();
+        let after = rig
+            .router
+            .claim_invocations(claim_request(&registration, "claim-c", 5))
+            .await
+            .unwrap();
+
+        assert_eq!(calls_of(&stopped), Vec::<CallId>::new());
+        assert!(stopped.continuation.is_some());
+        assert_eq!(calls_of(&passed_on), vec![takeable]);
+        assert_eq!(passed_on.continuation, None);
+        assert_eq!(calls_of(&after), Vec::<CallId>::new());
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_goes_on_from_a_continuation_takes_from_the_shard_that_stopped_before_any_other()
+     {
+        let rig = rig(4);
+        let registration = workers();
+        rig.router.register(registration.clone()).await.unwrap();
+        let bound = usize::try_from(CLAIM_PASS_BOUND).unwrap();
+        for _ in 0..=bound {
+            queue_junk_in(&rig, 2).await;
+        }
+        let on_stopped = queue_takeable_in(&rig, 2).await;
+        queue_takeable_in(&rig, 3).await;
+
+        let stopped = rig
+            .router
+            .claim_invocations(claim_request(&registration, "claim-a", 5))
+            .await
+            .unwrap();
+        let mut carrying = claim_request(&registration, "claim-b", 5);
+        carrying.continuation = stopped.continuation.clone();
+        let continued = rig.router.claim_invocations(carrying).await.unwrap();
+
+        assert_eq!(calls_of(&stopped), Vec::<CallId>::new());
+        assert_eq!(calls_of(&continued), vec![on_stopped]);
+    }
+
+    async fn expired_on(rig: &Rig, shard: u16, session: &str, number: u64) {
+        let registration = Registration {
+            reg_id: pinned_reg_id(number),
+            ..registration(session, "workers", &[create()])
+        };
+        rig.shard(shard).register(registration).await.unwrap();
+    }
+
+    /// How many registrations each shard has deleted since the last call: one membership change for each, as every
+    /// registration of these tests serves one op.
+    fn deleted_on_each(events: &mut [EventStream]) -> Vec<usize> {
+        events.iter_mut().map(|shard| drain(shard).len()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_registrations_sweep_deletes_no_more_than_its_budget_and_counts_the_most_one_shard_deleted()
+     {
+        let rig = rig(4);
+        let held = [3_u64, 3, 1, 2];
+        let mut number = 1;
+        for (shard, how_many) in held.iter().enumerate() {
+            for _ in 0..*how_many {
+                expired_on(
+                    &rig,
+                    u16::try_from(shard).unwrap(),
+                    &format!("s{number}"),
+                    number,
+                )
+                .await;
+                number += 1;
+            }
+        }
+        rig.clock.advance(Duration::from_secs(1)).unwrap();
+        let mut events = Vec::new();
+        for shard in 0..4 {
+            events.push(
+                rig.shard(shard)
+                    .subscribe(&[Channel::Membership])
+                    .await
+                    .unwrap(),
+            );
+        }
+
+        let first = rig.router.sweep(SweepKind::Registrations, 4).await.unwrap();
+        let after_first = deleted_on_each(&mut events);
+        let second = rig.router.sweep(SweepKind::Registrations, 4).await.unwrap();
+        let after_second = deleted_on_each(&mut events);
+        let third = rig.router.sweep(SweepKind::Registrations, 4).await.unwrap();
+        let after_third = deleted_on_each(&mut events);
+
+        assert_eq!((first, after_first), (3, vec![3, 1, 0, 0]));
+        assert_eq!((second, after_second), (2, vec![0, 2, 1, 1]));
+        assert_eq!((third, after_third), (1, vec![0, 0, 0, 1]));
+    }
+}
