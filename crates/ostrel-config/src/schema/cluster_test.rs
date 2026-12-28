@@ -658,7 +658,7 @@ fn secret_references_hold_no_postgres_listen_url_when_none_is_set() {
 #[test]
 fn secret_references_name_each_shard_by_its_place_in_the_list() {
     let mut config = crate::test_support::valid_config();
-    config.backend.kind = crate::BackendKind::Redis;
+    config.backend.kind = BackendKind::Redis;
     config.backend.redis = Some(crate::test_support::parse_section(
         "shards:\n  - url_env: A\n  - url_file: /run/b\n",
     ));

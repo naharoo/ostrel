@@ -671,3 +671,30 @@ fn tls_secrets_are_read_once_and_never_shown() {
         }
     }
 }
+
+#[test]
+fn a_standalone_endpoint_is_its_host_and_port_without_its_credentials() {
+    let settings = from_config(
+        &standalone_config(),
+        &redis_url("redis://ostrel:s3cret@redis-0:6380/2"),
+    )
+    .unwrap();
+
+    assert_eq!(settings.endpoint(), "redis-0:6380");
+}
+
+#[test]
+fn a_sentinel_endpoint_names_the_master_it_follows() {
+    let settings = from_config(
+        &sentinel_config(),
+        &redis_url("redis://ostrel:s3cret@redis-0"),
+    )
+    .unwrap();
+
+    assert!(
+        settings.endpoint().starts_with("sentinel:"),
+        "{}",
+        settings.endpoint()
+    );
+    assert!(!settings.endpoint().contains("s3cret"));
+}
