@@ -1,0 +1,81 @@
+use ostrel_gateway_proto::identifiers::{CallId, RegId};
+
+use std::time::Duration;
+
+use crate::Result;
+use crate::backend::Backend;
+use crate::types::{
+    AdmissionPeek, Confirmation, CreditDecision, CreditTaken, DispatchSpec, DispatchedClaim, Fence,
+    LocalClaim, NewCall, PlacedAdmission, Placement, QuotaReservation, Reserved, SessionId,
+    SlotHold, SlotHoldCursor,
+};
+
+/// A Backend that can be one shard of a sharded Backend: besides the port, it takes part in the steps that span
+/// shards. A Backend that does not implement this trait cannot be given to the router of shards, so a deployment
+/// of an adapter that cannot shard fails to build instead of failing a call at run time.
+///
+/// Every step is one atomic transition of the shard and idempotent where a caller may repeat it, and every time it
+/// compares is the clock of the shard that runs it.
+#[async_trait::async_trait]
+pub trait ShardableBackend: Backend {
+    /// On the shard that enforces a quota of a call that another shard holds: takes the holder a place under the
+    /// quota. A concurrency quota is full when the places held, those confirmed and those whose lease has not
+    /// lapsed, are its `max_in_flight`; a rate quota decides and consumes as `admit` does. Asking again for the
+    /// place of a holder that holds one attaches to it and consumes nothing more: each asking is a claim on the
+    /// place, which [`Self::release_quota`] gives up one at a time. A place nobody confirms lapses with its lease and
+    /// is then freed only by [`Self::free_place`], after the caller fenced the admission of the holder.
+    async fn reserve_quota(&self, r: QuotaReservation) -> Result<Reserved>;
+
+    /// Makes the place of `holder` under the quota of `key_hash` last until the call ends; a confirmed rate place
+    /// stays until its lease ends, so that a resent reservation attaches to it. Idempotent; a holder with no place
+    /// is answered [`Confirmation::Missing`] and nothing changes.
+    async fn confirm_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<Confirmation>;
+
+    /// Gives up one claim a request had on the place of `holder`: the place is freed when no claim remains and it
+    /// was never confirmed, and a rate place returns to what it was if nobody has consumed it since. A confirmed
+    /// place is the call's and is not touched. Answers whether the place is gone.
+    async fn release_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<bool>;
+
+    /// Frees the place of `holder` whatever claims and confirmation it has: the call it was taken for has ended or
+    /// was never admitted. Answers whether a place was held.
+    async fn free_place(&self, key_hash: [u8; 32], holder: &CallId) -> Result<bool>;
+
+    /// Up to `batch` of the places calls of other shards hold under the concurrency quotas this shard enforces,
+    /// after `after`, in the order of quota key and holder.
+    async fn slot_holds(&self, after: Option<SlotHoldCursor>, batch: u32) -> Result<Vec<SlotHold>>;
+
+    /// What admitting `c` would come to as far as a quota decides it, without admitting it.
+    async fn peek_admission(&self, c: &NewCall) -> Result<AdmissionPeek>;
+
+    /// Admits a call whose quotas were taken by reservations: `c` carries none. A call that was to attach to the
+    /// holder of its key and finds the key free is not admitted ([`PlacedAdmission::KeyFree`]). A call whose
+    /// admission was fenced is refused as [`crate::BackendError::Conflict`].
+    async fn admit_placed(&self, c: NewCall, placement: Placement) -> Result<PlacedAdmission>;
+
+    /// In one step: whether the shard holds a record of the call, and if it does not, a mark that refuses its
+    /// admission from now on until `retention` has passed on the clock of this shard.
+    async fn fence_admission(&self, call_id: &CallId, retention: Duration) -> Result<Fence>;
+
+    /// On the shard that keeps the credits of a registration: takes one if the registration is live, held by
+    /// `session` and has one left.
+    async fn take_credit(&self, reg_id: &RegId, session: &SessionId) -> Result<CreditTaken>;
+
+    /// Gives back a credit taken for a step that claimed nothing.
+    async fn give_credit(&self, reg_id: &RegId) -> Result<()>;
+
+    /// Counts `invocations` claimed on another shard against the credits of the registration, as a claim does.
+    async fn spend_credits(&self, reg_id: &RegId, invocations: u32) -> Result<()>;
+
+    /// The credits each registration has left on this shard, in the order asked; zero for one it does not hold.
+    async fn free_credits(&self, reg_ids: &[RegId]) -> Result<Vec<u32>>;
+
+    /// `dispatch_and_claim` for a registration whose credits are kept on another shard: the step does not ask its
+    /// own copy of the registration for credits and takes `credit` as the answer.
+    async fn dispatch_and_claim_credited(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+        credit: CreditDecision,
+    ) -> Result<DispatchedClaim>;
+}

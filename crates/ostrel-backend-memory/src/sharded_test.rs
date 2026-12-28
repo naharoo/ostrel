@@ -12,7 +12,7 @@ use ostrel_backend::types::{
     RegFilter, RegRenewal, Registration, SamplerLease, Transition, WaitAnswer, WaitEntry,
 };
 use ostrel_backend::{
-    Backend, BackendError, ManualClock, ShardCount, ShardIndex, ShardedBackend,
+    Backend, BackendError, ManualClock, ShardCount, ShardIndex, ShardableBackend, ShardedBackend,
     ShardedBackendError, SlotMap,
 };
 use ostrel_gateway_proto::identifiers::{CallId, Slot};

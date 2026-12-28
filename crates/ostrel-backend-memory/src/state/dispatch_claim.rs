@@ -1,6 +1,7 @@
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    CallState, Claimed, DispatchSpec, DispatchedClaim, LocalClaim, NotClaimed, Target, Transition,
+    CallState, Claimed, CreditDecision, DispatchSpec, DispatchedClaim, LocalClaim, NotClaimed, Target,
+    Transition,
 };
 use ostrel_gateway_proto::identifiers::{Branch, CallId, GroupName, OpId, RegId};
 use ostrel_values::Ts;
@@ -75,6 +76,19 @@ impl State {
         claim: &LocalClaim,
         now: Ts,
     ) -> Result<DispatchedClaim, DispatchClaimError> {
+        self.dispatch_and_claim_credited(call_id, spec, claim, None, now)
+    }
+
+    /// As [`Self::dispatch_and_claim`], with the credit of the registration decided where its credits are kept
+    /// when `credit` says so, instead of by this shard's copy of the registration.
+    pub(crate) fn dispatch_and_claim_credited(
+        &mut self,
+        call_id: &CallId,
+        spec: &DispatchSpec,
+        claim: &LocalClaim,
+        credit: Option<CreditDecision>,
+        now: Ts,
+    ) -> Result<DispatchedClaim, DispatchClaimError> {
         let Target::Group {
             branch: Branch::Unicast,
             group,
@@ -92,7 +106,7 @@ impl State {
         {
             return self.replayed_step(call_id, &mut replayed, claim, now);
         }
-        if let Some(because) = self.refusal(call_id, spec, group, claim, now)? {
+        if let Some(because) = self.refusal(call_id, spec, group, claim, credit, now)? {
             return Ok(DispatchedClaim::Dispatched {
                 transition: self.dispatch(call_id, spec, now)?,
                 because,
@@ -191,6 +205,7 @@ impl State {
         spec: &DispatchSpec,
         group: &GroupName,
         claim: &LocalClaim,
+        credit: Option<CreditDecision>,
         now: Ts,
     ) -> Result<Option<NotClaimed>, DispatchClaimError> {
         if self.calls.dispatch_is_untimely(call_id, spec, now) {
@@ -229,7 +244,12 @@ impl State {
         else {
             return Ok(Some(NotClaimed::RegistrationNotLive));
         };
-        if !self.membership.has_free_credit(&claim.reg_id) {
+        let has_credit = match credit {
+            Some(CreditDecision::Granted) => true,
+            Some(CreditDecision::Exhausted) => false,
+            None => self.membership.has_free_credit(&claim.reg_id),
+        };
+        if !has_credit {
             return Ok(Some(NotClaimed::NoCredits));
         }
         if self.calls.group_limit(call_id, group).is_some() {

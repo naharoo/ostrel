@@ -10,8 +10,8 @@ use ostrel_backend::conformance::{
 };
 use ostrel_backend::types::{QuotaCheck, QuotaReservation, QuotaTerms};
 use ostrel_backend::{
-    Backend, BoxError, Clock, ManualClock, RESERVATION_LEASE, ShardCount, ShardedBackend, Sleep,
-    SlotMap,
+    BoxError, Clock, ManualClock, RESERVATION_LEASE, ShardCount, ShardableBackend, ShardedBackend,
+    Sleep, SlotMap,
 };
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_gateway_proto::identifiers::CallId;

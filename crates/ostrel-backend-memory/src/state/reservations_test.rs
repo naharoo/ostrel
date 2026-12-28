@@ -32,9 +32,7 @@ fn reserve(
     holder: CallId,
     at: i64,
 ) -> Reserved {
-    state
-        .reserve(quotas, &ask(terms, holder), ts(at))
-        .unwrap()
+    state.reserve(quotas, &ask(terms, holder), ts(at)).unwrap()
 }
 
 fn taken() -> Reserved {

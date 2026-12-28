@@ -11,12 +11,13 @@ mod routes;
 mod tagged;
 
 use std::sync::atomic::{AtomicU64, AtomicUsize};
+use std::sync::{Mutex, PoisonError};
 
 use ostrel_gateway_proto::identifiers::{CallId, Slot};
 pub use reservation::RESERVATION_LEASE;
 
-use crate::types::Capabilities;
-use crate::{Backend, BackendError, Result, ShardIndex, SlotMap};
+use crate::types::{Capabilities, SlotHoldCursor};
+use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend, SlotMap};
 
 /// The shards of a deployment, one Backend each, in the order of their indices, and the map that says which
 /// shard holds which slot.
@@ -27,6 +28,7 @@ pub struct ShardedBackend<B> {
     capabilities: Capabilities,
     reclaimed: AtomicU64,
     sweep_start: AtomicUsize,
+    hold_cursors: Mutex<Vec<Option<SlotHoldCursor>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -36,12 +38,13 @@ pub enum ShardedBackendError {
     ShardCount { expected: u16, found: usize },
 }
 
-impl<B: Backend> ShardedBackend<B> {
+impl<B: ShardableBackend> ShardedBackend<B> {
     /// # Errors
     ///
     /// [`ShardedBackendError::ShardCount`] when `shards` is not one Backend for every shard of `map`.
     pub fn new(map: SlotMap, shards: Vec<B>) -> std::result::Result<Self, ShardedBackendError> {
         let expected = map.shard_count().get();
+        let expected_shards = usize::from(expected);
         if shards.len() != usize::from(expected) {
             return Err(ShardedBackendError::ShardCount {
                 expected,
@@ -72,6 +75,7 @@ impl<B: Backend> ShardedBackend<B> {
             capabilities,
             reclaimed: AtomicU64::new(0),
             sweep_start: AtomicUsize::new(0),
+            hold_cursors: Mutex::new(vec![None; expected_shards]),
         })
     }
 
@@ -99,6 +103,26 @@ impl<B: Backend> ShardedBackend<B> {
 
     fn home(&self) -> Result<&B> {
         self.at(self.map.home_shard())
+    }
+
+    fn hold_cursor(&self, shard: usize) -> Option<SlotHoldCursor> {
+        self.hold_cursors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(shard)
+            .copied()
+            .flatten()
+    }
+
+    fn set_hold_cursor(&self, shard: usize, cursor: Option<SlotHoldCursor>) {
+        if let Some(held) = self
+            .hold_cursors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(shard)
+        {
+            *held = cursor;
+        }
     }
 
     fn only_shard(&self) -> bool {

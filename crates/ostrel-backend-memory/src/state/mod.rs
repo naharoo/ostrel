@@ -1,6 +1,7 @@
 //! The in-memory Backend's state, one part per concern, so each family of Backend methods extends only its own.
 
 mod admission;
+mod admission_fences;
 mod attempt_progress;
 mod audit;
 mod call_deadline;
@@ -39,6 +40,7 @@ pub(crate) mod test_support;
 mod time;
 mod waiting;
 
+use admission_fences::AdmissionFencesState;
 use audit::AuditState;
 use calls::CallsState;
 use claim_replays::ClaimReplaysState;
@@ -74,6 +76,7 @@ pub(crate) struct State {
     pub(crate) dedup: DedupState,
     pub(crate) quotas: QuotasState,
     pub(crate) reservations: ReservationsState,
+    pub(crate) fences: AdmissionFencesState,
     pub(crate) queues: QueuesState,
     pub(crate) places: GroupPlacesState,
     pub(crate) claim_replays: ClaimReplaysState,

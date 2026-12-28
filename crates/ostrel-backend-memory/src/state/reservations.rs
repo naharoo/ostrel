@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
+use std::ops::Bound;
 
-use ostrel_backend::types::{QuotaReservation, QuotaTerms, Reserved, SlotHold};
+use ostrel_backend::types::{
+    Confirmation, HoldState, QuotaReservation, QuotaTerms, Reserved, SlotHold, SlotHoldCursor,
+};
 use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_values::Ts;
 
@@ -9,18 +12,32 @@ use super::time::{TtlError, expires_at};
 
 type KeyHash = [u8; 32];
 
-/// What a holder has taken under one quota key.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Hold {
-    /// A slot of a concurrency key: until `lapses_at` while nobody confirms it, for as long as the call lives once
-    /// confirmed.
-    Slot { lapses_at: Option<Ts> },
+enum Kind {
+    Slot,
     /// A rate key's consumption, which is given back only while the key stands where the holder left it.
     Rate {
-        lapses_at: Ts,
         before: Option<i64>,
         after: i64,
     },
+}
+
+/// What a holder has taken under one quota key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Hold {
+    kind: Kind,
+    /// How many requests asked for the place and have not given it up: the place is freed when the last gives it
+    /// up, if nobody confirmed it.
+    claims: u32,
+    confirmed: bool,
+    /// Where the lease of an unconfirmed place, and of a rate place however confirmed, ends.
+    lapses_at: Ts,
+}
+
+impl Hold {
+    fn lapsed(&self, now: Ts) -> bool {
+        !self.confirmed && self.lapses_at <= now
+    }
 }
 
 /// The places the calls of other shards hold under the quota keys this shard enforces.
@@ -30,7 +47,7 @@ pub(crate) struct ReservationsState {
 }
 
 impl ReservationsState {
-    /// Takes the holder a place under the quota, as [`ostrel_backend::Backend::reserve_quota`] says.
+    /// Takes the holder a place under the quota, as [`ostrel_backend::ShardableBackend::reserve_quota`] says.
     pub(crate) fn reserve(
         &mut self,
         quotas: &mut QuotasState,
@@ -40,11 +57,13 @@ impl ReservationsState {
         let lapses_at = expires_at(now, request.lease)?;
         let key = request.terms.key_hash();
         self.forget_lapsed_rates(&key, now);
-        if self
+        if let Some(hold) = self
             .holds
-            .get(&key)
-            .is_some_and(|holds| holds.contains_key(&request.holder))
+            .get_mut(&key)
+            .and_then(|holds| holds.get_mut(&request.holder))
         {
+            hold.claims = hold.claims.saturating_add(1);
+            hold.lapses_at = hold.lapses_at.max(lapses_at);
             return Ok(Reserved::Taken);
         }
         match &request.terms {
@@ -53,20 +72,11 @@ impl ReservationsState {
                 if held >= usize::try_from(max_in_flight.get()).unwrap_or(usize::MAX) {
                     return Ok(Reserved::Refused {
                         retry_after: std::time::Duration::ZERO,
-                        confirmed_holders: self.holders_where(&key, |hold| {
-                            matches!(hold, Hold::Slot { lapses_at: None })
-                        }),
-                        lapsed_holders: self.holders_where(&key, |hold| {
-                            matches!(hold, Hold::Slot { lapses_at: Some(at) } if *at <= now)
-                        }),
+                        confirmed_holders: self.holders_where(&key, |hold| hold.confirmed),
+                        lapsed_holders: self.holders_where(&key, |hold| hold.lapsed(now)),
                     });
                 }
-                self.holds.entry(key).or_default().insert(
-                    request.holder,
-                    Hold::Slot {
-                        lapses_at: Some(lapses_at),
-                    },
-                );
+                self.insert(key, request.holder, Kind::Slot, lapses_at);
             }
             QuotaTerms::Rate { .. } => {
                 let before = quotas.arrival_of(&key);
@@ -82,94 +92,142 @@ impl ReservationsState {
                 };
                 quotas.consume_rates(taken);
                 let after = quotas.arrival_of(&key).unwrap_or_default();
-                self.holds.entry(key).or_default().insert(
-                    request.holder,
-                    Hold::Rate {
-                        lapses_at,
-                        before,
-                        after,
-                    },
-                );
+                self.insert(key, request.holder, Kind::Rate { before, after }, lapses_at);
             }
         }
         Ok(Reserved::Taken)
     }
 
-    /// Makes the holder's slot last until its call ends, or forgets that a rate consumption can be given back.
-    pub(crate) fn confirm(&mut self, key: &KeyHash, holder: &CallId) {
-        let Some(holds) = self.holds.get_mut(key) else {
-            return;
-        };
-        match holds.get_mut(holder) {
-            Some(Hold::Slot { lapses_at }) => *lapses_at = None,
-            Some(Hold::Rate { .. }) => {
-                holds.remove(holder);
+    /// Makes the holder's place last until its call ends; a rate place stays until its lease ends.
+    pub(crate) fn confirm(&mut self, key: &KeyHash, holder: &CallId) -> Confirmation {
+        match self
+            .holds
+            .get_mut(key)
+            .and_then(|holds| holds.get_mut(holder))
+        {
+            Some(hold) => {
+                hold.confirmed = true;
+                Confirmation::Confirmed
             }
-            None => {}
-        }
-        if holds.is_empty() {
-            self.holds.remove(key);
+            None => Confirmation::Missing,
         }
     }
 
-    /// Gives back what the holder took under the key; whether it held anything.
+    /// Gives up one claim on the holder's place; whether the place is gone.
     pub(crate) fn release(
         &mut self,
         quotas: &mut QuotasState,
         key: &KeyHash,
         holder: &CallId,
     ) -> bool {
-        let Some(holds) = self.holds.get_mut(key) else {
+        let Some(hold) = self
+            .holds
+            .get_mut(key)
+            .and_then(|holds| holds.get_mut(holder))
+        else {
             return false;
         };
-        let removed = holds.remove(holder);
-        if holds.is_empty() {
-            self.holds.remove(key);
+        if hold.confirmed {
+            return false;
         }
-        match removed {
-            Some(Hold::Rate { before, after, .. }) => {
-                quotas.restore_arrival(key, after, before);
-                true
-            }
-            Some(Hold::Slot { .. }) => true,
-            None => false,
+        hold.claims = hold.claims.saturating_sub(1);
+        if hold.claims > 0 {
+            return false;
         }
+        let Some(Hold { kind, .. }) = self.remove(key, holder) else {
+            return false;
+        };
+        if let Kind::Rate { before, after } = kind {
+            quotas.restore_arrival(key, after, before);
+        }
+        true
     }
 
-    /// Up to `batch` of the slot holds, in key order.
-    pub(crate) fn slot_holds(&self, batch: usize) -> Vec<SlotHold> {
+    /// Frees the holder's place whatever claims and confirmation it has; whether it held one.
+    pub(crate) fn free(&mut self, quotas: &mut QuotasState, key: &KeyHash, holder: &CallId) -> bool {
+        let Some(Hold { kind, .. }) = self.remove(key, holder) else {
+            return false;
+        };
+        if let Kind::Rate { before, after } = kind {
+            quotas.restore_arrival(key, after, before);
+        }
+        true
+    }
+
+    /// Up to `batch` of the slot holds after `after`, in key order.
+    pub(crate) fn slot_holds(
+        &self,
+        after: Option<SlotHoldCursor>,
+        batch: usize,
+        now: Ts,
+    ) -> Vec<SlotHold> {
+        let start = after.map_or(Bound::Unbounded, |cursor| Bound::Included(cursor.key_hash));
         self.holds
-            .iter()
+            .range((start, Bound::Unbounded))
             .flat_map(|(key, holds)| {
-                holds.iter().filter_map(|(holder, hold)| match hold {
-                    Hold::Slot { lapses_at } => Some(SlotHold {
-                        key_hash: *key,
-                        holder: *holder,
-                        confirmed: lapses_at.is_none(),
-                    }),
-                    Hold::Rate { .. } => None,
+                holds
+                    .iter()
+                    .filter_map(move |(holder, hold)| match hold.kind {
+                        Kind::Slot => Some(SlotHold {
+                            key_hash: *key,
+                            holder: *holder,
+                            state: if hold.confirmed {
+                                HoldState::Confirmed
+                            } else {
+                                HoldState::Reserved {
+                                    lapsed: hold.lapsed(now),
+                                }
+                            },
+                        }),
+                        Kind::Rate { .. } => None,
+                    })
+            })
+            .filter(|hold| {
+                after.is_none_or(|cursor| {
+                    (hold.key_hash, hold.holder) > (cursor.key_hash, cursor.holder)
                 })
             })
             .take(batch)
             .collect()
     }
 
+    fn insert(&mut self, key: KeyHash, holder: CallId, kind: Kind, lapses_at: Ts) {
+        self.holds.entry(key).or_default().insert(
+            holder,
+            Hold {
+                kind,
+                claims: 1,
+                confirmed: false,
+                lapses_at,
+            },
+        );
+    }
+
+    fn remove(&mut self, key: &KeyHash, holder: &CallId) -> Option<Hold> {
+        let holds = self.holds.get_mut(key)?;
+        let removed = holds.remove(holder);
+        if holds.is_empty() {
+            self.holds.remove(key);
+        }
+        removed
+    }
+
     fn holders_where(&self, key: &KeyHash, wanted: impl Fn(&Hold) -> bool) -> Vec<CallId> {
         self.holds.get(key).map_or_else(Vec::new, |holds| {
             holds
                 .iter()
-                .filter(|(_, hold)| wanted(hold))
+                .filter(|(_, hold)| matches!(hold.kind, Kind::Slot) && wanted(hold))
                 .map(|(holder, _)| *holder)
                 .collect()
         })
     }
 
-    /// Forgets the rate holds of the key whose lease has lapsed: nothing is given back for them any more.
+    /// Forgets the rate holds of the key whose lease has ended: nothing is given back for them any more.
     fn forget_lapsed_rates(&mut self, key: &KeyHash, now: Ts) {
         let Some(holds) = self.holds.get_mut(key) else {
             return;
         };
-        holds.retain(|_, hold| !matches!(hold, Hold::Rate { lapses_at, .. } if *lapses_at <= now));
+        holds.retain(|_, hold| !(matches!(hold.kind, Kind::Rate { .. }) && hold.lapses_at <= now));
         if holds.is_empty() {
             self.holds.remove(key);
         }

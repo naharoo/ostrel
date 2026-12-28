@@ -35,14 +35,86 @@ pub enum Reserved {
     },
 }
 
+/// Where a place under a concurrency quota stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldState {
+    /// Taken for an admission that has not confirmed it. Once `lapsed` its lease has passed on the clock of the
+    /// shard that enforces the quota: only then may a sweep decide its fate.
+    Reserved { lapsed: bool },
+    /// Confirmed: it lasts until the call ends.
+    Confirmed,
+}
+
 /// A place a call holds under a concurrency quota the shard enforces for calls of other shards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotHold {
     pub key_hash: [u8; 32],
     pub holder: CallId,
-    /// Whether the hold is confirmed and so lasts until the call ends; otherwise it is a reservation, which
-    /// lasts until its lease lapses or its caller confirms it.
-    pub confirmed: bool,
+    pub state: HoldState,
+}
+
+/// Where a listing of holds resumes: the holds after this one, in the order of quota key and holder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotHoldCursor {
+    pub key_hash: [u8; 32],
+    pub holder: CallId,
+}
+
+/// What confirming a place came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirmation {
+    /// The place is the holder's and lasts as long as its call, or, for a rate quota, as its lease.
+    Confirmed,
+    /// The holder holds no place under the key: it was given back or reclaimed. The call it was taken for, if it
+    /// was admitted, runs without one, so the caller takes the place again or fails loudly.
+    Missing,
+}
+
+/// What the shard of a call may assume about the key of the call it is asked to admit after the places of its
+/// quotas were taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// The places of every quota of the call were reserved: a new call is made.
+    Reserved,
+    /// The call attaches to a call that holds its key and reserved no concurrency place: the key must still be
+    /// held when the admission runs.
+    Attaching,
+}
+
+/// What `admit_placed` came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlacedAdmission {
+    Admitted(Admission),
+    /// The call was to attach to the call that held its key, which holds it no more: nothing was written and the
+    /// caller starts over, reserving the places a new call needs.
+    KeyFree,
+}
+
+/// What fencing the admission of a call found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fence {
+    /// The shard holds a record of the call: its place under a quota is kept.
+    Exists,
+    /// The shard holds no record of the call and now refuses to admit it: its place under a quota may be freed.
+    Fenced,
+}
+
+/// What taking a credit of a registration came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreditTaken {
+    Taken,
+    NoCredits,
+    RegistrationNotLive,
+}
+
+/// What the router of shards decided about the credits of the registration a step claims for, before the shard
+/// of the call makes the step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreditDecision {
+    /// A credit was taken where the registration's credits are kept: the step does not ask its own copy.
+    Granted,
+    /// No credit is left where they are kept: the step answers as its own copy answered with none.
+    Exhausted,
 }
 
 /// What the shard of a call knows of the admission of a call before it is made.

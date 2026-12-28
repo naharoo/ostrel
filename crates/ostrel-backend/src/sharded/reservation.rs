@@ -4,15 +4,34 @@ use std::time::Duration;
 use ostrel_gateway_proto::identifiers::{CallId, Slot};
 
 use super::ShardedBackend;
-use crate::types::{Admission, AdmissionPeek, NewCall, QuotaReservation, QuotaTerms, Reserved};
-use crate::{Backend, Result, ShardIndex};
+use crate::types::{
+    Admission, AdmissionPeek, Confirmation, Fence, NewCall, PlacedAdmission, Placement,
+    QuotaReservation, QuotaTerms, Reserved, SlotHold, SlotHoldCursor, HoldState,
+};
+use crate::{BackendError, Result, ShardIndex, ShardableBackend};
 
 /// How long a reservation of a quota holds it while the admission it was taken for has not confirmed it: as long
 /// as the lease of an attempt, so that what a node that died between the two steps leaves behind is gone by the
 /// time its calls would have been retried.
 pub const RESERVATION_LEASE: Duration = Duration::from_secs(30);
 
-impl<B: Backend> ShardedBackend<B> {
+/// How long the shard of a call refuses the admission of a call whose reservation was taken back while it held no
+/// record of the call: far longer than any request that reserved may stall.
+pub(super) const FENCE_RETENTION: Duration = Duration::from_secs(3_600);
+
+/// How many of the confirmed places of a full quota a refused reservation asks the calls' shards about: the oldest
+/// first, which are the likeliest to have ended. The sweep gives back the rest.
+const CONFIRMED_PLACES_PROBED: usize = 8;
+
+/// How often an admission starts over because the call that held its key ended between its steps.
+const PLACEMENT_ATTEMPTS: usize = 8;
+
+enum Reservations<'q> {
+    Held(Vec<&'q QuotaTerms>),
+    Throttled(Admission),
+}
+
+impl<B: ShardableBackend> ShardedBackend<B> {
     /// The shard that enforces the quota whose key hashes to `key_hash`.
     pub fn shard_of_quota(&self, key_hash: &[u8; 32]) -> ShardIndex {
         self.map.shard_of(Slot::of_key_hash(key_hash))
@@ -36,46 +55,82 @@ impl<B: Backend> ShardedBackend<B> {
         let owner = self.of_call(&call_id)?;
         let mut unquotaed = call;
         unquotaed.quotas = Vec::new();
-        let on_a_live_key = match owner.peek_admission(&unquotaed).await? {
-            AdmissionPeek::Answered(answer) => {
-                self.settle(&quotas, call_id, &answer).await?;
-                return Ok(answer);
-            }
-            AdmissionPeek::KeyHeld(_) => true,
-            AdmissionPeek::Open => false,
-        };
-        let rates = quotas
-            .iter()
-            .filter(|quota| matches!(quota, QuotaTerms::Rate { .. }));
-        let slots = quotas
-            .iter()
-            .filter(|quota| matches!(quota, QuotaTerms::Concurrency { .. }))
-            .filter(|_| !on_a_live_key);
-        let mut held: Vec<&QuotaTerms> = Vec::with_capacity(quotas.len());
-        for quota in rates.chain(slots) {
-            if let Some(retry_after) = self.reserve_one(quota, call_id).await? {
-                for taken in held {
-                    self.at(self.shard_of_quota(&taken.key_hash()))?
-                        .release_quota(taken.key_hash(), &call_id)
-                        .await?;
+        for _ in 0..PLACEMENT_ATTEMPTS {
+            let placement = match owner.peek_admission(&unquotaed).await? {
+                AdmissionPeek::Answered(answer) => {
+                    self.settle(&quotas, call_id, &answer).await?;
+                    return Ok(answer);
                 }
-                return Ok(Admission::Throttled {
+                AdmissionPeek::KeyHeld(_) => Placement::Attaching,
+                AdmissionPeek::Open => Placement::Reserved,
+            };
+            let held = match self.reserve_all(&quotas, call_id, placement).await? {
+                Reservations::Held(held) => held,
+                Reservations::Throttled(answer) => return Ok(answer),
+            };
+            match owner.admit_placed(unquotaed.clone(), placement).await {
+                Ok(PlacedAdmission::Admitted(answer)) => {
+                    self.settle(&quotas, call_id, &answer).await?;
+                    return Ok(answer);
+                }
+                Ok(PlacedAdmission::KeyFree) => self.give_up(&held, call_id).await,
+                Err(error) => {
+                    if !matches!(error, BackendError::Ambiguous { .. } | BackendError::Internal { .. })
+                    {
+                        self.give_up(&held, call_id).await;
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Err(BackendError::Internal {
+            source: format!("the key of call {call_id} changed hands between every step of its admission").into(),
+        })
+    }
+
+    /// Takes the places a call needs under its quotas: those of rate quotas, and those of concurrency quotas
+    /// unless the call attaches to the call that holds its key. A quota with no room gives back what was taken.
+    async fn reserve_all<'q>(
+        &self,
+        quotas: &'q [QuotaTerms],
+        holder: CallId,
+        placement: Placement,
+    ) -> Result<Reservations<'q>> {
+        let wanted = quotas.iter().filter(|quota| {
+            matches!(quota, QuotaTerms::Rate { .. })
+                || (placement == Placement::Reserved && matches!(quota, QuotaTerms::Concurrency { .. }))
+        });
+        let mut held: Vec<&QuotaTerms> = Vec::with_capacity(quotas.len());
+        for quota in wanted {
+            if let Some(retry_after) = self.reserve_one(quota, holder).await? {
+                self.give_up(&held, holder).await;
+                return Ok(Reservations::Throttled(Admission::Throttled {
                     quota: quota.name().to_owned(),
                     retry_after,
-                });
+                }));
             }
             held.push(quota);
         }
-        let answer = owner.admit(unquotaed).await?;
-        self.settle(&quotas, call_id, &answer).await?;
-        Ok(answer)
+        Ok(Reservations::Held(held))
+    }
+
+    /// Gives up the claim a request had on each of `held`; a place that fails to be given back lapses with its
+    /// lease.
+    async fn give_up(&self, held: &[&QuotaTerms], holder: CallId) {
+        for quota in held {
+            let key = quota.key_hash();
+            if let Ok(enforcing) = self.at(self.shard_of_quota(&key)) {
+                enforcing.release_quota(key, &holder).await.ok();
+            }
+        }
     }
 
     /// Takes the place of `holder` under `quota`, first freeing the places of calls that no longer hold them; how
     /// long until the quota has room, if it has none.
     async fn reserve_one(&self, quota: &QuotaTerms, holder: CallId) -> Result<Option<Duration>> {
         let key = quota.key_hash();
-        let enforcing = self.at(self.shard_of_quota(&key))?;
+        let shard = self.shard_of_quota(&key);
+        let enforcing = self.at(shard)?;
         loop {
             let reservation = QuotaReservation {
                 terms: quota.clone(),
@@ -92,21 +147,13 @@ impl<B: Backend> ShardedBackend<B> {
                 } => (retry_after, confirmed_holders, lapsed_holders),
             };
             let mut changed = false;
-            for suspect in confirmed {
-                if !self.holds_slot(&suspect).await? {
-                    enforcing.release_quota(key, &suspect).await?;
-                    changed = true;
+            for suspect in confirmed.into_iter().take(CONFIRMED_PLACES_PROBED) {
+                if self.holds_slot(&suspect).await? == Some(false) {
+                    changed |= enforcing.free_place(key, &suspect).await?;
                 }
             }
             for suspect in lapsed {
-                if self.holds_slot(&suspect).await? {
-                    enforcing.confirm_quota(key, &suspect).await?;
-                } else {
-                    if enforcing.release_quota(key, &suspect).await? {
-                        self.reclaimed.fetch_add(1, Ordering::SeqCst);
-                    }
-                    changed = true;
-                }
+                changed |= self.resolve_lapsed(shard, key, suspect).await?;
             }
             if !changed {
                 return Ok(Some(retry_after));
@@ -114,45 +161,95 @@ impl<B: Backend> ShardedBackend<B> {
         }
     }
 
+    /// Decides what a place whose lease has lapsed on the shard that enforces its quota comes to: the call it was
+    /// taken for is looked for on its own shard, in one step that also refuses its admission if there is none. A
+    /// call that lives keeps the place, which then lasts as long as the call; the place of a call that was never
+    /// admitted, or that ended, is freed. Whether the place was freed.
+    async fn resolve_lapsed(
+        &self,
+        enforcing: ShardIndex,
+        key: [u8; 32],
+        holder: CallId,
+    ) -> Result<bool> {
+        let enforcing = self.at(enforcing)?;
+        match self.of_call(&holder)?.fence_admission(&holder, FENCE_RETENTION).await? {
+            Fence::Exists => {
+                if self.holds_slot(&holder).await? == Some(false) {
+                    return enforcing.free_place(key, &holder).await;
+                }
+                enforcing.confirm_quota(key, &holder).await?;
+                Ok(false)
+            }
+            Fence::Fenced => {
+                let freed = enforcing.free_place(key, &holder).await?;
+                if freed {
+                    self.reclaimed.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(freed)
+            }
+        }
+    }
+
     /// Gives back, from up to `batch` holds the shards keep for calls of other shards, those of calls that are gone
-    /// or ended; how many it gave back. A reservation whose call never was is the one this router counts as taken
-    /// back.
+    /// or ended, resuming each shard where the last sweep stopped; how many it gave back.
     pub(super) async fn sweep_slot_holds(&self, batch: u32) -> Result<u64> {
         let mut given_back = 0_u64;
-        for shard in &self.shards {
-            let left = u64::from(batch).saturating_sub(given_back);
+        for (at, shard) in self.shards.iter().enumerate() {
+            let left = u32::try_from(u64::from(batch).saturating_sub(given_back)).unwrap_or(u32::MAX);
             if left == 0 {
                 break;
             }
-            for hold in shard
-                .slot_holds(u32::try_from(left).unwrap_or(u32::MAX))
-                .await?
-            {
-                if self.holds_slot(&hold.holder).await? {
-                    continue;
-                }
-                if shard.release_quota(hold.key_hash, &hold.holder).await? {
+            let after = self.hold_cursor(at);
+            let holds = shard.slot_holds(after, left).await?;
+            let listed = holds.len();
+            self.set_hold_cursor(
+                at,
+                holds
+                    .last()
+                    .filter(|_| listed >= usize::try_from(left).unwrap_or(usize::MAX))
+                    .map(|last| SlotHoldCursor {
+                        key_hash: last.key_hash,
+                        holder: last.holder,
+                    }),
+            );
+            let index = ShardIndex::new(u16::try_from(at).unwrap_or(u16::MAX));
+            for hold in holds {
+                if self.sweep_hold(index, shard, hold).await? {
                     given_back += 1;
-                    if !hold.confirmed {
-                        self.reclaimed.fetch_add(1, Ordering::SeqCst);
-                    }
                 }
             }
         }
         Ok(given_back)
     }
 
-    /// Whether the call exists and has not ended, which is when it holds its slots.
-    async fn holds_slot(&self, call_id: &CallId) -> Result<bool> {
-        Ok(self
-            .of_call(call_id)?
-            .call_status(call_id)
-            .await?
-            .is_some_and(|status| !status.state.is_terminal()))
+    async fn sweep_hold(&self, index: ShardIndex, shard: &B, hold: SlotHold) -> Result<bool> {
+        match hold.state {
+            HoldState::Reserved { lapsed: false } => Ok(false),
+            HoldState::Reserved { lapsed: true } => {
+                self.resolve_lapsed(index, hold.key_hash, hold.holder).await
+            }
+            HoldState::Confirmed => {
+                if self.holds_slot(&hold.holder).await? == Some(false) {
+                    return shard.free_place(hold.key_hash, &hold.holder).await;
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    /// Whether the call exists and has not ended, which is when it holds its slots; nothing when its shard cannot
+    /// be reached, as a sweep leaves such a place for later.
+    async fn holds_slot(&self, call_id: &CallId) -> Result<Option<bool>> {
+        match self.of_call(call_id)?.call_status(call_id).await {
+            Ok(status) => Ok(Some(status.is_some_and(|status| !status.state.is_terminal()))),
+            Err(error) if error.proves_not_executed() => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Confirms what an admission that happened keeps, and gives back the slots of a call that took none: an
-    /// attachment or a conflict consumes rate and no slot.
+    /// attachment or a conflict consumes rate and no slot. A place that is gone while its call lives is an error:
+    /// the call runs outside its quota.
     async fn settle(&self, quotas: &[QuotaTerms], holder: CallId, answer: &Admission) -> Result<()> {
         let holds_slots = matches!(answer, Admission::Admitted { .. });
         for quota in quotas {
@@ -162,7 +259,19 @@ impl<B: Backend> ShardedBackend<B> {
                 QuotaTerms::Concurrency { .. } if !holds_slots => {
                     enforcing.release_quota(key, &holder).await?;
                 }
-                QuotaTerms::Concurrency { .. } | QuotaTerms::Rate { .. } => {
+                QuotaTerms::Concurrency { name, .. } => {
+                    if enforcing.confirm_quota(key, &holder).await? == Confirmation::Missing
+                        && self.holds_slot(&holder).await? == Some(true)
+                    {
+                        return Err(BackendError::Internal {
+                            source: format!(
+                                "the place of call {holder} under quota {name} is gone while the call lives"
+                            )
+                            .into(),
+                        });
+                    }
+                }
+                QuotaTerms::Rate { .. } => {
                     enforcing.confirm_quota(key, &holder).await?;
                 }
             }

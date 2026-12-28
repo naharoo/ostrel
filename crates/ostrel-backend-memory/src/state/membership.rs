@@ -4,7 +4,7 @@ use std::ops::Bound;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    Cursor, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal, Registration,
+    CreditTaken, Cursor, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal, Registration,
     RegistrationInfo, SessionId,
 };
 use ostrel_gateway_proto::identifiers::{GroupName, OpId, RegId};
@@ -252,6 +252,43 @@ impl MembershipState {
         self.registrations
             .get(reg_id)
             .is_some_and(|lease| lease.advertised_credits > lease.claimed_since_advertised)
+    }
+
+    /// Takes one credit of the registration for a step on another shard, if the registration is live, held by
+    /// `session` and has one left.
+    pub(crate) fn take_credit(
+        &mut self,
+        reg_id: &RegId,
+        session: &SessionId,
+        now: Ts,
+    ) -> CreditTaken {
+        if self.held(reg_id, session, now).is_none() {
+            return CreditTaken::RegistrationNotLive;
+        }
+        if !self.has_free_credit(reg_id) {
+            return CreditTaken::NoCredits;
+        }
+        self.use_credits(reg_id, 1);
+        CreditTaken::Taken
+    }
+
+    /// Gives back a credit taken for a step that claimed nothing.
+    pub(crate) fn give_credit(&mut self, reg_id: &RegId) {
+        if let Some(lease) = self.registrations.get_mut(reg_id) {
+            lease.claimed_since_advertised = lease.claimed_since_advertised.saturating_sub(1);
+        }
+    }
+
+    /// The credits the registration has left; zero for one that is not live.
+    pub(crate) fn free_credits_of(&self, reg_id: &RegId, now: Ts) -> u32 {
+        self.registrations
+            .get(reg_id)
+            .filter(|lease| lease.is_live(now))
+            .map_or(0, |lease| {
+                lease
+                    .advertised_credits
+                    .saturating_sub(lease.claimed_since_advertised)
+            })
     }
 
     /// Counts `invocations` claimed for the registration against the credits it advertised.

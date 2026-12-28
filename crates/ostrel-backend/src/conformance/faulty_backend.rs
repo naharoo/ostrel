@@ -11,17 +11,21 @@ use ostrel_values::{DekId, NodeId, Ts};
 
 use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDelivery, PassOf};
 use crate::types::{
-    Admission, AdmissionPeek, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
+    Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
     Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
     ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
     Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
-    Next, NodeInfo, Page, Paged, PutRevision, QuotaReservation, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Reserved, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, SlotHold,
+    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
     Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
     WaitAnswer, WaitEntry, WrappedDek,
 };
-use crate::{Backend, BackendError, Result};
+use crate::types::{
+    AdmissionPeek, Confirmation, CreditDecision, CreditTaken, Fence, PlacedAdmission, Placement,
+    QuotaReservation, Reserved, SlotHold, SlotHoldCursor,
+};
+use crate::{Backend, BackendError, Result, ShardableBackend};
 
 /// Wraps any Backend and injects the [`Faults`] its tests set: unavailability, duplicated calls, claims whose
 /// claimer dies, and dropped notifications. Without faults set it forwards every call unchanged.
@@ -405,28 +409,6 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         self.deliver(|| self.inner.sweep(kind, batch)).await
     }
 
-    async fn reserve_quota(&self, r: QuotaReservation) -> Result<Reserved> {
-        self.deliver(|| self.inner.reserve_quota(r.clone())).await
-    }
-
-    async fn confirm_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<()> {
-        self.deliver(|| self.inner.confirm_quota(key_hash, holder))
-            .await
-    }
-
-    async fn release_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<bool> {
-        self.deliver(|| self.inner.release_quota(key_hash, holder))
-            .await
-    }
-
-    async fn slot_holds(&self, batch: u32) -> Result<Vec<SlotHold>> {
-        self.deliver(|| self.inner.slot_holds(batch)).await
-    }
-
-    async fn peek_admission(&self, c: &NewCall) -> Result<AdmissionPeek> {
-        self.deliver(|| self.inner.peek_admission(c)).await
-    }
-
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
         if let Some(hold) = self.faults.subscription_hold() {
             hold.pass().await;
@@ -471,3 +453,79 @@ impl<B: Backend> Backend for FaultyBackend<B> {
 #[cfg(test)]
 #[path = "faulty_backend_test.rs"]
 mod faulty_backend_test;
+
+#[async_trait::async_trait]
+impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
+    async fn reserve_quota(&self, r: QuotaReservation) -> Result<Reserved> {
+        self.deliver(|| self.inner.reserve_quota(r.clone())).await
+    }
+
+    async fn confirm_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<Confirmation> {
+        self.deliver(|| self.inner.confirm_quota(key_hash, holder))
+            .await
+    }
+
+    async fn release_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<bool> {
+        self.deliver(|| self.inner.release_quota(key_hash, holder))
+            .await
+    }
+
+    async fn free_place(&self, key_hash: [u8; 32], holder: &CallId) -> Result<bool> {
+        self.deliver(|| self.inner.free_place(key_hash, holder))
+            .await
+    }
+
+    async fn slot_holds(
+        &self,
+        after: Option<SlotHoldCursor>,
+        batch: u32,
+    ) -> Result<Vec<SlotHold>> {
+        self.deliver(|| self.inner.slot_holds(after, batch)).await
+    }
+
+    async fn peek_admission(&self, c: &NewCall) -> Result<AdmissionPeek> {
+        self.deliver(|| self.inner.peek_admission(c)).await
+    }
+
+    async fn admit_placed(&self, c: NewCall, placement: Placement) -> Result<PlacedAdmission> {
+        self.deliver(|| self.inner.admit_placed(c.clone(), placement))
+            .await
+    }
+
+    async fn fence_admission(&self, call_id: &CallId, retention: Duration) -> Result<Fence> {
+        self.deliver(|| self.inner.fence_admission(call_id, retention))
+            .await
+    }
+
+    async fn take_credit(&self, reg_id: &RegId, session: &SessionId) -> Result<CreditTaken> {
+        self.deliver(|| self.inner.take_credit(reg_id, session))
+            .await
+    }
+
+    async fn give_credit(&self, reg_id: &RegId) -> Result<()> {
+        self.deliver(|| self.inner.give_credit(reg_id)).await
+    }
+
+    async fn spend_credits(&self, reg_id: &RegId, invocations: u32) -> Result<()> {
+        self.deliver(|| self.inner.spend_credits(reg_id, invocations))
+            .await
+    }
+
+    async fn free_credits(&self, reg_ids: &[RegId]) -> Result<Vec<u32>> {
+        self.deliver(|| self.inner.free_credits(reg_ids)).await
+    }
+
+    async fn dispatch_and_claim_credited(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+        credit: CreditDecision,
+    ) -> Result<DispatchedClaim> {
+        self.deliver(|| {
+            self.inner
+                .dispatch_and_claim_credited(call, d.clone(), claim.clone(), credit)
+        })
+        .await
+    }
+}

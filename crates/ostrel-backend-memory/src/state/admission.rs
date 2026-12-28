@@ -1,5 +1,11 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{Admission, AdmissionPeek, DedupSpec, ExpiryKind, Made, NewCall, check_time_range};
+use std::time::Duration;
+
+use ostrel_backend::types::{
+    Admission, AdmissionPeek, DedupSpec, ExpiryKind, Fence, Made, NewCall, PlacedAdmission, Placement,
+    check_time_range,
+};
+use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_values::Ts;
 
 use super::State;
@@ -19,12 +25,17 @@ pub(crate) enum AdmitError {
     DispatchGrace(#[from] TtlError),
     #[error("the dedup window is unusable: {0}")]
     DedupWindow(TtlError),
+    #[error("the admission of call {call_id} was fenced: the place reserved for it was taken back")]
+    Fenced { call_id: CallId },
 }
 
 impl From<AdmitError> for BackendError {
     fn from(error: AdmitError) -> Self {
         match error {
             AdmitError::Call(call) => call.into(),
+            AdmitError::Fenced { .. } => Self::Conflict {
+                detail: error.to_string(),
+            },
             AdmitError::Timeout(_) | AdmitError::DispatchGrace(_) | AdmitError::DedupWindow(_) => {
                 Self::Invalid {
                     detail: error.to_string(),
@@ -102,6 +113,41 @@ impl State {
             admitted_at: now,
             deadline,
         })
+    }
+
+    /// Admits a call whose quotas were reserved on other shards: refused if its admission was fenced, and, when it
+    /// was to attach to the call that holds its key, not admitted if nobody holds the key any more.
+    pub(crate) fn admit_placed(
+        &mut self,
+        call: NewCall,
+        placement: Placement,
+        now: Ts,
+    ) -> Result<PlacedAdmission, AdmitError> {
+        if self.fences.is_fenced(&call.call_id, now) {
+            return Err(AdmitError::Fenced {
+                call_id: call.call_id,
+            });
+        }
+        if placement == Placement::Attaching
+            && self.peek_admission(&call, now)? == AdmissionPeek::Open
+        {
+            return Ok(PlacedAdmission::KeyFree);
+        }
+        Ok(PlacedAdmission::Admitted(self.admit(call, now)?))
+    }
+
+    /// Whether a record of the call exists; if not, refuses its admission until `retention` has passed.
+    pub(crate) fn fence_admission(
+        &mut self,
+        call_id: &CallId,
+        retention: Duration,
+        now: Ts,
+    ) -> Result<Fence, TtlError> {
+        if self.calls.live(call_id, now).is_some() {
+            return Ok(Fence::Exists);
+        }
+        self.fences.fence(*call_id, expires_at(now, retention)?, now);
+        Ok(Fence::Fenced)
     }
 
     /// What admitting `call` would come to as far as quotas are concerned, without changing anything.

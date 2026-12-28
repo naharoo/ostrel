@@ -30,7 +30,7 @@ use crate::types::{
     RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
     SweepKind, Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
 };
-use crate::{Backend, BackendError, Result, ShardIndex};
+use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend};
 
 const CALLS_SCANNED_PER_PAGE: u32 = 256;
 
@@ -49,7 +49,7 @@ fn resolve_call(target: &ResolveTarget) -> CallId {
     }
 }
 
-impl<B: Backend> ShardedBackend<B> {
+impl<B: ShardableBackend> ShardedBackend<B> {
     /// The shards in the order a call of `claim_id` visits them.
     fn visit_order(&self, claim_id: &ClaimId) -> Vec<ShardIndex> {
         let first = usize::from(start_shard(claim_id, self.map.shard_count()).get());
@@ -143,7 +143,7 @@ fn tagged_continuation(shard: ShardIndex, inner: &str) -> Result<crate::types::C
 }
 
 #[async_trait::async_trait]
-impl<B: Backend> Backend for ShardedBackend<B> {
+impl<B: ShardableBackend> Backend for ShardedBackend<B> {
     fn capabilities(&self) -> &Capabilities {
         &self.capabilities
     }
