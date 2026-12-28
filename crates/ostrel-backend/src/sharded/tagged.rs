@@ -6,7 +6,10 @@ pub(crate) fn tag(shard: ShardIndex, inner: &str) -> String {
 
 pub(crate) fn untag(tagged: &str) -> Option<(ShardIndex, &str)> {
     let (shard, inner) = tagged.split_once(':')?;
-    if shard.is_empty() || !shard.bytes().all(|byte| byte.is_ascii_digit()) {
+    if shard.is_empty()
+        || !shard.bytes().all(|byte| byte.is_ascii_digit())
+        || (shard.len() > 1 && shard.starts_with('0'))
+    {
         return None;
     }
     Some((ShardIndex::new(shard.parse().ok()?), inner))

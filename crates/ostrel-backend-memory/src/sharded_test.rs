@@ -550,7 +550,7 @@ async fn a_call_with_a_key_is_found_by_its_key_on_the_shard_of_the_key() {
     assert_eq!(record.map(|record| record.call_id), Some(id));
     assert!(rig.shard(home).call(&id).await.unwrap().is_some());
     assert!(
-        !matches!(cancelled, CancelResult::NotFound),
+        matches!(&cancelled, CancelResult::Finished { call_id, .. } if *call_id == id),
         "{cancelled:?}"
     );
 }

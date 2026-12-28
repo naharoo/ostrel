@@ -1237,6 +1237,18 @@ macro_rules! run_conformance {
             $factory
         }
 
+        #[::tokio::test]
+        async fn every_deferred_entry_names_a_test_of_the_catalogue() {
+            let factory = conformance_factory();
+            let catalogue: &[&str] = &[$(stringify!($test)),+];
+            for name in $crate::conformance::BackendFactory::deferred(&factory) {
+                assert!(
+                    catalogue.contains(name),
+                    "{name} is deferred but is not a test of the catalogue"
+                );
+            }
+        }
+
         mod conformance {
             $(
                 #[::tokio::test]
