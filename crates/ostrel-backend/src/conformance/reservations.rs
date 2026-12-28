@@ -15,7 +15,11 @@ fn orders() -> ostrel_gateway_proto::identifiers::OpId {
 }
 
 fn one_at_a_time() -> Vec<QuotaCheck> {
-    vec![slots("per-client", "client-a", 1)]
+    vec![the_quota()]
+}
+
+fn the_quota() -> QuotaCheck {
+    slots("per-client", "client-a", 1)
 }
 
 fn factory_error(source: crate::BoxError) -> ConformanceError {
@@ -37,7 +41,7 @@ pub async fn f498_a_reservation_a_node_left_behind_is_taken_by_the_admission_it_
     call.quotas = one_at_a_time();
 
     factory
-        .strand_reservation(backend.inner(), &call.call_id, &one_at_a_time()[0])
+        .strand_reservation(backend.inner(), &call.call_id, &the_quota())
         .await
         .map_err(factory_error)?;
     let (_, rival) = admit_under(backend, one_at_a_time()).await?;
@@ -84,7 +88,7 @@ pub async fn f499_a_reservation_nobody_confirms_holds_its_quota_until_its_lease_
     let backend = fixture.backend();
     let ghost = CallId::generate_in(Slot::HOME);
     factory
-        .strand_reservation(backend.inner(), &ghost, &one_at_a_time()[0])
+        .strand_reservation(backend.inner(), &ghost, &the_quota())
         .await
         .map_err(factory_error)?;
 
@@ -96,7 +100,13 @@ pub async fn f499_a_reservation_nobody_confirms_holds_its_quota_until_its_lease_
             call
         })
         .collect();
-    let during = concurrently(racers.iter().map(|call| backend.admit(call.clone())).collect()).await;
+    let during = concurrently(
+        racers
+            .iter()
+            .map(|call| backend.admit(call.clone()))
+            .collect(),
+    )
+    .await;
     for answer in during {
         assert_eq!(
             answer?,
@@ -114,7 +124,13 @@ pub async fn f499_a_reservation_nobody_confirms_holds_its_quota_until_its_lease_
     );
 
     fixture.clock().advance(RESERVATION_LEASE)?;
-    let after = concurrently(racers.iter().map(|call| backend.admit(call.clone())).collect()).await;
+    let after = concurrently(
+        racers
+            .iter()
+            .map(|call| backend.admit(call.clone()))
+            .collect(),
+    )
+    .await;
     let mut admitted = Vec::new();
     let mut refused = 0_usize;
     for answer in after {
@@ -125,7 +141,14 @@ pub async fn f499_a_reservation_nobody_confirms_holds_its_quota_until_its_lease_
                 ..
             } => admitted.push(call_id),
             Admission::Throttled { quota, .. } if quota == "per-client" => refused += 1,
-            other => panic!("an admission of the racing calls answered {other:?}"),
+            Admission::Throttled { .. }
+            | Admission::Attached { .. }
+            | Admission::Conflict { .. }
+            | Admission::Admitted { .. } => {
+                return Err(ConformanceError::Setup {
+                    what: "an admission of the racing calls answered neither admitted new nor throttled by the quota",
+                });
+            }
         }
     }
     assert_eq!(

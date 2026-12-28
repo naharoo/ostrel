@@ -10,8 +10,8 @@ mod reservation;
 mod routes;
 mod tagged;
 
-pub use reservation::RESERVATION_LEASE;
 use ostrel_gateway_proto::identifiers::{CallId, Slot};
+pub use reservation::RESERVATION_LEASE;
 
 use crate::types::Capabilities;
 use crate::{Backend, BackendError, Result, ShardIndex, SlotMap};

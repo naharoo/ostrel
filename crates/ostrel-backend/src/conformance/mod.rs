@@ -62,16 +62,16 @@ mod quotas;
 mod recording_backend;
 mod redelivered;
 mod reselection;
+mod reservations;
 mod resolution;
 mod results;
 mod retrying;
 mod revision_retention;
-mod reservations;
 mod sampler_lease;
 mod samples;
 mod scenarios;
-mod shards;
 mod scheduled_retries;
+mod shards;
 mod span_ids;
 mod stale_continuations;
 mod streams;
@@ -408,6 +408,10 @@ pub use reselection::{
     f326_twenty_reselections_of_one_invocation_apply_once,
     f332_an_acknowledgement_or_a_release_acts_on_an_entry_only_while_its_claim_is_the_holder_and_a_reselection_ends_that_hold,
 };
+pub use reservations::{
+    f498_a_reservation_a_node_left_behind_is_taken_by_the_admission_it_was_made_for_and_a_resent_admission_takes_no_second_slot,
+    f499_a_reservation_nobody_confirms_holds_its_quota_until_its_lease_lapses_and_is_counted_when_taken_back,
+};
 pub use resolution::{
     f40_a_resolution_whose_target_has_moved_on_is_stale,
     f78_a_stopping_attempt_ends_by_its_result_a_cancel_ack_its_lease_or_its_stop_grace,
@@ -424,7 +428,6 @@ pub use revision_retention::{
     f380_a_revision_sweep_deletes_the_oldest_up_to_its_batch_and_a_second_finds_nothing_more,
     f381_a_revision_sweep_leaves_the_contracts_sequence_and_the_revision_numbers_as_they_were,
 };
-pub use reservations::{f498_a_reservation_a_node_left_behind_is_taken_by_the_admission_it_was_made_for_and_a_resent_admission_takes_no_second_slot, f499_a_reservation_nobody_confirms_holds_its_quota_until_its_lease_lapses_and_is_counted_when_taken_back};
 pub use sampler_lease::{
     f388_the_sampler_lease_is_granted_when_free_and_never_taken_from_a_live_holder,
     f389_a_holder_that_acquires_again_renews_its_lease_from_now_for_the_ttl_it_names,
@@ -434,9 +437,13 @@ pub use sampler_lease::{
     f393_a_sampler_ttl_the_backend_cannot_represent_is_invalid_and_changes_nothing,
 };
 pub use scheduled_retries::f384_the_record_dates_each_retry_a_branch_scheduled_and_when_it_is_due;
+pub use shards::{
+    f495_a_shard_that_is_down_fails_the_operations_of_its_slots_as_not_executed_while_a_call_of_another_slot_runs_to_its_end,
+    f496_a_call_expires_by_the_clock_of_its_own_shard_whatever_the_clock_of_the_home_shard_reads,
+    f497_a_call_whose_id_is_not_made_in_the_slot_of_its_key_is_refused_as_invalid_and_writes_nothing,
+};
 #[doc(hidden)]
 pub use subscribing::skips;
-pub use shards::{f495_a_shard_that_is_down_fails_the_operations_of_its_slots_as_not_executed_while_a_call_of_another_slot_runs_to_its_end, f496_a_call_expires_by_the_clock_of_its_own_shard_whatever_the_clock_of_the_home_shard_reads, f497_a_call_whose_id_is_not_made_in_the_slot_of_its_key_is_refused_as_invalid_and_writes_nothing};
 pub use superseded_branch::f385_a_result_that_wins_a_branch_names_the_live_attempts_of_the_branch_it_superseded;
 pub use trace_user_attributes::f387_the_record_keeps_the_user_attributes_the_spans_show_as_they_were_admitted;
 pub use unclaimed_attempt_ends::f386_the_record_dates_the_queueing_of_each_attempt_and_the_end_of_one_nobody_claimed;

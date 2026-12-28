@@ -134,6 +134,8 @@ pub trait BackendFactory: Sync {
         backend: &Self::Backend,
     ) -> impl Future<Output = Result<u64, BoxError>> + Send {
         let _ = backend;
-        std::future::ready(Err("this factory does not count reclaimed reservations".into()))
+        std::future::ready(Err(
+            "this factory does not count reclaimed reservations".into()
+        ))
     }
 }

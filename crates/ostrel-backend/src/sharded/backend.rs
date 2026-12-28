@@ -94,7 +94,14 @@ impl<B: Backend> ShardedBackend<B> {
         let at = order.iter().position(|shard| *shard == first).unwrap_or(0);
         order.rotate_left(at);
         for shard in order {
-            let mut claimed = self.at(shard)?.claim_invocations(request.clone()).await?;
+            let mut claimed = match self.at(shard)?.claim_invocations(request.clone()).await {
+                Ok(claimed) => claimed,
+                Err(error) if error.proves_not_executed() => {
+                    request.continuation = None;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             passed_over |= claimed.passed_over;
             if !claimed.invocations.is_empty() || claimed.continuation.is_some() {
                 claimed.passed_over = passed_over;
@@ -287,6 +294,15 @@ impl<B: Backend> Backend for ShardedBackend<B> {
     }
 
     async fn admit(&self, c: NewCall) -> Result<Admission> {
+        if let Some(dedup) = &c.dedup
+            && !self.only_shard()
+            && dedup.slot() != c.call_id.slot()
+        {
+            return Err(refused(format!(
+                "call {} is not made in the slot of its idempotency key",
+                c.call_id
+            )));
+        }
         self.of_call(&c.call_id)?.admit(c).await
     }
 

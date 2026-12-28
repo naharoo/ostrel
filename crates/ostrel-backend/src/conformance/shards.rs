@@ -24,11 +24,11 @@ fn setup(what: &'static str) -> ConformanceError {
 
 /// The first slot of `shard` of a Backend of `shards` shards.
 fn first_slot_of(shards: u16, shard: u16) -> Result<Slot, ConformanceError> {
-    let map = SlotMap::new(ShardCount::new(shards).map_err(|_| setup("a count of shards"))?);
+    let map = SlotMap::new(ShardCount::new(shards).map_err(|_unused| setup("a count of shards"))?);
     let slots = map
         .slots_of(ShardIndex::new(shard))
         .ok_or_else(|| setup("a shard of the map"))?;
-    Slot::new(slots.start).map_err(|_| setup("a slot of the map"))
+    Slot::new(slots.start).map_err(|_unused| setup("a slot of the map"))
 }
 
 fn deadline_of(admission: &Admission) -> Result<ostrel_values::Ts, ConformanceError> {
@@ -57,6 +57,13 @@ pub async fn f495_a_shard_that_is_down_fails_the_operations_of_its_slots_as_not_
 
     let stranded = remade_in(new_call(&orders, started), first_slot_of(shards, down)?);
     let living = remade_in(new_call(&orders, started), first_slot_of(shards, 0)?);
+    let responder = registration(
+        &session("responder-session"),
+        NodeId::generate(),
+        &group(GROUP),
+        std::slice::from_ref(&orders),
+    );
+    backend.register(responder.clone()).await?;
     backend.admit(stranded.clone()).await?;
     let living_deadline = deadline_of(&backend.admit(living.clone()).await?)?;
 
@@ -77,18 +84,8 @@ pub async fn f495_a_shard_that_is_down_fails_the_operations_of_its_slots_as_not_
         "an admission into the shard that is down fails as not executed and retryable: {admitted:?}"
     );
 
-    let responder = registration(
-        &session("responder-session"),
-        NodeId::generate(),
-        &group(GROUP),
-        std::slice::from_ref(&orders),
-    );
-    backend.register(responder.clone()).await?;
     let own = backend
-        .dispatch(
-            &living.call_id,
-            dispatch_to(&group(GROUP), living_deadline),
-        )
+        .dispatch(&living.call_id, dispatch_to(&group(GROUP), living_deadline))
         .await?;
     assert!(
         matches!(own, crate::types::Transition::Applied(_)),
@@ -172,23 +169,18 @@ pub async fn f496_a_call_expires_by_the_clock_of_its_own_shard_whatever_the_cloc
         assert_eq!(
             deadline.unix_micros(),
             admitted_at.unix_micros()
-                + i64::try_from(CALL_TIMEOUT.as_micros()).map_err(|_| setup("a timeout"))?,
+                + i64::try_from(CALL_TIMEOUT.as_micros()).map_err(|_unused| setup("a timeout"))?,
             "ahead={ahead}: the deadline is the admission plus the timeout, on the same clock"
         );
 
         let to_one_before = Duration::from_micros(
             u64::try_from(deadline.unix_micros() - offset - home_reads.unix_micros())
-                .map_err(|_| setup("a time before the deadline"))?,
+                .map_err(|_unused| setup("a time before the deadline"))?,
         )
         .saturating_sub(ONE_MICROSECOND);
         fixture.clock().advance(to_one_before)?;
         let early = backend
-            .claim_expired(
-                ClaimId::generate(),
-                ExpiryKind::CallDeadline,
-                10,
-                CLAIM_TTL,
-            )
+            .claim_expired(ClaimId::generate(), ExpiryKind::CallDeadline, 10, CLAIM_TTL)
             .await?;
         assert!(
             early.is_empty(),
@@ -196,12 +188,7 @@ pub async fn f496_a_call_expires_by_the_clock_of_its_own_shard_whatever_the_cloc
         );
         fixture.clock().advance(ONE_MICROSECOND)?;
         let due = backend
-            .claim_expired(
-                ClaimId::generate(),
-                ExpiryKind::CallDeadline,
-                10,
-                CLAIM_TTL,
-            )
+            .claim_expired(ClaimId::generate(), ExpiryKind::CallDeadline, 10, CLAIM_TTL)
             .await?;
         assert_eq!(
             due.len(),
@@ -227,7 +214,8 @@ pub async fn f497_a_call_whose_id_is_not_made_in_the_slot_of_its_key_is_refused_
 
     let original = idempotent(started, "request-a");
     let key_shard = {
-        let map = SlotMap::new(ShardCount::new(shards).map_err(|_| setup("a count of shards"))?);
+        let map =
+            SlotMap::new(ShardCount::new(shards).map_err(|_unused| setup("a count of shards"))?);
         map.shard_of(original.call_id.slot()).get()
     };
     let elsewhere = first_slot_of(shards, (key_shard + 1) % shards)?;
