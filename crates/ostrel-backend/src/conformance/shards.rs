@@ -23,7 +23,7 @@ fn setup(what: &'static str) -> ConformanceError {
 }
 
 /// The first slot of `shard` of a Backend of `shards` shards.
-fn first_slot_of(shards: u16, shard: u16) -> Result<Slot, ConformanceError> {
+pub(super) fn first_slot_of(shards: u16, shard: u16) -> Result<Slot, ConformanceError> {
     let map = SlotMap::new(ShardCount::new(shards).map_err(|_unused| setup("a count of shards"))?);
     let slots = map
         .slots_of(ShardIndex::new(shard))
@@ -37,6 +37,23 @@ fn registration_off(
     shard: u16,
     ops: &[ostrel_gateway_proto::identifiers::OpId],
 ) -> Result<crate::types::Registration, ConformanceError> {
+    registration_kept(shards, ops, |kept_on| kept_on != ShardIndex::new(shard))
+}
+
+/// A registration of `ops` whose credits are kept on `shard`, so that every claim for it needs that shard.
+fn registration_on(
+    shards: u16,
+    shard: u16,
+    ops: &[ostrel_gateway_proto::identifiers::OpId],
+) -> Result<crate::types::Registration, ConformanceError> {
+    registration_kept(shards, ops, |kept_on| kept_on == ShardIndex::new(shard))
+}
+
+fn registration_kept(
+    shards: u16,
+    ops: &[ostrel_gateway_proto::identifiers::OpId],
+    wanted: impl Fn(ShardIndex) -> bool,
+) -> Result<crate::types::Registration, ConformanceError> {
     let map = SlotMap::new(ShardCount::new(shards).map_err(|_unused| setup("a count of shards"))?);
     for _ in 0..256 {
         let candidate = registration(
@@ -46,11 +63,13 @@ fn registration_off(
             ops,
         );
         let kept_on = map.shard_of(crate::sharded::slot_of_key(&candidate.reg_id.to_string()));
-        if kept_on != ShardIndex::new(shard) {
+        if wanted(kept_on) {
             return Ok(candidate);
         }
     }
-    Err(setup("a registration whose credits are kept off the shard"))
+    Err(setup(
+        "a registration whose credits are kept where the test needs them",
+    ))
 }
 
 fn deadline_of(admission: &Admission) -> Result<ostrel_values::Ts, ConformanceError> {
@@ -146,6 +165,124 @@ pub async fn f495_a_shard_that_is_down_fails_the_operations_of_its_slots_as_not_
         },
         "the admission that failed is made when it is sent again"
     );
+    Ok(())
+}
+
+pub async fn f500_a_claim_for_a_registration_whose_credits_are_kept_on_a_shard_that_is_down_is_refused_as_not_executed_and_starts_nothing<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let shards = factory.shard_count();
+    if shards < 2 {
+        return Ok(());
+    }
+    let down = shards - 1;
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let orders = op("acme.orders.v1.Orders/Create");
+    let started = backend.now().await?;
+
+    let living = remade_in(new_call(&orders, started), first_slot_of(shards, 0)?);
+    let responder = registration_on(shards, down, std::slice::from_ref(&orders))?;
+    backend.register(responder.clone()).await?;
+    let deadline = deadline_of(&backend.admit(living.clone()).await?)?;
+    backend
+        .dispatch(&living.call_id, dispatch_to(&group(GROUP), deadline))
+        .await?;
+
+    factory
+        .fail_shard(backend.inner(), down)
+        .await
+        .map_err(|source| ConformanceError::Factory { source })?;
+    let refused = backend
+        .claim_invocations(claim_request(&responder, "claim-credits-down", 1))
+        .await;
+    assert!(
+        matches!(&refused, Err(error) if error.proves_not_executed() && error.is_retryable()),
+        "a claim whose credits are kept on a shard that is down is refused as not executed and retryable: {refused:?}"
+    );
+
+    factory
+        .restore_shard(backend.inner(), down)
+        .await
+        .map_err(|source| ConformanceError::Factory { source })?;
+    let claimed = backend
+        .claim_invocations(claim_request(&responder, "claim-credits-up", 1))
+        .await?;
+    assert_eq!(
+        claimed
+            .invocations
+            .iter()
+            .map(|invocation| invocation.attempt_ref.call_id)
+            .collect::<Vec<_>>(),
+        vec![living.call_id],
+        "the refused claim started nothing: the call is claimed when the shard answers again"
+    );
+    Ok(())
+}
+
+pub async fn f501_calls_of_different_slots_are_claimed_by_one_registration_and_each_ends_with_its_own_result<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let shards = factory.shard_count();
+    if shards < 2 {
+        return Ok(());
+    }
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let orders = op("acme.orders.v1.Orders/Create");
+    let started = backend.now().await?;
+    let responder = registration(
+        &session("responder-session"),
+        NodeId::generate(),
+        &group(GROUP),
+        std::slice::from_ref(&orders),
+    );
+    backend.register(responder.clone()).await?;
+
+    let mut calls = Vec::new();
+    for shard in [0, shards - 1] {
+        let call = remade_in(new_call(&orders, started), first_slot_of(shards, shard)?);
+        let deadline = deadline_of(&backend.admit(call.clone()).await?)?;
+        backend
+            .dispatch(&call.call_id, dispatch_to(&group(GROUP), deadline))
+            .await?;
+        calls.push(call.call_id);
+    }
+
+    let mut invocations = Vec::new();
+    for claim in ["claim-two-slots-a", "claim-two-slots-b"] {
+        invocations.extend(
+            backend
+                .claim_invocations(claim_request(&responder, claim, 2))
+                .await?
+                .invocations,
+        );
+    }
+    let mut claimed_calls: Vec<CallId> = invocations
+        .iter()
+        .map(|invocation| invocation.attempt_ref.call_id)
+        .collect();
+    claimed_calls.sort();
+    calls.sort();
+    assert_eq!(
+        claimed_calls, calls,
+        "the claims hand out the calls of both slots, one each"
+    );
+    for invocation in &invocations {
+        backend
+            .complete(&invocation.attempt_ref, ok_result("done"), Next::Final)
+            .await?;
+    }
+    for call in &calls {
+        assert!(
+            backend.result(call).await?.is_some(),
+            "the call {call} ended with its own result"
+        );
+    }
     Ok(())
 }
 

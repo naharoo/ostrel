@@ -73,6 +73,14 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     }
 
     /// The ops of `ops` that have a call, on any shard, that is not terminal.
+    /// Whether `package` has revisions at `expect_seq`: only then is the use of its ops what decides a deletion,
+    /// as a moved sequence, a contract deleted already and an unknown one are answered by the home shard first.
+    async fn contract_stands_at(&self, package: &ContractPackage, expect_seq: Seq) -> Result<bool> {
+        let home = self.home()?;
+        Ok(home.contracts(expect_seq).await?.seq == expect_seq
+            && !home.revisions(package).await?.is_empty())
+    }
+
     async fn ops_with_live_calls(&self, ops: &BTreeSet<OpId>) -> Result<BTreeSet<OpId>> {
         let mut busy = BTreeSet::new();
         for op in ops {
@@ -102,12 +110,14 @@ impl<B: ShardableBackend> ShardedBackend<B> {
 
     /// The answer a shard of `order` already holds for the claim, if any does, whatever the shards before it hold
     /// now: the first holder in the order answers. A shard that cannot be asked is passed, as a claim passes a
-    /// shard that is down.
+    /// shard that is down, unless it is the shard this router answered the claim from: that one holds the entries
+    /// under the id, so a claim whose holder cannot answer is refused rather than started on a second shard.
     async fn held_claim(
         &self,
         order: &[ShardIndex],
         request: &ClaimRequest,
     ) -> Result<Option<(ShardIndex, Claimed)>> {
+        let holder = self.holder_of(&request.claim_id);
         let mut passed_over = false;
         for (position, shard) in order.iter().enumerate() {
             let asked = ClaimRequest {
@@ -120,7 +130,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             };
             let held = match self.at(*shard)?.replay_claim(&asked).await {
                 Ok(held) => held,
-                Err(error) if error.proves_not_executed() => continue,
+                Err(error) if error.proves_not_executed() && Some(*shard) != holder => continue,
                 Err(error) => return Err(error),
             };
             let Some(mut claimed) = held else { continue };
@@ -133,7 +143,16 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         Ok(None)
     }
 
-    async fn claim_from(&self, first: ShardIndex, mut request: ClaimRequest) -> Result<Claimed> {
+    async fn claim_from(&self, first: ShardIndex, request: ClaimRequest) -> Result<Claimed> {
+        let _making = self.making_claim(&request.claim_id)?;
+        self.claim_from_visited(first, request).await
+    }
+
+    async fn claim_from_visited(
+        &self,
+        first: ShardIndex,
+        mut request: ClaimRequest,
+    ) -> Result<Claimed> {
         let mut order: Vec<ShardIndex> = self.map.shards().collect();
         let at = order.iter().position(|shard| *shard == first).unwrap_or(0);
         order.rotate_left(at);
@@ -151,6 +170,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
                 .continuation
                 .map(|inner| tagged_continuation(shard, inner.as_str()))
                 .transpose()?;
+            self.remember_holder(&request.claim_id, shard);
             return Ok(held);
         }
         let mut passed_over = false;
@@ -177,6 +197,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             passed_over |= claimed.passed_over;
             if !claimed.invocations.is_empty() || claimed.continuation.is_some() {
                 claimed.passed_over = passed_over;
+                self.remember_holder(&request.claim_id, shard);
                 claimed.continuation = claimed
                     .continuation
                     .map(|inner| tagged_continuation(shard, inner.as_str()))
@@ -202,6 +223,24 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         }
         per_shard.into_iter().collect()
     }
+}
+
+/// Awaits the call to every shard, in order, and answers what each answered, or the first error once every shard
+/// was asked: a write that one shard refuses is still made on the others, and made whole when sent again.
+async fn collect_from_every<T>(
+    calls: impl Iterator<Item = impl Future<Output = Result<T>>>,
+) -> Result<Vec<T>> {
+    let mut answers = Vec::new();
+    let mut refused = None;
+    for call in calls {
+        match call.await {
+            Ok(answer) => answers.push(answer),
+            Err(error) => {
+                refused.get_or_insert(error);
+            }
+        }
+    }
+    refused.map_or(Ok(answers), Err)
 }
 
 fn tagged_entries(shard: ShardIndex, entries: Vec<Expired>) -> Result<Vec<Expired>> {
@@ -249,10 +288,9 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
     }
 
     async fn migrate(&self, to: u32) -> Result<()> {
-        for shard in &self.shards {
-            shard.migrate(to).await?;
-        }
-        Ok(())
+        collect_from_every(self.shards.iter().map(|shard| shard.migrate(to)))
+            .await
+            .map(|_every| ())
     }
 
     async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {
@@ -267,7 +305,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
     ) -> Result<ContractDeletion> {
         if !self.only_shard() {
             let busy = self.ops_with_live_calls(ops).await?;
-            if !busy.is_empty() && self.home()?.contracts(expect_seq).await?.seq == expect_seq {
+            if !busy.is_empty() && self.contract_stands_at(package, expect_seq).await? {
                 return Ok(ContractDeletion::InUse { ops: busy });
             }
         }
@@ -359,13 +397,13 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
     }
 
     async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration> {
-        let mut outcome = Deregistration::Absent;
-        for shard in &self.shards {
-            if shard.deregister(reg_id).await? == Deregistration::Removed {
-                outcome = Deregistration::Removed;
-            }
-        }
-        Ok(outcome)
+        let answers =
+            collect_from_every(self.shards.iter().map(|shard| shard.deregister(reg_id))).await?;
+        Ok(if answers.contains(&Deregistration::Removed) {
+            Deregistration::Removed
+        } else {
+            Deregistration::Absent
+        })
     }
 
     async fn members(&self, op: &OpId, asker: &NodeId) -> Result<Vec<GroupInfo>> {
@@ -582,7 +620,9 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                 .claim_expired(claim_id, kind, batch, claim_ttl)
                 .await;
         }
+        let _making = self.making_claim(&claim_id)?;
         let order = self.visit_order(&claim_id);
+        let holder = self.holder_of(&claim_id);
         for shard in &order {
             let held = match self
                 .at(*shard)?
@@ -590,10 +630,11 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                 .await
             {
                 Ok(held) => held,
-                Err(error) if error.proves_not_executed() => continue,
+                Err(error) if error.proves_not_executed() && Some(*shard) != holder => continue,
                 Err(error) => return Err(error),
             };
             if let Some(held) = held.filter(|entries| !entries.is_empty()) {
+                self.remember_holder(&claim_id, *shard);
                 return tagged_entries(*shard, held);
             }
         }
@@ -608,6 +649,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                 Err(error) => return Err(error),
             };
             if !due.is_empty() {
+                self.remember_holder(&claim_id, shard);
                 return tagged_entries(shard, due);
             }
         }
@@ -660,7 +702,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
             return self.home()?.sweep(kind, batch).await;
         }
         let mut deleted = 0_u64;
-        let mut at_home = 0_u64;
+        let mut most_on_a_shard = 0_u64;
         let mut unreachable_shard = None;
         let first = self.sweep_start.fetch_add(1, Ordering::SeqCst);
         let count = self.shards.len();
@@ -684,9 +726,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                 }
                 Err(error) => return Err(error),
             };
-            if at == usize::from(self.map.home_shard().get()) {
-                at_home = swept;
-            }
+            most_on_a_shard = most_on_a_shard.max(swept);
             deleted += swept;
         }
         if matches!(kind, SweepKind::Quotas) && !self.only_shard() {
@@ -705,8 +745,9 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
         {
             return Err(error);
         }
+        // Every shard holds each registration, so the sum would count one lapsed registration once per shard.
         Ok(if matches!(kind, SweepKind::Registrations) {
-            at_home
+            most_on_a_shard
         } else {
             deleted
         })

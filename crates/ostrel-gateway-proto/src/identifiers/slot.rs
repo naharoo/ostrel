@@ -60,7 +60,7 @@ impl fmt::Display for Slot {
 
 /// The slot lives in the last ten bits of the UUID: the low two bits of byte 14 and all of byte 15. A version 7
 /// generator fills the random tail from its start with a counter of 42 bits that orders the ids of one millisecond,
-/// which ends in byte 12, so the slot bits take none of it and the identifier stays a version 7 UUID that orders by
+/// which ends in byte 11, so the slot bits take none of it and the identifier stays a version 7 UUID that orders by
 /// creation time.
 impl CallId {
     /// A new identifier, from the system clock, that belongs to `slot`.

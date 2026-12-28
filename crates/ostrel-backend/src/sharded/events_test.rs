@@ -48,11 +48,20 @@ async fn next(merged: &mut MergedEvents) -> Option<Event> {
 
 #[tokio::test]
 async fn the_events_of_every_stream_come_out_in_turn_and_each_streams_order_is_kept() {
-    let mut merged = MergedEvents::new(vec![ready(&["A1", "A2", "A3"]), ready(&["B1"])]);
+    let (first_sender, first) = mpsc::unbounded_channel();
+    let (second_sender, second) = mpsc::unbounded_channel();
+    for name in ["A1", "A2", "A3"] {
+        first_sender.send(event(name)).unwrap();
+    }
+    second_sender.send(event("B1")).unwrap();
+    let mut merged = MergedEvents::new(vec![
+        Box::pin(Channeled(first)),
+        Box::pin(Channeled(second)),
+    ]);
 
     let mut seen = Vec::new();
-    while let Some(event) = next(&mut merged).await {
-        seen.push(event);
+    for _ in 0..4 {
+        seen.extend(next(&mut merged).await);
     }
 
     assert_eq!(
@@ -71,7 +80,7 @@ async fn a_stream_that_never_runs_dry_does_not_starve_another() {
 }
 
 #[tokio::test]
-async fn the_merged_stream_waits_while_every_stream_waits_and_ends_when_every_stream_has() {
+async fn the_merged_stream_waits_while_every_stream_waits_and_ends_when_one_stream_has() {
     let (first_sender, first) = mpsc::unbounded_channel();
     let (second_sender, second) = mpsc::unbounded_channel();
     let mut merged = MergedEvents::new(vec![
@@ -83,7 +92,6 @@ async fn the_merged_stream_waits_while_every_stream_waits_and_ends_when_every_st
     second_sender.send(event("B1")).unwrap();
     let delivered = next(&mut merged).await;
     drop(first_sender);
-    drop(second_sender);
     let ended = next(&mut merged).await;
 
     assert!(waiting);
@@ -92,17 +100,17 @@ async fn the_merged_stream_waits_while_every_stream_waits_and_ends_when_every_st
 }
 
 #[tokio::test]
-async fn a_stream_that_ended_leaves_the_others_running() {
-    let (sender, open) = mpsc::unbounded_channel();
-    let mut merged = MergedEvents::new(vec![ready(&[]), Box::pin(Channeled(open))]);
-    sender.send(event("B1")).unwrap();
+async fn no_stream_is_an_ended_stream() {
+    let mut merged = MergedEvents::new(Vec::new());
 
-    assert_eq!(next(&mut merged).await, Some(event("B1")));
+    assert_eq!(next(&mut merged).await, None);
 }
 
 #[tokio::test]
-async fn no_stream_is_an_ended_stream() {
-    let mut merged = MergedEvents::new(Vec::new());
+async fn the_merged_stream_ends_when_one_stream_has_though_the_others_are_open() {
+    let (sender, open) = mpsc::unbounded_channel();
+    sender.send(event("B1")).unwrap();
+    let mut merged = MergedEvents::new(vec![ready(&[]), Box::pin(Channeled(open))]);
 
     assert_eq!(next(&mut merged).await, None);
 }

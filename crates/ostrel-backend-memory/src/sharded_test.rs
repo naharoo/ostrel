@@ -104,8 +104,18 @@ impl Rig {
     }
 }
 
+/// The id of the registration of [`workers`], fixed so that the shard that keeps its credits is the same on every run.
+pub(crate) fn pinned_reg_id(number: u64) -> ostrel_gateway_proto::identifiers::RegId {
+    format!("r_0192f8a4-7b3c-7d2e-9f10-{number:012x}")
+        .parse()
+        .unwrap()
+}
+
 pub(crate) fn workers() -> Registration {
-    registration("s1", "workers", &[create()])
+    Registration {
+        reg_id: pinned_reg_id(0),
+        ..registration("s1", "workers", &[create()])
+    }
 }
 
 #[test]
@@ -651,6 +661,20 @@ async fn the_layout_version_is_the_one_every_shard_has() {
     );
 }
 
+#[tokio::test]
+async fn shards_of_different_layouts_are_refused_with_the_layout_of_each() {
+    let rig = rig(4);
+    rig.shard(1).migrate(4).await.unwrap();
+
+    let refused = rig.router.layout_version().await;
+
+    assert!(
+        matches!(&refused, Err(BackendError::Invalid { detail })
+            if detail == "the shards do not share one layout: shard 0 has none, shard 1 has layout 4, shard 2 has none, shard 3 has none"),
+        "{refused:?}"
+    );
+}
+
 mod quotas_across_shards {
     use ostrel_backend::types::{
         Placement, QuotaCheck, QuotaReservation, QuotaTerms, Reserved, SweepKind,
@@ -880,6 +904,24 @@ mod quotas_across_shards {
         assert!(
             matches!(refused, Err(BackendError::Conflict { .. })),
             "a late admission must not run outside the quota: {refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_sweep_of_registrations_answers_what_it_deleted_though_its_budget_ran_out_before_the_home_shard()
+     {
+        let rig = rig(4);
+        rig.router.register(workers()).await.unwrap();
+        assert_eq!(
+            rig.router.sweep(SweepKind::Registrations, 1).await.unwrap(),
+            0,
+            "a registration whose lease has not lapsed is left alone, and the next sweep starts at the second shard"
+        );
+        rig.clock.advance(Duration::from_secs(1)).unwrap();
+
+        assert_eq!(
+            rig.router.sweep(SweepKind::Registrations, 1).await.unwrap(),
+            1
         );
     }
 
@@ -1118,4 +1160,168 @@ async fn the_free_credits_count_what_claims_on_every_shard_used() {
         members[0].advertised_credits, 3,
         "advertised credits are what the node last said"
     );
+}
+
+mod contracts_across_shards {
+    use std::collections::BTreeSet;
+
+    use ostrel_backend::types::{
+        ContractDeletion, PutRevision, RevisionNumber, RevisionWrite, Seq,
+    };
+    use ostrel_gateway_proto::identifiers::ContractPackage;
+
+    use super::*;
+
+    fn orders() -> ContractPackage {
+        "acme.orders.v1".parse().unwrap()
+    }
+
+    fn pushed() -> RevisionWrite {
+        RevisionWrite {
+            package: orders(),
+            content_hash: format!("sha256:{:1<64}", "").parse().unwrap(),
+            descriptor_set: Bytes::from_static(b"one"),
+            pushed_by: "admin".to_owned(),
+            forced: false,
+            change_summary: String::new(),
+        }
+    }
+
+    fn the_ops() -> BTreeSet<ostrel_gateway_proto::identifiers::OpId> {
+        BTreeSet::from([create()])
+    }
+
+    fn seq(number: u64) -> Seq {
+        Seq::from(number)
+    }
+
+    async fn a_contract_with_a_call_on_another_shard() -> Rig {
+        let rig = rig(4);
+        rig.router.put_revision(pushed(), seq(0)).await.unwrap();
+        rig.admit_in(2).await;
+        rig
+    }
+
+    #[tokio::test]
+    async fn an_op_with_a_call_on_another_shard_than_the_home_shard_is_in_use() {
+        let rig = a_contract_with_a_call_on_another_shard().await;
+
+        let refused = rig
+            .router
+            .delete_contract(&orders(), seq(1), &the_ops())
+            .await
+            .unwrap();
+
+        assert_eq!(refused, ContractDeletion::InUse { ops: the_ops() });
+    }
+
+    #[tokio::test]
+    async fn a_contract_that_was_deleted_is_answered_unchanged_whatever_its_ops_use_on_other_shards()
+     {
+        let rig = rig(4);
+        rig.router.put_revision(pushed(), seq(0)).await.unwrap();
+        rig.router
+            .delete_contract(&orders(), seq(1), &BTreeSet::new())
+            .await
+            .unwrap();
+        rig.admit_in(2).await;
+
+        let answer = rig
+            .router
+            .delete_contract(&orders(), seq(2), &the_ops())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            answer,
+            ContractDeletion::Decided(PutRevision::Unchanged {
+                revision: RevisionNumber::try_from(1).unwrap()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_sequence_is_answered_as_a_mismatch_whatever_the_use_of_the_ops_on_other_shards()
+     {
+        let rig = a_contract_with_a_call_on_another_shard().await;
+
+        let answer = rig
+            .router
+            .delete_contract(&orders(), seq(0), &the_ops())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            answer,
+            ContractDeletion::Decided(PutRevision::SeqMismatch { current: seq(1) })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_contract_is_invalid_whatever_the_use_of_the_ops_on_other_shards() {
+        let rig = rig(4);
+        rig.admit_in(2).await;
+
+        let answer = rig
+            .router
+            .delete_contract(&orders(), seq(0), &the_ops())
+            .await;
+
+        assert!(
+            matches!(answer, Err(BackendError::Invalid { .. })),
+            "{answer:?}"
+        );
+    }
+}
+
+mod merged_answers {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_attempts_that_run_on_every_shard_are_counted_in_the_group_of_the_members() {
+        let rig = rig(4);
+        let registration = workers();
+        rig.router.register(registration.clone()).await.unwrap();
+        rig.queue_in(1).await;
+        rig.queue_in(3).await;
+        for claim in ["claim-a", "claim-b"] {
+            let claimed = rig
+                .router
+                .claim_invocations(claim_request(&registration, claim, 1))
+                .await
+                .unwrap();
+            assert_eq!(claimed.invocations.len(), 1);
+        }
+
+        let members = rig
+            .router
+            .members(&create(), &registration.node_id)
+            .await
+            .unwrap();
+
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].running_attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn a_renewal_is_gone_when_one_shard_has_lost_the_registration() {
+        let rig = rig(4);
+        let registration = workers();
+        rig.router.register(registration.clone()).await.unwrap();
+        rig.shard(2).deregister(&registration.reg_id).await.unwrap();
+
+        let renewed = rig
+            .router
+            .renew(
+                &registration.session_id,
+                &[RegRenewal {
+                    reg_id: registration.reg_id,
+                    advertised_credits: 1,
+                }],
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(renewed, vec![LeaseState::Gone]);
+    }
 }

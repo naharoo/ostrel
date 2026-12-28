@@ -234,7 +234,17 @@ impl<B: Backend> Backend for FaultyBackend<B> {
     }
 
     async fn admit(&self, c: NewCall) -> Result<Admission> {
-        self.deliver(|| self.inner.admit(c.clone())).await
+        let admission = self.deliver(|| self.inner.admit(c.clone())).await?;
+        if let Admission::Admitted {
+            call_id,
+            admitted_at,
+            ..
+        } = &admission
+            && self.faults.follows_stamped_times()
+        {
+            super::samples::admitted_at_stamp(*call_id, *admitted_at);
+        }
+        Ok(admission)
     }
 
     async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {

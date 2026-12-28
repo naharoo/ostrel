@@ -441,6 +441,8 @@ pub use shards::{
     f495_a_shard_that_is_down_fails_the_operations_of_its_slots_as_not_executed_while_a_call_of_another_slot_runs_to_its_end,
     f496_a_call_expires_by_the_clock_of_its_own_shard_whatever_the_clock_of_the_home_shard_reads,
     f497_a_call_whose_id_is_not_made_in_the_slot_of_its_key_is_refused_as_invalid_and_writes_nothing,
+    f500_a_claim_for_a_registration_whose_credits_are_kept_on_a_shard_that_is_down_is_refused_as_not_executed_and_starts_nothing,
+    f501_calls_of_different_slots_are_claimed_by_one_registration_and_each_ends_with_its_own_result,
 };
 #[doc(hidden)]
 pub use subscribing::skips;
@@ -969,6 +971,8 @@ macro_rules! run_conformance {
             f497_a_call_whose_id_is_not_made_in_the_slot_of_its_key_is_refused_as_invalid_and_writes_nothing,
             f498_a_reservation_a_node_left_behind_is_taken_by_the_admission_it_was_made_for_and_a_resent_admission_takes_no_second_slot,
             f499_a_reservation_nobody_confirms_holds_its_quota_until_its_lease_lapses_and_is_counted_when_taken_back,
+            f500_a_claim_for_a_registration_whose_credits_are_kept_on_a_shard_that_is_down_is_refused_as_not_executed_and_starts_nothing,
+            f501_calls_of_different_slots_are_claimed_by_one_registration_and_each_ends_with_its_own_result,
             f481_an_empty_batch_of_waits_is_refused_and_writes_nothing,
             f482_a_batch_of_the_bound_is_answered_whole_and_one_above_it_is_refused_whole,
             f483_an_entry_the_backend_cannot_keep_refuses_the_whole_batch_before_any_write,

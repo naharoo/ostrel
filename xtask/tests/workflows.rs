@@ -390,8 +390,9 @@ fn the_release_workflow_can_be_run_by_hand() {
     assert!(RELEASE.contains("\n  workflow_dispatch:"));
 }
 
-/// The jobs `preflight` waits for: every build and dry run, and nothing that publishes.
-const PREFLIGHT_WAITS_FOR: [&str; 7] = [
+/// The jobs `preflight` waits for: the approval, every build and dry run, and nothing that publishes.
+const PREFLIGHT_WAITS_FOR: [&str; 8] = [
+    "approve",
     "binaries",
     "image-test",
     "package-image",
@@ -402,7 +403,7 @@ const PREFLIGHT_WAITS_FOR: [&str; 7] = [
 ];
 
 #[test]
-fn preflight_waits_for_exactly_the_builds_and_dry_runs() -> Result<(), Box<dyn Error>> {
+fn preflight_waits_for_exactly_the_approval_and_the_builds_and_dry_runs() -> Result<(), Box<dyn Error>> {
     let (_, jobs) = jobs_of(RELEASE)?;
     let mut waited_for: Vec<&str> = jobs
         .get("preflight")
@@ -420,9 +421,9 @@ fn preflight_waits_for_exactly_the_builds_and_dry_runs() -> Result<(), Box<dyn E
 }
 
 /// Required reviewers live in the repository settings, which no test of the YAML can see: this pins the workflow
-/// side, that the only environment a job names is `release`.
+/// side, that the only environments a job names are `release` and, for the `approve` job alone, `release-approval`.
 #[test]
-fn every_job_that_names_an_environment_names_release() -> Result<(), Box<dyn Error>> {
+fn every_job_that_names_an_environment_names_release_but_the_approval() -> Result<(), Box<dyn Error>> {
     let (_, jobs) = jobs_of(RELEASE)?;
     let named: Vec<(&str, &str)> = jobs
         .iter()
@@ -433,29 +434,58 @@ fn every_job_that_names_an_environment_names_release() -> Result<(), Box<dyn Err
                 environment.as_str().unwrap_or("not a plain name"),
             ))
         })
-        .filter(|(_, environment)| *environment != "release")
+        .filter(|(name, environment)| {
+            !(*environment == "release" || (*name == "approve" && *environment == "release-approval"))
+        })
         .collect();
     assert_eq!(named, Vec::<(&str, &str)>::new());
     Ok(())
 }
 
-/// The push of a version tag is the approval of a release: no job waits for a click, so the workflow has no
-/// `approve` job, `preflight` does not wait for one and the retired environment is not named.
+/// A release is approved once: the `approve` job is the only one in the environment that holds the required
+/// reviewers (`release-approval`), everything that publishes descends from it through `preflight`, and the job
+/// itself is tag-gated and holds no secret and no permission, so the click grants nothing but the go-ahead.
 #[test]
-fn the_push_of_a_tag_is_the_only_approval_of_a_release() -> Result<(), Box<dyn Error>> {
+fn the_one_human_approval_of_a_release_is_the_approve_job() -> Result<(), Box<dyn Error>> {
     let (_, jobs) = jobs_of(RELEASE)?;
-    assert!(
-        !jobs.contains_key("approve"),
-        "the release workflow has no approve job"
+    let approve = jobs
+        .get("approve")
+        .expect("the release workflow has an approve job");
+    assert_eq!(
+        approve.get("environment").and_then(Value::as_str),
+        Some("release-approval"),
+        "approve runs in the environment release-approval, the one with required reviewers"
+    );
+    assert!(is_gated(approve), "approve is gated on the push of a tag");
+    assert_eq!(
+        approve.get("permissions"),
+        Some(&Value::Object(serde_json::Map::new())),
+        "approve holds no permission at all"
+    );
+    assert_eq!(
+        secrets_named(approve),
+        Vec::<Reference>::new(),
+        "approve reads no secret"
+    );
+    assert_eq!(
+        approve.get("needs"),
+        None,
+        "approve waits for nothing, so the click is asked at the start of the run"
     );
     assert!(
-        !needs_of(&jobs, "preflight").contains("\"approve\""),
-        "preflight does not wait for an approval"
+        steps(approve).all(|step| step.get("uses").is_none()),
+        "approve runs no action and checks nothing out"
     );
     assert!(
-        !RELEASE.contains("release-approval"),
-        "no job runs in the retired environment release-approval"
+        needs_of(&jobs, "preflight").contains("\"approve\""),
+        "preflight needs approve, so one click gates everything that publishes"
     );
+    for name in IN_THE_ENVIRONMENT {
+        assert_ne!(
+            name, "approve",
+            "approve is not one of the release-environment jobs"
+        );
+    }
     Ok(())
 }
 

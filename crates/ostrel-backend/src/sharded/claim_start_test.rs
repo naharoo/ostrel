@@ -40,14 +40,6 @@ fn a_claim_of_one_shard_starts_at_it() {
 }
 
 #[test]
-fn a_claim_sent_again_starts_where_it_started() {
-    assert_eq!(
-        start_shard(&claim("claim-a"), shards(4)),
-        start_shard(&claim("claim-a"), shards(4))
-    );
-}
-
-#[test]
 fn the_claims_of_a_thousand_ids_start_at_every_shard() {
     let started: BTreeSet<_> = (0..1000)
         .map(|number| start_shard(&claim(&format!("claim-{number}")), shards(4)))

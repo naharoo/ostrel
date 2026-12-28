@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, RegId};
 
 use super::ShardedBackend;
-use super::group_limits::ROOM_ATTEMPTS;
+use super::group_limits::{NO_ROOM, ROOM_ATTEMPTS};
 use super::routes::slot_of_key;
 use crate::types::{
     ClaimId, ClusterCounts, CreditDecision, CreditTaken, DispatchSpec, DispatchedClaim,
@@ -105,12 +105,21 @@ impl<B: ShardableBackend> ShardedBackend<B> {
                 }
             }
         }
-        Err(BackendError::Internal {
-            source: format!(
-                "the shard of call {call} asked for room again after it was given it {ROOM_ATTEMPTS} times"
-            )
-            .into(),
-        })
+        // The shard keeps asking, so the step is made once more under a room that names the op as having none: the
+        // call is dispatched and not claimed, and the credit taken for it is given back.
+        let no_room = GroupRoom::default().with_running_elsewhere(op, group, NO_ROOM);
+        match owner
+            .dispatch_and_claim_gated(call, d.clone(), claim.clone(), credit, &no_room)
+            .await?
+        {
+            GatedDispatch::Answered(answer) => Ok(*answer),
+            GatedDispatch::Wanting { .. } => Err(BackendError::Internal {
+                source: format!(
+                    "the shard of call {call} wanted room though it was told there was none"
+                )
+                .into(),
+            }),
+        }
     }
 
     /// Counts what a claim may take on a shard other than the one that keeps the credits of its registration

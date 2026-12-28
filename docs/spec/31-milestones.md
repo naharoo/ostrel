@@ -104,6 +104,36 @@ Acceptance:
 
 Not in M13: sharding the Backend or Redis Cluster; a node owning a call's state; a generic commit or compare-and-set in the `Backend` trait; a change to the targets; any protocol, frame or SDK behaviour; compatibility with nodes of an earlier layout; an agent applying or destroying infrastructure.
 
+*Amended 2026-12-27: acceptance 5, the AWS record, is postponed into M14.*
+
+## M14 — Sharding the Backend
+Scope ([ADR 1500](../adr/1500-the-roadmap-continues-past-m13-with-m14-sharding-the-backend.md), the plan in [`docs/milestones/M14.md`](../milestones/M14.md)), with no delivery, safety or security guarantee weakened:
+- a slot map owned by Ostrel over N plain Valkey or Redis instances (shards), 1 024 fixed slots, the slot encoded in the random bits of the call id, `LAYOUT_VERSION` raised;
+- group limits and exact quotas enforced by a reservation against one designated shard, never exceeded and, after a crash, briefly too strict;
+- time per shard: no transition compares times read from two shards (R4 amended);
+- the machinery below the `Backend` port and shared by the Redis adapter, which takes a list of shard endpoints, and by a sharded in-memory test vehicle with fault and divergent-clock seams;
+- a down shard scopes unavailability to its slots; backend metrics gain a `shard` label, the control plane lists shards, and a node is unready only when every shard is unreachable;
+- a shard sweep of 1, 2 and 4 shards on the local rig, and the AWS run postponed from M13, maintainer-run.
+
+Acceptance:
+1. The conformance catalogue passes unmodified on the sharded adapters.
+2. The three gates are real gates: 5 000 unary calls/s per node at some measured shard count, no regression at 20 000 held connections, and p99 added latency within 5 ms, each recorded with its condition (the local four-shard run gives ratios only). A missed gate fails the milestone unless the maintainer waives it, as with M10's clauses.
+3. The per-shard time invariant and "a limit is never exceeded" are pinned by conformance tests.
+4. A shard that is down scopes unavailability to its slots and never makes a node unready; all shards unreachable does.
+5. The spec (including §19.1 rule 1 and §26.3, which M14 amends), glossary and skills are true.
+6. The AWS record of M13 and M14 together exists once the maintainer has run it.
+
+Not in M14: live resharding or a changing shard count; Redis Cluster or an Ostrel-driven failover; a sharded Postgres Backend; distributed counters; a user-facing sharded in-memory Backend; a change to the targets; any protocol, frame or SDK behaviour; an agent applying or destroying infrastructure.
+
+## M15 — The native Backend
+Scope ([ADR 1600](../adr/1600-the-roadmap-continues-past-m14-with-m15-the-native-backend.md), the plan in [`docs/milestones/M15.md`](../milestones/M15.md)), prototype-gated:
+- WP0, a one-process prototype that closes six questions (added latency across zones, throughput against M14, memory per held call, the idle cost of 64 Raft groups, the Raft library, the read-correctness mechanism) as a record and decision ADRs;
+- if the maintainer approves it: a Backend held by the nodes themselves, 64 shards of three Raft copies and a metadata group, the control plane restored from an object store after a total stop, mTLS between peers, one plain Deployment.
+
+Acceptance: the six exit criteria of WP0, reviewed by the maintainer; if built, the conformance catalogue passes unmodified and the guarantees hold under injected leader changes, splits and stale leaders. R2 and ADR 0009 are amended by M15.
+
+Not in M15: persistence of in-flight call data across a total stop; a sharded Postgres Backend; a change to the targets; any protocol, frame or SDK behaviour.
+
 ## Performance targets (all milestones)
 
 Non-binding, not a CI gate ([ADR 0028](../adr/0028-performance-targets.md)): ≤ 5 ms p99 added latency per unary call in-cluster with Redis; ≥ 5 000 unary calls/s per 2-vCPU node; ≥ 20 000 concurrent connections per node. A benchmark harness exists from M2 onward and also runs against a resource-constrained Redis comparable to AWS ElastiCache `cache.t4g.medium` (2 vCPU, ~3 GiB memory), e.g. a container with matching CPU and memory limits, to validate behaviour and sizing guidance on small instances. From M11 a remote rig of the same harness also measures an already-running three-node cluster, on real ElastiCache for Valkey across a real network, from a separate host; its benchmark bodies are the local rig's, so its figures are comparable with the records of the container rig ([`docs/milestones/M11.md`](../milestones/M11.md)).

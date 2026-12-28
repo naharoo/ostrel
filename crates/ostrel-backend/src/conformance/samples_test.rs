@@ -251,3 +251,29 @@ fn a_call_that_no_sample_made_has_no_admission_time() {
 
     let _ = call.admitted_at();
 }
+
+#[test]
+fn a_sample_call_is_admitted_at_the_time_its_admission_answered_once_that_is_stamped() {
+    let call = new_call(&op("acme.orders.v1.Orders/Create"), conformance_start());
+    let stamped = later(conformance_start(), Duration::from_secs(600));
+
+    admitted_at_stamp(call.call_id, stamped);
+
+    assert_eq!(call.admitted_at(), stamped);
+    assert_eq!(call.deadline(), later(stamped, CALL_TIMEOUT));
+}
+
+#[test]
+fn a_call_no_sample_made_is_left_alone_by_a_stamp() {
+    let unknown = CallId::generate();
+
+    admitted_at_stamp(unknown, conformance_start());
+
+    assert!(
+        intended_admissions()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&unknown)
+            .is_none()
+    );
+}

@@ -98,6 +98,25 @@ fn placing_a_call_id_in_a_slot_changes_only_the_slot_bits() {
 }
 
 #[test]
+fn ids_the_generator_made_in_a_row_keep_their_order_whatever_slot_each_is_placed_in() {
+    let made: Vec<CallId> = (0..5000).map(|_| CallId::generate()).collect();
+    assert!(made.windows(2).all(|pair| pair[0] < pair[1]));
+
+    let placed: Vec<CallId> = made
+        .iter()
+        .enumerate()
+        .map(|(index, id)| id.with_slot(slot(if index % 2 == 0 { 1023 } else { 0 })))
+        .collect();
+
+    assert!(placed.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(
+        made.iter().zip(&placed).all(
+            |(id, moved)| id.as_uuid().into_bytes()[..14] == moved.as_uuid().into_bytes()[..14]
+        )
+    );
+}
+
+#[test]
 fn the_slot_bits_lie_beyond_the_counter_a_version_seven_generator_fills() {
     let counted: CallId = "c_0192f8a4-7b3c-7000-8000-000000000001".parse().unwrap();
     let counted_next: CallId = "c_0192f8a4-7b3c-7000-8001-000000000000".parse().unwrap();
