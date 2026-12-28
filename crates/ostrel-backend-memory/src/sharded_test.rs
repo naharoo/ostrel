@@ -1209,3 +1209,55 @@ mod contracts_across_shards {
         assert!(matches!(answer, Err(BackendError::Invalid { .. })), "{answer:?}");
     }
 }
+
+mod merged_answers {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_attempts_that_run_on_every_shard_are_counted_in_the_group_of_the_members() {
+        let rig = rig(4);
+        let registration = workers();
+        rig.router.register(registration.clone()).await.unwrap();
+        rig.queue_in(1).await;
+        rig.queue_in(3).await;
+        for claim in ["claim-a", "claim-b"] {
+            let claimed = rig
+                .router
+                .claim_invocations(claim_request(&registration, claim, 1))
+                .await
+                .unwrap();
+            assert_eq!(claimed.invocations.len(), 1);
+        }
+
+        let members = rig
+            .router
+            .members(&create(), &registration.node_id)
+            .await
+            .unwrap();
+
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].running_attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn a_renewal_is_gone_when_one_shard_has_lost_the_registration() {
+        let rig = rig(4);
+        let registration = workers();
+        rig.router.register(registration.clone()).await.unwrap();
+        rig.shard(2).deregister(&registration.reg_id).await.unwrap();
+
+        let renewed = rig
+            .router
+            .renew(
+                &registration.session_id,
+                &[RegRenewal {
+                    reg_id: registration.reg_id,
+                    advertised_credits: 1,
+                }],
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(renewed, vec![LeaseState::Gone]);
+    }
+}
