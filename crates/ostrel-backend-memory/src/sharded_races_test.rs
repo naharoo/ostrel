@@ -1079,7 +1079,7 @@ mod credits {
 }
 
 mod fan_out {
-    use ostrel_backend::types::{Deregistration, RegRenewal, Registration};
+    use ostrel_backend::types::{Deregistration, LeaseState, RegRenewal, Registration};
 
     use super::*;
     use crate::sharded_test::workers;
@@ -1114,12 +1114,9 @@ mod fan_out {
         let registration = long_lived();
         rig.faults(1).make_unavailable(1_000);
 
-        let refused = rig.router.register(registration.clone()).await;
+        let registered = rig.router.register(registration.clone()).await;
 
-        assert!(
-            matches!(refused, Err(BackendError::NotExecuted { .. })),
-            "{refused:?}"
-        );
+        assert_eq!(registered.unwrap(), registration.reg_id);
         rig.faults(1).make_unavailable(0);
         assert_eq!(
             holders(&rig, &registration).await,
@@ -1131,7 +1128,7 @@ mod fan_out {
     }
 
     #[tokio::test]
-    async fn a_renewal_a_shard_refuses_renews_the_others_and_answers_the_refusal() {
+    async fn a_renewal_a_shard_refuses_renews_the_others_and_answers_what_they_gave() {
         let rig = gated();
         let registration = Registration {
             lease_ttl: Duration::from_secs(60),
@@ -1152,9 +1149,11 @@ mod fan_out {
             )
             .await;
 
-        assert!(
-            matches!(renewed, Err(BackendError::NotExecuted { .. })),
-            "{renewed:?}"
+        assert_eq!(
+            renewed.unwrap(),
+            vec![LeaseState::Ok {
+                expires_at: ts(110_001_000)
+            }]
         );
         rig.faults(1).make_unavailable(0);
         rig.clock.advance(Duration::from_secs(20)).unwrap();
