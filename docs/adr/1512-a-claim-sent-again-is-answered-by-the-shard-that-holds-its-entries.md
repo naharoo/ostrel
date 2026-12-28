@@ -11,16 +11,22 @@ A claim visits shards in rotation. Sent again after a shard recovered, it could 
 
 Before claiming afresh the router asks the shards, in the order of the claim id, for a prior answer (`replay_claim`, `replay_expired`). A shard answers a replay without writing. The first shard that holds entries answers, whatever the shards before it hold now.
 
-A router remembers the shard it answered each recent claim id from (the last 8192 ids). A claim sent again whose remembered shard gives no definite answer is refused with the `NotExecuted` of that shard, which the caller repeats with the same id: passing it would start entries on another shard under an id that shard holds. A claim whose id is not remembered passes a shard that does not answer, as a first claim must while a shard is down; this applies to `claim_invocations` and `claim_expired` alike.
+A claim id is anchored on the shard it first visits (`start_shard`, the first of its visit order). Before any shard is asked to claim, the router calls `open_claim_anchor` on that shard: in one step it returns the mark of the id or, where there is none, marks the send begun (`Open`) and answers `Absent`. When the send ends the router calls `settle_claim_anchor`: the shard that holds the entries (`Held`), or the removal of the mark (`Absent`) when nothing was claimed or the send was refused before anything started. The anchor of an expiry claim and of an invocations claim of one id are apart.
 
-A router keeps the ids of the claims it is making. A claim sent again while its first send has not finished on this router is refused as `NotExecuted`: the first send may yet land on a shard the resend has already passed, so the resend must not claim on one before it ends. Once the first send has ended the resend replays what it answered.
+The anchor names who may hold entries under the id: `Absent` nobody, `Held(shard)` that shard, `Open` any shard (a send began and was not seen to end). A claim sent again asks those shards, in visit order, through the last that may hold entries. One that cannot be asked refuses the claim with its `NotExecuted`, which the caller repeats with the same id: passing it would start entries on another shard under an id that shard holds. A shard that is not named by the anchor is passed when it does not answer, as a first claim must while a shard is down. A claim whose anchor shard gives no answer is refused and takes nothing. This holds for a resend through another router, after a restart and past the router's memory, and applies to `claim_invocations` and `claim_expired` alike. A mark that cannot be settled stays `Open`, which only makes a resend ask every shard.
+
+The mark lasts twice the claim replay window (`CLAIM_ANCHOR_RETENTION`), because it is made before the claim and so must end after the entries it names do; the Backend of one shard keeps no mark and does not ask.
+
+A router still remembers the shard it answered each recent claim id from (the last 8192 ids) and names it beside the anchor: a fast path that adds a suspect, never removes one.
+
+A router serialises the sends of one claim id: a claim sent again while its first send has not finished on this router waits for it, then replays what it answered. The first send may yet land on a shard the resend has already passed, so the resend must not claim before it ends; waiting, not refusing, is what a caller that sends one claim many times at once needs.
 
 Because the sends of one claim id are serialised on a router, a settle of the credits on the keeper shard only ever follows the reserve of its own send, and cannot remove the count of another.
 
-A claim id therefore never holds entries on two shards, for the sends of one router; the replay answers what the first send answered, even though a skipped shard has work now.
+A claim id therefore never holds entries on two shards; the replay answers what the first send answered, even though a skipped shard has work now.
 
 ## Consequences
 
-One extra read per shard on a first claim; a replay needs only the shards that hold its entries. While a shard is down no router starts a claim whose id might be held by it, so a resend waits for its holder: a delivery is delayed, never doubled.
+A first claim of a fresh id asks no shard for a replay; a replay needs only the shards the anchor names. While a shard is down no router starts a claim whose id might be held by it, so a resend waits for its holder: a delivery is delayed, never doubled.
 
-The memory of holders and of the sends in flight belongs to one router: a resend through another router, or after a router restart or past the last 8192 ids, is not anchored by it, and is listed as deferred.
+One extra step on the anchor shard before a claim and one after it; a claim whose anchor shard is down is refused, though its other shards are up.
