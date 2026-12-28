@@ -314,13 +314,20 @@ struct KmsLabels {
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct MethodLabels {
+    shard: String,
     method: &'static str,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct MethodFailureLabels {
+    shard: String,
     method: &'static str,
     kind: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct ShardLabels {
+    shard: String,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -558,6 +565,7 @@ pub struct Metrics {
     kms_requests: Family<KmsLabels, Counter>,
     backend_requests: HistogramFamily<MethodLabels>,
     backend_errors: Family<MethodFailureLabels, Counter>,
+    backend_shard_up: Family<ShardLabels, Gauge>,
     registry_invalid_ops: Gauge,
     quota_reservations_reclaimed: Counter,
     connections: Family<ListenerLabels, Gauge>,
@@ -590,6 +598,12 @@ impl Metrics {
         let backend_requests =
             Family::new_with_constructor(request_duration_histogram as fn() -> DurationHistogram);
         let backend_errors = Family::default();
+        let backend_shard_up = Family::<ShardLabels, Gauge>::default();
+        registry.register(
+            "ostrel_backend_shard_up",
+            "Whether a shard of the Backend answered this node's last probe (1) or did not (0)",
+            backend_shard_up.clone(),
+        );
         let kms_requests = kms_counter(&mut registry);
         let registry_invalid_ops = registry_gauges(&mut registry, build);
         let quota_reservations_reclaimed = quota_reservations_reclaimed_counter(&mut registry);
@@ -662,6 +676,7 @@ impl Metrics {
             kms_requests,
             backend_requests,
             backend_errors,
+            backend_shard_up,
             registry_invalid_ops,
             quota_reservations_reclaimed,
             connections,
@@ -905,24 +920,39 @@ impl Metrics {
         }
     }
 
-    /// One Backend method call that took `took` and, where it failed, why.
+    /// One Backend method call, answered by `shard` ("all" for the Backend as one), that took `took` and, where
+    /// it failed, why.
     pub fn backend_request(
         &self,
+        shard: &str,
         method: &'static str,
         took: Duration,
         failure: Option<&BackendError>,
     ) {
         self.backend_requests
-            .get_or_create(&MethodLabels { method })
+            .get_or_create(&MethodLabels {
+                shard: shard.to_owned(),
+                method,
+            })
             .observe(took.as_secs_f64(), None, None);
         if let Some(error) = failure {
             self.backend_errors
                 .get_or_create(&MethodFailureLabels {
+                    shard: shard.to_owned(),
                     method,
                     kind: failure_kind(error),
                 })
                 .inc();
         }
+    }
+
+    /// Whether `shard` answered the node's last probe.
+    pub fn set_backend_shard_up(&self, shard: &str, up: bool) {
+        self.backend_shard_up
+            .get_or_create(&ShardLabels {
+                shard: shard.to_owned(),
+            })
+            .set(i64::from(up));
     }
 
     /// The count of the connections open on `listener`, which shows as a series at zero from now on.

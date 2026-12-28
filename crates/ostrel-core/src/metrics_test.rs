@@ -195,8 +195,9 @@ const BUILD_INFO: (&str, &str, &[&str]) = (
 );
 
 /// The labels the metrics spec and the decision on auxiliary labels allow on any metric.
-const ALLOWED_LABELS: [&str; 18] = [
+const ALLOWED_LABELS: [&str; 19] = [
     "op",
+    "shard",
     "group",
     "exchange_pattern",
     "outcome",

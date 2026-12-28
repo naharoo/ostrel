@@ -193,7 +193,7 @@ async fn measured_by<T>(
 ) -> Result<T> {
     let started = Instant::now();
     let answered = call.await;
-    metrics.backend_request(method, started.elapsed(), answered.as_ref().err());
+    metrics.backend_request("all", method, started.elapsed(), answered.as_ref().err());
     answered
 }
 
