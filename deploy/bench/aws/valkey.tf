@@ -220,8 +220,8 @@ resource "aws_elasticache_replication_group" "shard" {
   port                 = 6379
   parameter_group_name = aws_elasticache_parameter_group.bench[0].name
 
-  cluster_mode       = "disabled"
-  num_cache_clusters = 1 + var.replica_count
+  cluster_mode                = "disabled"
+  num_cache_clusters          = 1 + var.replica_count
   preferred_cache_cluster_azs = [for _ in range(1 + var.replica_count) : data.aws_availability_zone.hot_path.name]
   automatic_failover_enabled  = var.replica_count > 0
   multi_az_enabled            = var.replica_count > 0
