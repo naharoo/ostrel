@@ -79,7 +79,9 @@ fn an_alter_table_is_idempotent_only_when_it_consists_of_added_missing_columns()
     assert!(!is_idempotent(
         "alter table s.t add column if not exists a bigint, alter column c set not null"
     ));
-    assert!(!is_idempotent("alter table s.t drop column if not exists b"));
+    assert!(!is_idempotent(
+        "alter table s.t drop column if not exists b"
+    ));
     assert!(!is_idempotent("alter table s.t alter column c type text"));
 }
 
@@ -103,10 +105,7 @@ fn every_part_is_idempotent_and_never_relies_on_the_search_path() {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            assert!(
-                is_idempotent(statement),
-                "not idempotent: {statement}"
-            );
+            assert!(is_idempotent(statement), "not idempotent: {statement}");
         }
     }
 }

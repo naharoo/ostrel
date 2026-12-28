@@ -110,9 +110,9 @@ fn ids_the_generator_made_in_a_row_keep_their_order_whatever_slot_each_is_placed
 
     assert!(placed.windows(2).all(|pair| pair[0] < pair[1]));
     assert!(
-        made.iter()
-            .zip(&placed)
-            .all(|(id, moved)| id.as_uuid().into_bytes()[..14] == moved.as_uuid().into_bytes()[..14])
+        made.iter().zip(&placed).all(
+            |(id, moved)| id.as_uuid().into_bytes()[..14] == moved.as_uuid().into_bytes()[..14]
+        )
     );
 }
 
