@@ -1016,7 +1016,12 @@ fn a_backend_request_is_timed_by_method_and_a_failure_is_counted_by_its_kind() {
         assert_eq!(
             read.value(
                 "ostrel_backend_errors_total",
-                &[("shard", "all"), ("method", "admit"), ("kind", kind), ("node", &node)]
+                &[
+                    ("shard", "all"),
+                    ("method", "admit"),
+                    ("kind", kind),
+                    ("node", &node)
+                ]
             ),
             Some(1.0),
             "{kind}"
@@ -1583,7 +1588,12 @@ fn backend_requests_and_errors_are_told_apart_by_the_shard_that_answered() {
     let metrics = metrics_of(node);
     metrics.backend_request("0", "now", Duration::from_millis(1), None);
     metrics.backend_request("1", "now", Duration::from_millis(1), None);
-    metrics.backend_request("1", "now", Duration::from_millis(1), Some(&failing("not_executed")));
+    metrics.backend_request(
+        "1",
+        "now",
+        Duration::from_millis(1),
+        Some(&failing("not_executed")),
+    );
 
     let read = exposed(&metrics.render());
 
@@ -1601,7 +1611,12 @@ fn backend_requests_and_errors_are_told_apart_by_the_shard_that_answered() {
     assert_eq!(
         read.value(
             "ostrel_backend_errors_total",
-            &[("shard", "1"), ("method", "now"), ("kind", "not_executed"), ("node", &node)]
+            &[
+                ("shard", "1"),
+                ("method", "now"),
+                ("kind", "not_executed"),
+                ("node", &node)
+            ]
         ),
         Some(1.0)
     );
@@ -1626,11 +1641,17 @@ fn a_shard_is_up_while_it_answers_and_down_from_the_probe_that_it_did_not() {
 
     let node = node.to_string();
     assert_eq!(
-        read.value("ostrel_backend_shard_up", &[("shard", "0"), ("node", &node)]),
+        read.value(
+            "ostrel_backend_shard_up",
+            &[("shard", "0"), ("node", &node)]
+        ),
         Some(1.0)
     );
     assert_eq!(
-        read.value("ostrel_backend_shard_up", &[("shard", "1"), ("node", &node)]),
+        read.value(
+            "ostrel_backend_shard_up",
+            &[("shard", "1"), ("node", &node)]
+        ),
         Some(0.0)
     );
 }

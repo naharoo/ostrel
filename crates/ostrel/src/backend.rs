@@ -68,7 +68,10 @@ async fn sharded_redis(
     retention: Retention,
 ) -> Result<(Box<dyn Backend>, Arc<dyn ShardReport>), BackendOpenError> {
     let settings = RedisSettings::shards_from_config(config, secrets)?;
-    if let Some(warning) = settings.first().and_then(|first| first.transport().warning()) {
+    if let Some(warning) = settings
+        .first()
+        .and_then(|first| first.transport().warning())
+    {
         tracing::warn!("{warning}");
     }
     let endpoints: Vec<String> = settings.iter().map(RedisSettings::endpoint).collect();
@@ -82,8 +85,8 @@ async fn sharded_redis(
     let map = SlotMap::new(ShardCount::new(
         u16::try_from(shards.len()).unwrap_or(u16::MAX),
     )?);
-    let router = ShardedBackend::new(map, shards)?
-        .with_lock_retry(LockRetry::on(Arc::new(SystemClock)));
+    let router =
+        ShardedBackend::new(map, shards)?.with_lock_retry(LockRetry::on(Arc::new(SystemClock)));
     let view: Arc<dyn ShardReport> = Arc::new(ShardView::new(router.clone(), endpoints)?);
     Ok((Box::new(router), view))
 }

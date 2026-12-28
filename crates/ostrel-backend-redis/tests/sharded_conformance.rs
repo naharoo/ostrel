@@ -1,6 +1,10 @@
 //! Runs the Backend conformance suite against shards that are Redis or Valkey Backends, each on a server of its
 //! own, behind the router: the suite must answer on one, two and four shards as it does on the one Backend.
 
+#[expect(
+    dead_code,
+    reason = "the support module serves several test binaries and this one uses neither its TLS servers nor its certificates"
+)]
 mod support;
 
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -11,8 +15,8 @@ use ostrel_backend::conformance::{
 };
 use ostrel_backend::types::{QuotaCheck, QuotaReservation, QuotaTerms, ReservationRequestId};
 use ostrel_backend::{
-    BoxError, Clock, LockRetry, ManualClock, RESERVATION_LEASE, ShardCount, ShardIndex, ShardableBackend,
-    ShardedBackend, Sleep, SlotMap,
+    BoxError, Clock, LockRetry, ManualClock, RESERVATION_LEASE, ShardCount, ShardIndex,
+    ShardableBackend, ShardedBackend, Sleep, SlotMap,
 };
 use ostrel_backend_redis::RedisBackend;
 use ostrel_gateway_proto::identifiers::CallId;
@@ -123,30 +127,41 @@ impl<const SHARDS: u16> BackendFactory for ShardedRedisFactory<SHARDS> {
         Ok(owner.inner().lose_call(call_id).await?)
     }
 
-    async fn fail_shard(&self, backend: &Self::Backend, shard: u16) -> Result<(), BoxError> {
-        backend
-            .shard(ShardIndex::new(shard))
-            .map(|held| held.faults().make_unavailable(u32::MAX))
-            .ok_or_else(|| "the vehicle has no such shard".into())
+    fn fail_shard(
+        &self,
+        backend: &Self::Backend,
+        shard: u16,
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        std::future::ready(
+            backend
+                .shard(ShardIndex::new(shard))
+                .map(|held| held.faults().make_unavailable(u32::MAX))
+                .ok_or_else(|| "the vehicle has no such shard".into()),
+        )
     }
 
-    async fn restore_shard(&self, backend: &Self::Backend, shard: u16) -> Result<(), BoxError> {
-        backend
-            .shard(ShardIndex::new(shard))
-            .map(|held| held.faults().make_unavailable(0))
-            .ok_or_else(|| "the vehicle has no such shard".into())
+    fn restore_shard(
+        &self,
+        backend: &Self::Backend,
+        shard: u16,
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        std::future::ready(
+            backend
+                .shard(ShardIndex::new(shard))
+                .map(|held| held.faults().make_unavailable(0))
+                .ok_or_else(|| "the vehicle has no such shard".into()),
+        )
     }
 
-    async fn skew_shard_clock(
+    fn skew_shard_clock(
         &self,
         _backend: &Self::Backend,
         shard: u16,
         micros: i64,
-    ) -> Result<(), BoxError> {
-        self.clock_of(shard)?
-            .offset_micros
-            .store(micros, Ordering::SeqCst);
-        Ok(())
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        std::future::ready(self.clock_of(shard).map(|clock| {
+            clock.offset_micros.store(micros, Ordering::SeqCst);
+        }))
     }
 
     async fn strand_reservation(
@@ -170,8 +185,11 @@ impl<const SHARDS: u16> BackendFactory for ShardedRedisFactory<SHARDS> {
         Ok(())
     }
 
-    async fn reclaimed_reservations(&self, backend: &Self::Backend) -> Result<u64, BoxError> {
-        Ok(backend.reclaimed_reservations())
+    fn reclaimed_reservations(
+        &self,
+        backend: &Self::Backend,
+    ) -> impl Future<Output = Result<u64, BoxError>> + Send {
+        std::future::ready(Ok(backend.reclaimed_reservations()))
     }
 
     async fn forget_status_facts(
@@ -211,7 +229,7 @@ struct NoWaiting;
 
 impl Clock for NoWaiting {
     fn now(&self) -> Ts {
-        Ts::try_from(1).expect("a time after the epoch")
+        Ts::UNIX_EPOCH
     }
 
     fn sleep_until(&self, _until: Ts) -> Sleep<'_> {

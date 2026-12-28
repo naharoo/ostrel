@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    ClaimContinuation, ClaimId, ClaimRequest, Claimed, GatedClaim, GroupRoom, Invocation, RevisionNumber,
-    expires_at,
+    ClaimContinuation, ClaimId, ClaimRequest, Claimed, GatedClaim, GroupRoom, Invocation,
+    RevisionNumber, expires_at,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_gateway_proto::identifiers::{AttemptRef, OpId, RegId};
@@ -171,12 +171,14 @@ pub(crate) fn room_args(room: Option<&GroupRoom>, args: ScriptArgs) -> ScriptArg
     let Some(room) = room else {
         return args.text(0);
     };
-    let args = args
-        .text(1)
-        .text(room.ends_at().map_or_else(String::new, |at| at.unix_micros().to_string()));
-    room.entries().fold(args.text(room.entries().len()), |args, (op, group, running)| {
-        args.text(op).text(group).text(running)
-    })
+    let args = args.text(1).text(
+        room.ends_at()
+            .map_or_else(String::new, |at| at.unix_micros().to_string()),
+    );
+    room.entries().fold(
+        args.text(room.entries().len()),
+        |args, (op, group, running)| args.text(op).text(group).text(running),
+    )
 }
 
 /// Whether `continuation` is the text the claim script hands out for the claim of `reg_id`: its registration, and

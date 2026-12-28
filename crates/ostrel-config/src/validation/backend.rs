@@ -176,7 +176,11 @@ fn check_shards(endpoints: &[SecretRef], report: &mut Report) {
         );
     }
     for (index, endpoint) in endpoints.iter().enumerate() {
-        if let Some(first) = endpoints[..index].iter().position(|earlier| earlier == endpoint) {
+        if let Some(first) = endpoints
+            .iter()
+            .take(index)
+            .position(|earlier| earlier == endpoint)
+        {
             report.push(
                 format!("backend.redis.shards[{index}].url"),
                 ViolationKind::Duplicate {

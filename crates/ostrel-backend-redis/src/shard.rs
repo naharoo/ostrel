@@ -4,9 +4,10 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    AdmissionPeek, ClaimId, ClaimRequest, Claimed, Confirmation, CreditDecision, CreditTaken, DispatchSpec, Expired,
-    ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, HoldState, LocalClaim, NewCall, PlacedAdmission,
-    Placement, QuotaReservation, QuotaTerms, ReservationRequestId, Reserved, SessionId, SlotHold, SlotHoldCursor,
+    AdmissionPeek, ClaimId, ClaimRequest, Claimed, Confirmation, CreditDecision, CreditTaken,
+    DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, HoldState,
+    LocalClaim, NewCall, PlacedAdmission, Placement, QuotaReservation, QuotaTerms,
+    ReservationRequestId, Reserved, SessionId, SlotHold, SlotHoldCursor,
 };
 use ostrel_backend::{BackendError, Result, ShardableBackend};
 use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, RegId};
@@ -24,7 +25,9 @@ use crate::ttl::ttl;
 
 fn unusable(what: &str) -> BackendError {
     BackendError::Invalid {
-        detail: format!("the {what} is unusable: it ends beyond the times the Backend holds exactly"),
+        detail: format!(
+            "the {what} is unusable: it ends beyond the times the Backend holds exactly"
+        ),
     }
 }
 
@@ -57,7 +60,9 @@ impl RedisBackend {
 
     async fn admitted_as<'c>(&self, c: &'c NewCall, mode: &str) -> Result<(Admitting<'c>, Value)> {
         let admitting = Admitting::new(c)?;
-        let reply = self.run(ScriptName::Admit, &admitting.args_in(mode)).await?;
+        let reply = self
+            .run(ScriptName::Admit, &admitting.args_in(mode))
+            .await?;
         Ok((admitting, reply))
     }
 }
@@ -259,13 +264,29 @@ impl ShardableBackend for RedisBackend {
         self.acknowledged(ScriptName::GiveCredit, args).await
     }
 
-    async fn spend_credits(&self, reg_id: &RegId, claim_id: &ClaimId, invocations: u32) -> Result<()> {
-        let args = ScriptArgs::new().text(reg_id).text(claim_id).text(invocations);
+    async fn spend_credits(
+        &self,
+        reg_id: &RegId,
+        claim_id: &ClaimId,
+        invocations: u32,
+    ) -> Result<()> {
+        let args = ScriptArgs::new()
+            .text(reg_id)
+            .text(claim_id)
+            .text(invocations);
         self.acknowledged(ScriptName::SpendCredits, args).await
     }
 
-    async fn settle_credits(&self, reg_id: &RegId, claim_id: &ClaimId, invocations: u32) -> Result<()> {
-        let args = ScriptArgs::new().text(reg_id).text(claim_id).text(invocations);
+    async fn settle_credits(
+        &self,
+        reg_id: &RegId,
+        claim_id: &ClaimId,
+        invocations: u32,
+    ) -> Result<()> {
+        let args = ScriptArgs::new()
+            .text(reg_id)
+            .text(claim_id)
+            .text(invocations);
         self.acknowledged(ScriptName::SettleCredits, args).await
     }
 
@@ -289,12 +310,19 @@ impl ShardableBackend for RedisBackend {
     ) -> Result<GatedDispatch> {
         let step = DispatchClaiming::new(*call, &d, &claim)?;
         let reply = self
-            .run(ScriptName::DispatchAndClaim, &step.args_gated(credit, Some(room)))
+            .run(
+                ScriptName::DispatchAndClaim,
+                &step.args_gated(credit, Some(room)),
+            )
             .await?;
         step.gated(reply)
     }
 
-    async fn claim_invocations_gated(&self, c: ClaimRequest, room: &GroupRoom) -> Result<GatedClaim> {
+    async fn claim_invocations_gated(
+        &self,
+        c: ClaimRequest,
+        room: &GroupRoom,
+    ) -> Result<GatedClaim> {
         let claiming = Claiming::new(&c)?;
         let reply = self
             .run(ScriptName::Claim, &claiming.args_in("claim", Some(room)))

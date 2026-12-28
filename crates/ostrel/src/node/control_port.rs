@@ -287,7 +287,9 @@ fn shards_read(
     shards: Option<Arc<dyn ShardReport>>,
 ) -> impl Fn(()) -> ReadFuture<Vec<ShardInfo>> + Send + Sync + 'static {
     move |()| {
-        let listed = shards.as_ref().map_or_else(Vec::new, |shards| shards.listing());
+        let listed = shards
+            .as_ref()
+            .map_or_else(Vec::new, |shards| shards.listing());
         Box::pin(async move { Ok(listed) })
     }
 }

@@ -33,13 +33,9 @@ fn listing(
 }
 
 #[tokio::test]
-async fn each_shard_is_shown_with_its_endpoint_its_slots_and_its_health_in_the_order_of_the_shards() {
-    let (app, queries) = listing(|| {
-        Ok(vec![
-            shard(0, 0, 511, true),
-            shard(1, 512, 1023, false),
-        ])
-    });
+async fn each_shard_is_shown_with_its_endpoint_its_slots_and_its_health_in_the_order_of_the_shards()
+{
+    let (app, queries) = listing(|| Ok(vec![shard(0, 0, 511, true), shard(1, 512, 1023, false)]));
 
     let (status, body) = get_json(app, PATH, &viewer_token()).await;
 

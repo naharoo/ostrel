@@ -832,7 +832,10 @@ fn shards_at(addresses: &[std::net::SocketAddr]) -> impl Fn(&str) -> Option<OsSt
         .map(|address| format!("redis://{address}/"))
         .collect();
     move |name| {
-        let index = name.strip_prefix("OSTREL_REDIS_SHARD_")?.parse::<usize>().ok()?;
+        let index = name
+            .strip_prefix("OSTREL_REDIS_SHARD_")?
+            .parse::<usize>()
+            .ok()?;
         urls.get(index).map(OsString::from)
     }
 }

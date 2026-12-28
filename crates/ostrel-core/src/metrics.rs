@@ -470,6 +470,29 @@ fn quota_reservations_reclaimed_counter(registry: &mut Registry) -> Counter {
     reclaimed
 }
 
+/// What a node counts of the health of its Backend: the calls that failed, by shard and kind, and whether each
+/// shard answered the last probe.
+fn backend_health(
+    registry: &mut Registry,
+) -> (
+    Family<MethodFailureLabels, Counter>,
+    Family<ShardLabels, Gauge>,
+) {
+    let errors = Family::default();
+    registry.register(
+        "ostrel_backend_errors",
+        "Backend method calls that failed",
+        errors.clone(),
+    );
+    let up = Family::<ShardLabels, Gauge>::default();
+    registry.register(
+        "ostrel_backend_shard_up",
+        "Whether a shard of the Backend answered this node's last probe (1) or did not (0)",
+        up.clone(),
+    );
+    (errors, up)
+}
+
 fn open_gauges(registry: &mut Registry) -> (Family<ListenerLabels, Gauge>, Gauge) {
     let connections = Family::<ListenerLabels, Gauge>::default();
     registry.register(
@@ -597,13 +620,7 @@ impl Metrics {
         let (dispatch_local, dispatch_remote) = dispatch_counters(&mut registry);
         let backend_requests =
             Family::new_with_constructor(request_duration_histogram as fn() -> DurationHistogram);
-        let backend_errors = Family::default();
-        let backend_shard_up = Family::<ShardLabels, Gauge>::default();
-        registry.register(
-            "ostrel_backend_shard_up",
-            "Whether a shard of the Backend answered this node's last probe (1) or did not (0)",
-            backend_shard_up.clone(),
-        );
+        let (backend_errors, backend_shard_up) = backend_health(&mut registry);
         let kms_requests = kms_counter(&mut registry);
         let registry_invalid_ops = registry_gauges(&mut registry, build);
         let quota_reservations_reclaimed = quota_reservations_reclaimed_counter(&mut registry);
@@ -633,11 +650,6 @@ impl Metrics {
             "ostrel_backend_requests_seconds",
             "Seconds a Backend method call took",
             backend_requests.clone(),
-        );
-        registry.register(
-            "ostrel_backend_errors",
-            "Backend method calls that failed",
-            backend_errors.clone(),
         );
         let reaper_claims = counters(
             &mut registry,

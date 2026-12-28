@@ -130,8 +130,13 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         if let Some((shard, mut held)) = self.held_claim(&order, &request).await? {
             self.reserve_credits_of(&request.reg_id, &request.claim_id, shard, request.max)
                 .await?;
-            self.settle_credits_of(&request.reg_id, &request.claim_id, shard, held.invocations.len())
-                .await;
+            self.settle_credits_of(
+                &request.reg_id,
+                &request.claim_id,
+                shard,
+                held.invocations.len(),
+            )
+            .await;
             held.continuation = held
                 .continuation
                 .map(|inner| tagged_continuation(shard, inner.as_str()))

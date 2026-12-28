@@ -105,9 +105,13 @@ pub enum SettingsError {
         #[source]
         source: Box<SettingsError>,
     },
-    #[error("backend.redis.mode sentinel names one primary and cannot serve several backend.redis.shards")]
+    #[error(
+        "backend.redis.mode sentinel names one primary and cannot serve several backend.redis.shards"
+    )]
     ShardsWithSentinel,
-    #[error("backend.redis names {count} endpoints where one server is served; open them as shards")]
+    #[error(
+        "backend.redis names {count} endpoints where one server is served; open them as shards"
+    )]
     SeveralShards { count: usize },
     #[error("backend.redis.mode sentinel needs backend.redis.sentinel")]
     SentinelSectionMissing,

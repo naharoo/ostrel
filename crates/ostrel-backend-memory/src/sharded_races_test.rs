@@ -48,7 +48,11 @@ impl Gated {
         self.shard(index).faults()
     }
 
-    pub(crate) fn call_in(&self, shard: u16, quotas: Vec<QuotaCheck>) -> ostrel_backend::types::NewCall {
+    pub(crate) fn call_in(
+        &self,
+        shard: u16,
+        quotas: Vec<QuotaCheck>,
+    ) -> ostrel_backend::types::NewCall {
         let first = self.map.slots_of(ShardIndex::new(shard)).unwrap().start;
         let mut call = new_call(&create(), ts(1_000_000));
         call.call_id = call.call_id.with_slot(Slot::new(first).unwrap());
@@ -811,7 +815,8 @@ mod credits {
     }
 
     #[tokio::test]
-    async fn a_claim_is_refused_up_front_while_the_shard_that_keeps_the_credits_is_down_and_starts_nothing() {
+    async fn a_claim_is_refused_up_front_while_the_shard_that_keeps_the_credits_is_down_and_starts_nothing()
+     {
         let rig = gated();
         let registration = Registration {
             lease_ttl: Duration::from_secs(3_600),
@@ -844,7 +849,11 @@ mod credits {
             .claim_invocations(claim_request(&registration, "claim-up-keeper", 5))
             .await
             .unwrap();
-        assert_eq!(claimed.invocations.len(), 1, "nothing was started by the refused claim");
+        assert_eq!(
+            claimed.invocations.len(),
+            1,
+            "nothing was started by the refused claim"
+        );
     }
 
     #[tokio::test]
@@ -879,6 +888,10 @@ mod credits {
             .unwrap();
 
         assert_eq!(claimed.invocations.len(), 1);
-        assert_eq!(free(&rig).await, before - 1, "the credits it asked for and did not use are given back");
+        assert_eq!(
+            free(&rig).await,
+            before - 1,
+            "the credits it asked for and did not use are given back"
+        );
     }
 }

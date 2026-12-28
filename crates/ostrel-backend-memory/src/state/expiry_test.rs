@@ -765,7 +765,14 @@ fn a_replay_of_a_live_claim_returns_its_entries_and_writes_nothing() {
     let entry = expiring_node_lease(&mut expiry);
     let id = claim_id("reaper-1");
     let ttl = Duration::from_micros(30);
-    claimed_by(&mut expiry, &id, ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    claimed_by(
+        &mut expiry,
+        &id,
+        ExpiryKind::NodeLease,
+        ts(10),
+        batch(5),
+        ts(40),
+    );
 
     let replayed = expiry.replay(&id, ExpiryKind::NodeLease, ts(20), batch(5), ttl);
 
@@ -811,7 +818,14 @@ fn a_replay_of_a_claim_whose_hold_lapsed_answers_none() {
     let mut expiry = ExpiryState::default();
     expiring_node_lease(&mut expiry);
     let id = claim_id("reaper-1");
-    claimed_by(&mut expiry, &id, ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    claimed_by(
+        &mut expiry,
+        &id,
+        ExpiryKind::NodeLease,
+        ts(10),
+        batch(5),
+        ts(40),
+    );
 
     let replayed = expiry.replay(
         &id,
@@ -829,7 +843,14 @@ fn a_replay_with_another_batch_or_claim_ttl_is_refused_and_a_claim_of_another_ki
     let mut expiry = ExpiryState::default();
     expiring_node_lease(&mut expiry);
     let id = claim_id("reaper-1");
-    claimed_by(&mut expiry, &id, ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    claimed_by(
+        &mut expiry,
+        &id,
+        ExpiryKind::NodeLease,
+        ts(10),
+        batch(5),
+        ts(40),
+    );
     let ttl = Duration::from_micros(30);
 
     assert_eq!(

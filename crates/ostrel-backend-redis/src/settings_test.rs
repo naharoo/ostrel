@@ -88,10 +88,11 @@ fn sharded_config(count: usize) -> RedisConfig {
 }
 
 fn shard_urls(urls: &[&str]) -> FakeSecrets {
-    urls.iter().enumerate().fold(
-        FakeSecrets::default(),
-        |secrets, (n, url)| secrets.with_env(&format!("SHARD_{n}"), url),
-    )
+    urls.iter()
+        .enumerate()
+        .fold(FakeSecrets::default(), |secrets, (n, url)| {
+            secrets.with_env(&format!("SHARD_{n}"), url)
+        })
 }
 
 fn shards_from_config(
@@ -123,7 +124,11 @@ fn each_endpoint_gives_the_settings_of_one_shard_in_order_with_the_shared_option
         pool_size: 4,
         ..sharded_config(3)
     };
-    let secrets = shard_urls(&["redis://redis-a:6379", "redis://redis-b:6380", "redis://redis-c"]);
+    let secrets = shard_urls(&[
+        "redis://redis-a:6379",
+        "redis://redis-b:6380",
+        "redis://redis-c",
+    ]);
 
     let settings = shards_from_config(&config, &secrets).unwrap();
 
@@ -161,10 +166,17 @@ fn an_empty_endpoint_list_is_refused() {
 
 #[test]
 fn two_endpoints_that_resolve_to_one_url_are_refused_naming_both() {
-    let secrets = shard_urls(&["redis://redis-a:6379", "redis://redis-b:6379", "redis://redis-a:6379"]);
+    let secrets = shard_urls(&[
+        "redis://redis-a:6379",
+        "redis://redis-b:6379",
+        "redis://redis-a:6379",
+    ]);
     assert_eq!(
         shards_from_config(&sharded_config(3), &secrets).unwrap_err(),
-        SettingsError::DuplicateShard { first: 0, second: 2 }
+        SettingsError::DuplicateShard {
+            first: 0,
+            second: 2
+        }
     );
 }
 

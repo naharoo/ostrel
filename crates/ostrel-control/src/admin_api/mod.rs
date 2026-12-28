@@ -20,7 +20,6 @@ mod listeners;
 mod login;
 mod mcp_gate;
 mod nodes;
-mod shards;
 mod ops;
 mod path;
 mod payload;
@@ -31,6 +30,7 @@ mod registrations;
 mod request;
 mod response;
 mod revisions;
+mod shards;
 mod writes;
 
 #[cfg(test)]

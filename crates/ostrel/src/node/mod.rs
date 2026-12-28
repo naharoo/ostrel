@@ -101,10 +101,10 @@ use self::key_sets::warmed_key_sets;
 use self::metered_backend::MeteredBackend;
 use self::payload_seal::{PayloadSealUnavailable, payload_seal};
 use self::readiness::{Readiness, ReadinessCheck};
-use self::shard_view::ShardReport;
 use self::serving::{
     BindFailed, CONTROL_AND_OPS_STREAM_LIMIT, Connections, ListenFailed, Transport, serve_port,
 };
+use self::shard_view::ShardReport;
 use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};

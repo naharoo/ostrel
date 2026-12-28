@@ -39,7 +39,11 @@ impl From<ShardInfo> for ShardBody {
             endpoint,
             first_slot,
             last_slot,
-            health: if reachable { "reachable" } else { "unreachable" },
+            health: if reachable {
+                "reachable"
+            } else {
+                "unreachable"
+            },
         }
     }
 }

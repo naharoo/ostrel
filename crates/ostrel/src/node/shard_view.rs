@@ -30,10 +30,8 @@ pub struct ShardView<B> {
 /// A [`ShardView`] without the type of its shards.
 pub trait ShardReport: Send + Sync {
     /// Asks every shard for its time, records which answered, and says whether any did.
-    fn probe<'a>(
-        &'a self,
-        metrics: &'a Metrics,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+    fn probe<'a>(&'a self, metrics: &'a Metrics)
+    -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
     /// Every shard in the order of its index, as last probed.
     fn listing(&self) -> Vec<ShardInfo>;

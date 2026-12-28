@@ -78,9 +78,11 @@ impl ClusterConfig {
         if let Some(redis) = &self.backend.redis {
             match redis.endpoints.as_slice() {
                 [url] => candidates.push(("backend.redis.url".to_owned(), Some(url))),
-                shards => candidates.extend(shards.iter().enumerate().map(|(index, url)| {
-                    (format!("backend.redis.shards[{index}].url"), Some(url))
-                })),
+                shards => {
+                    candidates.extend(shards.iter().enumerate().map(|(index, url)| {
+                        (format!("backend.redis.shards[{index}].url"), Some(url))
+                    }))
+                }
             }
             let sentinel_password = redis
                 .sentinel

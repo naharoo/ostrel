@@ -449,9 +449,15 @@ fn lose_limited_step_answers_loses_only_the_answers_of_limited_steps() {
     let faults = Faults::default();
     faults.lose_limited_step_answers(1);
 
-    assert!(!faults.take_lost_step_answer(false), "an unlimited step keeps its answer");
+    assert!(
+        !faults.take_lost_step_answer(false),
+        "an unlimited step keeps its answer"
+    );
     assert!(faults.take_lost_step_answer(true));
-    assert!(!faults.take_lost_step_answer(true), "one answer was to be lost");
+    assert!(
+        !faults.take_lost_step_answer(true),
+        "one answer was to be lost"
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use ostrel_backend::types::{
-    ClaimId, CreditDecision, DispatchSpec, DispatchedClaim, GatedDispatch, GroupRoom, LocalClaim, NotClaimed,
-    Transition,
+    ClaimId, CreditDecision, DispatchSpec, DispatchedClaim, GatedDispatch, GroupRoom, LocalClaim,
+    NotClaimed, Transition,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_gateway_proto::identifiers::CallId;
