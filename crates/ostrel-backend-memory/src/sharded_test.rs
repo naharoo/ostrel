@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    Admission, AttemptResult, CallFilter, CallSelector, CallSummary, CancelRequest, CancelResult,
+    Admission, AttemptResult, CallFilter, DispatchedClaim, LocalClaim, NotClaimed, CallSelector, CallSummary, CancelRequest, CancelResult,
     Channel, ClaimId, Claimed, Completion, Deregistration, Event, EventStream, ExpiryId,
     ExpiryKind, ExpirySubject, LeaseState, NewCall, Next, NodeInfo, Page, Paged, QueueGroup,
     RegFilter, RegRenewal, Registration, SamplerLease, Transition, WaitAnswer, WaitEntry,
@@ -825,4 +825,126 @@ mod quotas_across_shards {
             }
         );
     }
+}
+
+fn local_claim(registration: &Registration, claim_id: &str) -> LocalClaim {
+    LocalClaim {
+        claim_id: ClaimId::try_from(claim_id).unwrap(),
+        reg_id: registration.reg_id,
+        session_id: registration.session_id.clone(),
+        node_id: registration.node_id,
+        lease_ttl: crate::state::test_support::LEASE_TTL,
+    }
+}
+
+impl Rig {
+    async fn combined(
+        &self,
+        call: &CallId,
+        registration: &Registration,
+        claim_id: &str,
+    ) -> DispatchedClaim {
+        self.router
+            .dispatch_and_claim(
+                call,
+                dispatch_to("workers", ts(QUEUE_EXPIRES_AT)),
+                local_claim(registration, claim_id),
+            )
+            .await
+            .unwrap()
+    }
+}
+
+fn because(answer: DispatchedClaim) -> NotClaimed {
+    match answer {
+        DispatchedClaim::Dispatched { because, .. } => because,
+        DispatchedClaim::Claimed { .. } => panic!("the step claimed the call"),
+    }
+}
+
+fn is_claimed(answer: &DispatchedClaim) -> bool {
+    matches!(answer, DispatchedClaim::Claimed { .. })
+}
+
+#[tokio::test]
+async fn the_credits_of_a_registration_are_not_exceeded_by_steps_that_land_on_different_shards() {
+    let rig = rig(4);
+    let registration = workers();
+    rig.router.register(registration.clone()).await.unwrap();
+    let mut calls = Vec::new();
+    for shard in 0..4 {
+        calls.push(rig.admit_in(shard).await);
+    }
+
+    let mut answers = Vec::new();
+    for (at, call) in calls.iter().enumerate() {
+        answers.push(rig.combined(call, &registration, &format!("claim-{at}")).await);
+    }
+
+    let claimed = answers.iter().filter(|answer| is_claimed(answer)).count();
+    assert_eq!(claimed, 3, "the registration advertised three credits");
+    let refused: Vec<NotClaimed> = answers
+        .into_iter()
+        .filter(|answer| !is_claimed(answer))
+        .map(because)
+        .collect();
+    assert_eq!(refused, vec![NotClaimed::NoCredits]);
+}
+
+#[tokio::test]
+async fn a_step_that_claims_nothing_keeps_the_credit_it_was_given_on_every_shard() {
+    let rig = rig(4);
+    let registration = workers();
+    rig.router.register(registration.clone()).await.unwrap();
+    let mut queued = Vec::new();
+    for shard in 0..4 {
+        let id = rig.admit_in(shard).await;
+        let moved = rig
+            .router
+            .dispatch(&id, dispatch_to("elsewhere", ts(QUEUE_EXPIRES_AT)))
+            .await
+            .unwrap();
+        assert!(matches!(moved, Transition::Applied(_)));
+        queued.push(id);
+    }
+
+    for (at, call) in queued.iter().enumerate() {
+        let answer = rig.combined(call, &registration, &format!("stale-{at}")).await;
+        assert_eq!(because(answer), NotClaimed::CallNotAdmitted);
+    }
+    let mut claimed = 0;
+    for shard in 0..4 {
+        let call = rig.admit_in(shard).await;
+        let answer = rig.combined(&call, &registration, &format!("real-{shard}")).await;
+        claimed += usize::from(is_claimed(&answer));
+    }
+
+    assert_eq!(claimed, 3);
+}
+
+#[tokio::test]
+async fn the_free_credits_count_what_claims_on_every_shard_used() {
+    let rig = rig(4);
+    let registration = workers();
+    rig.router.register(registration.clone()).await.unwrap();
+    let stepped = rig.admit_in(1).await;
+    let _unclaimed = rig.queue_in(2).await;
+    let key = (create(), registration.group.clone());
+    assert!(is_claimed(&rig.combined(&stepped, &registration, "step-1").await));
+
+    let claimed = rig
+        .router
+        .claim_invocations(claim_request(&registration, "claim-1", 1))
+        .await
+        .unwrap();
+    let counts = rig.router.cluster_counts().await.unwrap();
+    let members = rig
+        .router
+        .members(&create(), &registration.node_id)
+        .await
+        .unwrap();
+
+    assert_eq!(claimed.invocations.len(), 1);
+    assert_eq!(counts.free_credits.get(&key), Some(&1));
+    assert_eq!(members[0].advertised_credits, 3, "advertised credits are what the node last said");
 }
