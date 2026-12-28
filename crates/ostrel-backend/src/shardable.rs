@@ -113,8 +113,10 @@ pub trait ShardableBackend: Backend {
     async fn group_running(&self, op: &OpId, group: &GroupName) -> Result<u32>;
 
     /// On the shard that enforces the group limit of `op` in `group`: takes the lock that lets one claim at a time
-    /// start limited attempts of it, for `lease` on the clock of this shard. Taking it again as the holder attaches;
-    /// a lock another holder has, whose lease has not lapsed, is refused (`false`).
+    /// start limited attempts of it, for `lease` on the clock of this shard. `holder` is the token of one send of a
+    /// claim, never the claim id, so that a resend neither takes nor frees the lock of a send whose step is still
+    /// on its way. Taking it again as the holder attaches; a lock another holder has, whose lease has not lapsed, is
+    /// refused (`false`).
     async fn lock_group(
         &self,
         op: &OpId,

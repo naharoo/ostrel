@@ -41,7 +41,6 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     pub(super) async fn room_for(
         &self,
         claiming: ShardIndex,
-        holder: &ClaimId,
         wanting: &[(OpId, GroupName)],
     ) -> Result<(GroupRoom, Locked)> {
         let begun = self.at(claiming)?.now().await?;
@@ -49,15 +48,16 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             expires_at(begun, ROOM_VALIDITY).map_err(|error| BackendError::Internal {
                 source: error.into(),
             })?;
+        let token = ClaimId::generate();
         let mut room = GroupRoom::default().good_until(good_until);
         let mut locked = Locked {
-            holder: holder.clone(),
+            holder: token.clone(),
             held: Vec::with_capacity(wanting.len()),
         };
         for (op, group) in wanting {
             let enforcing = self.at(self.shard_of_group_limit(op, group))?;
             let running = match enforcing
-                .lock_group(op, group, holder, RESERVATION_LEASE)
+                .lock_group(op, group, &locked.holder, RESERVATION_LEASE)
                 .await
             {
                 Ok(true) => {
@@ -136,7 +136,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         }
         let mut wanting = wanting;
         for _ in 0..ROOM_ATTEMPTS {
-            let (room, locked) = self.room_for(shard, &request.claim_id, &wanting).await?;
+            let (room, locked) = self.room_for(shard, &wanting).await?;
             let answer = on.claim_invocations_gated(request.clone(), &room).await;
             self.unlock_unless_unknown(&locked, &answer).await;
             let GatedClaim {

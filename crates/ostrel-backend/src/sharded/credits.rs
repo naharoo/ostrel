@@ -88,7 +88,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         };
         for _ in 0..ROOM_ATTEMPTS {
             let (room, locked) = self
-                .room_for(owner_index, &claim.claim_id, &[(op.clone(), group.clone())])
+                .room_for(owner_index, &[(op.clone(), group.clone())])
                 .await?;
             let answer = owner
                 .dispatch_and_claim_gated(call, d.clone(), claim.clone(), credit, &room)
