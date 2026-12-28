@@ -538,3 +538,50 @@ fn a_listen_url_and_connections_beside_enabled_notifications_are_valid() {
     ));
     assert_eq!(violations(&config), []);
 }
+
+#[test]
+fn redis_refuses_an_empty_shard_list() {
+    let config = redis_backend(redis("shards: []"));
+    assert_eq!(
+        violations(&config),
+        violation("backend.redis.shards", ViolationKind::Empty)
+    );
+}
+
+#[test]
+fn redis_refuses_a_shard_named_twice_by_the_same_reference() {
+    let config = redis_backend(redis(
+        "shards: [{ url_env: A }, { url_env: B }, { url_env: A }]",
+    ));
+    assert_eq!(
+        violations(&config),
+        violation(
+            "backend.redis.shards[2].url",
+            ViolationKind::Duplicate {
+                first_key: "backend.redis.shards[0].url".to_owned()
+            }
+        )
+    );
+}
+
+#[test]
+fn redis_an_env_and_a_file_reference_are_two_endpoints() {
+    let config = redis_backend(redis("shards: [{ url_env: A }, { url_file: A }]"));
+    assert_eq!(violations(&config), []);
+}
+
+#[test]
+fn redis_accepts_as_many_shards_as_there_are_slots_and_refuses_one_more() {
+    let list = |count: usize| {
+        let shards: Vec<String> = (0..count).map(|n| format!("{{ url_env: S{n} }}")).collect();
+        redis(&format!("shards: [{}]", shards.join(", ")))
+    };
+    assert_eq!(violations(&redis_backend(list(1024))), []);
+    assert_eq!(
+        violations(&redis_backend(list(1025))),
+        violation(
+            "backend.redis.shards",
+            ViolationKind::TooLarge { limit: 1024 }
+        )
+    );
+}

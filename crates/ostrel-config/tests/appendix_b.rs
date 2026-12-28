@@ -65,7 +65,10 @@ fn appendix_b_backend_is_sentinel_redis_with_tls() {
     let config = appendix_b().unwrap();
     assert_eq!(config.backend.kind, BackendKind::Redis);
     let redis = config.backend.redis.expect("redis section");
-    assert_eq!(redis.url, SecretRef::Env("OSTREL_REDIS_URL".to_owned()));
+    assert_eq!(
+        redis.endpoints,
+        vec![SecretRef::Env("OSTREL_REDIS_URL".to_owned())]
+    );
     assert_eq!(redis.mode, RedisMode::Sentinel);
     let sentinel = redis.sentinel.expect("sentinel section");
     assert_eq!(sentinel.master_name, "ostrel");

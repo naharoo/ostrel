@@ -654,3 +654,22 @@ fn secret_references_hold_no_postgres_listen_url_when_none_is_set() {
         .collect();
     assert_eq!(keys, ["backend.postgres.url"]);
 }
+
+#[test]
+fn secret_references_name_each_shard_by_its_place_in_the_list() {
+    let mut config = crate::test_support::valid_config();
+    config.backend.kind = crate::BackendKind::Redis;
+    config.backend.redis = Some(crate::test_support::parse_section(
+        "shards:\n  - url_env: A\n  - url_file: /run/b\n",
+    ));
+    let keys: Vec<String> = config
+        .secret_references()
+        .into_iter()
+        .map(|named| named.key)
+        .filter(|key| key.starts_with("backend.redis"))
+        .collect();
+    assert_eq!(
+        keys,
+        ["backend.redis.shards[0].url", "backend.redis.shards[1].url"]
+    );
+}
