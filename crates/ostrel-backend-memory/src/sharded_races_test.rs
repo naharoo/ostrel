@@ -762,6 +762,15 @@ mod group_lock {
             let request = request.clone();
             async move { rig.router.claim_invocations(request).await }
         });
+        let claim_id = ClaimId::try_from("claim-b").unwrap();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while rig.router.sends_on_their_way(&claim_id) < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the resend is waiting for the first send");
+        assert!(!resent.is_finished(), "the resend waits for the first send");
         on_its_way.release();
         let first = first.await.unwrap().unwrap();
         let resent = resent.await.unwrap().unwrap();

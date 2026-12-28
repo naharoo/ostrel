@@ -168,6 +168,19 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         }
     }
 
+    /// How many sends of the claim id this router has on their way, the one that holds the turn and those waiting
+    /// for it.
+    #[cfg(feature = "conformance")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn sends_on_their_way(&self, claim_id: &ClaimId) -> usize {
+        self.making
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(claim_id)
+            .map_or(0, |making| making.sends)
+    }
+
     /// A router over the same shards that remembers nothing of this one: another node of the deployment, or this
     /// node after a restart.
     #[cfg(feature = "conformance")]
@@ -230,9 +243,8 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     }
 
     /// Marks the claim id as being made by this router until the returned guard drops. A claim sent again while its
-    /// first send is still on its way is refused: that send may yet land on a shard the resend would pass, and an id
-    /// never holds entries on two shards.
-    /// Waits for the sends of the claim id that are on their way before it, then holds the turn until dropped.
+    /// first send is still on its way waits for it: that send may yet land on a shard the resend would pass, and an
+    /// id never holds entries on two shards.
     async fn making_claim(&self, claim_id: &ClaimId) -> MakingClaim<'_> {
         let queue = {
             let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
