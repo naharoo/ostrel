@@ -63,6 +63,14 @@ impl<B: ShardableBackend> ShardedBackend<B> {
     }
 
     /// The ops of `ops` that have a call, on any shard, that is not terminal.
+    /// Whether `package` has revisions at `expect_seq`: only then is the use of its ops what decides a deletion,
+    /// as a moved sequence, a contract deleted already and an unknown one are answered by the home shard first.
+    async fn contract_stands_at(&self, package: &ContractPackage, expect_seq: Seq) -> Result<bool> {
+        let home = self.home()?;
+        Ok(home.contracts(expect_seq).await?.seq == expect_seq
+            && !home.revisions(package).await?.is_empty())
+    }
+
     async fn ops_with_live_calls(&self, ops: &BTreeSet<OpId>) -> Result<BTreeSet<OpId>> {
         let mut busy = BTreeSet::new();
         for op in ops {
@@ -252,7 +260,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
     ) -> Result<ContractDeletion> {
         if !self.only_shard() {
             let busy = self.ops_with_live_calls(ops).await?;
-            if !busy.is_empty() && self.home()?.contracts(expect_seq).await?.seq == expect_seq {
+            if !busy.is_empty() && self.contract_stands_at(package, expect_seq).await? {
                 return Ok(ContractDeletion::InUse { ops: busy });
             }
         }
