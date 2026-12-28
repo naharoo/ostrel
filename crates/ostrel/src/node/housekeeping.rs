@@ -8,7 +8,10 @@ use ostrel_core::armed_waits::{BACKEND_PROBE_LABEL, announced};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_values::NodeId;
 
+use ostrel_core::metrics::Metrics;
+
 use super::readiness::{BACKEND_FRESHNESS, Readiness, ReadinessCheck};
+use super::shard_view::{self, ShardReport};
 
 /// How often a node on the in-memory Backend repeats that it is the only replica that Backend can serve.
 pub const SINGLE_REPLICA_WARNING_INTERVAL: Duration = Duration::from_mins(10);
@@ -57,6 +60,25 @@ pub async fn probe_backend(
     let mut stop = std::pin::pin!(stop);
     loop {
         if let Err(error) = probe_once(backend, readiness).await {
+            tracing::warn!(%error, "the backend did not answer this node's probe");
+        }
+        tokio::select! {
+            () = &mut stop => return,
+            () = announced(&BACKEND_PROBE_LABEL, wait_on(readiness.clock(), BACKEND_PROBE_INTERVAL)) => {}
+        }
+    }
+}
+
+/// Probes every shard of a sharded Backend every interval, which keeps the node ready while any shard answers.
+pub async fn probe_shards(
+    shards: &dyn ShardReport,
+    metrics: &Metrics,
+    readiness: &Readiness,
+    stop: impl Future<Output = ()>,
+) {
+    let mut stop = std::pin::pin!(stop);
+    loop {
+        if let Err(error) = shard_view::probe_shards_once(shards, metrics, readiness).await {
             tracing::warn!(%error, "the backend did not answer this node's probe");
         }
         tokio::select! {

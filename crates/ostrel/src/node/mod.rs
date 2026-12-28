@@ -101,6 +101,7 @@ use self::key_sets::warmed_key_sets;
 use self::metered_backend::MeteredBackend;
 use self::payload_seal::{PayloadSealUnavailable, payload_seal};
 use self::readiness::{Readiness, ReadinessCheck};
+use self::shard_view::ShardReport;
 use self::serving::{
     BindFailed, CONTROL_AND_OPS_STREAM_LIMIT, Connections, ListenFailed, Transport, serve_port,
 };
@@ -293,6 +294,7 @@ async fn starting(
     let opened = start
         .open_backend(&config.backend, node_started::retention(&config), secrets)
         .await?;
+    let opened_shards = opened.shards;
     let unmeasured: &'static dyn Backend = Box::leak(decorate(opened.backend));
     check_layout(unmeasured.layout_version().await?)?;
     unless_asked_to_stop!(checkpoints, StartStep::Lease);
@@ -365,7 +367,12 @@ async fn starting(
     ));
     taken.lease(lease);
     lease.renew().await?;
-    housekeeping::probe_once(backend, &readiness).await?;
+    match &opened_shards {
+        Some(shards) => {
+            shard_view::probe_shards_once(shards.as_ref(), &metrics, &readiness).await?;
+        }
+        None => housekeeping::probe_once(backend, &readiness).await?,
+    }
     let sampled_metrics: &'static Metrics = Box::leak(Box::new(Arc::clone(&metrics)));
     let cluster_sampler: &'static ClusterSampler<'static> = Box::leak(Box::new(
         ClusterSampler::new(backend, clock.local(), node_id, sampled_metrics),
@@ -424,6 +431,7 @@ async fn starting(
         readiness: Arc::clone(&readiness),
         node_id,
         kind: opened.kind,
+        shards: opened_shards.clone(),
         stop: switch.stopper(),
         metrics: Arc::clone(&metrics),
         cluster_sampler,
@@ -496,6 +504,7 @@ async fn starting(
                 client_auth: client.as_ref().map(|client| Arc::clone(&client.auth)),
                 seal: Arc::clone(&seal),
                 node_id,
+                shards: opened_shards.clone(),
             },
         );
         let mcp = mcp_mount::mcp_routes(mcp_mount::Mount {
@@ -857,6 +866,8 @@ struct Loops<'a> {
     readiness: Arc<Readiness>,
     node_id: NodeId,
     kind: BackendKind,
+    /// The shards of a sharded Backend, which the readiness probe asks one by one.
+    shards: Option<Arc<dyn ShardReport>>,
     stop: Stopper,
     metrics: Arc<Metrics>,
     /// The sampler the node's first sample was taken by, so that the deadline of what it showed is kept.
@@ -866,6 +877,22 @@ struct Loops<'a> {
     draws: Draws,
     /// Where the stops the Backend announces to this node are handed to the Sessions it serves.
     stops: StopNotices,
+}
+
+/// Probes the Backend until `stop`: as one Backend, or shard by shard when it is sharded.
+async fn probe_the_backend(
+    backend: &'static dyn Backend,
+    shards: Option<Arc<dyn ShardReport>>,
+    metrics: &Metrics,
+    readiness: &Readiness,
+    stop: impl Future<Output = ()>,
+) {
+    match shards {
+        Some(shards) => {
+            housekeeping::probe_shards(shards.as_ref(), metrics, readiness, stop).await;
+        }
+        None => housekeeping::probe_backend(backend, readiness, stop).await,
+    }
 }
 
 /// Serves the waiting calls until `stop`, following the Backend's notifications only if it publishes any.
@@ -917,6 +944,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         readiness,
         node_id,
         kind,
+        shards,
         stop,
         metrics,
         cluster_sampler,
@@ -983,7 +1011,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
             stop.clone().signal()
         ),
         follow_stop_notices(backend, clock, node_id, &stops, config, stop.clone()),
-        housekeeping::probe_backend(backend, &readiness, stop.clone().signal()),
+        probe_the_backend(backend, shards, &metrics, &readiness, stop.clone().signal()),
         single_replica_warning(kind, clock.local(), node_id, stop.clone().signal()),
     );
 }

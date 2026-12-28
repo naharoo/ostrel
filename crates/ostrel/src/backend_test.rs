@@ -815,3 +815,83 @@ fn a_postgres_whose_schema_is_not_an_identifier_is_refused() {
         "the backend settings are unusable: backend.postgres.schema \"not an identifier\" is not a plain identifier: it is 1 to 63 bytes, begins with a lowercase letter or an underscore, holds only lowercase letters, digits and underscores, and does not begin with pg_"
     );
 }
+
+/// Several Redis endpoints, each read from a variable of its own.
+fn sharded_redis(count: usize) -> RedisConfig {
+    RedisConfig {
+        endpoints: (0..count)
+            .map(|n| SecretRef::Env(format!("OSTREL_REDIS_SHARD_{n}")))
+            .collect(),
+        ..redis_config()
+    }
+}
+
+fn shards_at(addresses: &[std::net::SocketAddr]) -> impl Fn(&str) -> Option<OsString> + use<> {
+    let urls: Vec<String> = addresses
+        .iter()
+        .map(|address| format!("redis://{address}/"))
+        .collect();
+    move |name| {
+        let index = name.strip_prefix("OSTREL_REDIS_SHARD_")?.parse::<usize>().ok()?;
+        urls.get(index).map(OsString::from)
+    }
+}
+
+#[tokio::test]
+async fn a_shard_nothing_listens_on_cannot_be_reached_and_is_named_by_its_index() {
+    let (_held_0, first) = crate::test_support::refusing();
+    let (_held_1, second) = crate::test_support::refusing();
+    let env = shards_at(&[first, second]);
+    let secrets = SecretSource {
+        env_var: &env,
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+    let config = BackendConfig {
+        redis: Some(sharded_redis(2)),
+        ..redis()
+    };
+
+    let error = open(&config, &secrets)
+        .await
+        .err()
+        .expect("nothing listens there");
+
+    assert!(
+        error
+            .to_string()
+            .starts_with("shard 0 of the backend cannot be reached: cannot connect to Redis: "),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn several_endpoints_that_name_one_server_are_refused_before_a_connection_is_tried() {
+    let env = |name: &str| {
+        name.starts_with("OSTREL_REDIS_SHARD_")
+            .then(|| OsString::from("redis://redis.invalid:6379/"))
+    };
+    let secrets = SecretSource {
+        env_var: &env,
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+    let config = BackendConfig {
+        redis: Some(sharded_redis(2)),
+        ..redis()
+    };
+
+    let error = open(&config, &secrets)
+        .await
+        .err()
+        .expect("two endpoints are one server");
+
+    assert!(
+        error.to_string().contains("backend.redis.shards"),
+        "{error}"
+    );
+}
+
+#[test]
+fn one_endpoint_is_one_backend_and_several_are_sharded() {
+    assert_eq!(shard_count_of(&redis_config()), 1);
+    assert_eq!(shard_count_of(&sharded_redis(4)), 4);
+}

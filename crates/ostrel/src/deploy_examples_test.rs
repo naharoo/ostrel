@@ -239,7 +239,7 @@ fn the_config_names_the_secrets_the_node_reads_and_the_secret_template_holds_the
     assert_eq!(
         held,
         BTreeSet::from([
-            variable(&redis.url),
+            variable(&redis.endpoints[0]),
             signing_keys,
             variable(cookie_key),
             variable(client_secret)
