@@ -511,7 +511,11 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
         let home = self.map.home_shard();
         let mut groups = self.home()?.members(op, asker).await?;
         for shard in self.map.shards().filter(|shard| *shard != home) {
-            for info in self.at(shard)?.members(op, asker).await? {
+            let Some(infos) = skipping_unreachable(self.at(shard)?.members(op, asker).await)?
+            else {
+                continue;
+            };
+            for info in infos {
                 if let Some(group) = groups.iter_mut().find(|held| held.group == info.group) {
                     group.running_attempts += info.running_attempts;
                 }
