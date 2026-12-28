@@ -87,6 +87,15 @@ impl<B: Backend> FaultyBackend<B> {
         }
     }
 
+    fn answer_unless_lost<T>(&self, room: &GroupRoom, answer: T) -> Result<T> {
+        if self.faults.take_lost_step_answer(!room.is_empty()) {
+            return Err(BackendError::Ambiguous {
+                source: Box::new(InjectedFault::AnswerLost),
+            });
+        }
+        Ok(answer)
+    }
+
     async fn deliver_claim<T, Call, Reply>(&self, call: Call) -> Result<T>
     where
         T: Default,
@@ -540,11 +549,13 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
         credit: Option<CreditDecision>,
         room: &GroupRoom,
     ) -> Result<GatedDispatch> {
-        self.deliver(|| {
-            self.inner
-                .dispatch_and_claim_gated(call, d.clone(), claim.clone(), credit, room)
-        })
-        .await
+        let answer = self
+            .deliver(|| {
+                self.inner
+                    .dispatch_and_claim_gated(call, d.clone(), claim.clone(), credit, room)
+            })
+            .await?;
+        self.answer_unless_lost(room, answer)
     }
 
     async fn claim_invocations_gated(
@@ -552,8 +563,10 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
         c: ClaimRequest,
         room: &GroupRoom,
     ) -> Result<GatedClaim> {
-        self.deliver_claim(|| self.inner.claim_invocations_gated(c.clone(), room))
-            .await
+        let answer = self
+            .deliver_claim(|| self.inner.claim_invocations_gated(c.clone(), room))
+            .await?;
+        self.answer_unless_lost(room, answer)
     }
 
     async fn group_running(&self, op: &OpId, group: &GroupName) -> Result<u32> {

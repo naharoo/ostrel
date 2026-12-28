@@ -4,6 +4,7 @@ use std::num::NonZeroU32;
 use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, RegId};
 
 use super::ShardedBackend;
+use super::group_limits::ROOM_ATTEMPTS;
 use super::routes::slot_of_key;
 use crate::types::{
     ClaimId, Claimed, ClusterCounts, CreditDecision, CreditTaken, DispatchSpec, DispatchedClaim,
@@ -36,20 +37,19 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             return owner.dispatch_and_claim(call, d, claim).await;
         }
         let keeping = self.at(keeper)?;
-        let credit = if keeper == owner_index {
-            None
+        let (credit, took_it) = if keeper == owner_index {
+            (None, false)
         } else {
-            Some(
-                match keeping
-                    .take_credit(&claim.reg_id, &claim.session_id, &claim.claim_id)
-                    .await?
-                {
-                    CreditTaken::Taken => CreditDecision::Granted,
-                    CreditTaken::NoCredits | CreditTaken::RegistrationNotLive => {
-                        CreditDecision::Exhausted
-                    }
-                },
-            )
+            match keeping
+                .take_credit(&claim.reg_id, &claim.session_id, &claim.claim_id)
+                .await?
+            {
+                CreditTaken::Taken => (Some(CreditDecision::Granted), true),
+                CreditTaken::Held => (Some(CreditDecision::Granted), false),
+                CreditTaken::NoCredits | CreditTaken::RegistrationNotLive => {
+                    (Some(CreditDecision::Exhausted), false)
+                }
+            }
         };
         let reg_id = claim.reg_id;
         let claim_id = claim.claim_id.clone();
@@ -58,7 +58,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             .await;
         let claimed = matches!(answer, Ok(DispatchedClaim::Claimed { .. }));
         let unknown = matches!(&answer, Err(error) if !error.proves_not_executed());
-        if credit == Some(CreditDecision::Granted) && !claimed && !unknown {
+        if took_it && !claimed && !unknown {
             keeping.give_credit(&reg_id, &claim_id).await?;
         }
         answer
@@ -73,7 +73,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         credit: Option<CreditDecision>,
     ) -> Result<DispatchedClaim> {
         let owner = self.at(owner_index)?;
-        let (op, group) = match owner
+        let (mut op, mut group) = match owner
             .dispatch_and_claim_gated(
                 call,
                 d.clone(),
@@ -86,22 +86,31 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             GatedDispatch::Answered(answer) => return Ok(*answer),
             GatedDispatch::Wanting { op, group } => (op, group),
         };
-        let (room, locked) = self
-            .room_for(owner_index, &claim.claim_id, &[(op, group)])
-            .await?;
-        let answer = owner
-            .dispatch_and_claim_gated(call, d.clone(), claim.clone(), credit, &room)
-            .await;
-        self.unlock(&locked).await;
-        match answer? {
-            GatedDispatch::Answered(answer) => Ok(*answer),
-            GatedDispatch::Wanting { .. } => Err(BackendError::Internal {
-                source: format!(
-                    "the shard of call {call} asked for room again after it was given it"
-                )
-                .into(),
-            }),
+        for _ in 0..ROOM_ATTEMPTS {
+            let (room, locked) = self
+                .room_for(owner_index, &claim.claim_id, &[(op.clone(), group.clone())])
+                .await?;
+            let answer = owner
+                .dispatch_and_claim_gated(call, d.clone(), claim.clone(), credit, &room)
+                .await;
+            self.unlock_unless_unknown(&locked, &answer).await;
+            match answer? {
+                GatedDispatch::Answered(answer) => return Ok(*answer),
+                GatedDispatch::Wanting {
+                    op: wanted,
+                    group: in_group,
+                } => {
+                    op = wanted;
+                    group = in_group;
+                }
+            }
         }
+        Err(BackendError::Internal {
+            source: format!(
+                "the shard of call {call} asked for room again after it was given it {ROOM_ATTEMPTS} times"
+            )
+            .into(),
+        })
     }
 
     /// Counts what a claim that took invocations on a shard other than the one that keeps the credits of its

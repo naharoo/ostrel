@@ -448,11 +448,11 @@ async fn a_call_that_was_to_attach_to_the_holder_of_its_key_takes_a_slot_when_th
 }
 
 mod group_lock {
-    use ostrel_backend::types::{DispatchedClaim, Registration};
+    use ostrel_backend::types::{ClaimId, DispatchedClaim, Registration};
 
     use super::*;
     use crate::sharded_test::{is_claimed, local_claim, workers};
-    use crate::state::test_support::{dispatch_to, with_group_limit};
+    use crate::state::test_support::{claim_request, dispatch_to, with_group_limit};
 
     fn limited_in(rig: &Gated, shard: u16) -> ostrel_backend::types::NewCall {
         let mut call = with_group_limit(rig.call_in(shard, Vec::new()), 1);
@@ -478,14 +478,96 @@ mod group_lock {
             .unwrap()
     }
 
+    fn long_lived() -> Registration {
+        Registration {
+            lease_ttl: Duration::from_secs(3_600),
+            ..workers()
+        }
+    }
+
+    async fn rival_can_lock(rig: &Gated, registration: &Registration) -> bool {
+        let enforcing = rig
+            .router
+            .shard(
+                rig.router
+                    .shard_of_group_limit(&create(), &registration.group),
+            )
+            .unwrap();
+        enforcing
+            .lock_group(
+                &create(),
+                &registration.group,
+                &ClaimId::try_from("rival").unwrap(),
+                RESERVATION_LEASE,
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_lock_of_a_step_whose_answer_was_lost_is_kept_until_it_lapses() {
+        let rig = gated();
+        let registration = long_lived();
+        rig.router.register(registration.clone()).await.unwrap();
+        let call = limited_in(&rig, 0);
+        let id = call.call_id;
+        rig.router.admit(call).await.unwrap();
+        rig.faults(0).lose_limited_step_answers(1);
+
+        let lost = rig
+            .router
+            .dispatch_and_claim(
+                &id,
+                dispatch_to("workers", ts(10_000_000_000)),
+                local_claim(&registration, "claim-lost"),
+            )
+            .await;
+
+        assert!(
+            matches!(lost, Err(BackendError::Ambiguous { .. })),
+            "{lost:?}"
+        );
+        assert!(
+            !rival_can_lock(&rig, &registration).await,
+            "the step may yet apply, so a rival may not count attempts until the lock lapses"
+        );
+        rig.clock.advance(RESERVATION_LEASE).unwrap();
+        assert!(rival_can_lock(&rig, &registration).await);
+    }
+
+    #[tokio::test]
+    async fn the_lock_of_a_claim_whose_answer_was_lost_is_kept_until_it_lapses() {
+        let rig = gated();
+        let registration = long_lived();
+        rig.router.register(registration.clone()).await.unwrap();
+        let call = limited_in(&rig, 0);
+        let id = call.call_id;
+        rig.router.admit(call).await.unwrap();
+        rig.router
+            .dispatch(&id, dispatch_to("workers", ts(10_000_000_000)))
+            .await
+            .unwrap();
+        rig.faults(0).lose_limited_step_answers(1);
+
+        let lost = rig
+            .router
+            .claim_invocations(claim_request(&registration, "claim-lost", 5))
+            .await;
+
+        assert!(
+            matches!(lost, Err(BackendError::Ambiguous { .. })),
+            "{lost:?}"
+        );
+        assert!(!rival_can_lock(&rig, &registration).await);
+        rig.clock.advance(RESERVATION_LEASE).unwrap();
+        assert!(rival_can_lock(&rig, &registration).await);
+    }
+
     #[tokio::test]
     async fn a_claim_whose_lock_lapsed_while_it_counted_does_not_start_beside_the_claim_that_took_the_lock()
      {
         let rig = gated();
-        let registration = Registration {
-            lease_ttl: Duration::from_secs(3_600),
-            ..workers()
-        };
+        let registration = long_lived();
         rig.router.register(registration.clone()).await.unwrap();
         let counting = rig.faults(3).hold_group_counts();
         let slow = {
@@ -512,5 +594,69 @@ mod group_lock {
             !is_claimed(&slow),
             "the limit of one holds though the first claim's lock lapsed while it counted"
         );
+    }
+}
+
+mod credits {
+    use ostrel_backend::types::{DispatchedClaim, Registration};
+
+    use super::*;
+    use crate::sharded_test::{is_claimed, local_claim, workers};
+    use crate::state::test_support::dispatch_to;
+
+    #[tokio::test]
+    async fn a_resent_step_that_fails_does_not_give_back_the_credit_the_first_send_runs_on() {
+        let rig = gated();
+        let registration = Registration {
+            lease_ttl: Duration::from_secs(3_600),
+            ..workers()
+        };
+        rig.router.register(registration.clone()).await.unwrap();
+        let keeper = rig.router.shard_of_credits(&registration.reg_id).get();
+        let owner = (0..4).find(|shard| *shard != keeper).unwrap();
+        let call = rig.call_in(owner, Vec::new());
+        let id = call.call_id;
+        rig.router.admit(call).await.unwrap();
+        let send = |claim_id: &'static str| {
+            let rig = Arc::clone(&rig);
+            let registration = registration.clone();
+            async move {
+                rig.router
+                    .dispatch_and_claim(
+                        &id,
+                        dispatch_to("workers", ts(10_000_000_000)),
+                        local_claim(&registration, claim_id),
+                    )
+                    .await
+            }
+        };
+        rig.faults(owner).lose_step_answers(1);
+        let first = send("claim-a").await;
+        assert!(
+            matches!(first, Err(BackendError::Ambiguous { .. })),
+            "{first:?}"
+        );
+        let free = async |rig: &Gated| {
+            rig.shard(keeper)
+                .free_credits(&[registration.reg_id])
+                .await
+                .unwrap()
+        };
+        assert_eq!(free(&rig).await, vec![2], "the first send spent a credit");
+        rig.faults(owner).make_unavailable(1);
+
+        let resent = send("claim-a").await;
+
+        assert!(
+            matches!(resent, Err(BackendError::NotExecuted { .. })),
+            "{resent:?}"
+        );
+        assert_eq!(
+            free(&rig).await,
+            vec![2],
+            "the attempt of the first send runs on that credit"
+        );
+        let attached = send("claim-a").await.unwrap();
+        assert!(is_claimed(&attached) || matches!(attached, DispatchedClaim::Dispatched { .. }));
     }
 }

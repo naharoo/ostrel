@@ -276,7 +276,7 @@ impl MembershipState {
             return CreditTaken::RegistrationNotLive;
         }
         if self.credited(reg_id, claim_id) {
-            return CreditTaken::Taken;
+            return CreditTaken::Held;
         }
         if !self.has_free_credit(reg_id) {
             return CreditTaken::NoCredits;

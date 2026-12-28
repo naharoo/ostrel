@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId};
+use ostrel_values::Ts;
 
 use super::calls::Admission;
 use super::calls::Claimed;
@@ -104,7 +105,11 @@ pub enum Fence {
 /// What taking a credit of a registration came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreditTaken {
+    /// A credit was taken for the claim.
     Taken,
+    /// The claim held a credit already, taken by a send of it that came before: whatever that send did with the
+    /// credit stands, and this send does not give it back.
+    Held,
     NoCredits,
     RegistrationNotLive,
 }
@@ -134,10 +139,12 @@ pub enum AdmissionPeek {
 /// What the router of shards tells a shard, when it lets the shard claim for a group, about the attempts of the
 /// ops that the group's limit counts and that run on other shards: a limited candidate is started only when its op
 /// is named here, as then the router holds the lock that makes the sum it read last. An op named with
-/// `u32::MAX` has no room.
+/// `u32::MAX` has no room. A room is good until a time of the clock of the shard it is given to, which the router
+/// read from that shard before it took the locks, so that a lock that lapsed meanwhile is never relied on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GroupRoom {
     elsewhere: std::collections::BTreeMap<(OpId, GroupName), u32>,
+    good_until: Option<Ts>,
 }
 
 impl GroupRoom {
@@ -145,6 +152,29 @@ impl GroupRoom {
     pub fn with_running_elsewhere(mut self, op: OpId, group: GroupName, running: u32) -> Self {
         self.elsewhere.insert((op, group), running);
         self
+    }
+
+    /// The room as a shard that reads `now` on its own clock must take it: this room while it is good, and no room
+    /// at all once `now` has reached the end of it.
+    #[must_use]
+    pub fn at(&self, now: Ts) -> Self {
+        match self.good_until {
+            Some(until) if now >= until => Self::default(),
+            Some(_) | None => self.clone(),
+        }
+    }
+
+    /// The room ends at `until` on the clock of the shard it is given to.
+    #[must_use]
+    pub fn good_until(mut self, until: Ts) -> Self {
+        self.good_until = Some(until);
+        self
+    }
+
+    /// Whether the room names no op.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.elsewhere.is_empty()
     }
 
     /// How many attempts of `op` run in `group` on the other shards, if the router said.

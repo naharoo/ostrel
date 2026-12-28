@@ -564,7 +564,7 @@ impl ShardableBackend for MemoryBackend {
         room: &GroupRoom,
     ) -> Result<GatedDispatch> {
         let (mut state, now) = self.lock_at_now()?;
-        Ok(state.dispatch_and_claim_gated(call, &d, &claim, credit, Some(room), now)?)
+        Ok(state.dispatch_and_claim_gated(call, &d, &claim, credit, Some(&room.at(now)), now)?)
     }
 
     async fn claim_invocations_gated(
@@ -573,7 +573,7 @@ impl ShardableBackend for MemoryBackend {
         room: &GroupRoom,
     ) -> Result<GatedClaim> {
         let (mut state, now) = self.lock_at_now()?;
-        Ok(state.claim_gated(c, Some(room), now)?)
+        Ok(state.claim_gated(c, Some(&room.at(now)), now)?)
     }
 
     async fn group_running(&self, op: &OpId, group: &GroupName) -> Result<u32> {

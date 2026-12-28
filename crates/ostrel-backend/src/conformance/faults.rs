@@ -29,6 +29,8 @@ struct FaultPlan {
     admission_hold: Option<Arc<Hold>>,
     group_count_hold: Option<Arc<Hold>>,
     failed_admissions: u32,
+    lost_step_answers: u32,
+    lost_limited_step_answers: u32,
     pass_holds: BTreeMap<PassOf, Arc<Hold>>,
     pass_blocks: BTreeMap<PassOf, Arc<Block>>,
     pass_panics: BTreeMap<PassOf, u32>,
@@ -205,6 +207,8 @@ impl Drop for Waiting<'_> {
 pub enum InjectedFault {
     #[error("the backend is unavailable (injected fault)")]
     Unavailable,
+    #[error("the answer was lost on its way back (injected fault)")]
+    AnswerLost,
 }
 
 /// How the next call reaches the wrapped Backend.
@@ -306,6 +310,18 @@ impl Faults {
         let hold = Arc::new(Hold::closed());
         self.plan().group_count_hold = Some(Arc::clone(&hold));
         hold
+    }
+
+    /// The next `calls` `dispatch_and_claim_gated` or `claim_invocations_gated` calls execute and answer
+    /// `Ambiguous`, as a reply lost on the way back would, which replaces the remaining count.
+    pub fn lose_step_answers(&self, calls: u32) {
+        self.plan().lost_step_answers = calls;
+    }
+
+    /// As [`Self::lose_step_answers`], for the calls that carry a room naming an op, which are the ones made under
+    /// the lock of a group limit.
+    pub fn lose_limited_step_answers(&self, calls: u32) {
+        self.plan().lost_limited_step_answers = calls;
     }
 
     /// The next `calls` `admit_placed` calls fail with `NotExecuted` without reaching the wrapped Backend, which
@@ -416,6 +432,12 @@ impl Faults {
 
     pub(crate) fn group_count_hold(&self) -> Option<Arc<Hold>> {
         self.plan().group_count_hold.clone()
+    }
+
+    pub(crate) fn take_lost_step_answer(&self, limited: bool) -> bool {
+        let mut plan = self.plan();
+        (limited && take_one(&mut plan.lost_limited_step_answers))
+            || take_one(&mut plan.lost_step_answers)
     }
 
     pub(crate) fn take_failed_admission(&self) -> bool {

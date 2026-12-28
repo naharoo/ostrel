@@ -1,14 +1,24 @@
+use std::time::Duration;
+
 use ostrel_gateway_proto::identifiers::{GroupName, OpId};
 
 use super::ShardedBackend;
 use super::reservation::RESERVATION_LEASE;
 use super::routes::slot_of_key;
 use crate::types::{ClaimId, ClaimRequest, Claimed, GatedClaim, GroupRoom};
-use crate::{Result, ShardIndex, ShardableBackend};
+use crate::types::expires_at;
+use crate::{BackendError, Result, ShardIndex, ShardableBackend};
 
 /// What a group whose lock another claim holds, or whose attempts on another shard cannot be counted, is told of
 /// the attempts that run elsewhere: more than any limit, so that no limited attempt starts.
 const NO_ROOM: u32 = u32::MAX;
+
+/// How long a room is good on the shard it is given to: half the lease of the locks it rests on, so that a lock
+/// that lapsed while the router was slow, or whose shard's clock runs a little fast, is never relied on.
+const ROOM_VALIDITY: Duration = Duration::from_secs(15);
+
+/// How often a claim asks again for room after the shard refused the room it had or named more ops that want it.
+pub(super) const ROOM_ATTEMPTS: usize = 3;
 
 /// The limited ops of one group a router holds the lock of.
 pub(super) struct Locked {
@@ -34,7 +44,11 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         holder: &ClaimId,
         wanting: &[(OpId, GroupName)],
     ) -> Result<(GroupRoom, Locked)> {
-        let mut room = GroupRoom::default();
+        let begun = self.at(claiming)?.now().await?;
+        let good_until = expires_at(begun, ROOM_VALIDITY).map_err(|error| BackendError::Internal {
+            source: error.into(),
+        })?;
+        let mut room = GroupRoom::default().good_until(good_until);
         let mut locked = Locked {
             holder: holder.clone(),
             held: Vec::with_capacity(wanting.len()),
@@ -76,6 +90,17 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         }
     }
 
+    /// Gives up the locks unless the outcome of the step they protected is unknown: such a step may yet apply, and
+    /// the locks then lapse with their lease, as the credit of a step of unknown outcome is kept.
+    pub(super) async fn unlock_unless_unknown<T>(&self, locked: &Locked, outcome: &Result<T>) {
+        if !matches!(
+            outcome,
+            Err(BackendError::Ambiguous { .. } | BackendError::Internal { .. })
+        ) {
+            self.unlock(locked).await;
+        }
+    }
+
     async fn running_apart_from(
         &self,
         claiming: ShardIndex,
@@ -108,9 +133,20 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         if wanting.is_empty() {
             return Ok(claimed);
         }
-        let (room, locked) = self.room_for(shard, &request.claim_id, &wanting).await?;
-        let answer = on.claim_invocations_gated(request, &room).await;
-        self.unlock(&locked).await;
-        Ok(answer?.claimed)
+        let mut wanting = wanting;
+        for _ in 0..ROOM_ATTEMPTS {
+            let (room, locked) = self.room_for(shard, &request.claim_id, &wanting).await?;
+            let answer = on.claim_invocations_gated(request.clone(), &room).await;
+            self.unlock_unless_unknown(&locked, &answer).await;
+            let GatedClaim {
+                claimed,
+                wanting: still,
+            } = answer?;
+            if still.is_empty() || !claimed.invocations.is_empty() {
+                return Ok(claimed);
+            }
+            wanting = still;
+        }
+        Ok(Claimed::default())
     }
 }
