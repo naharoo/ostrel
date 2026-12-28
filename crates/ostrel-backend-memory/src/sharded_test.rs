@@ -104,8 +104,18 @@ impl Rig {
     }
 }
 
+/// The id of the registration of [`workers`], fixed so that the shard that keeps its credits is the same on every run.
+pub(crate) fn pinned_reg_id(number: u64) -> ostrel_gateway_proto::identifiers::RegId {
+    format!("r_0192f8a4-7b3c-7d2e-9f10-{number:012x}")
+        .parse()
+        .unwrap()
+}
+
 pub(crate) fn workers() -> Registration {
-    registration("s1", "workers", &[create()])
+    Registration {
+        reg_id: pinned_reg_id(0),
+        ..registration("s1", "workers", &[create()])
+    }
 }
 
 #[test]
@@ -863,6 +873,23 @@ mod quotas_across_shards {
         assert!(
             matches!(refused, Err(BackendError::Conflict { .. })),
             "a late admission must not run outside the quota: {refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_sweep_of_registrations_answers_what_it_deleted_though_its_budget_ran_out_before_the_home_shard() {
+        let rig = rig(4);
+        rig.router.register(workers()).await.unwrap();
+        assert_eq!(
+            rig.router.sweep(SweepKind::Registrations, 1).await.unwrap(),
+            0,
+            "a registration whose lease has not lapsed is left alone, and the next sweep starts at the second shard"
+        );
+        rig.clock.advance(Duration::from_secs(1)).unwrap();
+
+        assert_eq!(
+            rig.router.sweep(SweepKind::Registrations, 1).await.unwrap(),
+            1
         );
     }
 

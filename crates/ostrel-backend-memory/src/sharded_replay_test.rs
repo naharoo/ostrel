@@ -3,12 +3,12 @@
 
 use std::time::Duration;
 
-use ostrel_backend::types::{ClaimId, ExpiryKind, ExpirySubject, Transition};
+use ostrel_backend::types::{ClaimId, ExpiryKind, ExpirySubject, Registration, Transition};
 use ostrel_backend::{Backend, BackendError, ShardableBackend};
 use ostrel_gateway_proto::identifiers::CallId;
 
 use crate::sharded_races_test::{Gated, gated};
-use crate::sharded_test::{calls_of, workers};
+use crate::sharded_test::{calls_of, pinned_reg_id, workers};
 use crate::state::test_support::{QUEUE_EXPIRES_AT, claim_request, dispatch_to, ts};
 
 /// The id of a claim whose visit order is the shards 2, 3, 0, 1.
@@ -27,13 +27,14 @@ fn up(rig: &Gated, shard: u16) {
 impl Gated {
     /// A registration whose credits are kept on a shard other than `shard`, so that a claim for it does not need
     /// that shard.
-    fn workers_kept_off(&self, shard: u16) -> ostrel_backend::types::Registration {
-        loop {
-            let candidate = workers();
-            if self.router.shard_of_credits(&candidate.reg_id).get() != shard {
-                return candidate;
-            }
-        }
+    fn workers_kept_off(&self, shard: u16) -> Registration {
+        (0..)
+            .map(|number| Registration {
+                reg_id: pinned_reg_id(number),
+                ..workers()
+            })
+            .find(|candidate| self.router.shard_of_credits(&candidate.reg_id).get() != shard)
+            .unwrap()
     }
 
     async fn admit_in(&self, shard: u16) -> CallId {

@@ -15,7 +15,9 @@ pub(super) const NO_ROOM: u32 = u32::MAX;
 
 /// How long a room is good on the shard it is given to: half the lease of the locks it rests on, so that a lock
 /// that lapsed while the router was slow, or whose shard's clock runs a little fast, is never relied on.
-const ROOM_VALIDITY: Duration = Duration::from_secs(15);
+const ROOM_VALIDITY: Duration = Duration::from_secs(RESERVATION_LEASE.as_secs() / 2);
+
+const _: () = assert!(ROOM_VALIDITY.as_secs() < RESERVATION_LEASE.as_secs());
 
 /// How often a claim asks again for room after the shard refused the room it had or named more ops that want it.
 pub(super) const ROOM_ATTEMPTS: usize = 3;

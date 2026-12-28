@@ -691,7 +691,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
             return self.home()?.sweep(kind, batch).await;
         }
         let mut deleted = 0_u64;
-        let mut at_home = 0_u64;
+        let mut most_on_a_shard = 0_u64;
         let mut unreachable_shard = None;
         let first = self.sweep_start.fetch_add(1, Ordering::SeqCst);
         let count = self.shards.len();
@@ -715,9 +715,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                 }
                 Err(error) => return Err(error),
             };
-            if at == usize::from(self.map.home_shard().get()) {
-                at_home = swept;
-            }
+            most_on_a_shard = most_on_a_shard.max(swept);
             deleted += swept;
         }
         if matches!(kind, SweepKind::Quotas) && !self.only_shard() {
@@ -736,8 +734,9 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
         {
             return Err(error);
         }
+        // Every shard holds each registration, so the sum would count one lapsed registration once per shard.
         Ok(if matches!(kind, SweepKind::Registrations) {
-            at_home
+            most_on_a_shard
         } else {
             deleted
         })

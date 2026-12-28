@@ -718,8 +718,14 @@ mod group_lock {
             "the resend did not free the lock of the send that is still on its way"
         );
         assert!(
-            is_claimed(&first) || matches!(first, DispatchedClaim::Dispatched { .. }),
-            "{first:?}"
+            matches!(
+                first,
+                DispatchedClaim::Dispatched {
+                    transition: ostrel_backend::types::Transition::Stale,
+                    because: NotClaimed::CallNotAdmitted,
+                }
+            ),
+            "the resend already dispatched the call, so the late step is stale: {first:?}"
         );
     }
 
@@ -934,7 +940,7 @@ mod credits {
             "the attempt of the first send runs on that credit"
         );
         let attached = send("claim-a").await.unwrap();
-        assert!(is_claimed(&attached) || matches!(attached, DispatchedClaim::Dispatched { .. }));
+        assert!(is_claimed(&attached), "{attached:?}");
     }
 
     #[tokio::test]
