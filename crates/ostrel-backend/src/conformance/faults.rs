@@ -28,6 +28,7 @@ struct FaultPlan {
     record_read_hold: Option<Arc<Hold>>,
     admission_hold: Option<Arc<Hold>>,
     group_count_hold: Option<Arc<Hold>>,
+    limited_step_hold: Option<Arc<Hold>>,
     failed_admissions: u32,
     lost_step_answers: u32,
     lost_limited_step_answers: u32,
@@ -312,6 +313,16 @@ impl Faults {
         hold
     }
 
+    /// Closes a gate in front of every later `dispatch_and_claim_gated` or `claim_invocations_gated` that carries a
+    /// room naming an op, which alone waits there until the returned [`Hold`] is released; every other call
+    /// passes. A step held there is a send whose lock is taken and whose attempts have not started: it lands late,
+    /// when the test releases it, as a step delayed on the network would.
+    pub fn hold_limited_steps(&self) -> Arc<Hold> {
+        let hold = Arc::new(Hold::closed());
+        self.plan().limited_step_hold = Some(Arc::clone(&hold));
+        hold
+    }
+
     /// The next `calls` `dispatch_and_claim_gated` or `claim_invocations_gated` calls execute and answer
     /// `Ambiguous`, as a reply lost on the way back would, which replaces the remaining count.
     pub fn lose_step_answers(&self, calls: u32) {
@@ -432,6 +443,10 @@ impl Faults {
 
     pub(crate) fn group_count_hold(&self) -> Option<Arc<Hold>> {
         self.plan().group_count_hold.clone()
+    }
+
+    pub(crate) fn limited_step_hold(&self) -> Option<Arc<Hold>> {
+        self.plan().limited_step_hold.clone()
     }
 
     pub(crate) fn take_lost_step_answer(&self, limited: bool) -> bool {

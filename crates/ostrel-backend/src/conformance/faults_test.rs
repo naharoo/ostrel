@@ -398,3 +398,107 @@ fn an_ack_time_is_not_kept_for_an_ack_that_names_no_entry_the_claim_took() {
     assert!(!faults.awaits_ack_time(ExpiryKind::Queue, &[entry("other")]));
     assert!(faults.awaits_ack_time(ExpiryKind::Queue, &[entry("other"), entry("taken")]));
 }
+
+#[test]
+fn the_step_and_admission_seams_find_the_hold_they_installed_and_no_other() {
+    let faults = Faults::default();
+    assert!(faults.admission_hold().is_none());
+    assert!(faults.group_count_hold().is_none());
+    assert!(faults.limited_step_hold().is_none());
+
+    let admissions = faults.hold_admissions();
+    let counts = faults.hold_group_counts();
+    let steps = faults.hold_limited_steps();
+
+    let is = |found: Option<Arc<Hold>>, hold: &Arc<Hold>| {
+        found.is_some_and(|found| Arc::ptr_eq(&found, hold))
+    };
+    assert!(is(faults.admission_hold(), &admissions));
+    assert!(is(faults.group_count_hold(), &counts));
+    assert!(is(faults.limited_step_hold(), &steps));
+    assert!(!is(faults.admission_hold(), &counts));
+    assert!(!is(faults.limited_step_hold(), &admissions));
+}
+
+#[test]
+fn a_new_hold_of_a_seam_replaces_the_old_one() {
+    let faults = Faults::default();
+    let first = faults.hold_limited_steps();
+
+    let second = faults.hold_limited_steps();
+
+    assert!(
+        faults
+            .limited_step_hold()
+            .is_some_and(|found| Arc::ptr_eq(&found, &second) && !Arc::ptr_eq(&found, &first))
+    );
+}
+
+#[test]
+fn lose_step_answers_loses_exactly_the_next_n_answers_whatever_the_step() {
+    let faults = Faults::default();
+    faults.lose_step_answers(2);
+
+    assert!(faults.take_lost_step_answer(false));
+    assert!(faults.take_lost_step_answer(true));
+    assert!(!faults.take_lost_step_answer(false));
+}
+
+#[test]
+fn lose_limited_step_answers_loses_only_the_answers_of_limited_steps() {
+    let faults = Faults::default();
+    faults.lose_limited_step_answers(1);
+
+    assert!(!faults.take_lost_step_answer(false), "an unlimited step keeps its answer");
+    assert!(faults.take_lost_step_answer(true));
+    assert!(!faults.take_lost_step_answer(true), "one answer was to be lost");
+}
+
+#[test]
+fn lose_step_answers_replaces_the_remaining_count_and_zero_loses_none() {
+    let faults = Faults::default();
+    faults.lose_step_answers(5);
+
+    faults.lose_step_answers(0);
+
+    assert!(!faults.take_lost_step_answer(true));
+}
+
+#[test]
+fn fail_admissions_fails_exactly_the_next_n_admissions() {
+    let faults = Faults::default();
+    faults.fail_admissions(2);
+
+    assert!(faults.take_failed_admission());
+    assert!(faults.take_failed_admission());
+    assert!(!faults.take_failed_admission());
+}
+
+#[test]
+fn fail_admissions_replaces_the_remaining_count() {
+    let faults = Faults::default();
+    faults.fail_admissions(5);
+
+    faults.fail_admissions(1);
+
+    assert!(faults.take_failed_admission());
+    assert!(!faults.take_failed_admission());
+}
+
+#[tokio::test]
+async fn a_call_at_the_hold_of_limited_steps_waits_until_released() {
+    let faults = Faults::default();
+    let hold = faults.hold_limited_steps();
+    let waiting = spawned_at(&hold);
+    tokio::time::timeout(WAIT, hold.until_calls(1))
+        .await
+        .expect("the call reached the hold");
+    assert!(!waiting.is_finished());
+
+    hold.release();
+
+    tokio::time::timeout(WAIT, waiting)
+        .await
+        .expect("the call passed once released")
+        .unwrap();
+}

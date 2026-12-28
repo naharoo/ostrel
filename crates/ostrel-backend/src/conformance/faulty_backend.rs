@@ -88,6 +88,14 @@ impl<B: Backend> FaultyBackend<B> {
         }
     }
 
+    async fn hold_if_limited(&self, room: &GroupRoom) {
+        if !room.is_empty()
+            && let Some(hold) = self.faults.limited_step_hold()
+        {
+            hold.pass().await;
+        }
+    }
+
     fn answer_unless_lost<T>(&self, room: &GroupRoom, answer: T) -> Result<T> {
         if self.faults.take_lost_step_answer(!room.is_empty()) {
             return Err(BackendError::Ambiguous {
@@ -555,6 +563,7 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
         credit: Option<CreditDecision>,
         room: &GroupRoom,
     ) -> Result<GatedDispatch> {
+        self.hold_if_limited(room).await;
         let answer = self
             .deliver(|| {
                 self.inner
@@ -569,6 +578,7 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
         c: ClaimRequest,
         room: &GroupRoom,
     ) -> Result<GatedClaim> {
+        self.hold_if_limited(room).await;
         let answer = self
             .deliver_claim(|| self.inner.claim_invocations_gated(c.clone(), room))
             .await?;

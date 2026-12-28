@@ -644,6 +644,47 @@ mod group_lock {
     }
 
     #[tokio::test]
+    async fn a_resend_of_a_claim_whose_step_is_still_on_its_way_neither_takes_nor_frees_its_lock() {
+        let rig = gated();
+        let registration = long_lived();
+        rig.router.register(registration.clone()).await.unwrap();
+        let call = limited_in(&rig, 0);
+        let id = call.call_id;
+        rig.router.admit(call).await.unwrap();
+        let on_its_way = rig.faults(0).hold_limited_steps();
+        let send = |rig: Arc<Gated>, registration: Registration| async move {
+            rig.router
+                .dispatch_and_claim(
+                    &id,
+                    dispatch_to("workers", ts(10_000_000_000)),
+                    local_claim(&registration, "claim-a"),
+                )
+                .await
+        };
+        let first = tokio::spawn(send(Arc::clone(&rig), registration.clone()));
+        on_its_way.until_calls(1).await;
+        rig.faults(0).hold_limited_steps().release();
+
+        let resent = send(Arc::clone(&rig), registration.clone()).await.unwrap();
+        let rival_locks = rival_can_lock(&rig, &registration).await;
+        on_its_way.release();
+        let first = first.await.unwrap().unwrap();
+
+        assert!(
+            !is_claimed(&resent),
+            "the lock belongs to the send whose step is on its way: {resent:?}"
+        );
+        assert!(
+            !rival_locks,
+            "the resend did not free the lock of the send that is still on its way"
+        );
+        assert!(
+            is_claimed(&first) || matches!(first, DispatchedClaim::Dispatched { .. }),
+            "{first:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_claim_that_meets_the_lock_of_another_claim_takes_nothing_and_the_limit_holds() {
         let rig = gated();
         let registration = long_lived();
