@@ -228,6 +228,14 @@ fn every_flag_the_remote_rig_cannot_honour_is_refused_with_its_reason() {
         "`--backend-latency-ms` is not run remotely: the network between a node and its Backend is real"
     );
     assert_eq!(
+        refused_text(&["--shards", "2"]),
+        "`--shards` is not run remotely: the shards of a remote run are the ones its nodes were deployed with"
+    );
+    assert_eq!(
+        refused_text(&["--shard-vcpus", "1"]),
+        "`--shard-vcpus` is not run remotely: the size of the shards of a remote run is the deployment's"
+    );
+    assert_eq!(
         refused_text(&["--node-binary", "/x/ostrel"]),
         "`--node-binary` is not run remotely: the remote rig starts no node"
     );

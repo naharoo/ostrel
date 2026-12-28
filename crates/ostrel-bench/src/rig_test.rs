@@ -6,8 +6,8 @@ use ostrel_bench::args::Options;
 use ostrel_bench::postgres::{PostgresRig, Route};
 
 use super::{
-    Backend, Settings, cluster_options_of, engine_line_of, in_process_note, poll_note,
-    start_in_process_redis,
+    Backend, REDIS_LIMITS, Settings, cluster_options_of, engine_line_of, in_process_note, poll_note,
+    shard_limits, start_in_process_redis,
 };
 
 fn options(args: &[&str]) -> Options {
@@ -242,4 +242,12 @@ async fn the_header_names_the_image_of_the_server_the_rig_started() {
         line.starts_with("backend engine: valkey/valkey:7.2-alpine, valkey_version 7.2."),
         "{line}"
     );
+}
+
+#[test]
+fn a_shard_is_the_size_of_the_baseline_redis_unless_the_run_says_its_vcpus() {
+    assert_eq!(shard_limits(None), REDIS_LIMITS);
+    let constrained = shard_limits(Some(1));
+    assert_eq!(constrained.cpus, 1);
+    assert_eq!(constrained.memory_bytes, REDIS_LIMITS.memory_bytes);
 }
