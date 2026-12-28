@@ -847,6 +847,10 @@ pub(crate) mod listeners_test;
 pub(crate) mod nodes_test;
 
 #[cfg(test)]
+#[path = "shards_test.rs"]
+pub(crate) mod shards_test;
+
+#[cfg(test)]
 #[path = "registrations_test.rs"]
 pub(crate) mod registrations_test;
 
