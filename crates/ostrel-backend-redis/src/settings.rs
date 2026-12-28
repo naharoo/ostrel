@@ -240,6 +240,15 @@ impl RedisSettings {
     pub fn transport(&self) -> Transport {
         self.target.transport()
     }
+
+    /// Where the node connects, as a host and port that shows no credential: the primary's address, or for
+    /// Sentinel the master it follows.
+    pub fn endpoint(&self) -> String {
+        match &self.target {
+            RedisTarget::Standalone(info) => info.addr().to_string(),
+            RedisTarget::Sentinel { master_name, .. } => format!("sentinel:{master_name}"),
+        }
+    }
 }
 
 impl RedisTarget {
