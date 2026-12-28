@@ -162,6 +162,7 @@ pub enum ViolationKind {
 pub enum Condition {
     BackendKindIs(BackendKind),
     RedisModeIs(RedisMode),
+    RedisNamesSeveralShards,
     RedisTlsDisabled,
     PostgresTlsDisabled,
     PostgresNotificationsDisabled,
@@ -177,6 +178,9 @@ impl fmt::Display for Condition {
         match self {
             Self::BackendKindIs(kind) => write!(f, "`backend.kind` is {kind}"),
             Self::RedisModeIs(mode) => write!(f, "`backend.redis.mode` is {mode}"),
+            Self::RedisNamesSeveralShards => {
+                f.write_str("`backend.redis.shards` names several endpoints")
+            }
             Self::RedisTlsDisabled => f.write_str("`backend.redis.tls.enabled` is false"),
             Self::PostgresTlsDisabled => f.write_str("`backend.postgres.tls.enabled` is false"),
             Self::PostgresNotificationsDisabled => {

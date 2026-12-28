@@ -191,26 +191,44 @@ impl RedisSettings {
             }
             _ => {}
         }
-        let mut urls: Vec<Vec<u8>> = Vec::with_capacity(endpoints.len());
-        let mut shards = Vec::with_capacity(endpoints.len());
+        let mut shards: Vec<Self> = Vec::with_capacity(endpoints.len());
         for (index, endpoint) in endpoints.iter().enumerate() {
-            let shard = |source| SettingsError::Shard {
-                index,
-                source: Box::new(source),
-            };
-            let url = endpoint
-                .resolve(secrets)
-                .map_err(|source| shard(SettingsError::Url(source)))?;
-            if let Some(first) = urls.iter().position(|earlier| earlier == url.expose()) {
+            let settings = Self::for_endpoint(config, endpoint, secrets).map_err(|source| {
+                SettingsError::Shard {
+                    index,
+                    source: Box::new(source),
+                }
+            })?;
+            let keyspace = settings.keyspace();
+            if let Some(first) = shards
+                .iter()
+                .position(|earlier| earlier.keyspace() == keyspace)
+            {
                 return Err(SettingsError::DuplicateShard {
                     first,
                     second: index,
                 });
             }
-            urls.push(url.expose().to_vec());
-            shards.push(Self::for_endpoint(config, endpoint, secrets).map_err(shard)?);
+            shards.push(settings);
         }
         Ok(shards)
+    }
+
+    /// Which keyspace the settings reach: the server's host and port and the database number, whatever the
+    /// credentials, the scheme or the spelling of the URL. Two shards of one keyspace would share every key.
+    fn keyspace(&self) -> String {
+        match &self.target {
+            RedisTarget::Standalone(info) => {
+                let place = match info.addr() {
+                    ConnectionAddr::Tcp(host, port) | ConnectionAddr::TcpTls { host, port, .. } => {
+                        format!("{}:{port}", host.to_ascii_lowercase())
+                    }
+                    other => other.to_string(),
+                };
+                format!("{place}/{}", info.redis_settings().db())
+            }
+            RedisTarget::Sentinel { master_name, .. } => format!("sentinel:{master_name}"),
+        }
     }
 
     fn for_endpoint(

@@ -565,6 +565,32 @@ fn redis_refuses_a_shard_named_twice_by_the_same_reference() {
 }
 
 #[test]
+fn redis_refuses_several_shards_beside_sentinel_mode() {
+    let config = redis_backend(redis(
+        "{ shards: [{ url_env: A }, { url_env: B }], mode: sentinel, \
+           sentinel: { master_name: ostrel, nodes: [\"s-0:26379\"] } }",
+    ));
+    assert_eq!(
+        violations(&config),
+        violation(
+            "backend.redis.mode",
+            ViolationKind::NotAllowed {
+                when: Condition::RedisNamesSeveralShards
+            }
+        )
+    );
+}
+
+#[test]
+fn redis_accepts_one_shard_beside_sentinel_mode() {
+    let config = redis_backend(redis(
+        "{ shards: [{ url_env: A }], mode: sentinel, \
+           sentinel: { master_name: ostrel, nodes: [\"s-0:26379\"] } }",
+    ));
+    assert_eq!(violations(&config), []);
+}
+
+#[test]
 fn redis_an_env_and_a_file_reference_are_two_endpoints() {
     let config = redis_backend(redis("shards: [{ url_env: A }, { url_file: A }]"));
     assert_eq!(violations(&config), []);
