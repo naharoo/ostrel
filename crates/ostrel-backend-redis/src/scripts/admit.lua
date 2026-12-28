@@ -13,8 +13,15 @@ local sampled = ARGV[25 + 5 * #quotas]
 local trace_id = ARGV[26 + 5 * #quotas]
 -- The policy snapshot's call timeout in milliseconds and whether it encrypts payloads, as `1` or `0`.
 local timeout_ms, encrypt = ARGV[27 + 5 * #quotas], ARGV[28 + 5 * #quotas]
+-- How the step admits: as `admit` does (empty), `peek` to tell what admitting would come to and change nothing,
+-- `placed` for a call whose quotas were reserved elsewhere, `attaching` for one that was also to attach to the call
+-- holding its key.
+local mode = ARGV[29 + 5 * #quotas]
 local call = keys.call(call_id)
 local now = backend_now()
+if (mode == 'placed' or mode == 'attaching') and is_fenced(call_id, now) then
+  return {'fenced'}
+end
 local admitted = redis.call('HMGET', call, 'init', 'timeout', 'dispatch_grace', 'expires_at', 'dedup', 'request_hash',
   'admitted_at', 'deadline')
 if admitted[1] and not has_expired(admitted[4], now) then
@@ -28,6 +35,19 @@ local answer = redis.call('HMGET', answer_key, 'kind', 'call_id', 'state', 'cach
 if answer[1] and not has_expired(answer[9], now) then
   return {'answered', answer[1], answer[2], answer[3], answer[4], answer[5], tonumber(answer[6]), tonumber(answer[7]),
     answer[8]}
+end
+
+if mode == 'peek' or mode == 'attaching' then
+  local held = dedup ~= '' and live_dedup(dedup, now) or nil
+  if held then
+    if mode == 'peek' then
+      return {'key_held', held.call_id}
+    end
+  elseif mode == 'peek' then
+    return {'open'}
+  else
+    return {'key_free'}
+  end
 end
 
 local deadline = lease_end(now, tonumber(timeout))

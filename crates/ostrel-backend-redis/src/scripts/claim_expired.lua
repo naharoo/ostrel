@@ -1,4 +1,6 @@
 local kind, batch, claim_ttl, claim_id = ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]), ARGV[4]
+-- Whether to answer only what a claim of this id holds, claiming nothing.
+local replay = ARGV[5] == '1'
 local now = backend_now()
 local hidden_until = lease_end(now, claim_ttl)
 if not hidden_until then
@@ -47,6 +49,9 @@ if stored[1] then
   table.sort(entries)
   -- A repeat changes nothing: the hold stays where the first claim put it.
   return {'claimed', entries}
+end
+if replay then
+  return {'none'}
 end
 entries = claim_due()
 redis.call('DEL', ids_key)

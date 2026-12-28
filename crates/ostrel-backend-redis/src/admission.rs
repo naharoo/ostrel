@@ -116,6 +116,11 @@ impl<'c> Admitting<'c> {
     /// listing filters on, which scripts cannot read from the encoded record. A stop grace or retention of any length
     /// is kept: one that would end beyond the time range never ends.
     pub(crate) fn args(&self) -> ScriptArgs {
+        self.args_in("")
+    }
+
+    /// The arguments of the step that admits as `mode` says, which the script reads last.
+    pub(crate) fn args_in(&self, mode: &str) -> ScriptArgs {
         let micros =
             |timer: Option<Duration>| timer.map_or_default(|timer| timer.as_micros().to_string());
         let args = ScriptArgs::new()
@@ -159,6 +164,7 @@ impl<'c> Admitting<'c> {
         .text(sampled_trace_id(self.call.record.trace.as_ref()).unwrap_or_default())
         .text(self.timeout_ms)
         .text(u8::from(self.encrypt_payloads))
+        .text(mode)
     }
 
     /// A call id admitted already, or answered already, is a replay when it was sent with the same record,

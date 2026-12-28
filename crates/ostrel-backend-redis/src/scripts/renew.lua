@@ -25,6 +25,7 @@ for i = 1, count do
   if renewal then
     local reg_id, expires_at = renewal[1], renewal[3]
     local reg = keys.reg(reg_id)
+    redis.call('DEL', keys.credited(reg_id))
     redis.call('HSET', reg, 'advertised_credits', renewal[2], 'claimed', 0, 'expires_at', digits(expires_at))
     set_native_expiry(reg, expires_at)
     local ops = cjson.decode(renewal[5])

@@ -14,6 +14,12 @@ use super::quota::QuotaTerms;
 pub struct ReservationRequestId(String);
 
 impl ReservationRequestId {
+    /// The request as the text it is sent in.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     /// The `sequence`th request of the router that `router` names.
     #[must_use]
     pub fn new(router: &str, sequence: u64) -> Self {
@@ -184,6 +190,19 @@ impl GroupRoom {
     pub fn good_until(mut self, until: Ts) -> Self {
         self.good_until = Some(until);
         self
+    }
+
+    /// Where the room ends on the clock of the shard it is given to, if it does.
+    #[must_use]
+    pub fn ends_at(&self) -> Option<Ts> {
+        self.good_until
+    }
+
+    /// The op and group of each entry of the room with how many attempts of them run on the other shards.
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = (&OpId, &GroupName, u32)> {
+        self.elsewhere
+            .iter()
+            .map(|((op, group), running)| (op, group, *running))
     }
 
     /// Whether the room names no op.

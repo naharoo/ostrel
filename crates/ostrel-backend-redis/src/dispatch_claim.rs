@@ -1,11 +1,12 @@
 use ostrel_backend::types::{
-    ClaimId, DispatchSpec, DispatchedClaim, LocalClaim, NotClaimed, Transition,
+    ClaimId, CreditDecision, DispatchSpec, DispatchedClaim, GatedDispatch, GroupRoom, LocalClaim, NotClaimed,
+    Transition,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_gateway_proto::identifiers::CallId;
 use redis::Value;
 
-use crate::claim::invocation;
+use crate::claim::{invocation, room_args};
 use crate::dispatch::Dispatching;
 use crate::moved::moved;
 use crate::reply::Fields;
@@ -60,7 +61,23 @@ impl<'c> DispatchClaiming<'c> {
     }
 
     pub(crate) fn args(&self) -> ScriptArgs {
-        self.dispatching
+        self.args_gated(None, None)
+    }
+
+    /// The arguments with the decision of the keeper of the registration's credits and the room of the limited ops
+    /// that run on other shards, when the step has them.
+    pub(crate) fn args_gated(
+        &self,
+        credit: Option<CreditDecision>,
+        room: Option<&GroupRoom>,
+    ) -> ScriptArgs {
+        let credit = match credit {
+            None => "",
+            Some(CreditDecision::Granted) => "granted",
+            Some(CreditDecision::Exhausted) => "exhausted",
+        };
+        let args = self
+            .dispatching
             .args()
             .text(&self.claim.claim_id)
             .text(self.claim.reg_id)
@@ -69,6 +86,20 @@ impl<'c> DispatchClaiming<'c> {
             .text(self.lease_ttl.micros())
             .text(ostrel_backend::CLAIM_REPLAY_WINDOW.as_micros())
             .text(ostrel_backend::CLAIM_PASS_BOUND)
+            .text(credit);
+        room_args(room, args)
+    }
+
+    /// What a gated step answered: the limited op it wants room named for, or what the step answers.
+    pub(crate) fn gated(&self, reply: Value) -> Result<GatedDispatch> {
+        let mut fields = Fields::new(ScriptName::DispatchAndClaim, reply.clone())?;
+        if fields.text()? == "wanting" {
+            let op = fields.parse()?;
+            let group = fields.parse()?;
+            fields.finish()?;
+            return Ok(GatedDispatch::Wanting { op, group });
+        }
+        self.outcome(reply).map(GatedDispatch::answered)
     }
 
     pub(crate) fn outcome(&self, reply: Value) -> Result<DispatchedClaim> {

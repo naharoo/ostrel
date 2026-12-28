@@ -9,6 +9,11 @@ local PASS_BOUND = tonumber(ARGV[19])
 local continuation = ''
 
 local now = backend_now()
+-- What the keeper of the registration's credits decided, when it is not this shard: `granted`, `exhausted`, or
+-- nothing for this shard's own copy to decide.
+local credit = ARGV[20]
+-- The attempts of limited ops that run on other shards, when the step was given room.
+local room = parse_room(21, now)
 local lease_expires_at = lease_end(now, lease_ttl)
 if not lease_expires_at then
   return {'beyond_time_range', now}

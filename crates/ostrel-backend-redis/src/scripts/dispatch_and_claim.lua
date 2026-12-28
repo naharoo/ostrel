@@ -21,6 +21,19 @@ local call = load_call(call_id, now)
 if not call or now >= call.deadline then
   return {'dispatched', 'call_not_admitted', 'stale'}
 end
+if room then
+  local limits = redis.call('HGET', keys.call(call_id), 'group_limits')
+  if limits then
+    local decoded_limits = cjson.decode(limits)
+    local limit = decoded_limits.d
+    if decoded_limits.g and decoded_limits.g[group] then
+      limit = decoded_limits.g[group]
+    end
+    if limit ~= nil and room[call.op .. MEMBER_SEPARATOR .. group] == nil then
+      return {'wanting', call.op, group}
+    end
+  end
+end
 if call.broadcast then
   return {'invalid', 'call ' .. call_id .. ' is a Broadcast: it takes a Broadcast target or one of its branches'}
 end
@@ -63,9 +76,14 @@ end
 if registration[1] ~= session or not registration[2] or tonumber(registration[2]) <= now then
   return only_dispatched('registration_not_live')
 end
-local credits = redis.call('HMGET', keys.reg(reg_id), 'advertised_credits', 'claimed')
-if (tonumber(credits[1]) or 0) - (tonumber(credits[2]) or 0) <= 0 then
+if credit == 'exhausted' then
   return only_dispatched('no_credits')
+end
+if credit == '' then
+  local credits = redis.call('HMGET', keys.reg(reg_id), 'advertised_credits', 'claimed')
+  if (tonumber(credits[1]) or 0) - (tonumber(credits[2]) or 0) <= 0 then
+    return only_dispatched('no_credits')
+  end
 end
 if not has_room(call.op, call_id) then
   return only_dispatched('group_at_limit')

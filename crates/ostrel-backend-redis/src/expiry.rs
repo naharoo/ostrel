@@ -109,11 +109,27 @@ impl<'a> ExpiryClaim<'a> {
     }
 
     pub(crate) fn args(&self) -> ScriptArgs {
+        self.args_replaying(false)
+    }
+
+    /// The arguments of the step that claims, or with `replay` only answers what a claim of the id holds.
+    pub(crate) fn args_replaying(&self, replay: bool) -> ScriptArgs {
         ScriptArgs::new()
             .text(self.kind.name())
             .text(self.batch)
             .text(self.claim_ttl.micros())
             .text(self.claim_id.as_str())
+            .text(u8::from(replay))
+    }
+
+    /// What a replaying step answered: the entries of the live claim, none for a claim the shard does not hold.
+    pub(crate) fn replayed(&self, reply: Value) -> Result<Option<Vec<Expired>>> {
+        let mut fields = Fields::new(ScriptName::ClaimExpired, reply.clone())?;
+        if fields.text()? == "none" {
+            fields.finish()?;
+            return Ok(None);
+        }
+        self.claimed(reply).map(Some)
     }
 
     /// The claimed entries, earliest due first.

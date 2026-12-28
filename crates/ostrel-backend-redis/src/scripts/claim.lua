@@ -14,7 +14,11 @@ if earlier then
     return {'claimed', tonumber(claim.lease_expires_at), rows, claim.continuation, claim.passed_over and 1 or 0}
   end
 end
+if mode == 'replay' then
+  return {'none'}
+end
 
+local function select_and_start()
 -- Rounds: each takes the oldest claimable invocation of every op of the registration, oldest first, so a busy
 -- op cannot starve another.
 if registration[1] == session and tonumber(registration[2]) > now then
@@ -80,7 +84,29 @@ if registration[1] == session and tonumber(registration[2]) > now then
     next_continuation = cjson.encode({r = reg_id, q = left})
   end
 end
+end
 
+if room then
+  dry_run = true
+  local dried = select_and_start()
+  dry_run = false
+  if dried then
+    return dried
+  end
+  local named = {}
+  for op in pairs(wanting) do
+    table.insert(named, op)
+  end
+  if #named > 0 then
+    table.sort(named)
+    return {'wanting', registration[3], named}
+  end
+  rows, claimed, next_continuation, scans, running, kept_from_the_session = {}, {}, '', {}, {}, false
+end
+local refused = select_and_start()
+if refused then
+  return refused
+end
 if #rows > 0 then
   redis.call('HINCRBY', keys.reg(reg_id), 'claimed', #rows)
 end

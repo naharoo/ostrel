@@ -177,7 +177,7 @@ impl RedisBackend {
     }
 
     /// Runs a script that names its keys itself and replies with a value its caller decodes.
-    async fn run(&self, name: ScriptName, args: &ScriptArgs) -> Result<Value> {
+    pub(crate) async fn run(&self, name: ScriptName, args: &ScriptArgs) -> Result<Value> {
         self.run_script(name, &[], args).await
     }
 }

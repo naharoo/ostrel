@@ -71,6 +71,12 @@ local keys = {
   quota_slots = function(name) return key('quota:slots:' .. name) end,
   quota_slots_index = function() return key('quota:slots:index') end,
   ginflight = function(op, group) return key('ginflight:' .. op .. ':' .. group) end,
+  resv_slots = function(hex) return key('resv:slots:' .. hex) end,
+  resv_rates = function(hex) return key('resv:rates:' .. hex) end,
+  resv_index = function() return key('resv:index') end,
+  fence = function(call_id) return key('fence:' .. call_id) end,
+  credited = function(reg_id) return key('credited:' .. reg_id) end,
+  group_lock = function(op, group) return key('glock:' .. op .. ':' .. group) end,
 }
 
 -- The notification channels of the calls and queues a script finds in the state it reads.
@@ -1325,4 +1331,94 @@ local function broadcast_standing(call, moves)
     outcome = call.decided.outcome
   end
   return moved_call_row('replay', call.call_state, call.call_state, outcome, call, moves)
+end
+
+local REQUEST_SEPARATOR = '\30'
+
+-- The parts of `text` between the occurrences of `separator`.
+local function split_on(text, separator)
+  local parts, from = {}, 1
+  while true do
+    local at = string.find(text, separator, from, true)
+    if not at then
+      table.insert(parts, string.sub(text, from))
+      return parts
+    end
+    table.insert(parts, string.sub(text, from, at - 1))
+    from = at + #separator
+  end
+end
+
+-- A reservation hold as stored: whether it is confirmed, where its lease ends, the arrival a rate left before and
+-- after the hold took its place (empty for a slot) and the requests that hold it.
+local function encode_hold(hold)
+  return table.concat({hold.confirmed and '1' or '0', digits(hold.lapses_at), hold.before and digits(hold.before) or '',
+    hold.after and digits(hold.after) or '', table.concat(hold.requests, REQUEST_SEPARATOR)}, MEMBER_SEPARATOR)
+end
+
+local function decode_hold(value)
+  local parts = split_on(value, MEMBER_SEPARATOR)
+  return {confirmed = parts[1] == '1', lapses_at = tonumber(parts[2]), before = tonumber(parts[3]),
+    after = tonumber(parts[4]), requests = parts[5] == '' and {} or split_on(parts[5], REQUEST_SEPARATOR)}
+end
+
+-- The hash and hold of `holder` under the quota key `hex`, a place of a concurrency key or of a rate; nothing when it
+-- has none.
+local function find_hold(hex, holder)
+  for _, hash in ipairs({keys.resv_slots(hex), keys.resv_rates(hex)}) do
+    local value = redis.call('HGET', hash, holder)
+    if value then
+      return hash, decode_hold(value)
+    end
+  end
+  return nil, nil
+end
+
+-- Removes a hold, and the key from the index of keys with places once its last place is gone.
+local function remove_hold(hash, hex, holder)
+  redis.call('HDEL', hash, holder)
+  if redis.call('EXISTS', keys.resv_slots(hex)) == 0 then
+    redis.call('ZREM', keys.resv_index(), hex)
+  end
+end
+
+-- Sets a rate key back to the arrival it had before a hold consumed it, if nobody has consumed it since.
+local function restore_arrival(hex, after, before)
+  local name = keys.quota_rate(hex)
+  local stored = redis.call('GET', name)
+  if not stored or tonumber(stored) ~= after then
+    return
+  end
+  if before then
+    redis.call('SET', name, digits(before))
+    redis.call('ZADD', keys.quota_rate_expiry(), before, hex)
+    set_native_expiry(name, before)
+  else
+    redis.call('DEL', name)
+    redis.call('ZREM', keys.quota_rate_expiry(), hex)
+  end
+end
+
+-- Whether the admission of the call is fenced at `now`.
+local function is_fenced(call_id, now)
+  local until_ = redis.call('GET', keys.fence(call_id))
+  return until_ ~= false and tonumber(until_) > now
+end
+
+-- The group room a gated step was given, as `{op .. MEMBER_SEPARATOR .. group = running elsewhere}`, from the
+-- arguments from `first` on: whether there is one, where it ends, then a count and per entry op, group and count.
+-- Nothing when the step has none; empty once it ended.
+local function parse_room(first, now)
+  if ARGV[first] ~= '1' then
+    return nil
+  end
+  local room = {}
+  if ARGV[first + 1] ~= '' and now >= tonumber(ARGV[first + 1]) then
+    return room
+  end
+  for i = 1, tonumber(ARGV[first + 2]) do
+    local base = first + 3 + (i - 1) * 3
+    room[ARGV[base] .. MEMBER_SEPARATOR .. ARGV[base + 1]] = tonumber(ARGV[base + 2])
+  end
+  return room
 end
