@@ -9,7 +9,7 @@ A registration advertises credits; claims on every shard spend them. Counting th
 
 ## Decision
 
-The credits of a registration are kept on its keeper shard. A claim takes, on the keeper, the credits it may use (its `max`) before it starts anything, claims on the shards, and settles by refunding what it did not use. A keeper that is down refuses the claim up front as `NotExecuted`, so nothing is started and nothing over-reported. A settle that fails after attempts started never fails the claim: the ledger is short until the next renewal, which advertises the credits afresh. A resend that only attaches to a credit it holds (`CreditTaken::Held`) refunds nothing.
+The credits of a registration are kept on its keeper shard. A claim takes, on the keeper, the credits it may use (its `max`) before it starts anything, claims on the shards, and settles by refunding what it did not use. A keeper that is down refuses the claim up front as `NotExecuted`, so nothing is started and nothing over-reported. A settle that fails after attempts started never fails the claim: the whole reservation stays counted, so the ledger is too strict and never short: the registration may be offered fewer credits than it has until its next renewal advertises them afresh. A resend that only attaches to a credit it holds (`CreditTaken::Held`) refunds nothing.
 
 ## Consequences
 

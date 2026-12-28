@@ -131,36 +131,43 @@ async fn a_claim_sent_again_while_the_shard_holding_its_entries_is_down_is_refus
 }
 
 #[tokio::test]
-async fn an_expiry_claim_is_refused_while_a_shard_that_may_hold_entries_under_its_id_is_down() {
+async fn an_expiry_claim_sent_again_while_the_shard_holding_its_entries_is_down_is_refused() {
     let rig = gated();
-    let on_third = rig.admit_in(3).await;
+    let on_second = rig.admit_in(2).await;
+    rig.admit_in(3).await;
     rig.clock.advance(Duration::from_secs(10)).unwrap();
-    down(&rig, 2);
     let claim = ClaimId::try_from(STARTS_AT_TWO).unwrap();
     let ttl = Duration::from_secs(30);
+    let first = rig
+        .router
+        .claim_expired(claim.clone(), ExpiryKind::Dispatch, 1, ttl)
+        .await
+        .unwrap();
+    down(&rig, 2);
 
     let refused = rig
         .router
-        .claim_expired(claim.clone(), ExpiryKind::Dispatch, 10, ttl)
+        .claim_expired(claim.clone(), ExpiryKind::Dispatch, 1, ttl)
         .await;
     up(&rig, 2);
-    let claimed = rig
+    let again = rig
         .router
-        .claim_expired(claim, ExpiryKind::Dispatch, 10, ttl)
+        .claim_expired(claim, ExpiryKind::Dispatch, 1, ttl)
         .await
         .unwrap();
 
+    assert_eq!(
+        first
+            .iter()
+            .map(|entry| entry.subject().clone())
+            .collect::<Vec<_>>(),
+        vec![ExpirySubject::Call(on_second)]
+    );
     assert!(
         matches!(&refused, Err(error) if error.proves_not_executed()),
         "{refused:?}"
     );
-    assert_eq!(
-        claimed
-            .iter()
-            .map(|entry| entry.subject().clone())
-            .collect::<Vec<_>>(),
-        vec![ExpirySubject::Call(on_third)]
-    );
+    assert_eq!(again, first);
 }
 
 #[tokio::test]

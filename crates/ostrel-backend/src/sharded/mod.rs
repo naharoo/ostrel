@@ -14,6 +14,7 @@ mod routes;
 pub(crate) use routes::slot_of_key;
 mod tagged;
 
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Mutex, PoisonError};
 
@@ -21,7 +22,7 @@ use ostrel_gateway_proto::identifiers::{CallId, Slot};
 use ostrel_values::NodeId;
 pub use reservation::RESERVATION_LEASE;
 
-use crate::types::{Capabilities, SlotHoldCursor};
+use crate::types::{Capabilities, ClaimId, SlotHoldCursor};
 use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend, SlotMap};
 
 /// What the router can promise: a feature only when every shard has it, and the smallest payload any shard keeps.
@@ -54,7 +55,33 @@ pub struct ShardedBackend<B> {
     router: NodeId,
     requests: AtomicU64,
     sweep_start: AtomicUsize,
+    making: Mutex<BTreeSet<ClaimId>>,
+    holders: Mutex<Holders>,
     hold_cursors: Mutex<Vec<Option<SlotHoldCursor>>>,
+}
+
+/// How many claim ids a router remembers the shard of; the oldest is forgotten first.
+const HOLDERS_KEPT: usize = 8192;
+
+/// The shard each recent claim id was answered from, in the order they were remembered.
+#[derive(Debug, Default)]
+struct Holders {
+    by_claim: BTreeMap<ClaimId, ShardIndex>,
+    oldest_first: VecDeque<ClaimId>,
+}
+
+struct MakingClaim<'a> {
+    making: &'a Mutex<BTreeSet<ClaimId>>,
+    claim_id: ClaimId,
+}
+
+impl Drop for MakingClaim<'_> {
+    fn drop(&mut self) {
+        self.making
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.claim_id);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -86,6 +113,8 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             router: NodeId::generate(),
             requests: AtomicU64::new(0),
             sweep_start: AtomicUsize::new(0),
+            making: Mutex::new(BTreeSet::new()),
+            holders: Mutex::new(Holders::default()),
             hold_cursors: Mutex::new(vec![None; expected_shards]),
         })
     }
@@ -133,6 +162,39 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             .get_mut(shard)
         {
             *held = cursor;
+        }
+    }
+
+    /// Marks the claim id as being made by this router until the returned guard drops. A claim sent again while its
+    /// first send is still on its way is refused: that send may yet land on a shard the resend would pass, and an id
+    /// never holds entries on two shards.
+    fn making_claim(&self, claim_id: &ClaimId) -> Result<MakingClaim<'_>> {
+        let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+        if !making.insert(claim_id.clone()) {
+            return Err(BackendError::NotExecuted {
+                source: format!("claim {claim_id} is still being made").into(),
+            });
+        }
+        Ok(MakingClaim {
+            making: &self.making,
+            claim_id: claim_id.clone(),
+        })
+    }
+
+    fn holder_of(&self, claim_id: &ClaimId) -> Option<ShardIndex> {
+        let holders = self.holders.lock().unwrap_or_else(PoisonError::into_inner);
+        holders.by_claim.get(claim_id).copied()
+    }
+
+    fn remember_holder(&self, claim_id: &ClaimId, shard: ShardIndex) {
+        let mut holders = self.holders.lock().unwrap_or_else(PoisonError::into_inner);
+        if holders.by_claim.insert(claim_id.clone(), shard).is_none() {
+            holders.oldest_first.push_back(claim_id.clone());
+            if holders.oldest_first.len() > HOLDERS_KEPT
+                && let Some(forgotten) = holders.oldest_first.pop_front()
+            {
+                holders.by_claim.remove(&forgotten);
+            }
         }
     }
 

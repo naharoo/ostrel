@@ -100,12 +100,14 @@ impl<B: ShardableBackend> ShardedBackend<B> {
 
     /// The answer a shard of `order` already holds for the claim, if any does, whatever the shards before it hold
     /// now: the first holder in the order answers. A shard that cannot be asked is passed, as a claim passes a
-    /// shard that is down.
+    /// shard that is down, unless it is the shard this router answered the claim from: that one holds the entries
+    /// under the id, so a claim whose holder cannot answer is refused rather than started on a second shard.
     async fn held_claim(
         &self,
         order: &[ShardIndex],
         request: &ClaimRequest,
     ) -> Result<Option<(ShardIndex, Claimed)>> {
+        let holder = self.holder_of(&request.claim_id);
         let mut passed_over = false;
         for (position, shard) in order.iter().enumerate() {
             let asked = ClaimRequest {
@@ -118,7 +120,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             };
             let held = match self.at(*shard)?.replay_claim(&asked).await {
                 Ok(held) => held,
-                Err(error) if error.proves_not_executed() => continue,
+                Err(error) if error.proves_not_executed() && Some(*shard) != holder => continue,
                 Err(error) => return Err(error),
             };
             let Some(mut claimed) = held else { continue };
@@ -131,7 +133,16 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         Ok(None)
     }
 
-    async fn claim_from(&self, first: ShardIndex, mut request: ClaimRequest) -> Result<Claimed> {
+    async fn claim_from(&self, first: ShardIndex, request: ClaimRequest) -> Result<Claimed> {
+        let _making = self.making_claim(&request.claim_id)?;
+        self.claim_from_visited(first, request).await
+    }
+
+    async fn claim_from_visited(
+        &self,
+        first: ShardIndex,
+        mut request: ClaimRequest,
+    ) -> Result<Claimed> {
         let mut order: Vec<ShardIndex> = self.map.shards().collect();
         let at = order.iter().position(|shard| *shard == first).unwrap_or(0);
         order.rotate_left(at);
@@ -149,6 +160,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
                 .continuation
                 .map(|inner| tagged_continuation(shard, inner.as_str()))
                 .transpose()?;
+            self.remember_holder(&request.claim_id, shard);
             return Ok(held);
         }
         let mut passed_over = false;
@@ -175,6 +187,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             passed_over |= claimed.passed_over;
             if !claimed.invocations.is_empty() || claimed.continuation.is_some() {
                 claimed.passed_over = passed_over;
+                self.remember_holder(&request.claim_id, shard);
                 claimed.continuation = claimed
                     .continuation
                     .map(|inner| tagged_continuation(shard, inner.as_str()))
@@ -596,7 +609,9 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                 .claim_expired(claim_id, kind, batch, claim_ttl)
                 .await;
         }
+        let _making = self.making_claim(&claim_id)?;
         let order = self.visit_order(&claim_id);
+        let holder = self.holder_of(&claim_id);
         for shard in &order {
             let held = match self
                 .at(*shard)?
@@ -604,10 +619,11 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                 .await
             {
                 Ok(held) => held,
-                Err(error) if error.proves_not_executed() => continue,
+                Err(error) if error.proves_not_executed() && Some(*shard) != holder => continue,
                 Err(error) => return Err(error),
             };
             if let Some(held) = held.filter(|entries| !entries.is_empty()) {
+                self.remember_holder(&claim_id, *shard);
                 return tagged_entries(*shard, held);
             }
         }
@@ -622,6 +638,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                 Err(error) => return Err(error),
             };
             if !due.is_empty() {
+                self.remember_holder(&claim_id, shard);
                 return tagged_entries(shard, due);
             }
         }

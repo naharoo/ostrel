@@ -755,11 +755,20 @@ mod group_lock {
         on_its_way.release();
         let first = first.await.unwrap().unwrap();
         let again = rig.router.claim_invocations(request).await.unwrap();
-        let next = rig
-            .router
-            .claim_invocations(claim_request(&registration, "claim-a", 5))
-            .await
-            .unwrap();
+        let holders = {
+            let mut holders = Vec::new();
+            for shard in 0..4 {
+                let held = rig
+                    .shard(shard)
+                    .replay_claim(&claim_request(&registration, "claim-b", 5))
+                    .await
+                    .unwrap();
+                if held.is_some_and(|held| !held.invocations.is_empty()) {
+                    holders.push(shard);
+                }
+            }
+            holders
+        };
 
         assert!(
             matches!(&resent, Err(error) if error.proves_not_executed()),
@@ -767,11 +776,8 @@ mod group_lock {
         );
         assert_eq!(calls_of(&first), vec![on_second]);
         assert_eq!(again, first, "the replay answers the first send");
-        assert_eq!(
-            calls_of(&next),
-            vec![on_first],
-            "the work of the shard the first send had passed was not taken under its id"
-        );
+        assert_eq!(holders, vec![1], "one shard holds the entries of the id");
+        assert_ne!(on_first, on_second);
     }
 
     #[tokio::test]
