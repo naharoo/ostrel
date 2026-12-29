@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -96,8 +97,8 @@ struct CacheState {
     flight: Option<Flight>,
     /// How many tasks hold the renewal of the keys.
     refreshed_in_background: usize,
-    /// How many times the keys held changed.
-    generation: u64,
+    /// How many times the keys held changed, counted into a counter that issuers may share.
+    changes: Arc<AtomicU64>,
 }
 
 impl JwksRefreshPolicy {
@@ -140,6 +141,14 @@ impl JwksCache {
         }
     }
 
+    /// Counts the changes of its keys into `counter`, which the key-set caches of several issuers share, so that
+    /// one read of it tells whether the keys of any of them changed.
+    #[must_use]
+    pub fn counting_changes_into(self, counter: Arc<AtomicU64>) -> Self {
+        self.lock().changes = counter;
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn change_keys_after_each_read_of_the_generation_from(&self, nth: usize) {
         self.reads
@@ -149,11 +158,12 @@ impl JwksCache {
 
     #[cfg(test)]
     fn after_read_of_the_generation(&self) {
-        use std::sync::atomic::Ordering::SeqCst;
+        use Ordering::SeqCst;
         let nth = self.reads.made.fetch_add(1, SeqCst) + 1;
         let from = self.reads.change_from.load(SeqCst);
         if from != 0 && nth >= from {
-            self.lock().generation += 1;
+            let state = self.lock();
+            state.changes.fetch_add(1, SeqCst);
         }
     }
 
@@ -243,7 +253,7 @@ impl JwksCache {
     /// How many times the keys held changed since the cache was made: a fetch that brings the same keys is no
     /// change. What was verified under an earlier generation was verified under keys that may be gone.
     pub fn generation(&self) -> u64 {
-        let generation = self.lock().generation;
+        let generation = self.lock().changes.load(Ordering::SeqCst);
         #[cfg(test)]
         self.after_read_of_the_generation();
         generation
@@ -258,7 +268,7 @@ impl JwksCache {
                 .keys
                 .as_ref()
                 .filter(|held| Arc::ptr_eq(held, keys))
-                .map(|_held| state.generation)
+                .map(|_held| state.changes.load(Ordering::SeqCst))
         };
         #[cfg(test)]
         self.after_read_of_the_generation();
@@ -305,7 +315,7 @@ impl JwksCache {
                 let mut state = lock(&shared);
                 if let Ok(keys) = &outcome {
                     if state.keys.as_deref() != Some(&**keys) {
-                        state.generation += 1;
+                        state.changes.fetch_add(1, Ordering::SeqCst);
                         state.keys = Some(Arc::clone(keys));
                     }
                     state.fetched_at = Some(now);

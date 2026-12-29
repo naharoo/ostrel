@@ -563,7 +563,7 @@ async fn a_refresh_between_the_reads_of_the_generation_neither_panics_nor_leaves
     let token = corp_token(&corp_claims());
     let (_issuer, keys) = issuers.warmup_targets().remove(0);
     keys.warm(at(NOW)).await.unwrap();
-    keys.change_keys_after_each_read_of_the_generation_from(2);
+    keys.change_keys_after_each_read_of_the_generation_from(1);
     let before = issuers.signature_checks();
 
     issuers.verify(&token, at(NOW)).await.unwrap();

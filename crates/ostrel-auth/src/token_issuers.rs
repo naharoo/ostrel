@@ -4,7 +4,8 @@
 use std::fmt;
 use std::sync::Arc;
 #[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use ostrel_config::TokenIssuer;
@@ -33,6 +34,7 @@ pub struct BearerToken(String);
 pub struct TokenIssuers {
     issuers: Vec<TrustedTokenIssuer>,
     verified: VerifiedCache<Attributes>,
+    key_changes: Arc<AtomicU64>,
     #[cfg(test)]
     signature_checks: AtomicUsize,
 }
@@ -111,6 +113,7 @@ impl TokenIssuers {
         compiler: &CelCompiler,
         refresh_policy: JwksRefreshPolicy,
     ) -> Result<Self, TokenIssuersSetupError> {
+        let key_changes = Arc::new(AtomicU64::new(0));
         let mut trusted: Vec<TrustedTokenIssuer> = Vec::with_capacity(issuers.len());
         for (issuer, fetch) in issuers {
             if trusted.iter().any(|known| known.issuer == issuer.issuer) {
@@ -123,20 +126,22 @@ impl TokenIssuers {
                 fetch,
                 compiler,
                 refresh_policy,
+                &key_changes,
             )?);
         }
-        Ok(Self::of(trusted))
+        Ok(Self::of(trusted, key_changes))
     }
 
     /// Issuers that trust nobody: every token is refused as from an unknown issuer.
     pub fn none() -> Self {
-        Self::of(Vec::new())
+        Self::of(Vec::new(), Arc::default())
     }
 
-    fn of(issuers: Vec<TrustedTokenIssuer>) -> Self {
+    fn of(issuers: Vec<TrustedTokenIssuer>, key_changes: Arc<AtomicU64>) -> Self {
         Self {
             issuers,
             verified: VerifiedCache::new(0),
+            key_changes,
             #[cfg(test)]
             signature_checks: AtomicUsize::new(0),
         }
@@ -212,24 +217,16 @@ impl TokenIssuers {
         let expires_at = issuer.check_claims(&verified, now)?;
         let attributes = issuer.attributes(verified.claims)?;
         if let Some(held) = issuer.keys.generation_if_held(&keys) {
-            let others = self.key_generation() - issuer.keys.generation();
-            self.verified.insert(
-                token.expose(),
-                attributes.clone(),
-                others + held,
-                expires_at,
-                now,
-            );
+            self.verified
+                .insert(token.expose(), attributes.clone(), held, expires_at, now);
         }
         Ok(attributes)
     }
 
-    /// Moves whenever the keys of any issuer change, so an entry verified under an earlier value is dropped.
+    /// Moves whenever the keys of any issuer change, read once, so an entry verified under an earlier value is
+    /// dropped.
     fn key_generation(&self) -> u64 {
-        self.issuers
-            .iter()
-            .map(|issuer| issuer.keys.generation())
-            .sum()
+        self.key_changes.load(Ordering::SeqCst)
     }
 
     /// Verifies the ID token a login got from the issuer configured as `issuer_name`: signed by its keys, issued
@@ -285,6 +282,7 @@ impl TrustedTokenIssuer {
         fetch: FetchKeySet,
         compiler: &CelCompiler,
         refresh_policy: JwksRefreshPolicy,
+        key_changes: &Arc<AtomicU64>,
     ) -> Result<Self, TokenIssuersSetupError> {
         let issuer_name = issuer.name;
         if issuer.audiences.is_empty() {
@@ -326,7 +324,10 @@ impl TrustedTokenIssuer {
             clock_skew: issuer.clock_skew.into(),
             attributes,
             required_attributes: issuer.required_attributes,
-            keys: Arc::new(JwksCache::new(fetch, refresh_policy)),
+            keys: Arc::new(
+                JwksCache::new(fetch, refresh_policy)
+                    .counting_changes_into(Arc::clone(key_changes)),
+            ),
         })
     }
 
