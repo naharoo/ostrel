@@ -15,6 +15,7 @@ pub mod engine;
 pub mod members_share;
 pub mod method_costs;
 pub mod per_call;
+pub mod pool_size;
 pub mod postgres;
 pub mod postgres_reading;
 pub mod prefix_unlink;

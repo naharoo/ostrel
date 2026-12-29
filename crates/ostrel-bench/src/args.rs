@@ -69,6 +69,8 @@ pub enum ArgsError {
     DecompositionOnPostgres,
     #[error(transparent)]
     Remote(#[from] crate::remote::RemoteRefusal),
+    #[error("{0}")]
+    PoolSize(String),
 }
 
 /// The Backends the benchmarks run on.
@@ -122,6 +124,8 @@ pub struct Options {
     pub shards: u16,
     /// The vCPUs each shard server may use when the run does not leave them at the size of the baseline's Redis.
     pub shard_vcpus: Option<u32>,
+    /// The command connections each node opens to Redis, from `OSTREL_BENCH_REDIS_POOL_SIZE`; unset leaves the nodes' own.
+    pub redis_pool_size: Option<u32>,
 }
 
 impl Options {
@@ -157,6 +161,10 @@ impl Options {
             remote: None,
             shards: 1,
             shard_vcpus: None,
+            redis_pool_size: crate::pool_size::pool_size(
+                env(crate::pool_size::POOL_SIZE_VARIABLE).as_deref(),
+            )
+            .map_err(ArgsError::PoolSize)?,
         };
         let args: Vec<String> = args.into_iter().collect();
         if args.first().is_some_and(|first| first == "remote") {

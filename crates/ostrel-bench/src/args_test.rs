@@ -33,6 +33,7 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             remote: None,
             shards: 1,
             shard_vcpus: None,
+            redis_pool_size: None,
         }
     );
 }
@@ -134,6 +135,7 @@ fn every_flag_sets_its_option() {
             remote: None,
             shards: 1,
             shard_vcpus: None,
+            redis_pool_size: None,
         }
     );
 }
@@ -462,5 +464,25 @@ fn one_shard_is_taken_on_any_backend() {
             .unwrap()
             .shards,
         1
+    );
+}
+
+fn parse_with_pool(asked: Option<&'static str>) -> Result<Options, ArgsError> {
+    Options::parse_with_env(
+        Vec::<String>::new(),
+        Path::new("/target/release"),
+        &|name| (name == "OSTREL_BENCH_REDIS_POOL_SIZE").then(|| asked.map(str::to_owned))?,
+    )
+}
+
+#[test]
+fn the_pool_size_of_the_nodes_comes_from_the_environment_and_is_unset_without_it() {
+    assert_eq!(parse_with_pool(None).unwrap().redis_pool_size, None);
+    assert_eq!(parse_with_pool(Some("4")).unwrap().redis_pool_size, Some(4));
+    assert_eq!(
+        parse_with_pool(Some("0")).unwrap_err(),
+        ArgsError::PoolSize(
+            "OSTREL_BENCH_REDIS_POOL_SIZE is `0`: a pool needs at least one connection".to_owned()
+        )
     );
 }
