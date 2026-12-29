@@ -2,7 +2,7 @@ use std::time::Duration;
 
 /// The longest a router that dies in the middle of a contract deletion leaves the ops of the contract closed on a
 /// shard.
-pub const MAX_CLOSURE_LEASE: Duration = Duration::from_secs(30 * 60);
+pub const MAX_CLOSURE_LEASE: Duration = Duration::from_mins(30);
 
 /// The most ops a contract deletion across shards closes and looks for calls of.
 pub const DELETION_OPS_BUDGET: usize = 32;

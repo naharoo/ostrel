@@ -257,7 +257,7 @@ where
     let mut tries = 0_u32;
     let mut failed_tries = 0_u32;
     let mut every_try_proved_not_executed = true;
-    let mut last_refused_for_a_deletion = false;
+    let mut last_refused_for_a_deletion;
     loop {
         let tried_at = clock.now();
         let elapsed = spent_between(started, tried_at);
