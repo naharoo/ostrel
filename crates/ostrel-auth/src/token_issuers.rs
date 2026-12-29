@@ -3,6 +3,8 @@
 
 use std::fmt;
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use ostrel_config::TokenIssuer;
@@ -15,6 +17,7 @@ use crate::cel::{
 use crate::client::{FetchKeySet, JwksCache, JwksCacheError, JwksRefreshPolicy};
 use crate::jwt::{ClaimError, ClaimRules, JwsAlgorithm, JwsError, UnverifiedJws, VerifiedJws};
 use crate::untrusted::Untrusted;
+use crate::verified_cache::VerifiedCache;
 
 /// The validated `iss`, set on every token's attributes.
 pub const ISSUER_ATTRIBUTE: &str = "issuer";
@@ -27,6 +30,9 @@ pub struct BearerToken(String);
 /// The trusted issuers of one surface, each verifying its own tokens with its own keys.
 pub struct TokenIssuers {
     issuers: Vec<TrustedTokenIssuer>,
+    verified: VerifiedCache<Attributes>,
+    #[cfg(test)]
+    signature_checks: AtomicUsize,
 }
 
 struct TrustedTokenIssuer {
@@ -117,14 +123,34 @@ impl TokenIssuers {
                 refresh_policy,
             )?);
         }
-        Ok(Self { issuers: trusted })
+        Ok(Self::of(trusted))
     }
 
     /// Issuers that trust nobody: every token is refused as from an unknown issuer.
     pub fn none() -> Self {
+        Self::of(Vec::new())
+    }
+
+    fn of(issuers: Vec<TrustedTokenIssuer>) -> Self {
         Self {
-            issuers: Vec::new(),
+            issuers,
+            verified: VerifiedCache::new(0),
+            #[cfg(test)]
+            signature_checks: AtomicUsize::new(0),
         }
+    }
+
+    /// Keeps the attributes of the tokens whose signature verified, at most `capacity` of them, each no longer
+    /// than its token lives and only while the keys it was verified under are the keys held.
+    #[must_use]
+    pub fn with_verified_cache(mut self, capacity: usize) -> Self {
+        self.verified = VerifiedCache::new(capacity);
+        self
+    }
+
+    #[cfg(test)]
+    fn signature_checks(&self) -> usize {
+        self.signature_checks.load(Ordering::SeqCst)
     }
 
     /// The key-set caches of every issuer, named by the issuer, for a warm-up.
@@ -174,6 +200,8 @@ impl TokenIssuers {
             .ok_or_else(|| IssuedTokenError::UnknownIssuer {
                 issuer: iss.to_owned(),
             })?;
+        #[cfg(test)]
+        self.signature_checks.fetch_add(1, Ordering::SeqCst);
         let verified = issuer.signed(jws, now).await?;
         issuer.check_claims(&verified, now)?;
         issuer.attributes(verified.claims)

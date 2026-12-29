@@ -463,3 +463,96 @@ fn issued_token_error_messages_say_why_the_token_is_refused() {
         ]
     );
 }
+
+// The cache of verified tokens.
+
+fn cached_issuers(capacity: usize, fetcher: FakeFetcher) -> TokenIssuers {
+    issuers_of(vec![(corp(), fetcher)])
+        .unwrap()
+        .with_verified_cache(capacity)
+}
+
+fn corp_token_kept_until(expires_at: u64, subject: &str) -> BearerToken {
+    let mut claims = corp_claims();
+    claims["exp"] = json!(expires_at);
+    claims["sub"] = json!(subject);
+    corp_token(&claims)
+}
+
+#[tokio::test]
+async fn a_token_verified_is_not_verified_again_while_it_lives() {
+    let issuers = cached_issuers(8, corp_keys());
+    let token = corp_token(&corp_claims());
+
+    let first = issuers.verify(&token, at(NOW)).await;
+    let second = issuers.verify(&token, at(NOW + 1)).await;
+
+    assert_eq!(
+        (first.is_ok(), first, issuers.signature_checks()),
+        (true, second, 1)
+    );
+}
+
+#[tokio::test]
+async fn a_token_is_verified_again_from_the_instant_it_expires() {
+    let issuers = cached_issuers(8, corp_keys());
+    let token = corp_token(&corp_claims());
+    issuers.verify(&token, at(NOW)).await.unwrap();
+
+    let _within_the_skew = issuers.verify(&token, at(NOW + 600)).await;
+
+    assert_eq!(issuers.signature_checks(), 2);
+}
+
+#[tokio::test]
+async fn a_full_cache_verifies_again_the_token_used_least_recently() {
+    let issuers = cached_issuers(2, corp_keys());
+    let [a, b, c] = ["a", "b", "c"].map(|who| corp_token_kept_until(NOW + 600, who));
+    for token in [&a, &b, &c] {
+        issuers.verify(token, at(NOW)).await.unwrap();
+    }
+    let before = issuers.signature_checks();
+
+    issuers.verify(&c, at(NOW + 1)).await.unwrap();
+    issuers.verify(&a, at(NOW + 1)).await.unwrap();
+
+    assert_eq!(issuers.signature_checks() - before, 1);
+}
+
+#[tokio::test]
+async fn a_rotation_of_the_keys_drops_what_was_verified_under_the_old_ones() {
+    let fetcher = FakeFetcher::answering(vec![
+        Ok(TestKey::ed25519(7).key_set("corp-1")),
+        Ok(TestKey::ed25519(8).key_set("corp-1")),
+    ]);
+    let issuers = cached_issuers(8, fetcher);
+    let token = corp_token(&corp_claims());
+    issuers.verify(&token, at(NOW)).await.unwrap();
+    for (_issuer, keys) in issuers.warmup_targets() {
+        keys.refresh(at(NOW)).await.unwrap();
+    }
+
+    let after = issuers.verify(&token, at(NOW + 1)).await;
+
+    assert_eq!((after.is_err(), issuers.signature_checks()), (true, 2));
+}
+
+#[tokio::test]
+async fn tokens_that_fail_verification_take_no_place_and_push_no_token_out() {
+    let issuers = cached_issuers(1, corp_keys());
+    let good = corp_token(&corp_claims());
+    issuers.verify(&good, at(NOW)).await.unwrap();
+    let before = issuers.signature_checks();
+
+    for forged in 0..20 {
+        let mut claims = corp_claims();
+        claims["sub"] = json!(format!("mallory-{forged}"));
+        let token = BearerToken::new(
+            TestKey::ed25519(9).sign(&json!({"alg": "EdDSA", "kid": "corp-1"}), &claims),
+        );
+        assert!(issuers.verify(&token, at(NOW)).await.is_err());
+    }
+    issuers.verify(&good, at(NOW + 1)).await.unwrap();
+
+    assert_eq!(issuers.signature_checks() - before, 20);
+}
