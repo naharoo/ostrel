@@ -156,6 +156,22 @@ ADRs the numbers reopen: none of 0813 and 0815 is shown wrong, because no regres
 
 Each fix was built test first on the same rig and measured against the tree before it: five alternating rounds a side, median [min-max]. The binaries are built with the release profile of this round.
 
+All runs are of 2026-12-29 on the rig, with the node binary built there by `cargo build --release --locked -p ostrel --features profiling` into its own target directory; the load generator and the Responder are the release builds of `ostrel-bench` and `ostrel-e2e-responder` of the commit the run was pushed at.
+
+| build | commit | used in |
+|---|---|---|
+| `before` | `cb8afb0a4` | claim path, before |
+| `claim` | `389079841` | claim path, after; held calls, before |
+| `hub` | `0f4ccf845` | held calls, after; fast path and #146; verified-token cache, before |
+| `tc` | `3a0ad6c15` | verified-token cache, after |
+
+| table | command (`ostrel-bench --backend redis`, the node and Responder named by `--node-binary` and `--responder-binary`) | runs |
+|---|---|---|
+| claim path | `OSTREL_BENCH_STORM_IN_FLIGHT=1 --shards N [--shard-vcpus 1 at N=4] --only storm --runs 1 --calls 1000` | 5 rounds, `before` and `claim` alternating |
+| held calls | `OSTREL_BENCH_HELD_LOAD=4000x64 --only connections --connections K --runs 1` | 5 rounds, `claim` and `hub` alternating |
+| fast path, #146 | the lone-call and 64-in-flight storms of the two tables below, on `hub` | 5 runs each |
+| verified-token cache | `OSTREL_BENCH_STORM_IN_FLIGHT=64 --only storm --runs 1 --calls 4000` | 5 rounds, `hub` and `tc` alternating |
+
 ### Claim on the shard of the claim id first (fix 1): built, measured, not kept
 
 The design asked the shard of the claim id first and, when it held nothing, asked the others together with a read-only `may_claim` script, then claimed only on the shards that might hold an invocation. A red test pinned that the steps of an empty claim that wait on one another do not grow with the shards (`[(2, 6), (4, 12), (8, 24)]` before); the full catalogue passed unmodified on one, two and four shards on the memory, Redis and Valkey Backends, with divergent clocks.
@@ -170,7 +186,7 @@ A lone call (one in flight, 1 000 calls a run):
 
 Scripts of 500 lone calls (step log, two runs a side): at two shards `claim` ran 2 441 and 2 483 times before and 2 790 and 2 881 after, with 1 288 and 1 328 `may_claim` on top; at four shards `claim` ran 4 252 and 4 343 times before and 3 881 and 3 971 after, with 3 141 and 3 240 `may_claim` on top.
 
-Verdict: **refuted as the lever.** The empty claims counted in the earlier profile are mostly not on the path of the call: they are the claim loop of the Responder's Session retrying while nothing is queued, so cutting the steps of one empty claim did not cut the latency of a call, and the probe added about six scripts a call. The p50 of two and four shards moved by +2 % and +3 %, inside the ranges; the p99 at four shards rose by 11 %; the hit rate at two shards fell from 12-15 % to about 1 %. The goal of the fix (lone-call p50 and p99 down on two and four shards, one shard no slower) was not met, so the router, the probe and the test were reverted and the `StepTape` seam of the faulty Backend stays, with its tests, for the next attempt. The sequential-steps verdict above stays "confirmed" as an arithmetic of the scripts of a call, and is **not** a cause of the latency.
+Verdict: **refuted as the lever.** The empty claims counted in the earlier profile are mostly not on the path of the call: they are the claim loop of the Responder's Session retrying while nothing is queued, so cutting the steps of one empty claim did not cut the latency of a call, and the probe added about six scripts a call. The p50 of two and four shards moved by +2 % and +3 %, inside the ranges; the p99 at four shards rose by 11 %; the hit rate at two shards fell from 12-15 % to about 1 %. The goal of the fix (lone-call p50 and p99 down on two and four shards, one shard no slower) was not met, so the router, the probe and the test were reverted and the `StepTape` seam of the faulty Backend was dropped with them: nothing but its own test used it, and the research that needs one adds the seam it needs. The sequential-steps verdict above stays "confirmed" as an arithmetic of the scripts of a call, and is **not** a cause of the latency.
 
 What would decide where the added milliseconds of a sharded lone call are: the step log carries the start of every script, so grouping the scripts of one call by call id (the claim id of the claim that took it) would put the critical path of one call in a list; the log does not carry the call id yet.
 
