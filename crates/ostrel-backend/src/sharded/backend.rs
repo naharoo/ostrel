@@ -95,7 +95,8 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         self.of_call(&c.call_id)?.admit(c).await
     }
 
-    /// The ops of `ops` that have a call, on any shard, that is not terminal.
+    /// The ops of `ops` that have a call, on any shard, that is not terminal. A shard that cannot be asked fails the
+    /// look: an op is never reported free for want of an answer.
     pub(super) async fn ops_with_live_calls(&self, ops: &BTreeSet<OpId>) -> Result<BTreeSet<OpId>> {
         let mut busy = BTreeSet::new();
         for op in ops {

@@ -5,21 +5,38 @@
 
 ## Context
 
-A contract is stored on the home shard while its ops are called on every shard. The router looked for calls of the ops on every shard and then deleted on the home shard: a call admitted between the two could outlive its contract.
+A contract is stored on the home shard while its ops are called on every shard. The router looked for calls of the ops on every shard and then deleted on the home shard: a call admitted between the two could outlive its contract. A closure that stops admissions for a lease has the same hole a step later: the lease of a shard's closure can pass between the last check and the write, and the shard then admits.
 
 ## Decision
 
-A deletion that would be written takes four steps, and no step compares times read from two shards:
+A deletion that would be written takes these steps, and no step compares times read from two shards:
 
-1. It closes the ops of the contract on every shard, for a lease and under an owner of its own (`close_ops`). A shard refuses `admit` and `admit_placed` of a call of a closed op as a conflict. Another deletion's closure within its lease makes the answer `Occupied`, and the deletion is refused as not executed and retryable.
+1. It closes the ops of the contract on every shard, the home shard first, for a lease and under an owner of its own (`close_ops`). Another deletion's closure within its lease makes the answer `Occupied`, and the deletion is refused as not executed and retryable.
 2. It looks for calls that are not terminal on every shard. A call admitted before a shard's closure is seen by the look; none is admitted after it. If one is found, the deletion is refused as in use.
 3. It asks every shard whether its closure still holds for the owner (`ops_closed_for`). A closure whose lease passed, or that another owner took over, refuses the deletion as not executed.
-4. It writes the deletion on the home shard, which still checks the calls of its own slots atomically, and then reopens the ops it closed (`reopen_ops`), whatever the answer was.
+4. It writes the deletion on the home shard in one step that also checks that the home closure is held by the owner within its lease (`delete_contract_closed`), and then reopens the ops it closed on every shard (`reopen_ops`), whatever the answer was. A reopening that fails or finds no shard is logged at warn level with the shard and the ops.
 
-A shard that cannot be asked at any step refuses the deletion as not executed and retryable, and the ops are reopened on the shards that can be. A router that dies in the middle leaves the ops closed for no longer than the lease.
+A shard refuses `admit` and `admit_placed` of a call of a closed op as not executed, naming the deletion; a send of a call the shard holds already, or an answer it holds for one, is answered as before the closure.
+
+### The closure that lapsed
+
+A closure whose lease passed stays on its shard until it is reopened, taken over or cleared, and the shard refuses an admission that meets it as `Lapsed`. The router then asks the home shard, in one step, whether the contract stands and ends the closures of the op there (`reclaim_ops`). If it stands, it clears the lapsed closure on the shard of the call and admits again; if it does not, the call is refused as the call of a deleted contract. Whether the closure of a deletion holds at the home is decided by the home shard alone, in the step that writes (4) or the step that reclaims, so the two are ordered by that shard and the two orders are:
+
+- the reclaim comes first: the home closure is gone, the write finds no closure of its owner and is refused as not executed, and the admission proceeds under a contract that stands;
+- the write comes first: the contract is deleted, the reclaim answers that it does not stand, and the admission is refused.
+
+A deletion that is still running when a shard whose clock is ahead lapses its closure is refused as not executed and may be sent again; no call outlives its contract. A router that dies after step 1 leaves closures that lapse, and the first admission that meets one reopens it, so no op stays closed while its contract stands. A closure that is not reopened for a contract that was deleted refuses admissions of its op as those of a deleted contract, which they are, until the contract is put again.
+
+### The outcome of the caller
+
+A call refused for a closure was not written, so it ends `UNAVAILABLE`, executed `NO`, with `detail_code` `CONTRACT_BEING_DELETED` and a detail that names the deletion, after the node's tries, and not `INTERNAL/BACKEND_AMBIGUOUS`.
+
+### The lease
+
+The closures of a deletion last as long as the commands it sends before its write can take: each is bounded by `command_timeout`, up to twice it where the connection must be re-established first, and there are one closing and one check on each shard, one look for the calls of each op on each shard and the write. The lease is `2 x command_timeout x (shards x (ops + 2) + 1)`, for at most 32 ops, and a deletion of more is invalid. `config check` refuses a `backend.redis.command_timeout` of a Redis of several shards for which the lease passes 30 minutes, the longest a router that dies leaves an op closed.
 
 A Backend of one shard deletes as before.
 
 ## Consequences
 
-No call outlives the contract it was admitted under, on memory and on Redis. The window of a closure costs the admission of calls of the ops of a contract that is being deleted, which is what the deletion is for. Postgres has no shardable implementation, so it is untouched.
+No call outlives the contract it was admitted under, on memory and on Redis, whichever clock of a shard is ahead. The window of a closure costs the admission of calls of the ops of a contract that is being deleted, which is what the deletion is for. A Redis of many shards needs a short command timeout. Postgres has no shardable implementation, so it is untouched.

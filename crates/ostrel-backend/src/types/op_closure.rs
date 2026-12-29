@@ -6,8 +6,8 @@ use ostrel_values::NodeId;
 pub struct ClosureOwner(String);
 
 impl ClosureOwner {
-    pub fn of_deletion(router: &NodeId) -> Self {
-        Self(router.to_string())
+    pub fn of_deletion(deletion: &NodeId) -> Self {
+        Self(deletion.to_string())
     }
 
     pub fn as_str(&self) -> &str {
