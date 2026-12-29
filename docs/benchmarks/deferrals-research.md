@@ -168,7 +168,7 @@ A lone call (one in flight, 1 000 calls a run):
 | 2 | 6.29 [6.20-6.40] ms | 6.44 [6.27-6.61] ms | 10.33 [9.21-10.62] ms | 10.42 [10.16-11.04] ms | 12.0-15.1 % | 0.9-1.4 % |
 | 4 | 7.37 [7.03-7.47] ms | 7.58 [7.32-7.78] ms | 11.07 [10.65-11.84] ms | 12.32 [11.44-13.58] ms | 1.1-1.9 % | 2.1-4.0 % |
 
-Scripts for 500 lone calls (step log): at two shards 4 800 before and 5 700 after (1 288 `may_claim`); at four shards 7 500 before and 8 300 after (3 141 `may_claim`). The `claim` script itself fell only from 2 441 to 2 790 (two shards, more) and from 4 252 to 3 881 (four shards).
+Scripts of 500 lone calls (step log, two runs a side): at two shards `claim` ran 2 441 and 2 483 times before and 2 790 and 2 881 after, with 1 288 and 1 328 `may_claim` on top; at four shards `claim` ran 4 252 and 4 343 times before and 3 881 and 3 971 after, with 3 141 and 3 240 `may_claim` on top.
 
 Verdict: **refuted as the lever.** The empty claims counted in the earlier profile are mostly not on the path of the call: they are the claim loop of the Responder's Session retrying while nothing is queued, so cutting the steps of one empty claim did not cut the latency of a call, and the probe added about six scripts a call. The p50 of two and four shards moved by +2 % and +3 %, inside the ranges; the p99 at four shards rose by 11 %; the hit rate at two shards fell from 12-15 % to about 1 %. The goal of the fix (lone-call p50 and p99 down on two and four shards, one shard no slower) was not met, so the router, the probe and the test were reverted and the `StepTape` seam of the faulty Backend stays, with its tests, for the next attempt. The sequential-steps verdict above stays "confirmed" as an arithmetic of the scripts of a call, and is **not** a cause of the latency.
 
