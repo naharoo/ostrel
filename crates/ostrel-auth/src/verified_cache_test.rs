@@ -14,7 +14,10 @@ fn a_token_kept_is_returned_until_it_expires_and_not_from_the_instant_it_does() 
 
     assert_eq!(cache.get("a", 7, at(NOW + 59)), Some(1));
     assert_eq!(cache.get("a", 7, kept_until(60)), None);
-    assert!(cache.is_empty(), "an expired entry is dropped when it is found out");
+    assert!(
+        cache.is_empty(),
+        "an expired entry is dropped when it is found out"
+    );
 }
 
 #[test]
