@@ -310,6 +310,11 @@ impl<B: Backend> Backend for FaultyBackend<B> {
             .await
     }
 
+    async fn calls_shown(&self, f: CallFilter, page: Page) -> Result<CallsShown> {
+        self.deliver(|| self.inner.calls_shown(f.clone(), page.clone()))
+            .await
+    }
+
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
         self.deliver(|| self.inner.result(id)).await
     }

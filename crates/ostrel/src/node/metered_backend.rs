@@ -366,6 +366,11 @@ impl Backend for MeteredBackend {
         self.measured("calls", self.inner.calls(f, page)).await
     }
 
+    async fn calls_shown(&self, f: CallFilter, page: Page) -> Result<CallsShown> {
+        self.measured("calls", self.inner.calls_shown(f, page))
+            .await
+    }
+
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
         self.measured("result", self.inner.result(id)).await
     }

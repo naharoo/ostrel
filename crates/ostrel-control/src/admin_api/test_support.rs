@@ -307,6 +307,7 @@ pub(crate) fn unreachable_reads() -> AdminReads {
     AdminReads {
         audit: unreachable_read(),
         calls: unreachable_read(),
+        calls_shown: unreachable_read(),
         call: unreachable_read(),
         payload: unreachable_read(),
         config: unreachable_read(),

@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
 use ostrel_core::audit::{AuditRecord, Page, Paged};
-use ostrel_core::call_listing::{CallFilter, CallState, CallSummary, CollectRule, Cursor};
+use ostrel_core::call_listing::{
+    CallFilter, CallState, CallSummary, CallsShown, CollectRule, Cursor,
+};
 use ostrel_core::live_counts::{ClusterCounts, LiveCounts, QueueGroup};
 use ostrel_core::stream_view::{ChannelView, StreamView};
 use ostrel_gateway_proto::identifiers::{Branch, OpId};
@@ -77,7 +79,15 @@ pub(super) fn everything() -> AdminReads {
     let summary = calls_test::summary(CALL, CallState::Running, None);
     AdminReads {
         counts: scripted_read(|| Ok(live())).0,
-        calls: scripted_read(move || Ok(paged(vec![summary.clone()]))).0,
+        calls: scripted_read({
+            let summary = summary.clone();
+            move || Ok(paged(vec![summary.clone()]))
+        })
+        .0,
+        calls_shown: scripted_read(move || {
+            Ok(CallsShown::Complete(paged(vec![summary.clone()])))
+        })
+        .0,
         call: scripted_read(|| Ok(Some(unary()))).0,
         ops: scripted_read(|| {
             let mut invalid = ops_test::view("acme.orders.v1.Orders/Ship");

@@ -19,7 +19,7 @@ use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
 };
 use ostrel_core::auth_failures::AuthFailures;
-use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
+use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, CallsShown, DedupRecord};
 use ostrel_core::cancellation::{CancelReason, CancelResult};
 use ostrel_core::contract_diff::{DiffError, RevisionDiff, diff_revisions};
 use ostrel_core::contract_listing::{
@@ -140,6 +140,21 @@ fn calls_read(
         Box::pin(async move {
             backend
                 .calls(filter, page)
+                .await
+                .map_err(|error| listing_failure(&error, "the calls"))
+        })
+    }
+}
+
+/// The calls read of this node for a display: the call summaries its Backend lists, and the shards that did not
+/// answer.
+fn calls_shown_read(
+    backend: &'static dyn Backend,
+) -> impl Fn((CallFilter, Page)) -> ReadFuture<CallsShown> + Send + Sync + 'static {
+    move |(filter, page)| {
+        Box::pin(async move {
+            backend
+                .calls_shown(filter, page)
                 .await
                 .map_err(|error| listing_failure(&error, "the calls"))
         })
@@ -632,6 +647,7 @@ pub fn admin_api(
     let reads = AdminReads {
         audit: Read::new(audit_read(Arc::clone(&audit))),
         calls: Read::new(calls_read(parts.backend)),
+        calls_shown: Read::new(calls_shown_read(parts.backend)),
         call: Read::new(call_read(parts.backend)),
         payload: Read::new(payload_read(parts.backend, parts.latest, seal)),
         config: Read::new(config_read(canonical_config)),
