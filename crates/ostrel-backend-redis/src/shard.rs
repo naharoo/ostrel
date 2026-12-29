@@ -233,7 +233,7 @@ impl ShardableBackend for RedisBackend {
         let lease = ttl(lease)?;
         let args = ops.iter().fold(
             ScriptArgs::new().text(owner.as_str()).text(lease.micros()),
-            |args, op| args.text(op),
+            ScriptArgs::text,
         );
         let mut reply = self.step(ScriptName::CloseOps, args).await?;
         let tag = reply.text()?;
