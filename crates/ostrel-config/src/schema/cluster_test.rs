@@ -130,7 +130,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             with_backend(&format!("{redis}    bogus: 1\n")),
-            "unknown field `bogus`, expected one of url, url_env, url_file, mode, sentinel, tls, key_prefix, pool_size, pubsub_connections, command_timeout",
+            "unknown field `bogus`, expected one of url, url_env, url_file, shards, mode, sentinel, tls, key_prefix, pool_size, pubsub_connections, command_timeout",
         ),
         (
             with_backend(&format!(
@@ -653,4 +653,23 @@ fn secret_references_hold_no_postgres_listen_url_when_none_is_set() {
         .map(|named| named.key)
         .collect();
     assert_eq!(keys, ["backend.postgres.url"]);
+}
+
+#[test]
+fn secret_references_name_each_shard_by_its_place_in_the_list() {
+    let mut config = crate::test_support::valid_config();
+    config.backend.kind = BackendKind::Redis;
+    config.backend.redis = Some(crate::test_support::parse_section(
+        "shards:\n  - url_env: A\n  - url_file: /run/b\n",
+    ));
+    let keys: Vec<String> = config
+        .secret_references()
+        .into_iter()
+        .map(|named| named.key)
+        .filter(|key| key.starts_with("backend.redis"))
+        .collect();
+    assert_eq!(
+        keys,
+        ["backend.redis.shards[0].url", "backend.redis.shards[1].url"]
+    );
 }

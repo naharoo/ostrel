@@ -173,6 +173,38 @@ impl QueuesState {
             .collect()
     }
 
+    /// The ops that have a candidate `limited` says of, among the up to `room` the claim would take, found by
+    /// following it without taking anything.
+    pub(crate) fn limited_ops_in_reach(
+        &self,
+        mut sweep: Sweep,
+        taker: &Taker<'_>,
+        room: usize,
+        limited: impl Fn(&OpId, &AttemptRef) -> bool,
+    ) -> std::collections::BTreeSet<OpId> {
+        let found = std::cell::RefCell::new(std::collections::BTreeSet::new());
+        let admits = |op: &OpId, attempt: &AttemptRef| {
+            if limited(op, attempt) {
+                found.borrow_mut().insert(op.clone());
+            }
+            true
+        };
+        let mut followed = 0;
+        while followed < room {
+            let mut heads = self.claimable_heads(&mut sweep, taker, &admits);
+            heads.sort_by_key(|head| head.order);
+            let round: Vec<Head> = heads.into_iter().take(room - followed).collect();
+            if round.is_empty() {
+                break;
+            }
+            for head in round {
+                sweep.consumed(&(head.op, head.place), head.order);
+                followed += 1;
+            }
+        }
+        found.into_inner()
+    }
+
     /// Whether some invocation of `op` that the claimer may claim and `admits` accepts waits in the claimer's
     /// group queue or in the unassigned queue, or whether that cannot be shown to be false without reading more
     /// than a claim reads.

@@ -26,7 +26,7 @@ const PREFIX: &str = "test:";
 /// or past its deadline.
 fn sample_call() -> NewCall {
     NewCall {
-        deadline: Ts::try_from(4_000_000_000_000_000).unwrap(),
+        timeout: Duration::from_secs(2_000_000_000),
         ..sample_call_of_a_past_deadline()
     }
 }
@@ -215,9 +215,9 @@ async fn migrate_writes_the_layout_version() {
 
     backend.migrate(LAYOUT_VERSION).await.unwrap();
 
-    assert_eq!(backend.layout_version().await.unwrap(), Some(3));
+    assert_eq!(backend.layout_version().await.unwrap(), Some(4));
     let stored: String = redis.admin().await.get("test:meta:layout").await.unwrap();
-    assert_eq!(stored, "3");
+    assert_eq!(stored, "4");
 }
 
 #[tokio::test]
@@ -228,7 +228,7 @@ async fn migrate_is_idempotent() {
     backend.migrate(LAYOUT_VERSION).await.unwrap();
     backend.migrate(LAYOUT_VERSION).await.unwrap();
 
-    assert_eq!(backend.layout_version().await.unwrap(), Some(3));
+    assert_eq!(backend.layout_version().await.unwrap(), Some(4));
     assert_eq!(stored_keys(&redis).await, ["test:meta:layout"]);
 }
 
@@ -236,7 +236,7 @@ async fn migrate_is_idempotent() {
 async fn migrate_rejects_a_layout_this_node_does_not_support_and_writes_nothing() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
-    for to in [0, 1, 2, 4] {
+    for to in [0, 1, 2, 3, 5] {
         let error = backend.migrate(to).await.unwrap_err();
 
         let BackendError::Invalid { detail } = &error else {
@@ -244,26 +244,26 @@ async fn migrate_rejects_a_layout_this_node_does_not_support_and_writes_nothing(
         };
         assert_eq!(
             detail,
-            &format!("cannot migrate to layout {to}: this node supports layout 3 only")
+            &format!("cannot migrate to layout {to}: this node supports layout 4 only")
         );
     }
     assert_eq!(backend.layout_version().await.unwrap(), None);
 }
 
 #[tokio::test]
-async fn migrate_moves_layout_two_to_layout_three_and_writes_nothing_else() {
+async fn migrate_moves_layout_three_to_layout_four_and_writes_nothing_else() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
     redis
         .admin()
         .await
-        .set::<_, _, ()>("test:meta:layout", "2")
+        .set::<_, _, ()>("test:meta:layout", "3")
         .await
         .unwrap();
 
     backend.migrate(LAYOUT_VERSION).await.unwrap();
 
-    assert_eq!(backend.layout_version().await.unwrap(), Some(3));
+    assert_eq!(backend.layout_version().await.unwrap(), Some(4));
     assert_eq!(
         check_layout(backend.layout_version().await.unwrap()),
         Ok(())
@@ -278,7 +278,7 @@ async fn migrate_never_downgrades_a_newer_layout() {
     redis
         .admin()
         .await
-        .set::<_, _, ()>("test:meta:layout", "4")
+        .set::<_, _, ()>("test:meta:layout", "5")
         .await
         .unwrap();
     let error = backend.migrate(LAYOUT_VERSION).await.unwrap_err();
@@ -288,14 +288,14 @@ async fn migrate_never_downgrades_a_newer_layout() {
     };
     assert_eq!(
         detail,
-        "the backend layout 4 is newer than layout 3; a migration never downgrades"
+        "the backend layout 5 is newer than layout 4; a migration never downgrades"
     );
-    assert_eq!(backend.layout_version().await.unwrap(), Some(4));
+    assert_eq!(backend.layout_version().await.unwrap(), Some(5));
     assert_eq!(
         check_layout(backend.layout_version().await.unwrap()),
         Err(LayoutCheckError::Newer {
-            found: 4,
-            supported: 3
+            found: 5,
+            supported: 4
         })
     );
 }
@@ -348,7 +348,7 @@ async fn backends_with_different_prefixes_do_not_share_state() {
 
     first.migrate(LAYOUT_VERSION).await.unwrap();
 
-    assert_eq!(first.layout_version().await.unwrap(), Some(3));
+    assert_eq!(first.layout_version().await.unwrap(), Some(4));
     assert_eq!(second.layout_version().await.unwrap(), None);
 }
 
@@ -1251,6 +1251,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
             "span",
             "state",
             "tenant",
+            "timeout",
             "timeout_ms",
             "trace_id",
         ]
@@ -1271,7 +1272,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
         ("br::state", "ADMITTED".to_owned()),
         ("br::current_attempt", "1".to_owned()),
         ("br::begun", "0".to_owned()),
-        ("deadline", "61000000".to_owned()),
+        ("deadline", (admitted_at + 60_000_000).to_string()),
         ("dispatch_grace", "5000000".to_owned()),
         ("result_retention", "0".to_owned()),
     ] {
@@ -1287,7 +1288,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
     );
     assert_eq!(
         scored(&redis, "test:exp:CallDeadline").await,
-        [(id.clone(), 61_000_000)]
+        [(id.clone(), admitted_at + 60_000_000)]
     );
     assert_eq!(
         scored(&redis, "test:calls:active").await,
@@ -1305,7 +1306,7 @@ async fn waiting_call(redis: &TestRedis, backend: &RedisBackend) -> NewCall {
 /// A call that waits until `wait_micros` after now.
 async fn waiting_for(redis: &TestRedis, backend: &RedisBackend, wait_micros: i64) -> NewCall {
     let mut call = sample_call();
-    call.deadline = Ts::try_from(redis_time_micros(redis).await + 60_000_000).unwrap();
+    call.timeout = Duration::from_secs(60);
     backend.admit(call.clone()).await.unwrap();
     let until = Ts::try_from(redis_time_micros(redis).await + wait_micros).unwrap();
     backend.wait_one(&call.call_id, until, None).await.unwrap();
@@ -1992,7 +1993,7 @@ async fn the_deadline_of_a_queued_call_deletes_its_invocation_and_moves_it_to_th
         .await
         .unwrap();
 
-    clock.set(call.deadline).unwrap();
+    clock.set(Ts::try_from(65_000_000).unwrap()).unwrap();
     let resolved = backend.resolve(deadline_of(call.call_id)).await.unwrap();
 
     assert!(matches!(resolved, Transition::Applied(_)));
@@ -2292,6 +2293,11 @@ mod test_clock {
     use super::*;
 
     const LIMIT: i64 = 9_007_199_254_740_992;
+
+    /// The timeout that puts the deadline of a call admitted at `now` at the limit.
+    fn until_the_limit(now: Ts) -> Duration {
+        Duration::from_micros((LIMIT - now.unix_micros()).unsigned_abs())
+    }
 
     pub(super) async fn connect_at(
         redis: &TestRedis,
@@ -2661,13 +2667,13 @@ mod test_clock {
         let r = registration("default");
         backend.register(r.clone()).await.unwrap();
         let mut call = sample_call();
-        call.deadline = Ts::try_from(LIMIT).unwrap();
+        call.timeout = until_the_limit(backend.now().await.unwrap());
         let policy = call.record.policy.as_mut().unwrap();
         policy.attempt_timeout_ms = Some(60_000);
         policy.progress_interval_ms = Some(10_000);
         backend.admit(call.clone()).await.unwrap();
         backend
-            .dispatch(&call.call_id, to_default(call.deadline))
+            .dispatch(&call.call_id, to_default(Ts::try_from(LIMIT).unwrap()))
             .await
             .unwrap();
 
@@ -2700,10 +2706,10 @@ mod test_clock {
         };
         backend.register(r.clone()).await.unwrap();
         let mut call = sample_call();
-        call.deadline = Ts::try_from(LIMIT).unwrap();
+        call.timeout = until_the_limit(backend.now().await.unwrap());
         backend.admit(call.clone()).await.unwrap();
         backend
-            .dispatch(&call.call_id, to_default(call.deadline))
+            .dispatch(&call.call_id, to_default(Ts::try_from(LIMIT).unwrap()))
             .await
             .unwrap();
 
@@ -2733,7 +2739,7 @@ mod test_clock {
         let now = LIMIT - 1_000_000;
         let (backend, _clock) = connect_at(&redis, now).await;
         let mut call = sample_call();
-        call.deadline = Ts::try_from(LIMIT).unwrap();
+        call.timeout = until_the_limit(backend.now().await.unwrap());
 
         let error = backend.admit(call.clone()).await.unwrap_err();
 
@@ -2748,10 +2754,10 @@ mod test_clock {
     async fn run_until_the_limit(backend: &RedisBackend, call: &mut NewCall) -> AttemptRef {
         let r = registration("default");
         backend.register(r.clone()).await.unwrap();
-        call.deadline = Ts::try_from(LIMIT).unwrap();
+        call.timeout = until_the_limit(backend.now().await.unwrap());
         backend.admit(call.clone()).await.unwrap();
         backend
-            .dispatch(&call.call_id, to_default(call.deadline))
+            .dispatch(&call.call_id, to_default(Ts::try_from(LIMIT).unwrap()))
             .await
             .unwrap();
         let mut claimed = backend
@@ -2874,7 +2880,7 @@ mod test_clock {
         let redis = TestRedis::start().await;
         let (backend, _clock) = connect_at(&redis, LIMIT - 40_000_000).await;
         let mut call = sample_call();
-        call.deadline = Ts::try_from(LIMIT).unwrap();
+        call.timeout = until_the_limit(backend.now().await.unwrap());
         call.record.policy.as_mut().unwrap().result_retention_ms = 60_000;
         let call_key = format!("test:call:{}", call.call_id);
         backend.admit(call.clone()).await.unwrap();
@@ -3171,7 +3177,7 @@ mod test_clock {
         clock: &ManualClock,
     ) -> NewCall {
         let mut call = sample_call();
-        call.deadline = Ts::try_from(4_000_000_000_000_000).unwrap();
+        call.timeout = Duration::from_secs(2_000_000_000);
         backend.admit(call.clone()).await.unwrap();
         let until = Ts::try_from(clock.now().unix_micros() + 5_000_000).unwrap();
         backend.wait_one(&call.call_id, until, None).await.unwrap();
@@ -3331,12 +3337,12 @@ async fn an_in_flight_record_whose_call_record_is_missing_is_treated_absent() {
     let admission = backend.admit(successor.clone()).await.unwrap();
 
     assert_eq!(record, None);
-    assert_eq!(
-        admission,
-        Admission::Admitted {
-            call_id: successor.call_id,
-            made: Made::New
-        }
+    assert!(
+        matches!(
+            admission,
+            Admission::Admitted { call_id, made: Made::New, .. } if call_id == successor.call_id
+        ),
+        "{admission:?}"
     );
     assert_eq!(
         backend

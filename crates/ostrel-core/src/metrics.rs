@@ -314,13 +314,20 @@ struct KmsLabels {
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct MethodLabels {
+    shard: String,
     method: &'static str,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct MethodFailureLabels {
+    shard: String,
     method: &'static str,
     kind: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct ShardLabels {
+    shard: String,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -453,6 +460,39 @@ fn unconfirmed_admissions_counter(registry: &mut Registry) -> Counter {
     unconfirmed
 }
 
+fn quota_reservations_reclaimed_counter(registry: &mut Registry) -> Counter {
+    let reclaimed = Counter::default();
+    registry.register(
+        "ostrel_quota_reservations_reclaimed",
+        "Reservations of a quota that lapsed without a confirmation and whose call was never admitted, taken back",
+        reclaimed.clone(),
+    );
+    reclaimed
+}
+
+/// What a node counts of the health of its Backend: the calls that failed, by shard and kind, and whether each
+/// shard answered the last probe.
+fn backend_health(
+    registry: &mut Registry,
+) -> (
+    Family<MethodFailureLabels, Counter>,
+    Family<ShardLabels, Gauge>,
+) {
+    let errors = Family::default();
+    registry.register(
+        "ostrel_backend_errors",
+        "Backend method calls that failed",
+        errors.clone(),
+    );
+    let up = Family::<ShardLabels, Gauge>::default();
+    registry.register(
+        "ostrel_backend_shard_up",
+        "Whether a shard of the Backend answered this node's last probe (1) or did not (0)",
+        up.clone(),
+    );
+    (errors, up)
+}
+
 fn open_gauges(registry: &mut Registry) -> (Family<ListenerLabels, Gauge>, Gauge) {
     let connections = Family::<ListenerLabels, Gauge>::default();
     registry.register(
@@ -548,7 +588,9 @@ pub struct Metrics {
     kms_requests: Family<KmsLabels, Counter>,
     backend_requests: HistogramFamily<MethodLabels>,
     backend_errors: Family<MethodFailureLabels, Counter>,
+    backend_shard_up: Family<ShardLabels, Gauge>,
     registry_invalid_ops: Gauge,
+    quota_reservations_reclaimed: Counter,
     connections: Family<ListenerLabels, Gauge>,
     listener_gauges: Mutex<BTreeMap<String, Gauge>>,
     sessions: Gauge,
@@ -578,12 +620,10 @@ impl Metrics {
         let (dispatch_local, dispatch_remote) = dispatch_counters(&mut registry);
         let backend_requests =
             Family::new_with_constructor(request_duration_histogram as fn() -> DurationHistogram);
-        let backend_errors = Family::default();
-        let reaper_claims = Family::default();
-        let reaper_passes = Family::default();
-        let sweeper_passes = Family::default();
+        let (backend_errors, backend_shard_up) = backend_health(&mut registry);
         let kms_requests = kms_counter(&mut registry);
         let registry_invalid_ops = registry_gauges(&mut registry, build);
+        let quota_reservations_reclaimed = quota_reservations_reclaimed_counter(&mut registry);
         let (connections, sessions) = open_gauges(&mut registry);
         let auth_failures = auth_failures_counter(&mut registry);
         let token_throttles = token_throttle_counter(&mut registry);
@@ -611,25 +651,20 @@ impl Metrics {
             "Seconds a Backend method call took",
             backend_requests.clone(),
         );
-        registry.register(
-            "ostrel_backend_errors",
-            "Backend method calls that failed",
-            backend_errors.clone(),
-        );
-        registry.register(
+        let reaper_claims = counters(
+            &mut registry,
             "ostrel_reaper_claims",
             "Due entries claimed by the reapers of this node",
-            reaper_claims.clone(),
         );
-        registry.register(
+        let reaper_passes = counters(
+            &mut registry,
             "ostrel_reaper_passes",
             "Passes of the reapers of this node that are over: the claim was answered and the entries it claimed were handled",
-            reaper_passes.clone(),
         );
-        registry.register(
+        let sweeper_passes = counters(
+            &mut registry,
             "ostrel_sweeper_passes",
             "Passes of the sweepers of this node that the Backend answered",
-            sweeper_passes.clone(),
         );
         Self {
             housekeeping: HousekeepingCounters::registered(&mut registry),
@@ -653,7 +688,9 @@ impl Metrics {
             kms_requests,
             backend_requests,
             backend_errors,
+            backend_shard_up,
             registry_invalid_ops,
+            quota_reservations_reclaimed,
             connections,
             sessions,
             auth_failures,
@@ -895,24 +932,39 @@ impl Metrics {
         }
     }
 
-    /// One Backend method call that took `took` and, where it failed, why.
+    /// One Backend method call, answered by `shard` ("all" for the Backend as one), that took `took` and, where
+    /// it failed, why.
     pub fn backend_request(
         &self,
+        shard: &str,
         method: &'static str,
         took: Duration,
         failure: Option<&BackendError>,
     ) {
         self.backend_requests
-            .get_or_create(&MethodLabels { method })
+            .get_or_create(&MethodLabels {
+                shard: shard.to_owned(),
+                method,
+            })
             .observe(took.as_secs_f64(), None, None);
         if let Some(error) = failure {
             self.backend_errors
                 .get_or_create(&MethodFailureLabels {
+                    shard: shard.to_owned(),
                     method,
                     kind: failure_kind(error),
                 })
                 .inc();
         }
+    }
+
+    /// Whether `shard` answered the node's last probe.
+    pub fn set_backend_shard_up(&self, shard: &str, up: bool) {
+        self.backend_shard_up
+            .get_or_create(&ShardLabels {
+                shard: shard.to_owned(),
+            })
+            .set(i64::from(up));
     }
 
     /// The count of the connections open on `listener`, which shows as a series at zero from now on.
@@ -968,6 +1020,11 @@ impl Metrics {
     /// Shows none of the four sampled gauges.
     pub(crate) fn hide_cluster_counts(&self) {
         self.cluster.hide();
+    }
+
+    /// `count` more reservations of a quota were taken back.
+    pub fn quota_reservations_reclaimed(&self, count: u64) {
+        self.quota_reservations_reclaimed.inc_by(count);
     }
 
     #[expect(

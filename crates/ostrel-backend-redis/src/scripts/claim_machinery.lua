@@ -18,6 +18,10 @@ local function invocation_row(call_id, branch, attempt)
 end
 
 local rows, claimed, next_continuation = {}, {}, ''
+-- Whether the claim only follows what it would take, writing nothing, to find the ops whose limited candidates it
+-- has no room for.
+local dry_run = false
+local wanting = {}
 -- Whether the claim met an invocation that only its Session is kept from: another registration of its group may take it.
 local kept_from_the_session = false
 
@@ -93,7 +97,18 @@ local function has_room(op, call_id)
   if limits.g and limits.g[claimer_group] then
     limit = limits.g[claimer_group]
   end
-  return limit == nil or running_of(op) < tonumber(limit)
+  if limit == nil then
+    return true
+  end
+  local away = 0
+  if room then
+    away = room[op .. MEMBER_SEPARATOR .. claimer_group]
+    if away == nil then
+      wanting[op] = true
+      return dry_run
+    end
+  end
+  return dry_run or running_of(op) + away < tonumber(limit)
 end
 
 -- Whether the invocation may be claimed by the claimer's group: any group may claim it unless it names the groups
@@ -252,6 +267,10 @@ local function schedule_timer(kind, timer, id)
 end
 
 local function start_attempt(head, group, labels)
+  if dry_run then
+    table.insert(rows, head.call_id)
+    return
+  end
   local call = keys.call(head.call_id)
   local id = attempt_id(head.call_id, head.branch, head.attempt)
   if head.inv_id then

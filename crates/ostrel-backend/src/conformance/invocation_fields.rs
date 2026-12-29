@@ -1,5 +1,6 @@
 //! The fields of a claimed invocation that come from the call's policy and the claim, not from the request.
 
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
@@ -96,7 +97,7 @@ pub async fn f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own
         .complete(
             &running.attempt(),
             app_error(true),
-            redelivery_until(running.call.deadline),
+            redelivery_until(running.call.deadline()),
         )
         .await?;
     let second_claim = fixture.clock().advance(Duration::from_secs(5))?;

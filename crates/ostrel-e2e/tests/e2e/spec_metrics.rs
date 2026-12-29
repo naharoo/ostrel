@@ -11,6 +11,9 @@ const SPECIFICATION: &str = include_str!("../../../../docs/spec/28-observability
 /// The metric the acceptance leaves out: no node of this release has a key provider.
 pub(crate) const KMS: &str = "ostrel_kms_requests_total";
 
+/// The metric only a Backend of several shards exposes; the cluster of one shard the scrapes come from has no series of it.
+pub(crate) const SHARD_UP: &str = "ostrel_backend_shard_up";
+
 /// Every row of the table but the key provider's: the metric, its type and exactly its label names.
 pub(crate) const EXPECTED: [(&str, &str, &[&str]); 33] = [
     (
@@ -76,12 +79,12 @@ pub(crate) const EXPECTED: [(&str, &str, &[&str]); 33] = [
     (
         "ostrel_backend_requests_seconds",
         "histogram",
-        &["method", "node"],
+        &["method", "node", "shard"],
     ),
     (
         "ostrel_backend_errors_total",
         "counter",
-        &["method", "kind", "node"],
+        &["method", "kind", "node", "shard"],
     ),
     ("ostrel_unconfirmed_admissions_total", "counter", &["node"]),
     ("ostrel_admission_queue_depth", "gauge", &["node"]),
@@ -181,11 +184,23 @@ fn the_expected_table_is_the_table_of_the_specification_but_for_the_key_provider
         .collect();
     let others: Vec<(String, String, BTreeSet<String>)> = in_the_specification
         .iter()
-        .filter(|row| row.0 != KMS)
+        .filter(|row| row.0 != KMS && row.0 != SHARD_UP)
         .cloned()
         .collect();
 
+    let shard_up_row = in_the_specification.iter().filter(|row| row.0 == SHARD_UP);
+
     assert_eq!(kms_row.len(), 1, "the table lists {KMS} once");
+    assert_eq!(
+        shard_up_row
+            .map(|row| (row.1.as_str(), &row.2))
+            .collect::<Vec<_>>(),
+        vec![(
+            "gauge",
+            &BTreeSet::from(["node".to_owned(), "shard".to_owned()])
+        )],
+        "the table lists {SHARD_UP} once, a gauge by node and shard"
+    );
     assert_eq!(others, expected);
 }
 

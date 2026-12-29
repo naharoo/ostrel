@@ -1,6 +1,7 @@
 //! What a continuation does when its answer is lost and it is sent again, and which continuations a transition
 //! refuses.
 
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
@@ -109,7 +110,7 @@ async fn a_redelivery_sent_again<F: BackendFactory>(factory: &F) -> Result<(), C
             .complete(
                 &running.attempt(),
                 app_error(true),
-                redelivery_until(running.call.deadline)
+                redelivery_until(running.call.deadline())
             )
             .await?,
         accepted(
@@ -151,7 +152,10 @@ async fn a_redelivery_sent_again<F: BackendFactory>(factory: &F) -> Result<(), C
 }
 
 fn redelivering_lost_lease(running: &Running, _now: Ts) -> Resolve {
-    lost(&running.attempt(), redelivery_until(running.call.deadline))
+    lost(
+        &running.attempt(),
+        redelivery_until(running.call.deadline()),
+    )
 }
 
 fn retrying_timeout(running: &Running, now: Ts) -> Resolve {
@@ -224,7 +228,7 @@ async fn a_queue_expiry_and_a_retry_due_dispatch_sent_again<F: BackendFactory>(
     fixture.faults().duplicate(1);
     assert_eq!(
         backend
-            .dispatch(&call.call_id, dispatch_attempt(2, call.deadline))
+            .dispatch(&call.call_id, dispatch_attempt(2, call.deadline()))
             .await?,
         Transition::Stale,
         "a RetryDue dispatch executed twice finds the call queued the second time"
@@ -278,7 +282,7 @@ pub async fn f161_a_continuation_a_transition_does_not_take_is_invalid_or_stale<
     let call_id = running.call_id();
     let attempt = running.attempt();
     let at = later(conformance_start(), BACKOFF);
-    let redeliver = redelivery_until(running.call.deadline);
+    let redeliver = redelivery_until(running.call.deadline());
 
     let before = record_of(backend, &call_id).await?;
     let completed = backend

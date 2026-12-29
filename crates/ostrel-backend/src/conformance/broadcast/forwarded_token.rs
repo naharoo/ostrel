@@ -7,6 +7,7 @@ use crate::conformance::forwarded_token::{
     token_of, with_token,
 };
 use crate::conformance::retrying::{by_id, cancel_request, deadline_of};
+use crate::conformance::samples::SampleDeadline as _;
 use crate::conformance::scenarios::{ok_result, record_of};
 use crate::conformance::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{AttemptResult, CallState, CollectRule, Completion, Next, Transition};
@@ -171,7 +172,7 @@ pub async fn f353_a_broadcast_hands_its_token_to_every_branch_and_deletes_it_whe
     let backend = undispatched.backend();
     let call = with_token(broadcast_call(conformance_start()));
     backend.admit(call.clone()).await?;
-    undispatched.clock().set(call.deadline)?;
+    undispatched.clock().set(call.deadline())?;
     let ending = backend.resolve(deadline_of(call.call_id)).await?;
     assert!(
         matches!(ending, Transition::Applied(_)),

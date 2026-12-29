@@ -367,3 +367,25 @@ F490 a batch executed twice, as after a lost answer, answers every entry as the 
 F491 a call that has expired is answered stale with no state, as one that does not exist, and the entries after it still apply
 
 F492 a batch the Backend did not receive fails with no answer for any entry and writes nothing, and sent again is made afresh, each entry as the start of its wait
+
+F493 an attempt whose call is gone counts as a member of its group until its lease lapses
+
+F494 `admit` answers the `admitted_at` and the deadline its own step stamped from its clock, a replay answers those of the first send, and a call whose timeout ends beyond the time range is Invalid and writes nothing
+
+F495 a shard that is down fails the operations of its slots as not executed and retryable while a call of another slot runs to its end, and the shard's calls are there when it answers again
+
+F496 a call expires by the clock of its own shard whatever the clock of the home shard reads, its admission and deadline stamped from the shard's clock, whether that clock runs ahead of the home shard's or behind it
+
+F497 a call whose id is not made in the slot of its key is refused as invalid and writes nothing, and a duplicate made in the slot of the key attaches to the original
+
+F498 a reservation a node left behind is taken by the admission it was made for, and an admission sent again takes no second slot
+
+F499 a reservation nobody confirms holds its quota until its lease lapses, no racing admission passes the limit meanwhile, and the reservation taken back is counted once
+
+F500 a claim for a registration whose credits are kept on a shard that is down is refused as not executed and retryable and starts nothing, and the call is claimed when the shard answers again
+
+F501 calls of different slots are claimed by one registration and each ends with its own result
+
+F502 a claim sent again through another router, or after a restart of the router, is answered by the shard that holds its entries and takes no entry of any other shard
+
+F503 a claim id sent through two routers at once is started by one, and the other is refused as not executed and retryable and takes nothing; sent again once the first has ended, it is answered what the first took

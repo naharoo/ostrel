@@ -241,6 +241,8 @@ pub enum Migration {
 /// A [`Deployment`] on a Redis of its own.
 pub struct Cluster {
     pub redis: Redis,
+    /// The shards after `redis`, when the cluster was started on several; each its own server.
+    pub more_shards: Vec<Redis>,
     /// The replica of `redis` that three Sentinels watch with it, when the cluster was started behind Sentinels.
     pub replica: Option<Box<Redis>>,
     /// The Sentinels the nodes find the primary through, when the cluster was started behind them.
@@ -273,13 +275,27 @@ impl Cluster {
         options: ClusterOptions,
         limits: Option<Limits>,
     ) -> Result<Self, ClusterError> {
-        Box::pin(Self::start_on(options, limits, false)).await
+        Box::pin(Self::start_on(options, limits, false, 1)).await
+    }
+
+    /// As [`Cluster::start_limited`], on `shards` servers, each held to `limits`, that the nodes list as the shards of
+    /// `backend.redis`; `redis` is the first.
+    ///
+    /// # Errors
+    ///
+    /// No shard asked for, or a server that does not start.
+    pub async fn start_sharded(
+        options: ClusterOptions,
+        limits: Option<Limits>,
+        shards: usize,
+    ) -> Result<Self, ClusterError> {
+        Box::pin(Self::start_on(options, limits, false, shards)).await
     }
 
     /// As [`Cluster::start`], with a replica of the Redis and three Sentinels over both that the nodes reach the
     /// primary through, in `backend.redis.mode: sentinel`.
     pub async fn start_behind_sentinels(options: ClusterOptions) -> Result<Self, ClusterError> {
-        Box::pin(Self::start_on(options, None, true)).await
+        Box::pin(Self::start_on(options, None, true, 1)).await
     }
 
     /// What the timer of the SDK named `wait` has done in this process.
@@ -291,9 +307,21 @@ impl Cluster {
         options: ClusterOptions,
         limits: Option<Limits>,
         behind_sentinels: bool,
+        shards: usize,
     ) -> Result<Self, ClusterError> {
         let mut options = options;
+        if shards == 0 {
+            return Err(io_error("a cluster needs at least one shard"));
+        }
         let redis = Redis::start_limited(options.server, limits).await?;
+        let mut more_shards = Vec::with_capacity(shards - 1);
+        for _shard in 1..shards {
+            more_shards.push(Redis::start_limited(options.server, limits).await?);
+        }
+        options.extra.redis_more_shards = more_shards
+            .iter()
+            .map(|shard| shard.url().to_owned())
+            .collect();
         let (replica, sentinels) = if behind_sentinels {
             let (replica, sentinels) = Box::pin(watched_by_sentinels(&redis)).await?;
             options.extra.redis_sentinels = Some(RedisSentinels {
@@ -307,6 +335,7 @@ impl Cluster {
         let deployment = Deployment::start(options, redis.url(), Migration::Run).await?;
         Ok(Self {
             redis,
+            more_shards,
             replica,
             sentinels,
             deployment,
@@ -2157,6 +2186,7 @@ async fn migrate(launch: &Launch) -> Result<(), ClusterError> {
         .arg(&path)
         .arg("migrate")
         .envs(launch.extra.backend.environment(&launch.backend_url))
+        .envs(launch.extra.more_shards_environment())
         .env(SIGNING_KEYS_VAR, launch.extra.options.signing_keys_json());
     if launch.extra.options.manual_clock {
         migrating

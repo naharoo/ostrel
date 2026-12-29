@@ -36,6 +36,10 @@ locals {
         BENCH_HARNESS_KEY_PREFIX = local.harness_keyspace_prefix
       } : name => value if !var.rds_enabled
     },
+    # The reset clears every shard: the secrets of the bench-admin URLs of the shards after the first, in their order.
+    length(local.shard_positions) > 0 ? {
+      BENCH_ADMIN_SHARD_URL_SECRETS = join(" ", [for position in local.shard_positions : aws_secretsmanager_secret.bench["bench_admin_shard_url_${position}"].name])
+    } : {},
   )
 }
 

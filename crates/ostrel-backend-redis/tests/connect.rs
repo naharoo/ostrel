@@ -26,7 +26,7 @@ const MASTER_NAME: &str = "ostrel-primary";
 
 fn config() -> RedisConfig {
     RedisConfig {
-        url: SecretRef::Env("OSTREL_REDIS_URL".to_owned()),
+        endpoints: vec![SecretRef::Env("OSTREL_REDIS_URL".to_owned())],
         mode: RedisMode::Standalone,
         sentinel: None,
         tls: BackendTlsConfig::default(),

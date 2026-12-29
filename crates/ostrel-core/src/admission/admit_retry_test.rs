@@ -87,11 +87,19 @@ fn new_call() -> NewCall {
             }),
             ..CallRecordInit::default()
         },
-        deadline: Ts::try_from(2_000_000_000_000_000).unwrap(),
+        timeout: Duration::from_secs(3_600),
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
         span_id: ostrel_backend::types::SpanId::try_from([1; 8]).unwrap(),
+    }
+}
+
+/// The answer to a call admitted at the time the Backend clock of the test starts at.
+fn new_in(call: &NewCall) -> AdmitAnswer {
+    AdmitAnswer::New {
+        admitted_at: backend_clock().now(),
+        deadline: crate::test_support::StartDeadline::deadline(call),
     }
 }
 
@@ -108,7 +116,7 @@ async fn an_admitted_call_needs_one_try() {
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
-        (Ok(AdmitAnswer::New), admits(&call, 1), 1)
+        (Ok(new_in(&call)), admits(&call, 1), 1)
     );
 }
 
@@ -122,7 +130,7 @@ async fn unexecuted_tries_are_retried_with_the_same_call() {
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
-        (Ok(AdmitAnswer::New), admits(&call, 3), 1)
+        (Ok(new_in(&call)), admits(&call, 3), 1)
     );
 }
 
@@ -136,7 +144,7 @@ async fn an_ambiguous_try_that_admitted_the_call_is_answered_by_the_replay() {
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
-        (Ok(AdmitAnswer::New), admits(&call, 2), 1),
+        (Ok(new_in(&call)), admits(&call, 2), 1),
         "the call is admitted once, by the first try"
     );
 }
@@ -333,6 +341,8 @@ async fn an_admission_other_than_this_call_admitted_is_a_contradiction() {
     let another = Admission::Admitted {
         call_id: CallId::generate(),
         made: Made::New,
+        admitted_at: Ts::UNIX_EPOCH,
+        deadline: Ts::UNIX_EPOCH,
     };
     backend.script_admits([
         AdmitReply::Answer(attached.clone()),
@@ -437,7 +447,7 @@ async fn a_throttle_is_retried_with_the_same_call_after_its_retry_after() {
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
-        (Ok(AdmitAnswer::New), admits(&call, 2), 1)
+        (Ok(new_in(&call)), admits(&call, 2), 1)
     );
     assert_eq!(
         started.elapsed(),
@@ -462,7 +472,7 @@ async fn a_throttle_whose_retry_after_is_below_the_ops_backoff_waits_the_ops_bac
     )
     .await;
 
-    assert_eq!(admitted, Ok(AdmitAnswer::New));
+    assert_eq!(admitted, Ok(new_in(&call)));
     assert_eq!(
         started.elapsed(),
         Duration::from_millis(100),
@@ -526,11 +536,7 @@ async fn a_retry_after_that_leaves_exactly_the_time_a_try_needs_is_waited_out_an
 
     assert_eq!(
         (admitted, backend.take_calls(), started.elapsed()),
-        (
-            Ok(AdmitAnswer::New),
-            admits(&call, 2),
-            Duration::from_secs(5)
-        )
+        (Ok(new_in(&call)), admits(&call, 2), Duration::from_secs(5))
     );
 }
 
@@ -664,7 +670,7 @@ async fn a_throttle_after_an_ambiguous_try_is_retried_by_a_policy_that_retries_i
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
-        (Ok(AdmitAnswer::New), admits(&call, 3), 1)
+        (Ok(new_in(&call)), admits(&call, 3), 1)
     );
 }
 
@@ -685,7 +691,7 @@ async fn a_throttle_is_not_a_failed_try_of_the_three_a_policy_that_does_not_retr
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
-        (Ok(AdmitAnswer::New), admits(&call, 4), 1)
+        (Ok(new_in(&call)), admits(&call, 4), 1)
     );
 
     let unavailable = FakeBackend::new(backend_clock());
@@ -724,7 +730,7 @@ async fn a_throttle_without_a_retry_after_still_waits_the_backoff_floor_between_
 
     assert_eq!(
         (admitted, backend.take_calls().len()),
-        (Ok(AdmitAnswer::New), 6)
+        (Ok(new_in(&call)), 6)
     );
     assert!(
         started.elapsed() >= BACKOFF_FLOOR * 5,
@@ -830,7 +836,7 @@ async fn a_policy_that_retries_unavailable_tries_until_the_deadline_and_not_thre
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
-        (Ok(AdmitAnswer::New), admits(&call, 6), 1)
+        (Ok(new_in(&call)), admits(&call, 6), 1)
     );
 }
 
@@ -887,7 +893,7 @@ async fn an_ambiguous_admission_is_replayed_until_the_backend_answers_and_makes_
             backend.take_calls().len(),
             backend.admitted().len()
         ),
-        (Ok(AdmitAnswer::New), 5, 1)
+        (Ok(new_in(&call)), 5, 1)
     );
 }
 
@@ -1076,7 +1082,7 @@ async fn a_throttled_admission_is_admitted_by_the_last_try_the_attempts_allow() 
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
-        (Ok(AdmitAnswer::New), admits(&call, 3), 1)
+        (Ok(new_in(&call)), admits(&call, 3), 1)
     );
 }
 
@@ -1166,7 +1172,7 @@ mod on_the_injected_clock {
         assert_eq!(backend.take_calls(), admits(&call, 0));
         clock.advance(Duration::from_micros(1)).unwrap();
 
-        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(new_in(&call))));
         assert_eq!(backend.take_calls(), admits(&call, 1));
     }
 
@@ -1191,7 +1197,7 @@ mod on_the_injected_clock {
         assert_eq!(backend.take_calls(), admits(&call, 0));
         clock.advance(Duration::from_micros(1)).unwrap();
 
-        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(new_in(&call))));
         assert_eq!(backend.take_calls(), admits(&call, 1));
     }
 
@@ -1272,7 +1278,7 @@ mod on_the_injected_clock {
         assert_eq!(backend.take_calls(), admits(&call, 1));
         clock.advance(Duration::from_secs(2)).unwrap();
 
-        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(new_in(&call))));
         assert_eq!(backend.take_calls(), admits(&call, 1));
     }
 
@@ -1304,7 +1310,7 @@ mod on_the_injected_clock {
         assert_eq!(backend.take_calls(), admits(&call, 1));
         clock.advance(Duration::from_micros(1)).unwrap();
 
-        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(new_in(&call))));
         assert_eq!(backend.take_calls(), admits(&call, 1));
     }
 
@@ -1334,7 +1340,7 @@ mod on_the_injected_clock {
         assert_eq!(backend.take_calls(), admits(&call, 1));
         clock.advance(Duration::from_micros(1)).unwrap();
 
-        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(new_in(&call))));
         assert_eq!(backend.take_calls(), admits(&call, 1));
     }
 

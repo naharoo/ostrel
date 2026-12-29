@@ -12,7 +12,7 @@ fn migrating_to_the_supported_layout_writes_its_version() {
     layout.migrate(LAYOUT_VERSION).unwrap();
 
     assert_eq!(layout.version(), Some(LAYOUT_VERSION));
-    assert_eq!(layout.version(), Some(3));
+    assert_eq!(layout.version(), Some(4));
 }
 
 #[test]
@@ -41,7 +41,7 @@ fn a_layout_this_backend_does_not_know_is_unsupported_and_keeps_the_version() {
     let mut layout = LayoutState::default();
     layout.migrate(LAYOUT_VERSION).unwrap();
 
-    for requested in [1, 2, 4] {
+    for requested in [1, 2, 3, 5] {
         assert_eq!(
             layout.migrate(requested),
             Err(LayoutError::Unsupported { requested })
@@ -52,10 +52,10 @@ fn a_layout_this_backend_does_not_know_is_unsupported_and_keeps_the_version() {
 
 #[test]
 fn an_unsupported_layout_is_an_invalid_argument_naming_both_versions() {
-    let error = BackendError::from(LayoutError::Unsupported { requested: 4 });
+    let error = BackendError::from(LayoutError::Unsupported { requested: 5 });
 
     assert!(
-        matches!(&error, BackendError::Invalid { detail } if detail == "the memory backend supports layout 3 only, not 4"),
+        matches!(&error, BackendError::Invalid { detail } if detail == "the memory backend supports layout 4 only, not 5"),
         "{error:?}"
     );
 }

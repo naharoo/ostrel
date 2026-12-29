@@ -15,8 +15,8 @@ use ostrel_values::NodeId;
 use tokio::task::JoinSet;
 
 use crate::costs::{
-    SETUP_CONCURRENCY, backend_on, call_of, claim_of, finish_one, parsed, queue_for,
-    registration_of, unassigned_for,
+    SETUP_CONCURRENCY, admit_for_times, backend_on, call_of, claim_of, finish_one, parsed,
+    queue_for, registration_of, unassigned_for,
 };
 use crate::keyspace::{BackendKind, Keyspace};
 use crate::rig::BenchError;
@@ -213,7 +213,7 @@ pub(crate) async fn members_share(keys: Keyspace<'_>) -> Result<Vec<Row>, BenchE
         samples.push(took);
         let call = call_of(&op, backend.now().await?, Dispatch::Unicast)?;
         let (window, admitted) = claim_window(ADMISSION_SCRIPTS, &read, async {
-            backend.admit(call.clone()).await?;
+            let (_, deadline) = admit_for_times(backend.as_ref(), &call).await?;
             backend
                 .dispatch(
                     &call.call_id,
@@ -221,7 +221,7 @@ pub(crate) async fn members_share(keys: Keyspace<'_>) -> Result<Vec<Row>, BenchE
                         prefer: None,
                         target: unassigned_for(&group),
                         attempt: AttemptNumber::FIRST,
-                        queue_expires_at: call.deadline,
+                        queue_expires_at: deadline,
                         avoid_session: None,
                         collect: None,
                     },

@@ -16,6 +16,7 @@ mod call_status;
 mod cancel_by_key;
 mod cancellation;
 mod claim;
+pub mod claim_anchor;
 mod claim_bound;
 mod claim_passed_over;
 mod cluster_counts;
@@ -62,6 +63,7 @@ mod quotas;
 mod recording_backend;
 mod redelivered;
 mod reselection;
+mod reservations;
 mod resolution;
 mod results;
 mod retrying;
@@ -70,6 +72,7 @@ mod sampler_lease;
 mod samples;
 mod scenarios;
 mod scheduled_retries;
+mod shards;
 mod span_ids;
 mod stale_continuations;
 mod streams;
@@ -91,6 +94,7 @@ pub use admission::{
     f72_admit_replayed_by_call_id_returns_the_same_admission,
     f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
     f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
+    f494_admit_answers_the_times_it_stamped_from_the_clock_of_its_own_step,
 };
 pub use audit::{
     f70_appended_audit_events_are_listed_newest_first_with_every_field,
@@ -405,6 +409,10 @@ pub use reselection::{
     f326_twenty_reselections_of_one_invocation_apply_once,
     f332_an_acknowledgement_or_a_release_acts_on_an_entry_only_while_its_claim_is_the_holder_and_a_reselection_ends_that_hold,
 };
+pub use reservations::{
+    f498_a_reservation_a_node_left_behind_is_taken_by_the_admission_it_was_made_for_and_a_resent_admission_takes_no_second_slot,
+    f499_a_reservation_nobody_confirms_holds_its_quota_until_its_lease_lapses_and_is_counted_when_taken_back,
+};
 pub use resolution::{
     f40_a_resolution_whose_target_has_moved_on_is_stale,
     f78_a_stopping_attempt_ends_by_its_result_a_cancel_ack_its_lease_or_its_stop_grace,
@@ -430,6 +438,15 @@ pub use sampler_lease::{
     f393_a_sampler_ttl_the_backend_cannot_represent_is_invalid_and_changes_nothing,
 };
 pub use scheduled_retries::f384_the_record_dates_each_retry_a_branch_scheduled_and_when_it_is_due;
+pub use shards::{
+    f495_a_shard_that_is_down_fails_the_operations_of_its_slots_as_not_executed_while_a_call_of_another_slot_runs_to_its_end,
+    f496_a_call_expires_by_the_clock_of_its_own_shard_whatever_the_clock_of_the_home_shard_reads,
+    f497_a_call_whose_id_is_not_made_in_the_slot_of_its_key_is_refused_as_invalid_and_writes_nothing,
+    f500_a_claim_for_a_registration_whose_credits_are_kept_on_a_shard_that_is_down_is_refused_as_not_executed_and_starts_nothing,
+    f501_calls_of_different_slots_are_claimed_by_one_registration_and_each_ends_with_its_own_result,
+    f502_a_claim_sent_again_through_another_router_or_after_a_restart_is_answered_by_the_shard_that_holds_its_entries,
+    f503_a_claim_sent_through_two_routers_at_once_is_started_by_one_and_the_other_is_refused_as_not_executed,
+};
 #[doc(hidden)]
 pub use subscribing::skips;
 pub use superseded_branch::f385_a_result_that_wins_a_branch_names_the_live_attempts_of_the_branch_it_superseded;
@@ -798,6 +815,7 @@ macro_rules! run_conformance {
             f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_lease,
             f68_duplicated_method_invocations_have_no_double_effect,
             f72_admit_replayed_by_call_id_returns_the_same_admission,
+            f494_admit_answers_the_times_it_stamped_from_the_clock_of_its_own_step,
             f73_the_dispatch_watchdog_dispatches_a_call_its_admitting_node_left_admitted,
             f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
             f76_claim_never_hands_out_an_invocation_of_a_terminal_call,
@@ -951,6 +969,15 @@ macro_rules! run_conformance {
             f479_one_claim_that_takes_a_limited_call_an_unlimited_one_and_a_limited_one_counts_all_it_started,
             f480_claims_for_unlimited_and_limited_calls_of_one_op_in_parallel_never_pass_the_limit,
             f493_an_attempt_whose_call_is_gone_counts_as_a_member_until_its_lease_lapses,
+            f495_a_shard_that_is_down_fails_the_operations_of_its_slots_as_not_executed_while_a_call_of_another_slot_runs_to_its_end,
+            f496_a_call_expires_by_the_clock_of_its_own_shard_whatever_the_clock_of_the_home_shard_reads,
+            f497_a_call_whose_id_is_not_made_in_the_slot_of_its_key_is_refused_as_invalid_and_writes_nothing,
+            f498_a_reservation_a_node_left_behind_is_taken_by_the_admission_it_was_made_for_and_a_resent_admission_takes_no_second_slot,
+            f499_a_reservation_nobody_confirms_holds_its_quota_until_its_lease_lapses_and_is_counted_when_taken_back,
+            f500_a_claim_for_a_registration_whose_credits_are_kept_on_a_shard_that_is_down_is_refused_as_not_executed_and_starts_nothing,
+            f501_calls_of_different_slots_are_claimed_by_one_registration_and_each_ends_with_its_own_result,
+            f502_a_claim_sent_again_through_another_router_or_after_a_restart_is_answered_by_the_shard_that_holds_its_entries,
+            f503_a_claim_sent_through_two_routers_at_once_is_started_by_one_and_the_other_is_refused_as_not_executed,
             f481_an_empty_batch_of_waits_is_refused_and_writes_nothing,
             f482_a_batch_of_the_bound_is_answered_whole_and_one_above_it_is_refused_whole,
             f483_an_entry_the_backend_cannot_keep_refuses_the_whole_batch_before_any_write,
@@ -1219,12 +1246,26 @@ macro_rules! run_conformance {
             $factory
         }
 
+        #[::tokio::test]
+        async fn every_deferred_entry_names_a_test_of_the_catalogue() {
+            let factory = conformance_factory();
+            let catalogue: &[&str] = &[$(stringify!($test)),+];
+            for name in $crate::conformance::BackendFactory::deferred(&factory) {
+                assert!(
+                    catalogue.contains(name),
+                    "{name} is deferred but is not a test of the catalogue"
+                );
+            }
+        }
+
         mod conformance {
             $(
                 #[::tokio::test]
                 async fn $test() -> ::std::result::Result<(), $crate::conformance::ConformanceError> {
                     let factory = super::conformance_factory();
-                    if $crate::conformance::skips($crate::conformance::BackendFactory::publishes_notifications(&factory), stringify!($test)) {
+                    if $crate::conformance::skips($crate::conformance::BackendFactory::publishes_notifications(&factory), stringify!($test))
+                        || $crate::conformance::BackendFactory::deferred(&factory).contains(&stringify!($test))
+                    {
                         return ::std::result::Result::Ok(());
                     }
                     $crate::conformance::$test(&factory).await

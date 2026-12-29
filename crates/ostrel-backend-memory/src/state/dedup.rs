@@ -166,7 +166,7 @@ impl DedupState {
 
     /// Keeps the answer given to `call` until its deadline, after which no sender of it can still be waiting.
     /// The call is kept without its forwarded token: no call exists for it, so nothing would ever delete it.
-    pub(crate) fn remember(&mut self, call: &NewCall, admission: &Admission) {
+    pub(crate) fn remember(&mut self, call: &NewCall, admission: &Admission, expires_at: Ts) {
         self.answers.insert(
             call.call_id,
             StoredAnswer {
@@ -175,7 +175,7 @@ impl DedupState {
                     ..call.clone()
                 },
                 admission: admission.clone(),
-                expires_at: call.deadline,
+                expires_at,
             },
         );
     }
@@ -228,9 +228,16 @@ fn replayed(admission: &Admission) -> Admission {
             call_id: *call_id,
             made: Made::Replay,
         },
-        Admission::Admitted { call_id, .. } => Admission::Admitted {
+        Admission::Admitted {
+            call_id,
+            admitted_at,
+            deadline,
+            ..
+        } => Admission::Admitted {
             call_id: *call_id,
             made: Made::Replay,
+            admitted_at: *admitted_at,
+            deadline: *deadline,
         },
         Admission::Throttled { quota, retry_after } => Admission::Throttled {
             quota: quota.clone(),

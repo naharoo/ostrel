@@ -24,6 +24,8 @@ pub enum SecretReferenceError {
     Inline { secret: &'static str },
     #[error("set exactly one of `{secret}_env` and `{secret}_file`, not both")]
     BothSet { secret: &'static str },
+    #[error("`shards` replaces `url_env` and `url_file`; set either the one or the others")]
+    ShardsBesideUrl,
     #[error("one of `{secret}_env` or `{secret}_file` is required")]
     Missing { secret: &'static str },
     #[error("`{secret}_env` must name an environment variable")]
@@ -72,6 +74,11 @@ impl SecretKeys {
             env,
             file,
         }
+    }
+
+    /// Whether any of the three keys is present.
+    pub(crate) fn is_set(&self) -> bool {
+        self.inline || self.env.is_some() || self.file.is_some()
     }
 
     pub(crate) fn required(self, secret: &'static str) -> Result<SecretRef, SecretReferenceError> {

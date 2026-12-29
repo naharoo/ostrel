@@ -14,7 +14,7 @@ const OP: &str = "acme.orders.v1.Orders/Create";
 
 /// The table of the metrics spec, row by row: name, type, labels, and whether a node of this release
 /// exposes it. A metric that is not shipped must not be exposed at all, so that nothing is half there.
-const TABLE: [(&str, &str, &[&str], bool); 33] = [
+const TABLE: [(&str, &str, &[&str], bool); 35] = [
     (
         "ostrel_calls_total",
         "counter",
@@ -113,15 +113,16 @@ const TABLE: [(&str, &str, &[&str], bool); 33] = [
     (
         "ostrel_backend_requests_seconds",
         "histogram",
-        &["method", "node"],
+        &["shard", "method", "node"],
         true,
     ),
     (
         "ostrel_backend_errors_total",
         "counter",
-        &["method", "kind", "node"],
+        &["shard", "method", "kind", "node"],
         true,
     ),
+    ("ostrel_backend_shard_up", "gauge", &["shard", "node"], true),
     (
         "ostrel_unconfirmed_admissions_total",
         "counter",
@@ -173,6 +174,12 @@ const TABLE: [(&str, &str, &[&str], bool); 33] = [
     ),
     ("ostrel_registry_invalid_ops", "gauge", &["node"], true),
     (
+        "ostrel_quota_reservations_reclaimed_total",
+        "counter",
+        &["node"],
+        true,
+    ),
+    (
         "ostrel_kms_requests_total",
         "counter",
         &["operation", "outcome", "node"],
@@ -188,8 +195,9 @@ const BUILD_INFO: (&str, &str, &[&str]) = (
 );
 
 /// The labels the metrics spec and the decision on auxiliary labels allow on any metric.
-const ALLOWED_LABELS: [&str; 18] = [
+const ALLOWED_LABELS: [&str; 19] = [
     "op",
+    "shard",
     "group",
     "exchange_pattern",
     "outcome",
@@ -380,10 +388,12 @@ fn measured() -> (Metrics, NodeId) {
     metrics.housekeeping_given_up("reaper:dispatch");
     metrics.kms_requested("generate_data_key", "ok");
     metrics.backend_request(
+        "all",
         "admit",
         Duration::from_millis(3),
         Some(&failing("ambiguous")),
     );
+    metrics.set_backend_shard_up("0", true);
     metrics.set_registry_invalid_ops(1);
     drop(metrics.connections_on("public").enter());
     drop(metrics.sessions().enter());
@@ -969,7 +979,7 @@ fn a_pass_that_claimed_nothing_adds_no_series() {
 fn a_backend_request_is_timed_by_method_and_a_failure_is_counted_by_its_kind() {
     let node = node();
     let metrics = metrics_of(node);
-    metrics.backend_request("admit", Duration::from_millis(30), None);
+    metrics.backend_request("all", "admit", Duration::from_millis(30), None);
     for kind in [
         "not_executed",
         "ambiguous",
@@ -977,7 +987,12 @@ fn a_backend_request_is_timed_by_method_and_a_failure_is_counted_by_its_kind() {
         "invalid",
         "internal",
     ] {
-        metrics.backend_request("admit", Duration::from_millis(1), Some(&failing(kind)));
+        metrics.backend_request(
+            "all",
+            "admit",
+            Duration::from_millis(1),
+            Some(&failing(kind)),
+        );
     }
 
     let read = exposed(&metrics.render());
@@ -986,7 +1001,7 @@ fn a_backend_request_is_timed_by_method_and_a_failure_is_counted_by_its_kind() {
     assert_eq!(
         read.value(
             "ostrel_backend_requests_seconds_count",
-            &[("method", "admit"), ("node", &node)]
+            &[("shard", "all"), ("method", "admit"), ("node", &node)]
         ),
         Some(6.0),
         "a failed request is timed too"
@@ -1001,7 +1016,12 @@ fn a_backend_request_is_timed_by_method_and_a_failure_is_counted_by_its_kind() {
         assert_eq!(
             read.value(
                 "ostrel_backend_errors_total",
-                &[("method", "admit"), ("kind", kind), ("node", &node)]
+                &[
+                    ("shard", "all"),
+                    ("method", "admit"),
+                    ("kind", kind),
+                    ("node", &node)
+                ]
             ),
             Some(1.0),
             "{kind}"
@@ -1012,7 +1032,7 @@ fn a_backend_request_is_timed_by_method_and_a_failure_is_counted_by_its_kind() {
 #[test]
 fn a_backend_request_that_succeeded_counts_no_error() {
     let metrics = metrics_of(node());
-    metrics.backend_request("now", Duration::from_millis(1), None);
+    metrics.backend_request("all", "now", Duration::from_millis(1), None);
 
     let read = exposed(&metrics.render());
 
@@ -1542,5 +1562,96 @@ fn a_restart_and_a_give_up_of_a_housekeeping_kind_are_counted_under_its_name() {
     assert_eq!(
         value("ostrel_housekeeping_given_up_total", "reaper:dispatch"),
         None
+    );
+}
+
+#[test]
+fn reclaimed_quota_reservations_add_up_as_the_router_reports_them() {
+    let node = node();
+    let metrics = metrics_of(node);
+
+    metrics.quota_reservations_reclaimed(2);
+    metrics.quota_reservations_reclaimed(3);
+
+    assert_eq!(
+        exposed(&metrics.render()).value(
+            "ostrel_quota_reservations_reclaimed_total",
+            &[("node", &node.to_string())]
+        ),
+        Some(5.0)
+    );
+}
+
+#[test]
+fn backend_requests_and_errors_are_told_apart_by_the_shard_that_answered() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.backend_request("0", "now", Duration::from_millis(1), None);
+    metrics.backend_request("1", "now", Duration::from_millis(1), None);
+    metrics.backend_request(
+        "1",
+        "now",
+        Duration::from_millis(1),
+        Some(&failing("not_executed")),
+    );
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    for (shard, count) in [("0", 1.0), ("1", 2.0)] {
+        assert_eq!(
+            read.value(
+                "ostrel_backend_requests_seconds_count",
+                &[("shard", shard), ("method", "now"), ("node", &node)]
+            ),
+            Some(count),
+            "shard {shard}"
+        );
+    }
+    assert_eq!(
+        read.value(
+            "ostrel_backend_errors_total",
+            &[
+                ("shard", "1"),
+                ("method", "now"),
+                ("kind", "not_executed"),
+                ("node", &node)
+            ]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(
+        read.value(
+            "ostrel_backend_errors_total",
+            &[("shard", "0"), ("method", "now"), ("node", &node)]
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_shard_is_up_while_it_answers_and_down_from_the_probe_that_it_did_not() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.set_backend_shard_up("0", true);
+    metrics.set_backend_shard_up("1", true);
+    metrics.set_backend_shard_up("1", false);
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    assert_eq!(
+        read.value(
+            "ostrel_backend_shard_up",
+            &[("shard", "0"), ("node", &node)]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(
+        read.value(
+            "ostrel_backend_shard_up",
+            &[("shard", "1"), ("node", &node)]
+        ),
+        Some(0.0)
     );
 }

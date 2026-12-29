@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    ClaimContinuation, ClaimId, ClaimRequest, Claimed, Invocation, RevisionNumber, expires_at,
+    ClaimContinuation, ClaimId, ClaimRequest, Claimed, GatedClaim, GroupRoom, Invocation,
+    RevisionNumber, expires_at,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_gateway_proto::identifiers::{AttemptRef, OpId, RegId};
@@ -59,6 +60,16 @@ impl<'r> Claiming<'r> {
     }
 
     pub(crate) fn args(&self) -> ScriptArgs {
+        self.base_args()
+    }
+
+    /// The arguments of the step that claims, or with `replay` only answers what the claim was answered, and the
+    /// room it was given for the limited ops that run on other shards.
+    pub(crate) fn args_in(&self, mode: &str, room: Option<&GroupRoom>) -> ScriptArgs {
+        room_args(room, self.base_args().text(mode))
+    }
+
+    fn base_args(&self) -> ScriptArgs {
         let r = self.request;
         ScriptArgs::new()
             .text(&r.claim_id)
@@ -86,6 +97,38 @@ impl<'r> Claiming<'r> {
             reg_id: self.request.reg_id,
         }
         .into()
+    }
+
+    /// What a gated step answered: the ops it wants room named for, or what the claim answers.
+    pub(crate) fn gated(&self, reply: Value) -> Result<GatedClaim> {
+        let mut fields = Fields::new(ScriptName::Claim, reply.clone())?;
+        if fields.text()? == "wanting" {
+            let group: ostrel_gateway_proto::identifiers::GroupName = fields.parse()?;
+            let mut ops = fields.nested()?;
+            fields.finish()?;
+            let mut wanting = Vec::new();
+            while !ops.is_empty() {
+                wanting.push((ops.parse::<OpId>()?, group.clone()));
+            }
+            return Ok(GatedClaim {
+                claimed: Claimed::default(),
+                wanting,
+            });
+        }
+        Ok(GatedClaim {
+            claimed: self.claimed(reply)?,
+            wanting: Vec::new(),
+        })
+    }
+
+    /// What a replaying step answered: nothing when the claim was not made on this shard.
+    pub(crate) fn replayed(&self, reply: Value) -> Result<Option<Claimed>> {
+        let mut fields = Fields::new(ScriptName::Claim, reply.clone())?;
+        if fields.text()? == "none" {
+            fields.finish()?;
+            return Ok(None);
+        }
+        self.claimed(reply).map(Some)
     }
 
     /// The claimed invocations in the order claimed, each built from the record its call was admitted with.
@@ -120,6 +163,22 @@ impl<'r> Claiming<'r> {
             _ => Err(reply.unknown_tag(&tag)),
         }
     }
+}
+
+/// Appends the room a step was given: whether there is one, where it ends (empty for no end), then a count and per
+/// entry its op, group and how many attempts run elsewhere.
+pub(crate) fn room_args(room: Option<&GroupRoom>, args: ScriptArgs) -> ScriptArgs {
+    let Some(room) = room else {
+        return args.text(0);
+    };
+    let args = args.text(1).text(
+        room.ends_at()
+            .map_or_else(String::new, |at| at.unix_micros().to_string()),
+    );
+    room.entries().fold(
+        args.text(room.entries().len()),
+        |args, (op, group, running)| args.text(op).text(group).text(running),
+    )
 }
 
 /// Whether `continuation` is the text the claim script hands out for the claim of `reg_id`: its registration, and

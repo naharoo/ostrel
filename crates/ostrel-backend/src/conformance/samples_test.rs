@@ -114,7 +114,7 @@ fn a_sample_call_is_a_unicast_at_most_once_request_response_call_whose_record_na
     assert_eq!(policy.timeout_ms, 60_000);
     assert_eq!(policy.attempt_timeout_ms, None);
     assert_eq!(policy.progress_interval_ms, None);
-    assert_eq!(call.deadline, later(admitted_at, CALL_TIMEOUT));
+    assert_eq!(call.timeout, CALL_TIMEOUT);
     assert_eq!(call.dispatch_grace, DISPATCH_GRACE);
     assert_eq!(call.dedup, None);
     assert_eq!(call.quotas, Vec::new());
@@ -232,4 +232,48 @@ fn every_sample_call_has_its_own_span_id() {
     let create = op("acme.orders.v1.Orders/Create");
 
     assert_ne!(new_call(&create, at).span_id, new_call(&create, at).span_id);
+}
+
+#[test]
+fn a_sample_call_is_admitted_at_the_time_it_was_made_for() {
+    let at = conformance_start();
+    let call = new_call(&op("acme.orders.v1.Orders/Create"), at);
+
+    assert_eq!(call.admitted_at(), at);
+    assert_eq!(call.deadline(), later(at, CALL_TIMEOUT));
+}
+
+#[test]
+#[should_panic(expected = "was not made by new_call")]
+fn a_call_that_no_sample_made_has_no_admission_time() {
+    let mut call = new_call(&op("acme.orders.v1.Orders/Create"), conformance_start());
+    call.call_id = CallId::generate();
+
+    let _ = call.admitted_at();
+}
+
+#[test]
+fn a_sample_call_is_admitted_at_the_time_its_admission_answered_once_that_is_stamped() {
+    let call = new_call(&op("acme.orders.v1.Orders/Create"), conformance_start());
+    let stamped = later(conformance_start(), Duration::from_secs(600));
+
+    admitted_at_stamp(call.call_id, stamped);
+
+    assert_eq!(call.admitted_at(), stamped);
+    assert_eq!(call.deadline(), later(stamped, CALL_TIMEOUT));
+}
+
+#[test]
+fn a_call_no_sample_made_is_left_alone_by_a_stamp() {
+    let unknown = CallId::generate();
+
+    admitted_at_stamp(unknown, conformance_start());
+
+    assert!(
+        intended_admissions()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&unknown)
+            .is_none()
+    );
 }

@@ -60,6 +60,18 @@ impl CommandStats {
         Ok(Self(commands))
     }
 
+    /// The counters of several servers taken together, command by command.
+    #[must_use]
+    pub fn sum(servers: &[Self]) -> Self {
+        let mut commands: BTreeMap<String, CommandStat> = BTreeMap::new();
+        for (name, stat) in servers.iter().flat_map(Self::iter) {
+            let total = commands.entry(name.to_owned()).or_insert(NEVER);
+            total.calls += stat.calls;
+            total.usec += stat.usec;
+        }
+        Self(commands)
+    }
+
     /// What `command` did; a command the report does not name ran never.
     #[must_use]
     pub fn get(&self, command: &str) -> CommandStat {

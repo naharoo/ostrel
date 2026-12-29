@@ -197,7 +197,8 @@ impl TryFrom<ClientSecretKeys> for ClientSecretMethod {
                 | SecretReferenceError::EmptyEnvName { .. }
                 | SecretReferenceError::EmptyFilePath { .. }
                 | SecretReferenceError::HashAmbiguous
-                | SecretReferenceError::HashMissing) => other,
+                | SecretReferenceError::HashMissing
+                | SecretReferenceError::ShardsBesideUrl) => other,
             })?;
         let hash = match (keys.hash, reference) {
             (Some(_), Some(_)) => return Err(SecretReferenceError::HashAmbiguous),

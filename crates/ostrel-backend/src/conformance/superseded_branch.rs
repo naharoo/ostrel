@@ -1,6 +1,7 @@
 //! A result that wins a branch of a Broadcast names, in its move, the live attempts of that branch it superseded,
 //! so each is described and counted like an attempt that ended of its own accord.
 
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::AttemptRef;
@@ -35,7 +36,7 @@ pub async fn f385_a_result_that_wins_a_branch_names_the_live_attempts_of_the_bra
     backend
         .dispatch(
             &call.call_id,
-            broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline),
+            broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline()),
         )
         .await?;
     time.on(&fixture).await?;

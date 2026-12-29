@@ -640,3 +640,73 @@ fn a_cluster_on_postgres_that_sets_nothing_of_redis_is_accepted_and_a_cluster_on
     };
     assert_eq!(on_redis.validate_backend(Server::Valkey), Ok(()));
 }
+
+#[test]
+fn the_rendered_config_of_a_cluster_on_one_redis_names_the_one_url_and_no_shard_list() {
+    let loaded = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+
+    let redis = loaded.backend.redis.expect("redis is configured");
+    assert_eq!(
+        redis.endpoints,
+        [ostrel_config::SecretRef::Env(REDIS_URL_VAR.to_owned())]
+    );
+}
+
+#[test]
+fn the_rendered_config_lists_one_shard_per_url_the_extra_names_after_the_first() {
+    let extra = Extra {
+        redis_more_shards: vec!["redis://second".to_owned(), "redis://third".to_owned()],
+        ..Extra::default()
+    };
+    let loaded = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+
+    let redis = loaded.backend.redis.expect("redis is configured");
+    assert_eq!(
+        redis.endpoints,
+        [
+            ostrel_config::SecretRef::Env(REDIS_URL_VAR.to_owned()),
+            ostrel_config::SecretRef::Env("OSTREL_E2E_REDIS_URL_1".to_owned()),
+            ostrel_config::SecretRef::Env("OSTREL_E2E_REDIS_URL_2".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn the_environment_of_the_shards_after_the_first_is_one_variable_per_url_in_order() {
+    let extra = Extra {
+        redis_more_shards: vec!["redis://second".to_owned(), "redis://third".to_owned()],
+        ..Extra::default()
+    };
+
+    assert_eq!(
+        extra.more_shards_environment(),
+        [
+            (
+                "OSTREL_E2E_REDIS_URL_1".to_owned(),
+                "redis://second".to_owned()
+            ),
+            (
+                "OSTREL_E2E_REDIS_URL_2".to_owned(),
+                "redis://third".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(Extra::default().more_shards_environment(), []);
+}
+
+#[test]
+fn shards_beside_a_postgres_backend_are_refused_naming_the_setting() {
+    let refused = on_postgres(Extra {
+        redis_more_shards: vec!["redis://second".to_owned()],
+        ..Extra::default()
+    })
+    .validate_backend(Server::Redis);
+
+    assert_eq!(
+        refused,
+        Err(OptionsError::RedisSettingOnPostgres {
+            setting: "redis_more_shards"
+        })
+    );
+}

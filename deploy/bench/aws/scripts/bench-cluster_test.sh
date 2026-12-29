@@ -26,6 +26,8 @@ case "$1 $2" in
             *postgres-admin-secret*) echo "${FAKE_PG_ADMIN_URL:-postgres://ostrel_admin:fake-admin-pass@db.example:5432/ostrel?sslmode=require}" ;;
             *node-secret*) echo "${FAKE_NODE_URL:-postgres://ostrel_node:fake-node-pass@db.example:5432/ostrel}" ;;
             *runner-secret*) echo "postgres://bench_runner:fake-runner-pass@db.example:5432/ostrel?sslmode=require" ;;
+            *shard-admin-1*) echo "rediss://bench-admin:fake-secret-value@cache-1:6379" ;;
+            *shard-admin-2*) echo "rediss://bench-admin:fake-secret-value@cache-2:6379" ;;
             *) echo "rediss://bench-admin:fake-secret-value@cache:6379" ;;
         esac
         ;;
@@ -42,6 +44,10 @@ echo "ostrel-bench $*" >> "$FAKE_LOG"
 case "$*" in *"$FAKE_FAIL"*) [ -n "${FAKE_FAIL:-}" ] && { echo "fake ostrel-bench failed on: $*" >&2; exit 3; } ;; esac
 if [ "${OSTREL_BENCH_ADMIN_URL:-}" = "rediss://bench-admin:fake-secret-value@cache:6379" ]; then
     echo "  url-from-the-secret" >> "$FAKE_LOG"
+elif [ "${OSTREL_BENCH_ADMIN_URL:-}" = "rediss://bench-admin:fake-secret-value@cache-1:6379" ]; then
+    echo "  url-of-shard-1" >> "$FAKE_LOG"
+elif [ "${OSTREL_BENCH_ADMIN_URL:-}" = "rediss://bench-admin:fake-secret-value@cache-2:6379" ]; then
+    echo "  url-of-shard-2" >> "$FAKE_LOG"
 else
     echo "  url-missing-or-other" >> "$FAKE_LOG"
 fi
@@ -154,6 +160,26 @@ check "reset never puts the admin URL on a command line" "0" "$(grep -c 'fake-se
 run_script sh "$script" stop
 check "stop exits 0" 0 "$status"
 check "stop reads the tasks, takes the service to zero, waits for it, and waits for each task read to stop" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped")" "$(without_url_lines)"
+
+# --- every shard is cleared: the first by its secret, each further one by a secret of its own, in order.
+secret_read_1="aws secretsmanager get-secret-value --region r-1 --secret-id shard-admin-1 --query SecretString --output text"
+secret_read_2="aws secretsmanager get-secret-value --region r-1 --secret-id shard-admin-2 --query SecretString --output text"
+run_script BENCH_ADMIN_SHARD_URL_SECRETS="shard-admin-1 shard-admin-2" sh "$script" unlink
+check "unlink on three shards exits 0" 0 "$status"
+check "unlink on three shards reads each secret in order and unlinks each prefix on each shard" "$(printf '%s\n' "$secret_read" "$unlink_nodes" "$unlink_harness" "$secret_read_1" "$unlink_nodes" "$unlink_harness" "$secret_read_2" "$unlink_nodes" "$unlink_harness")" "$(without_url_lines)"
+check "unlink on three shards hands each unlink the URL of its own shard" "$(printf '%s\n' url-from-the-secret url-from-the-secret url-of-shard-1 url-of-shard-1 url-of-shard-2 url-of-shard-2)" "$(grep '^  url-' "$work/log" | sed 's/^  //')"
+
+run_script BENCH_ADMIN_SHARD_URL_SECRETS="shard-admin-1 shard-admin-2" sh "$script" reset
+check "reset on three shards exits 0" 0 "$status"
+check "reset on three shards unlinks the keys under both prefixes on every shard, between the stop and the migrate" "$(printf '%s\n' "$tasks_listed" "$service_down" "$down_waited" "$old_stopped" "$secret_read" "$unlink_nodes" "$unlink_harness" "$secret_read_1" "$unlink_nodes" "$unlink_harness" "$secret_read_2" "$unlink_nodes" "$unlink_harness" "$task_run" "$task_waited" "$task_read" "$service_up" "$up_waited")" "$(without_url_lines)"
+
+run_script BENCH_ADMIN_SHARD_URL_SECRETS="shard-admin-1 shard-admin-2" FAKE_FAIL="--key-prefix bench-" sh "$script" unlink
+check "an unlink that fails on the first shard stops before the next shard" "1" "$status"
+check "an unlink that fails on the first shard reads no further secret" "$(printf '%s\n' "$secret_read" "$unlink_nodes" "$unlink_harness")" "$(without_url_lines)"
+
+run_script BENCH_ADMIN_SHARD_URL_SECRETS="shard-admin-1 shard-admin-2" FAKE_FAIL="shard-admin-2" sh "$script" unlink
+check "a secret of a later shard that cannot be read fails the unlink" "1" "$status"
+check "the failure names the secret of that shard" "yes" "$(says 'shard-admin-2')"
 
 run_script sh "$script" unlink
 check "unlink exits 0" 0 "$status"

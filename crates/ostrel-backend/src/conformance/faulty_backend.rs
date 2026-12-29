@@ -5,7 +5,9 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_core::Stream;
-use ostrel_gateway_proto::identifiers::{AttemptRef, CallId, ContractPackage, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{
+    AttemptRef, CallId, ContractPackage, GroupName, OpId, RegId,
+};
 use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
 use ostrel_values::{DekId, NodeId, Ts};
 
@@ -21,7 +23,12 @@ use crate::types::{
     Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
     WaitAnswer, WaitEntry, WrappedDek,
 };
-use crate::{Backend, BackendError, Result};
+use crate::types::{
+    AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, Confirmation,
+    CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch, GroupRoom, PlacedAdmission,
+    Placement, QuotaReservation, ReservationRequestId, Reserved, SlotHold, SlotHoldCursor,
+};
+use crate::{Backend, BackendError, Result, ShardableBackend};
 
 /// Wraps any Backend and injects the [`Faults`] its tests set: unavailability, duplicated calls, claims whose
 /// claimer dies, and dropped notifications. Without faults set it forwards every call unchanged.
@@ -79,6 +86,23 @@ impl<B: Backend> FaultyBackend<B> {
         if let Some(hold) = self.faults.pass_hold(pass) {
             hold.pass().await;
         }
+    }
+
+    async fn hold_if_limited(&self, room: &GroupRoom) {
+        if !room.is_empty()
+            && let Some(hold) = self.faults.limited_step_hold()
+        {
+            hold.pass().await;
+        }
+    }
+
+    fn answer_unless_lost<T>(&self, room: &GroupRoom, answer: T) -> Result<T> {
+        if self.faults.take_lost_step_answer(!room.is_empty()) {
+            return Err(BackendError::Ambiguous {
+                source: Box::new(InjectedFault::AnswerLost),
+            });
+        }
+        Ok(answer)
     }
 
     async fn deliver_claim<T, Call, Reply>(&self, call: Call) -> Result<T>
@@ -210,7 +234,17 @@ impl<B: Backend> Backend for FaultyBackend<B> {
     }
 
     async fn admit(&self, c: NewCall) -> Result<Admission> {
-        self.deliver(|| self.inner.admit(c.clone())).await
+        let admission = self.deliver(|| self.inner.admit(c.clone())).await?;
+        if let Admission::Admitted {
+            call_id,
+            admitted_at,
+            ..
+        } = &admission
+            && self.faults.follows_stamped_times()
+        {
+            super::samples::admitted_at_stamp(*call_id, *admitted_at);
+        }
+        Ok(admission)
     }
 
     async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
@@ -449,3 +483,185 @@ impl<B: Backend> Backend for FaultyBackend<B> {
 #[cfg(test)]
 #[path = "faulty_backend_test.rs"]
 mod faulty_backend_test;
+
+#[async_trait::async_trait]
+impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
+    async fn reserve_quota(&self, r: QuotaReservation) -> Result<Reserved> {
+        self.deliver(|| self.inner.reserve_quota(r.clone())).await
+    }
+
+    async fn confirm_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<Confirmation> {
+        self.deliver(|| self.inner.confirm_quota(key_hash, holder))
+            .await
+    }
+
+    async fn release_quota(
+        &self,
+        key_hash: [u8; 32],
+        holder: &CallId,
+        request: &ReservationRequestId,
+    ) -> Result<bool> {
+        self.deliver(|| self.inner.release_quota(key_hash, holder, request))
+            .await
+    }
+
+    async fn free_place(&self, key_hash: [u8; 32], holder: &CallId) -> Result<bool> {
+        self.deliver(|| self.inner.free_place(key_hash, holder))
+            .await
+    }
+
+    async fn slot_holds(&self, after: Option<SlotHoldCursor>, batch: u32) -> Result<Vec<SlotHold>> {
+        self.deliver(|| self.inner.slot_holds(after, batch)).await
+    }
+
+    async fn peek_admission(&self, c: &NewCall) -> Result<AdmissionPeek> {
+        self.deliver(|| self.inner.peek_admission(c)).await
+    }
+
+    async fn admit_placed(&self, c: NewCall, placement: Placement) -> Result<PlacedAdmission> {
+        if let Some(hold) = self.faults.admission_hold() {
+            hold.pass().await;
+        }
+        if self.faults.take_failed_admission() {
+            return Err(BackendError::NotExecuted {
+                source: Box::new(InjectedFault::Unavailable),
+            });
+        }
+        self.deliver(|| self.inner.admit_placed(c.clone(), placement))
+            .await
+    }
+
+    async fn open_claim_anchor(
+        &self,
+        claim: &AnchoredClaim,
+        owner: &AnchorOwner,
+        lease: Duration,
+        retention: Duration,
+    ) -> Result<AnchorOpening> {
+        self.deliver(|| self.inner.open_claim_anchor(claim, owner, lease, retention))
+            .await
+    }
+
+    async fn settle_claim_anchor(
+        &self,
+        claim: &AnchoredClaim,
+        owner: &AnchorOwner,
+        to: ClaimAnchor,
+        retention: Duration,
+    ) -> Result<()> {
+        self.deliver(|| self.inner.settle_claim_anchor(claim, owner, to, retention))
+            .await
+    }
+
+    async fn fence_admission(&self, call_id: &CallId, retention: Duration) -> Result<Fence> {
+        self.deliver(|| self.inner.fence_admission(call_id, retention))
+            .await
+    }
+
+    async fn take_credit(
+        &self,
+        reg_id: &RegId,
+        session: &SessionId,
+        claim_id: &ClaimId,
+    ) -> Result<CreditTaken> {
+        self.deliver(|| self.inner.take_credit(reg_id, session, claim_id))
+            .await
+    }
+
+    async fn give_credit(&self, reg_id: &RegId, claim_id: &ClaimId) -> Result<()> {
+        self.deliver(|| self.inner.give_credit(reg_id, claim_id))
+            .await
+    }
+
+    async fn spend_credits(
+        &self,
+        reg_id: &RegId,
+        claim_id: &ClaimId,
+        invocations: u32,
+    ) -> Result<()> {
+        self.deliver(|| self.inner.spend_credits(reg_id, claim_id, invocations))
+            .await
+    }
+
+    async fn settle_credits(
+        &self,
+        reg_id: &RegId,
+        claim_id: &ClaimId,
+        invocations: u32,
+    ) -> Result<()> {
+        self.deliver(|| self.inner.settle_credits(reg_id, claim_id, invocations))
+            .await
+    }
+
+    async fn free_credits(&self, reg_ids: &[RegId]) -> Result<Vec<u32>> {
+        self.deliver(|| self.inner.free_credits(reg_ids)).await
+    }
+
+    async fn dispatch_and_claim_gated(
+        &self,
+        call: &CallId,
+        d: DispatchSpec,
+        claim: LocalClaim,
+        credit: Option<CreditDecision>,
+        room: &GroupRoom,
+    ) -> Result<GatedDispatch> {
+        self.hold_if_limited(room).await;
+        let answer = self
+            .deliver(|| {
+                self.inner
+                    .dispatch_and_claim_gated(call, d.clone(), claim.clone(), credit, room)
+            })
+            .await?;
+        self.answer_unless_lost(room, answer)
+    }
+
+    async fn claim_invocations_gated(
+        &self,
+        c: ClaimRequest,
+        room: &GroupRoom,
+    ) -> Result<GatedClaim> {
+        self.hold_if_limited(room).await;
+        let answer = self
+            .deliver_claim(|| self.inner.claim_invocations_gated(c.clone(), room))
+            .await?;
+        self.answer_unless_lost(room, answer)
+    }
+
+    async fn group_running(&self, op: &OpId, group: &GroupName) -> Result<u32> {
+        if let Some(hold) = self.faults.group_count_hold() {
+            hold.pass().await;
+        }
+        self.deliver(|| self.inner.group_running(op, group)).await
+    }
+
+    async fn lock_group(
+        &self,
+        op: &OpId,
+        group: &GroupName,
+        holder: &ClaimId,
+        lease: Duration,
+    ) -> Result<bool> {
+        self.deliver(|| self.inner.lock_group(op, group, holder, lease))
+            .await
+    }
+
+    async fn unlock_group(&self, op: &OpId, group: &GroupName, holder: &ClaimId) -> Result<()> {
+        self.deliver(|| self.inner.unlock_group(op, group, holder))
+            .await
+    }
+
+    async fn replay_claim(&self, c: &ClaimRequest) -> Result<Option<Claimed>> {
+        self.deliver(|| self.inner.replay_claim(c)).await
+    }
+
+    async fn replay_expired(
+        &self,
+        claim_id: &ClaimId,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Option<Vec<Expired>>> {
+        self.deliver(|| self.inner.replay_expired(claim_id, kind, batch, claim_ttl))
+            .await
+    }
+}

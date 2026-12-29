@@ -1,6 +1,7 @@
 //! The span id of an attempt is the one the dispatch that created it carried: the invocation holds it, the claim
 //! copies it into the attempt's record, and an attempt that ends in the queue is read with it.
 
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, OpId};
@@ -166,7 +167,7 @@ pub async fn f264_a_first_dispatch_gives_its_attempt_the_id_it_carried_into_a_gr
     backend
         .dispatch(
             &in_group.call_id,
-            unicast_to_group(1, in_group.deadline, given("the group queue")),
+            unicast_to_group(1, in_group.deadline(), given("the group queue")),
         )
         .await?;
     backend
@@ -177,7 +178,7 @@ pub async fn f264_a_first_dispatch_gives_its_attempt_the_id_it_carried_into_a_gr
                     allowed_groups: None,
                     span_id: given("the unassigned queue"),
                 },
-                ..dispatch_to(&group(GROUP), in_unassigned.deadline)
+                ..dispatch_to(&group(GROUP), in_unassigned.deadline())
             },
         )
         .await?;
@@ -235,7 +236,7 @@ pub async fn f265_a_retry_and_every_redelivery_of_a_unicast_call_give_their_atte
     backend
         .dispatch(
             &call_id,
-            unicast_to_group(1, call.deadline, given("attempt 1")),
+            unicast_to_group(1, call.deadline(), given("attempt 1")),
         )
         .await?;
     let first = claim_next(backend, &responder, "claim-1").await?;
@@ -245,7 +246,7 @@ pub async fn f265_a_retry_and_every_redelivery_of_a_unicast_call_give_their_atte
         .resolve(lost(
             &unicast_attempt(call_id, 1),
             Next::Redeliver {
-                queue_expires_at: call.deadline,
+                queue_expires_at: call.deadline(),
                 span_id: given("attempt 2"),
             },
         ))
@@ -261,7 +262,7 @@ pub async fn f265_a_retry_and_every_redelivery_of_a_unicast_call_give_their_atte
             &unicast_attempt(call_id, 2),
             app_error(true),
             Next::Redeliver {
-                queue_expires_at: call.deadline,
+                queue_expires_at: call.deadline(),
                 span_id: given("attempt 3"),
             },
         )
@@ -278,7 +279,7 @@ pub async fn f265_a_retry_and_every_redelivery_of_a_unicast_call_give_their_atte
     let dispatched = backend
         .dispatch(
             &call_id,
-            unicast_to_group(4, call.deadline, given("attempt 4")),
+            unicast_to_group(4, call.deadline(), given("attempt 4")),
         )
         .await?;
     assert!(
@@ -337,7 +338,7 @@ pub async fn f266_each_branch_of_a_broadcast_and_each_retry_or_redelivery_of_a_b
                         })
                         .collect(),
                 },
-                ..broadcast_to(&names, Some(CollectRule::All), call.deadline)
+                ..broadcast_to(&names, Some(CollectRule::All), call.deadline())
             },
         )
         .await?;
@@ -363,7 +364,7 @@ pub async fn f266_each_branch_of_a_broadcast_and_each_retry_or_redelivery_of_a_b
             &branch_attempt(call_id, "ap", 1)?,
             app_error(true),
             Next::Redeliver {
-                queue_expires_at: call.deadline,
+                queue_expires_at: call.deadline(),
                 span_id: given("the redelivery of ap after a completion"),
             },
         )
@@ -373,7 +374,7 @@ pub async fn f266_each_branch_of_a_broadcast_and_each_retry_or_redelivery_of_a_b
         .resolve(lost(
             &branch_attempt(call_id, "us", 1)?,
             Next::Redeliver {
-                queue_expires_at: call.deadline,
+                queue_expires_at: call.deadline(),
                 span_id: given("the redelivery of us after a lost attempt"),
             },
         ))
@@ -401,7 +402,7 @@ pub async fn f266_each_branch_of_a_broadcast_and_each_retry_or_redelivery_of_a_b
                     span_id: given("the retry of eu"),
                 },
                 attempt: number(2),
-                ..dispatch_to(&group("eu"), call.deadline)
+                ..dispatch_to(&group("eu"), call.deadline())
             },
         )
         .await?;
@@ -526,7 +527,7 @@ async fn a_queue_expiry_ends_an_unclaimed_attempt_of_the_unassigned_queue<B: Bac
                     span_id: given("the expiring unassigned call"),
                 },
                 queue_expires_at: expiry,
-                ..dispatch_to(&group(GROUP), expiring.deadline)
+                ..dispatch_to(&group(GROUP), expiring.deadline())
             },
         )
         .await?;
@@ -577,7 +578,7 @@ async fn a_queue_expiry_ends_an_unclaimed_branch_of_a_broadcast<B: Backend>(
                         .collect(),
                 },
                 queue_expires_at: expiry,
-                ..broadcast_to(&names, Some(CollectRule::All), call.deadline)
+                ..broadcast_to(&names, Some(CollectRule::All), call.deadline())
             },
         )
         .await?;
@@ -612,7 +613,7 @@ async fn a_cancel_while_queued_ends_an_unclaimed_attempt<B: Backend>(
     backend
         .dispatch(
             &cancelled.call_id,
-            unicast_to_group(1, cancelled.deadline, given("the cancelled call")),
+            unicast_to_group(1, cancelled.deadline(), given("the cancelled call")),
         )
         .await?;
     let answer = backend
@@ -648,10 +649,10 @@ async fn the_deadline_while_queued_ends_an_unclaimed_attempt<B: Backend>(
     backend
         .dispatch(
             &late.call_id,
-            unicast_to_group(1, late.deadline, given("the late call")),
+            unicast_to_group(1, late.deadline(), given("the late call")),
         )
         .await?;
-    fixture.clock().set(late.deadline)?;
+    fixture.clock().set(late.deadline())?;
     let ended = backend.resolve(deadline_of(late.call_id)).await?;
     assert!(matches!(ended, Transition::Applied(_)), "{ended:?}");
     assert_unclaimed_and_read(
@@ -675,7 +676,7 @@ async fn the_deadline_ends_a_redelivery_nobody_claimed<B: Backend>(
     backend
         .dispatch(
             &redelivered.call_id,
-            unicast_to_group(1, redelivered.deadline, given("the redelivered call")),
+            unicast_to_group(1, redelivered.deadline(), given("the redelivered call")),
         )
         .await?;
     claim_next(backend, responder, "claim-redelivered").await?;
@@ -685,12 +686,12 @@ async fn the_deadline_ends_a_redelivery_nobody_claimed<B: Backend>(
             ResolveReason::AttemptLost,
             &unicast_attempt(redelivered.call_id, 1),
             Next::Redeliver {
-                queue_expires_at: redelivered.deadline,
+                queue_expires_at: redelivered.deadline(),
                 span_id: given("the redelivery that is never claimed"),
             },
         ))
         .await?;
-    fixture.clock().set(redelivered.deadline)?;
+    fixture.clock().set(redelivered.deadline())?;
     backend.resolve(deadline_of(redelivered.call_id)).await?;
     assert_unclaimed_and_read(
         backend,
@@ -767,14 +768,14 @@ pub async fn f268_a_dispatch_sent_again_is_stale_and_changes_nothing_the_id_incl
     let first = backend
         .dispatch(
             &call.call_id,
-            unicast_to_group(1, call.deadline, given("the first send")),
+            unicast_to_group(1, call.deadline(), given("the first send")),
         )
         .await?;
     assert!(matches!(first, Transition::Applied(_)), "{first:?}");
     let again = backend
         .dispatch(
             &call.call_id,
-            unicast_to_group(1, call.deadline, given("the send again")),
+            unicast_to_group(1, call.deadline(), given("the send again")),
         )
         .await?;
     assert_eq!(
@@ -805,7 +806,7 @@ pub async fn f268_a_dispatch_sent_again_is_stale_and_changes_nothing_the_id_incl
                 span_id: given(seed),
             }],
         },
-        ..broadcast_to(&["eu"], Some(CollectRule::All), broadcast.deadline)
+        ..broadcast_to(&["eu"], Some(CollectRule::All), broadcast.deadline())
     };
     backend
         .dispatch(&broadcast.call_id, spec("the first broadcast send"))
@@ -845,13 +846,13 @@ pub async fn f269_a_redelivery_sent_again_is_stale_and_makes_no_attempt_and_chan
     backend
         .dispatch(
             &call_id,
-            unicast_to_group(1, call.deadline, given("attempt 1")),
+            unicast_to_group(1, call.deadline(), given("attempt 1")),
         )
         .await?;
     claim_next(backend, &responder, "claim-1").await?;
     fixture.clock().advance(SHORT_LEASE)?;
     let redeliver = |seed: &str| Next::Redeliver {
-        queue_expires_at: call.deadline,
+        queue_expires_at: call.deadline(),
         span_id: given(seed),
     };
     let first = backend
@@ -932,7 +933,7 @@ pub async fn f281_a_retry_dispatched_while_the_attempt_it_stopped_still_stops_ha
     backend
         .dispatch(
             &call_id,
-            unicast_to_group(1, call.deadline, given("attempt 1")),
+            unicast_to_group(1, call.deadline(), given("attempt 1")),
         )
         .await?;
     let first = backend
@@ -962,7 +963,7 @@ pub async fn f281_a_retry_dispatched_while_the_attempt_it_stopped_still_stops_ha
     let dispatched = backend
         .dispatch(
             &call_id,
-            unicast_to_group(2, call.deadline, given("attempt 2")),
+            unicast_to_group(2, call.deadline(), given("attempt 2")),
         )
         .await?;
     assert!(

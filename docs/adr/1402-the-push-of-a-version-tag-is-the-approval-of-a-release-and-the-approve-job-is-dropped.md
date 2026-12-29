@@ -1,6 +1,6 @@
 # 1402. The push of a version tag is the approval of a release, and the `approve` job is dropped
 
-- Status: Accepted. Amends [1056](1056-a-release-is-approved-once-by-an-approve-job-in-release-approval-and-the-release-environment-holds-secrets-without-reviewers.md)
+- Status: Accepted. Amends [1056](1056-a-release-is-approved-once-by-an-approve-job-in-release-approval-and-the-release-environment-holds-secrets-without-reviewers.md). Amended by [1599](1599-a-release-is-approved-once-by-an-approve-job-in-release-approval-again.md)
 - Date: 2026-12-24
 
 ## Context

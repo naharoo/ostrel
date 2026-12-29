@@ -35,11 +35,20 @@ pub(crate) enum Seen {
 }
 
 impl Stored {
-    pub(crate) fn admit(call: NewCall, snapshot: CallSnapshot, now: Ts) -> Self {
+    pub(crate) fn admit(call: NewCall, snapshot: CallSnapshot, deadline: Ts, now: Ts) -> Self {
         if snapshot.dispatch == ostrel_gateway_proto::ostrel::Dispatch::Broadcast {
-            Self::Broadcast(Box::new(StoredBroadcast::new(call, snapshot, now)))
+            Self::Broadcast(Box::new(StoredBroadcast::new(
+                call, snapshot, deadline, now,
+            )))
         } else {
-            Self::Unicast(Box::new(StoredCall::new(call, snapshot, now)))
+            Self::Unicast(Box::new(StoredCall::new(call, snapshot, deadline, now)))
+        }
+    }
+
+    pub(crate) fn deadline(&self) -> Ts {
+        match self {
+            Self::Unicast(stored) => stored.deadline(),
+            Self::Broadcast(stored) => stored.deadline(),
         }
     }
 

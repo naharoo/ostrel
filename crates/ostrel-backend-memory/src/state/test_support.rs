@@ -89,7 +89,7 @@ pub(crate) fn new_call(op: &OpId, deadline: Ts) -> NewCall {
             }),
             ..CallRecordInit::default()
         },
-        deadline,
+        timeout: Duration::from_micros(deadline.unix_micros().unsigned_abs()),
         dispatch_grace: DISPATCH_GRACE,
         dedup: None,
         quotas: Vec::new(),
@@ -213,7 +213,11 @@ pub(crate) fn run(state: &mut State, call: &NewCall) -> Registration {
     state.membership.register(responder.clone(), ts(0)).unwrap();
     state.admit(call.clone(), ts(0)).unwrap();
     state
-        .dispatch(&call.call_id, &dispatch_to("default", call.deadline), ts(0))
+        .dispatch(
+            &call.call_id,
+            &dispatch_to("default", deadline_after(call, ts(0))),
+            ts(0),
+        )
         .unwrap();
     let claimed = state
         .claim(
@@ -379,4 +383,19 @@ pub(crate) fn run_many(
         .filter(|invocation| invocation.op == *op)
         .map(|invocation| invocation.attempt_ref.clone())
         .collect()
+}
+
+/// The deadline `call` has when it is admitted at `now`.
+pub(crate) fn deadline_after(call: &NewCall, now: Ts) -> Ts {
+    ostrel_backend::instant_after(now, call.timeout).expect("the test deadline stays in range")
+}
+
+/// Admits `call` to `calls` at `now`, stamping the deadline its timeout gives.
+pub(crate) fn admit_in(
+    calls: &mut super::calls::CallsState,
+    call: NewCall,
+    now: Ts,
+) -> Result<super::calls::Admitted, super::calls::AdmitCallError> {
+    let deadline = deadline_after(&call, now);
+    calls.admit(call, deadline, now)
 }

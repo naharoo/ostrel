@@ -1,3 +1,4 @@
+use crate::conformance::samples::{SampleDeadline as _, admission_of};
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::AttemptRef;
@@ -12,9 +13,9 @@ use super::samples::{
 use super::scenarios::{CLAIM_TTL, GROUP, call_outcome, decided, ok_result, record_of};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    Admission, CallSelector, CallState, CancelRequest, CancelResult, ClaimId, Claimed, Completion,
-    Expired, ExpiryId, ExpiryKind, ExpirySubject, Made, NewCall, Next, Registration, Resolve,
-    ResolveReason, ResolveTarget, StoredResult, SweepKind, Transition,
+    CallSelector, CallState, CancelRequest, CancelResult, ClaimId, Claimed, Completion, Expired,
+    ExpiryId, ExpiryKind, ExpirySubject, Made, NewCall, Next, Registration, Resolve, ResolveReason,
+    ResolveTarget, StoredResult, SweepKind, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -95,10 +96,7 @@ pub async fn f66_methods_retried_after_the_backend_was_unavailable_take_effect_o
     }
     assert_eq!(
         backend.admit(call.clone()).await?,
-        Admission::Admitted {
-            call_id: call.call_id,
-            made: Made::New,
-        },
+        admission_of(&call, Made::New, conformance_start()),
         "admit retried once the Backend recovers admits the call"
     );
     backend
@@ -195,7 +193,7 @@ pub async fn f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_l
     backend.register(responder.clone()).await?;
     backend.admit(call.clone()).await?;
     backend
-        .dispatch(&call.call_id, dispatch_to(&group(GROUP), call.deadline))
+        .dispatch(&call.call_id, dispatch_to(&group(GROUP), call.deadline()))
         .await?;
 
     fixture.faults().drop_claims(1);
@@ -286,10 +284,7 @@ async fn assert_a_duplicated_call_lifecycle_takes_effect_once<B: Backend>(
     faults.duplicate(1);
     assert_eq!(
         backend.admit(completed.clone()).await?,
-        Admission::Admitted {
-            call_id: completed.call_id,
-            made: Made::Replay,
-        },
+        admission_of(completed, Made::Replay, conformance_start()),
         "a duplicated admit reports that its second execution replayed the first"
     );
     faults.duplicate(1);
@@ -297,7 +292,7 @@ async fn assert_a_duplicated_call_lifecycle_takes_effect_once<B: Backend>(
         backend
             .dispatch(
                 &completed.call_id,
-                dispatch_to(&group(GROUP), completed.deadline)
+                dispatch_to(&group(GROUP), completed.deadline())
             )
             .await?,
         Transition::Stale,

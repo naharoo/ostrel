@@ -32,7 +32,7 @@ fn redis_defaults_match_the_spec() {
     assert_eq!(
         redis,
         RedisConfig {
-            url: SecretRef::Env("OSTREL_REDIS_URL".to_owned()),
+            endpoints: vec![SecretRef::Env("OSTREL_REDIS_URL".to_owned())],
             mode: RedisMode::Standalone,
             sentinel: None,
             tls: BackendTlsConfig {
@@ -53,8 +53,8 @@ fn redis_defaults_match_the_spec() {
 fn redis_url_from_file_is_accepted() {
     let redis: RedisConfig = parse_section("url_file: /run/secrets/redis-url\n");
     assert_eq!(
-        redis.url,
-        SecretRef::File(PathBuf::from("/run/secrets/redis-url"))
+        redis.endpoints,
+        vec![SecretRef::File(PathBuf::from("/run/secrets/redis-url"))]
     );
 }
 
@@ -520,4 +520,74 @@ fn the_effective_rendering_of_default_notifications_shows_the_listen_connections
     );
     let again: PostgresConfig = serde_json::from_value(rendered).expect("reads back");
     assert_eq!(again, postgres);
+}
+
+#[test]
+fn redis_shards_are_read_in_order_each_by_its_own_reference() {
+    let redis: RedisConfig = parse_section(
+        "shards:\n  - url_env: SHARD_A\n  - url_file: /run/secrets/shard-b\n  - url_env: SHARD_C\n",
+    );
+    assert_eq!(
+        redis.endpoints,
+        vec![
+            SecretRef::Env("SHARD_A".to_owned()),
+            SecretRef::File(PathBuf::from("/run/secrets/shard-b")),
+            SecretRef::Env("SHARD_C".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn redis_one_shard_in_a_list_is_the_one_endpoint_of_the_plain_key() {
+    let listed: RedisConfig = parse_section("shards:\n  - url_env: OSTREL_REDIS_URL\n");
+    let plain: RedisConfig = parse_section("url_env: OSTREL_REDIS_URL\n");
+    assert_eq!(listed, plain);
+}
+
+#[test]
+fn redis_shards_beside_a_url_reference_are_rejected() {
+    let error = section_error::<RedisConfig>("url_env: U\nshards:\n  - url_env: A\n");
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: `shards` replaces `url_env` and `url_file`; set either the one or the others"
+    );
+}
+
+#[test]
+fn redis_a_shard_without_a_url_reference_is_rejected() {
+    let error = section_error::<RedisConfig>("shards:\n  - {}\n");
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: one of `url_env` or `url_file` is required"
+    );
+}
+
+#[test]
+fn redis_a_shard_holding_its_url_inline_is_rejected() {
+    let error = section_error::<RedisConfig>("shards:\n  - url: redis://h:6379\n");
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: `url` must not hold a secret inline; reference it with `url_env` or `url_file`"
+    );
+}
+
+#[test]
+fn redis_an_empty_shard_list_is_read_as_empty_for_validation_to_refuse() {
+    let redis: RedisConfig = parse_section("shards: []\n");
+    assert_eq!(redis.endpoints, Vec::<SecretRef>::new());
+}
+
+#[test]
+fn redis_shards_are_written_back_as_the_list_and_one_endpoint_as_the_plain_key() {
+    let listed: RedisConfig = parse_section("shards:\n  - url_env: A\n  - url_env: B\n");
+    let written = serde_json::to_value(&listed).unwrap();
+    assert_eq!(
+        written["shards"],
+        serde_json::json!([{ "url_env": "A" }, { "url_env": "B" }])
+    );
+    assert!(written.get("url_env").is_none());
+    let plain: RedisConfig = parse_section("url_env: A\n");
+    let written = serde_json::to_value(&plain).unwrap();
+    assert_eq!(written["url_env"], "A");
+    assert!(written.get("shards").is_none());
 }

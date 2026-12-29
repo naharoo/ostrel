@@ -210,3 +210,12 @@ fn a_window_that_ends_beyond_the_backend_time_range_is_an_error() {
         Err(TtlError::OutOfRange { .. })
     ));
 }
+
+#[test]
+fn the_slot_of_a_claim_is_the_slot_of_its_key_whatever_its_scope_and_request() {
+    let first = DedupSpec::of("scope-a", "order-1", [1; 32]);
+    let second = DedupSpec::of("scope-b", "order-1", [2; 32]);
+
+    assert_eq!(first.slot().get(), 943);
+    assert_eq!(second.slot(), first.slot());
+}

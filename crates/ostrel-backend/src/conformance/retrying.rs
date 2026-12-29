@@ -1,6 +1,7 @@
 //! Retries and redelivery: the attempt that ends into `BACKOFF` or back into the queue, the `RetryDue` entry that
 //! dispatches the next attempt once, and the pre-claim outcomes that retry.
 
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{
@@ -384,7 +385,7 @@ pub(super) async fn timed_out_for_retry<B: Backend>(
         .expect("a sample call always has a policy snapshot")
         .attempt_timeout_ms = Some(10_000);
     call.record.stop_grace_ms = u64::try_from(stop_grace.as_millis()).unwrap_or(u64::MAX);
-    call.deadline = later(conformance_start(), call_timeout);
+    call.timeout = call_timeout;
     let running = run(fixture, call).await?;
     let timed_out_at = later(conformance_start(), Duration::from_secs(10));
     let retry_at = later(timed_out_at, retry_after);
@@ -448,7 +449,7 @@ impl TimedOut {
             .backend()
             .dispatch(
                 &self.call_id(),
-                dispatch_attempt(2, self.running.call.deadline),
+                dispatch_attempt(2, self.running.call.deadline()),
             )
             .await?;
         assert!(
@@ -549,7 +550,7 @@ async fn f37_dispatch_at_the_retry_time<B: Backend>(
 
     assert_eq!(
         backend
-            .dispatch(&call_id, dispatch_attempt(3, running.call.deadline))
+            .dispatch(&call_id, dispatch_attempt(3, running.call.deadline()))
             .await?,
         Transition::Stale,
         "a dispatch from BACKOFF must name the branch's current attempt: the call has moved on from attempt 3"
@@ -559,7 +560,7 @@ async fn f37_dispatch_at_the_retry_time<B: Backend>(
         CallState::Backoff,
         "a refused dispatch changes nothing"
     );
-    let dispatch = dispatch_attempt(2, running.call.deadline);
+    let dispatch = dispatch_attempt(2, running.call.deadline());
     assert_eq!(
         backend.dispatch(&call_id, dispatch.clone()).await?,
         applied(
@@ -627,7 +628,7 @@ async fn assert_backoff_then_second_attempt<B: Backend>(
     );
     assert!(matches!(
         backend
-            .dispatch(&call_id, dispatch_attempt(2, call.deadline))
+            .dispatch(&call_id, dispatch_attempt(2, call.deadline()))
             .await?,
         Transition::Applied(_)
     ));
@@ -829,7 +830,7 @@ pub async fn f85_a_retry_due_with_no_usable_group_retries_again_or_ends_the_call
         "attempt 3 found no usable group and no retry follows: the call ends with the core's outcome"
     );
     assert_eq!(
-        entries_due_for(&fixture, call_id, running.call.deadline).await?,
+        entries_due_for(&fixture, call_id, running.call.deadline()).await?,
         Vec::new(),
         "a completed call keeps no RetryDue entry"
     );
@@ -866,7 +867,7 @@ pub async fn f38_a_redelivery_returns_the_call_to_the_queue_of_its_group_as_the_
             group: QueueGroup::Group(group(GROUP)),
         }])
         .await?;
-    let redeliver = redelivery_until(running.call.deadline);
+    let redeliver = redelivery_until(running.call.deadline());
 
     assert_eq!(
         backend
@@ -943,7 +944,7 @@ pub async fn f90_a_redelivered_invocation_stays_claimable_until_the_deadline<F: 
         SHORT_LEASE,
     )
     .await?;
-    let deadline = running.call.deadline;
+    let deadline = running.call.deadline();
     fixture
         .clock()
         .set(later(conformance_start(), SHORT_LEASE))?;
@@ -979,10 +980,10 @@ pub async fn f90_a_redelivered_invocation_stays_claimable_until_the_deadline<F: 
     backend
         .resolve(lost(
             &running.attempt(),
-            redelivery_until(running.call.deadline),
+            redelivery_until(running.call.deadline()),
         ))
         .await?;
-    fixture.clock().set(running.call.deadline)?;
+    fixture.clock().set(running.call.deadline())?;
     let replacement = register_responder(backend, "replacement-session", &running.call).await?;
     assert_eq!(
         claim_one(backend, &replacement, "too-late", ATTEMPT_LEASE_TTL).await?,
@@ -1016,7 +1017,7 @@ pub async fn f104_redeliveries_do_not_consume_max_attempts<F: BackendFactory>(
     let backend = fixture.backend();
     let call = new_call(&create(), conformance_start());
     let call_id = call.call_id;
-    let deadline = call.deadline;
+    let deadline = call.deadline();
     let running = run_leased(&fixture, call, SHORT_LEASE).await?;
     let responder = running.responder.clone();
 
@@ -1128,7 +1129,7 @@ pub async fn f75_a_queued_invocation_is_deleted_when_its_call_becomes_terminal<
         entries_due_for(
             &fixture,
             timed_out.call_id(),
-            timed_out.running.call.deadline
+            timed_out.running.call.deadline()
         )
         .await?,
         Vec::new(),
@@ -1162,7 +1163,7 @@ async fn f75_after_a_redelivery<F: BackendFactory>(
     backend
         .resolve(lost(
             &running.attempt(),
-            redelivery_until(running.call.deadline),
+            redelivery_until(running.call.deadline()),
         ))
         .await?;
     let finished = if ends_the_call {
@@ -1175,7 +1176,7 @@ async fn f75_after_a_redelivery<F: BackendFactory>(
         };
         outcome
     } else {
-        fixture.clock().set(running.call.deadline)?;
+        fixture.clock().set(running.call.deadline())?;
         let Transition::Applied(moved) = backend.resolve(deadline_of(call_id)).await? else {
             return Err(ConformanceError::Setup {
                 what: "the deadline applies to a queued call",
@@ -1196,7 +1197,7 @@ async fn f75_after_a_redelivery<F: BackendFactory>(
         "{what} deleted the queued redelivery"
     );
     assert_eq!(
-        entries_due_for(&fixture, call_id, running.call.deadline).await?,
+        entries_due_for(&fixture, call_id, running.call.deadline()).await?,
         Vec::new(),
         "{what} removed the Queue entry of the redelivery"
     );
@@ -1218,7 +1219,7 @@ pub async fn f29_a_claim_by_the_avoided_session_skips_the_invocation_for_one_sec
             &call.call_id,
             DispatchSpec {
                 avoid_session: Some(session("avoided-session")),
-                ..dispatch_to(&group(GROUP), call.deadline)
+                ..dispatch_to(&group(GROUP), call.deadline())
             },
         )
         .await?;
@@ -1255,7 +1256,7 @@ pub async fn f29_a_claim_by_the_avoided_session_skips_the_invocation_for_one_sec
             &call.call_id,
             DispatchSpec {
                 avoid_session: Some(session("avoided-session")),
-                ..dispatch_to(&group(GROUP), call.deadline)
+                ..dispatch_to(&group(GROUP), call.deadline())
             },
         )
         .await?;
@@ -1297,7 +1298,7 @@ pub async fn f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_create
 
     assert!(matches!(
         backend
-            .dispatch(&call_id, dispatch_attempt(2, running.call.deadline))
+            .dispatch(&call_id, dispatch_attempt(2, running.call.deadline()))
             .await?,
         Transition::Applied(_)
     ));
@@ -1377,10 +1378,10 @@ pub async fn f211_a_dispatch_from_backoff_is_stale_until_the_retry_is_due<F: Bac
                 super::broadcast::broadcast_to(
                     &["eu", "us"],
                     Some(crate::types::CollectRule::All),
-                    call.deadline,
+                    call.deadline(),
                 )
             } else {
-                dispatch_to(&group(GROUP), call.deadline)
+                dispatch_to(&group(GROUP), call.deadline())
             }
         };
 
@@ -1417,7 +1418,7 @@ pub async fn f212_a_dispatch_at_or_after_the_deadline_is_stale<F: BackendFactory
             new_call(&create(), conformance_start())
         };
         backend.admit(call.clone()).await?;
-        let queue_until = later(call.deadline, Duration::from_secs(3600));
+        let queue_until = later(call.deadline(), Duration::from_secs(3600));
         let spec = || {
             if broadcast {
                 super::broadcast::broadcast_to(
@@ -1430,7 +1431,7 @@ pub async fn f212_a_dispatch_at_or_after_the_deadline_is_stale<F: BackendFactory
             }
         };
         let before = record_of(backend, &call.call_id).await?;
-        for at in [call.deadline, later(call.deadline, ONE_MICROSECOND)] {
+        for at in [call.deadline(), later(call.deadline(), ONE_MICROSECOND)] {
             fixture.clock().set(at)?;
             assert_eq!(
                 backend.dispatch(&call.call_id, spec()).await?,
@@ -1447,7 +1448,7 @@ pub async fn f212_a_dispatch_at_or_after_the_deadline_is_stale<F: BackendFactory
     backend.admit(call.clone()).await?;
     fixture
         .clock()
-        .set(earlier(call.deadline, ONE_MICROSECOND))?;
+        .set(earlier(call.deadline(), ONE_MICROSECOND))?;
     assert!(
         matches!(
             backend
@@ -1455,7 +1456,7 @@ pub async fn f212_a_dispatch_at_or_after_the_deadline_is_stale<F: BackendFactory
                     &call.call_id,
                     dispatch_to(
                         &group(GROUP),
-                        later(call.deadline, Duration::from_secs(3600))
+                        later(call.deadline(), Duration::from_secs(3600))
                     )
                 )
                 .await?,
@@ -1477,7 +1478,7 @@ pub async fn f212_a_dispatch_at_or_after_the_deadline_is_stale<F: BackendFactory
             Next::RetryAt(retry_at),
         ))
         .await?;
-    fixture.clock().set(call.deadline)?;
+    fixture.clock().set(call.deadline())?;
     assert_eq!(
         backend
             .dispatch(
@@ -1486,7 +1487,7 @@ pub async fn f212_a_dispatch_at_or_after_the_deadline_is_stale<F: BackendFactory
                     attempt: number(2),
                     ..dispatch_to(
                         &group(GROUP),
-                        later(call.deadline, Duration::from_secs(3600))
+                        later(call.deadline(), Duration::from_secs(3600))
                     )
                 }
             )

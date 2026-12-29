@@ -15,3 +15,14 @@ pub struct NodesAt {
     pub at: Ts,
     pub nodes: Paged<NodeInfo>,
 }
+
+/// One shard of the Backend as a node sees it: where it is, which slots it holds (both ends included) and whether it
+/// answered the node's last probe. The endpoint is a host and port, never a URL with credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShardInfo {
+    pub shard: u16,
+    pub endpoint: String,
+    pub first_slot: u16,
+    pub last_slot: u16,
+    pub reachable: bool,
+}

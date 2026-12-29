@@ -199,6 +199,9 @@ pub struct Extra {
     pub redis_pool_size: Option<u32>,
     /// The Sentinels the nodes find their Redis primary through; unset leaves them on the one server they are given.
     pub redis_sentinels: Option<RedisSentinels>,
+    /// The URLs of the shards after the first, which is the one the launch is given: with any, `backend.redis` lists
+    /// every shard instead of naming one URL.
+    pub redis_more_shards: Vec<String>,
     /// Whether the nodes honour the arm files of a scenario that drops their notifications or holds their Backend
     /// calls; only a scenario that arms one asks.
     pub interference: bool,
@@ -207,6 +210,11 @@ pub struct Extra {
     /// The endpoint of a fake key service the nodes reach through the AWS default chain; each node's credential
     /// is named by its launch, so the service counts each node as a caller of its own.
     pub kms_endpoint: Option<String>,
+}
+
+/// The environment variable that holds the URL of the shard at `position` after the first.
+fn shard_url_var(position: usize) -> String {
+    format!("{REDIS_URL_VAR}_{position}")
 }
 
 impl Extra {
@@ -228,11 +236,32 @@ impl Extra {
             ("redis_relay", self.redis_relay),
             ("redis_pool_size", self.redis_pool_size.is_some()),
             ("redis_sentinels", self.redis_sentinels.is_some()),
+            ("redis_more_shards", !self.redis_more_shards.is_empty()),
         ];
         match set.into_iter().find(|(_setting, set)| *set) {
             Some((setting, _set)) => Err(OptionsError::RedisSettingOnPostgres { setting }),
             None => Ok(()),
         }
+    }
+
+    /// The environment the shards after the first are reached by: one variable per URL, in shard order.
+    pub fn more_shards_environment(&self) -> Vec<(String, String)> {
+        self.redis_more_shards
+            .iter()
+            .enumerate()
+            .map(|(index, url)| (shard_url_var(index + 1), url.clone()))
+            .collect()
+    }
+
+    fn redis_endpoint_lines(&self) -> String {
+        if self.redis_more_shards.is_empty() {
+            return format!("    url_env: {REDIS_URL_VAR}\n");
+        }
+        let mut lines = format!("    shards:\n      - url_env: {REDIS_URL_VAR}\n");
+        for position in 1..=self.redis_more_shards.len() {
+            lines.extend(["      - url_env: ", &shard_url_var(position), "\n"]);
+        }
+        lines
     }
 }
 
@@ -368,7 +397,8 @@ housekeeping:
 fn backend_lines(extra: &Extra) -> String {
     match &extra.backend {
         BackendChoice::Redis => format!(
-            "backend:\n  kind: redis\n  redis:\n    url_env: {REDIS_URL_VAR}\n{}",
+            "backend:\n  kind: redis\n  redis:\n{}{}",
+            extra.redis_endpoint_lines(),
             redis_lines(extra)
         ),
         BackendChoice::Postgres(section) => postgres_lines(section),

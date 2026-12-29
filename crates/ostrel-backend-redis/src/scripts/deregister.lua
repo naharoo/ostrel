@@ -8,7 +8,7 @@ if not stored[1] then
   return {'absent'}
 end
 unindex_registration(reg_id)
-redis.call('DEL', reg)
+redis.call('DEL', reg, keys.credited(reg_id))
 local was_live = tonumber(stored[3]) > backend_now()
 for _, op in ipairs(cjson.decode(stored[2])) do
   remove_member(op, stored[1], reg_id)

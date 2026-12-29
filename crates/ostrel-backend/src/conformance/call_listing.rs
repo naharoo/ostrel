@@ -1,3 +1,4 @@
+use crate::conformance::samples::SampleDeadline as _;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -85,7 +86,7 @@ fn summary_of(
         scope: call.record.scope.clone(),
         client_id: call.record.client_id.clone(),
         admitted_at,
-        deadline: call.deadline,
+        deadline: call.deadline(),
         outcome,
     }
 }

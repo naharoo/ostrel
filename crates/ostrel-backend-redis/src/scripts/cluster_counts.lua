@@ -5,7 +5,7 @@ local RECONCILE_BATCH = 100
 
 local reconcile = keys.reconcile_in_flight()
 
--- Drops the members of the index that no call in `calls:active` stands behind, a batch after the member the last
+-- Drops the members of the index that no call in `calls:active` stands behind, or whose call record is gone, a batch after the member the last
 -- read ended on, and wraps to the start once the end of the index has been reached.
 local function drop_stale_members()
   local after = redis.call('HGET', reconcile, 'stale_after')
@@ -13,7 +13,9 @@ local function drop_stale_members()
   local batch = redis.call('ZRANGEBYLEX', keys.calls_by_op(), from, '+', 'LIMIT', 0, RECONCILE_BATCH)
   for _, member in ipairs(batch) do
     local separator = string.find(member, MEMBER_SEPARATOR, 1, true)
-    if not separator or not redis.call('ZSCORE', keys.calls_active(), string.sub(member, separator + 1)) then
+    local call_id = separator and string.sub(member, separator + 1)
+    if not call_id or not redis.call('ZSCORE', keys.calls_active(), call_id)
+      or redis.call('EXISTS', keys.call(call_id)) == 0 then
       redis.call('ZREM', keys.calls_by_op(), member)
     end
   end

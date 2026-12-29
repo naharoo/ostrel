@@ -120,15 +120,14 @@ async fn make_wait(
         target: None,
     });
     snapshot.wait_for_responder_ms = u64::try_from(WAIT_FOR_RESPONDER.as_millis())?;
-    let admitted_at = backend.now().await?;
-    backend.admit(new.clone()).await?;
+    let (admitted_at, deadline) = crate::costs::admit_for_times(backend, &new).await?;
     let admitted = AdmittedCall {
         prefer: None,
         call_id: new.call_id,
         op: op.clone(),
         revision: 1,
         admitted_at,
-        deadline: new.deadline,
+        deadline,
         effective_timeout: CALL_LIFETIME,
         effective_wait_for_responder: WAIT_FOR_RESPONDER,
         effective_max_attempts: 1,

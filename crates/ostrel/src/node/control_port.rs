@@ -42,6 +42,9 @@ use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::{ContractPipeline, DeleteError, delete_contract};
 use ostrel_values::NodeId;
 
+use crate::node::shard_view::ShardReport;
+use ostrel_core::membership_listing::ShardInfo;
+
 /// The parts of a node the Admin API's contract endpoints read, which live as long as the process.
 #[derive(Clone, Copy)]
 pub struct ContractParts {
@@ -276,6 +279,18 @@ fn nodes_read(
                 nodes: page_by_key(nodes, |node| node.node_id.to_string(), &page),
             })
         })
+    }
+}
+
+/// The shards read of this node: the shards of its Backend as it last probed them, none for a Backend that is one.
+fn shards_read(
+    shards: Option<Arc<dyn ShardReport>>,
+) -> impl Fn(()) -> ReadFuture<Vec<ShardInfo>> + Send + Sync + 'static {
+    move |()| {
+        let listed = shards
+            .as_ref()
+            .map_or_else(Vec::new, |shards| shards.listing());
+        Box::pin(async move { Ok(listed) })
     }
 }
 
@@ -587,6 +602,8 @@ pub struct Shown {
     pub client_auth: Option<Arc<ClientAuth>>,
     pub seal: Arc<PayloadSeal>,
     pub node_id: NodeId,
+    /// The shards of a sharded Backend; none for a Backend that is one.
+    pub shards: Option<Arc<dyn ShardReport>>,
 }
 
 /// The Admin API's routes, bound to the node's contract pipeline.
@@ -603,6 +620,7 @@ pub fn admin_api(
         client_auth,
         seal,
         node_id,
+        shards,
     } = shown;
     let Recording {
         audit,
@@ -623,6 +641,7 @@ pub fn admin_api(
         op: Read::new(op_read(parts.backend, parts.latest, node_id)),
         registrations: Read::new(registrations_read(parts.backend)),
         nodes: Read::new(nodes_read(parts.backend)),
+        shards: Read::new(shards_read(shards)),
         listeners: Read::new(listeners_read(listeners)),
         clients: Read::new(clients_read(client_auth)),
         dedup: Read::new(dedup_read(parts.backend)),

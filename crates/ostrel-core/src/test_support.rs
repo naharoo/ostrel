@@ -17,9 +17,9 @@ use ostrel_auth::client::{
 };
 use ostrel_auth::tenancy::TenantExpression;
 use ostrel_backend::types::{
-    BranchRecord, BranchTarget, CallRecord, CallState, ClaimId, ClaimRequest, CollectRule,
-    DispatchSpec, ExpiryId, ExpiryKind, ExpirySubject, NewCall, Registration, Revision,
-    RevisionMeta, RevisionNumber, SessionId, Target,
+    Admission, BranchRecord, BranchTarget, CallRecord, CallState, ClaimId, ClaimRequest,
+    CollectRule, DispatchSpec, ExpiryId, ExpiryKind, ExpirySubject, Made, NewCall, Registration,
+    Revision, RevisionMeta, RevisionNumber, SessionId, Target,
 };
 use ostrel_backend::{Backend as _, Clock, ManualClock};
 use ostrel_config::{
@@ -1231,7 +1231,8 @@ impl CallFixture {
         call.record.exchange_pattern = pattern.into();
         change(&mut call);
         let call_id = call.call_id;
-        let deadline = call.deadline;
+        let deadline = ostrel_backend::instant_after(clock.now(), call.timeout)
+            .expect("the test deadline stays in range");
         backend
             .admit(call)
             .await
@@ -1321,7 +1322,8 @@ impl BroadcastFixture {
             tweak(policy);
         }
         let call_id = call.call_id;
-        let deadline = call.deadline;
+        let deadline = ostrel_backend::instant_after(clock.now(), call.timeout)
+            .expect("the test deadline stays in range");
         backend
             .admit(call)
             .await
@@ -1523,7 +1525,7 @@ pub(crate) fn group() -> GroupName {
 }
 
 /// A call of `Create` as the Backend stores it, admitted at `admitted_at` with `settings`.
-pub(crate) fn new_call(settings: CallSettings, admitted_at: Ts) -> NewCall {
+pub(crate) fn new_call(settings: CallSettings, _admitted_at: Ts) -> NewCall {
     let call_id = CallId::generate();
     NewCall {
         forwarded_token: None,
@@ -1557,16 +1559,7 @@ pub(crate) fn new_call(settings: CallSettings, admitted_at: Ts) -> NewCall {
             }),
             ..CallRecordInit::default()
         },
-        deadline: Ts::try_from(
-            admitted_at
-                .unix_micros()
-                .checked_add(
-                    i64::try_from(settings.timeout.as_micros())
-                        .expect("the test timeout fits in microseconds"),
-                )
-                .expect("the test deadline stays in range"),
-        )
-        .expect("the test deadline is valid"),
+        timeout: settings.timeout,
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
@@ -1998,5 +1991,29 @@ pub(crate) fn unused_calls() -> crate::call_use_cases::CallUseCases {
         interrupt_stream: Arc::new(|_, _| unreachable!("the conversation interrupts no stream")),
         end_stream_violating: Arc::new(|_, _| unreachable!("the conversation ends no stream")),
         count_stream_item: Arc::new(|_, _| unreachable!("the conversation counts no item")),
+    }
+}
+
+/// The deadline a call of the test has when its admission happens at the time the Backend clock of the test starts
+/// at.
+pub(crate) trait StartDeadline {
+    fn deadline(&self) -> Ts;
+}
+
+impl StartDeadline for NewCall {
+    fn deadline(&self) -> Ts {
+        ostrel_backend::instant_after(backend_clock().now(), self.timeout)
+            .expect("the test deadline stays in range")
+    }
+}
+
+/// What the Backend answers to `call` made at the time the Backend clock of the test starts at.
+pub(crate) fn admission_of(call: &NewCall, made: Made) -> Admission {
+    let admitted_at = backend_clock().now();
+    Admission::Admitted {
+        call_id: call.call_id,
+        made,
+        admitted_at,
+        deadline: call.deadline(),
     }
 }

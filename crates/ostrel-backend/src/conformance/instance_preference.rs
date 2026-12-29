@@ -1,6 +1,7 @@
 //! An invocation that prefers registrations carrying certain labels: a registration that lacks them passes it over
 //! for a wait of Backend time and takes it after that, so no call is stranded by a preference.
 
+use crate::conformance::samples::SampleDeadline as _;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -88,7 +89,7 @@ async fn queue_preferring<B: Backend>(
             &call.call_id,
             DispatchSpec {
                 prefer,
-                ..dispatch_to(&group(GROUP), call.deadline)
+                ..dispatch_to(&group(GROUP), call.deadline())
             },
         )
         .await?;
@@ -195,7 +196,7 @@ pub async fn f419_an_invocation_in_the_unassigned_queue_is_preferred_the_same_an
                     allowed_groups: None,
                     span_id: super::samples::attempt_span_id(),
                 },
-                ..dispatch_to(&group(GROUP), unassigned.deadline)
+                ..dispatch_to(&group(GROUP), unassigned.deadline())
             },
         )
         .await?;
@@ -227,7 +228,7 @@ pub async fn f420_a_broadcast_dispatch_or_a_branch_retry_with_a_preference_is_in
     let backend = fixture.backend();
     let refused = broadcast_call(backend.now().await?);
     backend.admit(refused.clone()).await?;
-    let spec = broadcast_to(&["a", "b"], Some(CollectRule::All), refused.deadline);
+    let spec = broadcast_to(&["a", "b"], Some(CollectRule::All), refused.deadline());
 
     let answered = backend
         .dispatch(
@@ -290,7 +291,7 @@ pub async fn f422_an_invocation_the_backend_queues_again_for_a_redelivery_keeps_
         backend
             .resolve(lost(
                 &unicast_attempt(call.call_id, 1),
-                redelivery_until(call.deadline)
+                redelivery_until(call.deadline())
             ))
             .await?,
         Transition::Applied(_)
@@ -336,7 +337,7 @@ pub async fn f423_a_preference_whose_wait_is_zero_is_not_whole_microseconds_or_i
                         labels: labels(&[("zone", "b")]),
                         wait,
                     }),
-                    ..dispatch_to(&group(GROUP), call.deadline)
+                    ..dispatch_to(&group(GROUP), call.deadline())
                 },
             )
             .await;
@@ -355,7 +356,7 @@ pub async fn f423_a_preference_whose_wait_is_zero_is_not_whole_microseconds_or_i
             &call.call_id,
             DispatchSpec {
                 prefer: Some(preferring(&[("zone", "b")])),
-                ..dispatch_to(&group(GROUP), call.deadline)
+                ..dispatch_to(&group(GROUP), call.deadline())
             },
         )
         .await?;
@@ -466,7 +467,7 @@ pub async fn f428_a_dispatch_without_a_preference_clears_the_one_a_call_was_disp
             &call.call_id,
             DispatchSpec {
                 attempt: super::retrying::number(2),
-                ..dispatch_to(&group(GROUP), call.deadline)
+                ..dispatch_to(&group(GROUP), call.deadline())
             },
         )
         .await?;
@@ -482,7 +483,7 @@ pub async fn f428_a_dispatch_without_a_preference_clears_the_one_a_call_was_disp
     let lost = backend
         .resolve(lost(
             &unicast_attempt(call.call_id, 2),
-            redelivery_until(call.deadline),
+            redelivery_until(call.deadline()),
         ))
         .await?;
     assert!(matches!(lost, Transition::Applied(_)), "{lost:?}");

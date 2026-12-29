@@ -8,6 +8,7 @@ use ostrel_bench::added_latency::{UNARY_IN_FLIGHT, names};
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::ticks_per_second;
 use ostrel_bench::per_call::node_cpu_line;
+use ostrel_bench::saturation::saturation_line;
 use ostrel_bench::unary_rows::{Loaded, unary_rows};
 use ostrel_bench::window_lines::{NodeCpu, window_lines};
 use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
@@ -22,7 +23,7 @@ use prost::Message as _;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use crate::rig::{BenchError, NodeProcess, Rig};
+use crate::rig::{BenchError, NODE_CPUS, NodeProcess, Rig};
 use ostrel_bench::samples::{Row, summarize};
 
 const CALL_TIMEOUT: Duration = Duration::from_mins(5);
@@ -300,6 +301,7 @@ async fn calls_in_flight(
     let mut tasks = JoinSet::new();
     let counters_before = rig.redis_command_stats().await?;
     let dispatches_before = dispatches_of(rig).await?;
+    let busy_before = busy_of(rig).await?;
     let began = Instant::now();
     for call in 0..calls {
         let permit = Arc::clone(&in_flight).acquire_owned().await?;
@@ -316,6 +318,14 @@ async fn calls_in_flight(
         stormed.push(done??);
     }
     let storm_took = began.elapsed();
+    if let (Some(before), Some(after)) = (busy_before, busy_of(rig).await?) {
+        report_saturation(
+            &format!("unary call, {limit} in flight"),
+            storm_took,
+            &before,
+            &after,
+        )?;
+    }
     if let (Some(before), Some(after)) = (counters_before, rig.redis_command_stats().await?) {
         report_commands(&before, &after, storm_took)?;
     }
@@ -474,6 +484,40 @@ fn report_dispatches(load: &str, before: (f64, f64), after: (f64, f64)) -> Resul
     writeln!(
         std::io::stdout(),
         "dispatches during {load}: {local} local, {remote} remote, hit rate {rate:.1}%"
+    )?;
+    Ok(())
+}
+
+/// The CPU the node's process and each shard server's have used so far, for a rig that started both.
+async fn busy_of(rig: &impl Rig) -> Result<Option<(u64, Vec<u64>)>, BenchError> {
+    let shards = rig.shard_cpu_micros().await?;
+    match (rig.process()?, shards.is_empty()) {
+        (Some(process), false) => Ok(Some((process.cpu_ticks()?, shards))),
+        _unread => Ok(None),
+    }
+}
+
+/// Which component the calls of the window kept busiest, printed beside the table.
+fn report_saturation(
+    row: &str,
+    took: Duration,
+    before: &(u64, Vec<u64>),
+    after: &(u64, Vec<u64>),
+) -> Result<(), BenchError> {
+    let node = NodeCpu {
+        ticks: after.0.saturating_sub(before.0),
+        per_second: ticks_per_second()?,
+    };
+    let shards: Vec<u64> = after
+        .1
+        .iter()
+        .zip(&before.1)
+        .map(|(after, before)| after.saturating_sub(*before))
+        .collect();
+    writeln!(
+        std::io::stdout(),
+        "{}",
+        saturation_line(row, took, node, NODE_CPUS, &shards)?
     )?;
     Ok(())
 }

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_bench::command_stats::CommandStats;
-use ostrel_bench::decomposition::ThreadStat;
+use ostrel_bench::decomposition::{ThreadStat, parse_redis_cpu, section_of};
 use ostrel_bench::postgres::{Durability, PostgresRig, Route, SERVER_CONFIG};
 use ostrel_bench::selection::{IN_PROCESS, runs_in_process};
 use ostrel_bench::valkey_reading::Reading;
@@ -34,6 +34,15 @@ pub(crate) const REDIS_LIMITS: Limits = Limits {
     cpus: 2,
     memory_bytes: 3 * 1024 * 1024 * 1024,
 };
+
+/// The size of one shard server: the baseline's Redis, or the vCPUs a run that cannot give every shard the baseline's
+/// size says, with the memory the baseline has.
+pub(crate) fn shard_limits(vcpus: Option<u32>) -> Limits {
+    Limits {
+        cpus: vcpus.unwrap_or(REDIS_LIMITS.cpus),
+        ..REDIS_LIMITS
+    }
+}
 
 /// The Postgres the benchmarks run against: the same size as the Redis.
 pub(crate) const POSTGRES_LIMITS: Limits = REDIS_LIMITS;
@@ -191,6 +200,17 @@ pub(crate) trait Rig {
         Ok(None)
     }
 
+    /// As [`Rig::redis_info`], of every shard server in shard order: a rig of one has one.
+    async fn redis_infos(&self, section: &str) -> Result<Vec<String>, BenchError> {
+        Ok(self.redis_info(section).await?.into_iter().collect())
+    }
+
+    /// The CPU, in microseconds, each shard server's process has used so far, for a rig that can read them; none
+    /// for one that cannot.
+    async fn shard_cpu_micros(&self) -> Result<Vec<u64>, BenchError> {
+        Ok(Vec::new())
+    }
+
     /// What the Backend may use by its cgroup, for a rig that can read it.
     async fn redis_limits(&self) -> Result<Option<String>, BenchError>;
 
@@ -287,6 +307,17 @@ impl LocalRig {
         }
     }
 
+    /// What each shard server after the first may use by its cgroup, in shard order, for a rig on Redis.
+    pub(crate) async fn more_shard_limit_lines(&self) -> Result<Vec<String>, BenchError> {
+        let mut lines = Vec::new();
+        if let Node::Cluster(cluster) = &self.node {
+            for shard in &cluster.more_shards {
+                lines.push(shard.cgroup_limits().await?);
+            }
+        }
+        Ok(lines)
+    }
+
     pub(crate) fn node_pid(&self) -> Result<u32, BenchError> {
         let pid = match (&self.node, self.node.deployment()) {
             (_node, Some(deployment)) => deployment.node(0).pid(),
@@ -342,9 +373,10 @@ impl LocalRig {
         let node_cpus = node_cpus.to_vec();
         match backend {
             Backend::Redis => {
-                let cluster = Cluster::start_limited(
+                let cluster = Cluster::start_sharded(
                     cluster_options_of(options, backend, &settings),
-                    Some(REDIS_LIMITS),
+                    Some(shard_limits(options.shard_vcpus)),
+                    usize::from(options.shards),
                 )
                 .await?;
                 push_contracts(&cluster).await?;
@@ -670,12 +702,32 @@ impl Rig for LocalRig {
         }
     }
 
-    /// A section of the `INFO` report of the Redis, for a rig on Redis.
+    /// A section of the `INFO` report of the first Redis, for a rig on Redis.
     async fn redis_info(&self, section: &str) -> Result<Option<String>, BenchError> {
         match &self.node {
             Node::Cluster(cluster) => Ok(Some(cluster.redis.info(section).await?)),
             Node::Postgres(_) | Node::Dev(_) => Ok(None),
         }
+    }
+
+    async fn redis_infos(&self, section: &str) -> Result<Vec<String>, BenchError> {
+        let mut reports = Vec::new();
+        if let Node::Cluster(cluster) = &self.node {
+            for shard in std::iter::once(&cluster.redis).chain(&cluster.more_shards) {
+                reports.push(shard.info(section).await?);
+            }
+        }
+        Ok(reports)
+    }
+
+    async fn shard_cpu_micros(&self) -> Result<Vec<u64>, BenchError> {
+        let mut used = Vec::new();
+        for report in self.redis_infos("cpu").await? {
+            let section = section_of(&report, "CPU")
+                .ok_or("the INFO report of a shard has no CPU section")?;
+            used.push(parse_redis_cpu(&section)?.total());
+        }
+        Ok(used)
     }
 
     /// The text of the node's `/metrics`, for a rig that has a node.
@@ -686,12 +738,16 @@ impl Rig for LocalRig {
         }
     }
 
-    /// The command counters of the Redis, for a rig on Redis.
+    /// The command counters of the Redis, for a rig on Redis: the sum of every shard's.
     async fn redis_command_stats(&self) -> Result<Option<CommandStats>, BenchError> {
         match &self.node {
-            Node::Cluster(cluster) => Ok(Some(CommandStats::parse(
-                &cluster.redis.info("commandstats").await?,
-            )?)),
+            Node::Cluster(_) => {
+                let mut shards = Vec::new();
+                for report in self.redis_infos("commandstats").await? {
+                    shards.push(CommandStats::parse(&report)?);
+                }
+                Ok(Some(CommandStats::sum(&shards)))
+            }
             Node::Postgres(_) | Node::Dev(_) => Ok(None),
         }
     }
@@ -718,9 +774,12 @@ impl Rig for LocalRig {
         direction: &str,
     ) -> Result<Option<u64>, BenchError> {
         match &self.node {
-            Node::Cluster(cluster) => Ok(Some(
+            Node::Cluster(cluster) if cluster.more_shards.is_empty() => Ok(Some(
                 cluster.redis.stream_entries(call_id, direction).await?,
             )),
+            Node::Cluster(_) => {
+                Err("a rig of several shards does not know which holds a call's entries".into())
+            }
             Node::Postgres(_) | Node::Dev(_) => Ok(None),
         }
     }
@@ -728,7 +787,12 @@ impl Rig for LocalRig {
     /// A field of the hash of the call `call_id` in Redis, for a rig on Redis.
     async fn call_field(&self, call_id: &str, field: &str) -> Result<Option<String>, BenchError> {
         match &self.node {
-            Node::Cluster(cluster) => Ok(Some(cluster.redis.call_field(call_id, field).await?)),
+            Node::Cluster(cluster) if cluster.more_shards.is_empty() => {
+                Ok(Some(cluster.redis.call_field(call_id, field).await?))
+            }
+            Node::Cluster(_) => {
+                Err("a rig of several shards does not know which holds a call's record".into())
+            }
             Node::Postgres(_) | Node::Dev(_) => Ok(None),
         }
     }

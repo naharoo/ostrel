@@ -2,6 +2,7 @@
 //! current one of a call with no pending outcome and no cancel, and otherwise ends the attempt alone.
 
 use super::samples::redelivery_until;
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, CallId};
@@ -153,12 +154,12 @@ async fn a_stopping_attempt_of_a_call_that_is_ending<F: BackendFactory>(
                 .set(later(conformance_start(), PAST_LEASE_AND_TIMEOUT))?;
         }
         Stopped::Deadline => {
-            fixture.clock().set(running.call.deadline)?;
+            fixture.clock().set(running.call.deadline())?;
             backend.resolve(deadline_of(call_id)).await?;
         }
     }
     let ends_the_attempt = continuation
-        .send(backend, &running.attempt(), running.call.deadline)
+        .send(backend, &running.attempt(), running.call.deadline())
         .await?;
     let standing = standing_of(backend, &call_id).await?;
     assert_eq!(
@@ -234,7 +235,7 @@ async fn a_non_current_attempt<F: BackendFactory>(
     fixture.clock().set(first_lease_ends)?;
     let before = standing_of(backend, &call_id).await?;
     let ends_the_attempt = continuation
-        .send(backend, &stopped.first(), stopped.running.call.deadline)
+        .send(backend, &stopped.first(), stopped.running.call.deadline())
         .await?;
     assert_eq!(
         standing_of(backend, &call_id).await?,

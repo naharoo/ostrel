@@ -1,6 +1,7 @@
 //! Cancel by idempotency key: the call the Dedup Record of an op, scope and key names is cancelled exactly as by
 //! its id, atomically with the lookup, and a cancel sent again reports a replay.
 
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
@@ -344,7 +345,7 @@ async fn a_broadcast_is_cancelled_as_by_its_id<F: BackendFactory>(
                     branches: branches_to(vec![group("eu"), group("us")]),
                 },
                 collect: Some(CollectRule::All),
-                ..dispatch_to(&group("unused"), call.deadline)
+                ..dispatch_to(&group("unused"), call.deadline())
             },
         )
         .await?;

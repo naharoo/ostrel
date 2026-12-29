@@ -7,7 +7,7 @@ use ostrel_e2e::guide_check::{
     unknown_metrics,
 };
 
-use crate::spec_metrics::{EXPECTED, KMS};
+use crate::spec_metrics::{EXPECTED, KMS, SHARD_UP};
 use crate::support::Test;
 
 const GUIDE: &str = include_str!("../../../../docs/guide/operations.md");
@@ -36,7 +36,7 @@ fn the_guide_cites_the_metrics_of_the_specification_and_cites_some() {
     let known: Vec<&str> = EXPECTED
         .iter()
         .map(|(name, _, _)| *name)
-        .chain([KMS])
+        .chain([KMS, SHARD_UP])
         .collect();
 
     assert_eq!(unknown_metrics(GUIDE, &known), Vec::<String>::new());

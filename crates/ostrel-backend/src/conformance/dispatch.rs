@@ -1,3 +1,4 @@
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, CallId};
@@ -172,7 +173,7 @@ pub async fn f116_dispatch_is_precondition_checked_and_rejects_targets_the_call_
     let create = op("acme.orders.v1.Orders/Create");
     let default = group("default");
     let call = new_call(&create, conformance_start());
-    let to_default = dispatch_to(&default, call.deadline);
+    let to_default = dispatch_to(&default, call.deadline());
     backend.admit(call.clone()).await?;
 
     assert_eq!(

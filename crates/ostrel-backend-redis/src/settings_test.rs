@@ -18,7 +18,7 @@ fn from_config(
 
 fn standalone_config() -> RedisConfig {
     RedisConfig {
-        url: SecretRef::Env("REDIS_URL".to_owned()),
+        endpoints: vec![SecretRef::Env("REDIS_URL".to_owned())],
         mode: RedisMode::Standalone,
         sentinel: None,
         tls: BackendTlsConfig::default(),
@@ -76,6 +76,206 @@ fn standalone_info(settings: &RedisSettings) -> &ConnectionInfo {
         panic!("expected a standalone target, got {:?}", settings.target);
     };
     info
+}
+
+fn sharded_config(count: usize) -> RedisConfig {
+    RedisConfig {
+        endpoints: (0..count)
+            .map(|n| SecretRef::Env(format!("SHARD_{n}")))
+            .collect(),
+        ..standalone_config()
+    }
+}
+
+fn shard_urls(urls: &[&str]) -> FakeSecrets {
+    urls.iter()
+        .enumerate()
+        .fold(FakeSecrets::default(), |secrets, (n, url)| {
+            secrets.with_env(&format!("SHARD_{n}"), url)
+        })
+}
+
+fn shards_from_config(
+    config: &RedisConfig,
+    secrets: &FakeSecrets,
+) -> Result<Vec<RedisSettings>, SettingsError> {
+    secrets.as_source(|source| RedisSettings::shards_from_config(config, source))
+}
+
+#[test]
+fn one_endpoint_in_the_shard_list_gives_the_settings_the_plain_config_gives() {
+    let secrets = redis_url("redis://ostrel:s3cret@redis-0:6380/2");
+    let plain = from_config(&standalone_config(), &secrets).unwrap();
+    let listed = shards_from_config(&standalone_config(), &secrets).unwrap();
+
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        standalone_info(&listed[0]).addr(),
+        standalone_info(&plain).addr()
+    );
+    assert_eq!(listed[0].key_prefix, plain.key_prefix);
+    assert_eq!(listed[0].pool_size, plain.pool_size);
+    assert_eq!(listed[0].command_timeout, plain.command_timeout);
+}
+
+#[test]
+fn each_endpoint_gives_the_settings_of_one_shard_in_order_with_the_shared_options() {
+    let config = RedisConfig {
+        pool_size: 4,
+        ..sharded_config(3)
+    };
+    let secrets = shard_urls(&[
+        "redis://redis-a:6379",
+        "redis://redis-b:6380",
+        "redis://redis-c",
+    ]);
+
+    let settings = shards_from_config(&config, &secrets).unwrap();
+
+    let addresses: Vec<_> = settings
+        .iter()
+        .map(|settings| standalone_info(settings).addr().clone())
+        .collect();
+    assert_eq!(
+        addresses,
+        [
+            ConnectionAddr::Tcp("redis-a".to_owned(), 6379),
+            ConnectionAddr::Tcp("redis-b".to_owned(), 6380),
+            ConnectionAddr::Tcp("redis-c".to_owned(), 6379),
+        ]
+    );
+    assert!(
+        settings
+            .iter()
+            .all(|settings| settings.pool_size == NonZeroU32::new(4).unwrap())
+    );
+}
+
+#[test]
+fn an_empty_endpoint_list_is_refused() {
+    let config = sharded_config(0);
+    assert_eq!(
+        shards_from_config(&config, &FakeSecrets::default()).unwrap_err(),
+        SettingsError::NoShards
+    );
+    assert_eq!(
+        from_config(&config, &FakeSecrets::default()).unwrap_err(),
+        SettingsError::NoShards
+    );
+}
+
+#[test]
+fn two_endpoints_that_resolve_to_one_url_are_refused_naming_both() {
+    let secrets = shard_urls(&[
+        "redis://redis-a:6379",
+        "redis://redis-b:6379",
+        "redis://redis-a:6379",
+    ]);
+    assert_eq!(
+        shards_from_config(&sharded_config(3), &secrets).unwrap_err(),
+        SettingsError::DuplicateShard {
+            first: 0,
+            second: 2
+        }
+    );
+}
+
+#[test]
+fn two_endpoints_that_are_one_server_and_database_written_differently_are_refused() {
+    let spellings = [
+        ("redis://redis-a:6379", "redis://redis-a:6379/0"),
+        ("redis://redis-a:6379", "redis://:s3cret@redis-a:6379"),
+        (
+            "redis://redis-a:6379",
+            "redis://ostrel:s3cret@redis-a:6379/0",
+        ),
+        ("redis://redis-a", "redis://redis-a:6379"),
+        ("redis://redis-a:6379", "redis://REDIS-A:6379"),
+        (
+            "redis://redis-a:6379/3",
+            "redis://redis-a:6379/3?protocol=resp3",
+        ),
+        ("redis://redis-a:6379", "rediss://redis-a:6379"),
+    ];
+    for (first, second) in spellings {
+        let secrets = shard_urls(&[first, second]);
+        assert_eq!(
+            shards_from_config(&sharded_config(2), &secrets).unwrap_err(),
+            SettingsError::DuplicateShard {
+                first: 0,
+                second: 1
+            },
+            "{first} and {second}"
+        );
+    }
+}
+
+#[test]
+fn two_endpoints_of_one_server_in_different_databases_are_two_shards() {
+    let secrets = shard_urls(&["redis://redis-a:6379/0", "redis://redis-a:6379/1"]);
+
+    let settings = shards_from_config(&sharded_config(2), &secrets).unwrap();
+
+    assert_eq!(settings.len(), 2);
+}
+
+#[test]
+fn two_endpoints_of_different_ports_or_hosts_are_two_shards() {
+    let secrets = shard_urls(&[
+        "redis://redis-a:6379",
+        "redis://redis-a:6380",
+        "redis://redis-b:6379",
+    ]);
+
+    let settings = shards_from_config(&sharded_config(3), &secrets).unwrap();
+
+    assert_eq!(settings.len(), 3);
+}
+
+#[test]
+fn a_shard_whose_url_cannot_be_read_is_named_by_its_place() {
+    let secrets = FakeSecrets::default().with_env("SHARD_0", "redis://redis-a");
+    assert_eq!(
+        shards_from_config(&sharded_config(2), &secrets).unwrap_err(),
+        SettingsError::Shard {
+            index: 1,
+            source: Box::new(SettingsError::Url(SecretResolutionError::EnvVarNotSet {
+                var: "SHARD_1".to_owned()
+            })),
+        }
+    );
+}
+
+#[test]
+fn a_shard_whose_url_is_invalid_is_named_by_its_place() {
+    let secrets = shard_urls(&["redis://redis-a", "http://redis-b"]);
+    let error = shards_from_config(&sharded_config(2), &secrets).unwrap_err();
+    let SettingsError::Shard { index: 1, source } = &error else {
+        panic!("expected shard 1 to be named, got {error:?}");
+    };
+    assert!(matches!(**source, SettingsError::InvalidUrl { .. }));
+}
+
+#[test]
+fn several_endpoints_beside_sentinel_are_refused() {
+    let config = RedisConfig {
+        endpoints: sharded_config(2).endpoints,
+        ..sentinel_config()
+    };
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
+    assert_eq!(
+        shards_from_config(&config, &secrets).unwrap_err(),
+        SettingsError::ShardsWithSentinel
+    );
+}
+
+#[test]
+fn the_plain_config_reader_refuses_several_endpoints() {
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
+    assert_eq!(
+        from_config(&sharded_config(2), &secrets).unwrap_err(),
+        SettingsError::SeveralShards { count: 2 }
+    );
 }
 
 #[test]
@@ -534,4 +734,31 @@ fn tls_secrets_are_read_once_and_never_shown() {
             assert!(!shown.contains(line), "{shown}");
         }
     }
+}
+
+#[test]
+fn a_standalone_endpoint_is_its_host_and_port_without_its_credentials() {
+    let settings = from_config(
+        &standalone_config(),
+        &redis_url("redis://ostrel:s3cret@redis-0:6380/2"),
+    )
+    .unwrap();
+
+    assert_eq!(settings.endpoint(), "redis-0:6380");
+}
+
+#[test]
+fn a_sentinel_endpoint_names_the_master_it_follows() {
+    let settings = from_config(
+        &sentinel_config(),
+        &redis_url("redis://ostrel:s3cret@redis-0"),
+    )
+    .unwrap();
+
+    assert!(
+        settings.endpoint().starts_with("sentinel:"),
+        "{}",
+        settings.endpoint()
+    );
+    assert!(!settings.endpoint().contains("s3cret"));
 }

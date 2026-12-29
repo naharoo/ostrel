@@ -1,3 +1,4 @@
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -30,7 +31,7 @@ pub(crate) async fn queue<B: Backend>(
 ) -> Result<(), ConformanceError> {
     backend.admit(call.clone()).await?;
     backend
-        .dispatch(&call.call_id, dispatch_to(&group(GROUP), call.deadline))
+        .dispatch(&call.call_id, dispatch_to(&group(GROUP), call.deadline()))
         .await?;
     Ok(())
 }
@@ -46,7 +47,7 @@ pub(crate) async fn queued_call<B: Backend>(
     backend
         .dispatch(
             &call.call_id,
-            dispatch_to(&super::samples::group(group), call.deadline),
+            dispatch_to(&super::samples::group(group), call.deadline()),
         )
         .await?;
     Ok(call)
@@ -331,5 +332,5 @@ fn subject_call(subject: &ExpirySubject) -> Option<CallId> {
 
 /// A time far enough after `call`'s deadline that every entry it could have is due.
 pub(crate) fn long_after_deadline(call: &NewCall) -> Ts {
-    later(call.deadline, Duration::from_secs(3600))
+    later(call.deadline(), Duration::from_secs(3600))
 }

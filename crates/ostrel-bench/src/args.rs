@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use ostrel_gateway_proto::identifiers::SLOT_COUNT;
+
 use crate::postgres::{PostgresRig, durability_of};
 use crate::remote::{RemoteFlags, refused_flag};
 
@@ -36,6 +38,14 @@ pub enum ArgsError {
     NoLatency,
     #[error("`--watch-connections` is zero: the parties of a watch need a connection")]
     NoConnections,
+    #[error("`--shards` is zero: a Backend needs at least one shard")]
+    NoShards,
+    #[error("`--shards` is {found}, more than the {SLOT_COUNT} slots there are to share")]
+    MoreShardsThanSlots { found: u16 },
+    #[error("`--shard-vcpus` is zero: a shard needs at least one vCPU")]
+    NoShardVcpus,
+    #[error("`{flag}` belongs to a run on Redis alone: give `--backend redis`")]
+    ShardFlagBesideNoRedis { flag: &'static str },
     #[error("`--runs` is zero: a benchmark needs at least one run")]
     NoRuns,
     #[error("`--connections` is zero: the benchmark that opens connections needs at least one")]
@@ -108,6 +118,10 @@ pub struct Options {
     pub profile: Option<PathBuf>,
     /// What the remote rig is given, for a run that asks for it by its first argument.
     pub remote: Option<crate::remote::RemoteInput>,
+    /// How many shard servers the Redis of a local rig is made of; one is the Backend of the baseline.
+    pub shards: u16,
+    /// The vCPUs each shard server may use when the run does not leave them at the size of the baseline's Redis.
+    pub shard_vcpus: Option<u32>,
 }
 
 impl Options {
@@ -141,6 +155,8 @@ impl Options {
             running_attempts: crate::claim_cost::DEFAULT_RUNNING.to_vec(),
             profile: None,
             remote: None,
+            shards: 1,
+            shard_vcpus: None,
         };
         let args: Vec<String> = args.into_iter().collect();
         if args.first().is_some_and(|first| first == "remote") {
@@ -152,6 +168,7 @@ impl Options {
                 }
             }
         }
+        let mut shard_flags = ShardFlags::default();
         let mut args = args.into_iter().peekable();
         let mut route = None;
         let mut synchronous_commit = None;
@@ -189,6 +206,14 @@ impl Options {
                     options.running_attempts = crate::claim_cost::counts_of(&value)?;
                 }
                 "--profile" => options.profile = Some(value.into()),
+                "--shards" => {
+                    options.shards = shards(&value)?;
+                    shard_flags.shards = true;
+                }
+                "--shard-vcpus" => {
+                    options.shard_vcpus = Some(shard_vcpus(&value)?);
+                    shard_flags.vcpus = true;
+                }
                 "--postgres-route" => route = Some(crate::postgres::Route::parse(&value)?),
                 "--postgres-synchronous-commit" => {
                     synchronous_commit = Some(durability_of(&value)?);
@@ -199,6 +224,7 @@ impl Options {
         crate::selection::check(&options.only)?;
         options.backends = with_postgres_rig(options.backends, route, synchronous_commit)?;
         refuse_on_postgres(&options)?;
+        refuse_shards_beside_no_redis(&options, &shard_flags)?;
         if remote.is_some() && !matches!(options.backends, Backends::Postgres(_)) {
             options.backends = Backends::Redis;
         }
@@ -241,6 +267,53 @@ fn refuse_on_postgres(options: &Options) -> Result<(), ArgsError> {
         return Err(ArgsError::DecompositionOnPostgres);
     }
     Ok(())
+}
+
+/// Which flags of the shards the command line gave.
+#[derive(Default)]
+struct ShardFlags {
+    shards: bool,
+    vcpus: bool,
+}
+
+/// A run with more than one shard, or with a shard size of its own, is a run on Redis alone: the other Backends have
+/// no shards, and a run on several of them would put the shards on one row and not the others.
+fn refuse_shards_beside_no_redis(options: &Options, given: &ShardFlags) -> Result<(), ArgsError> {
+    if options.remote.is_some() || matches!(options.backends, Backends::Redis) {
+        return Ok(());
+    }
+    if given.shards && options.shards > 1 {
+        return Err(ArgsError::ShardFlagBesideNoRedis { flag: "--shards" });
+    }
+    if given.vcpus {
+        return Err(ArgsError::ShardFlagBesideNoRedis {
+            flag: "--shard-vcpus",
+        });
+    }
+    Ok(())
+}
+
+fn shards(value: &str) -> Result<u16, ArgsError> {
+    match value.parse::<u16>() {
+        Ok(0) => Err(ArgsError::NoShards),
+        Ok(found) if found > SLOT_COUNT => Err(ArgsError::MoreShardsThanSlots { found }),
+        Ok(shards) => Ok(shards),
+        Err(_not_a_number) => Err(ArgsError::NotANumber {
+            flag: "--shards",
+            value: value.to_owned(),
+        }),
+    }
+}
+
+fn shard_vcpus(value: &str) -> Result<u32, ArgsError> {
+    match value.parse::<u32>() {
+        Ok(0) => Err(ArgsError::NoShardVcpus),
+        Ok(vcpus) => Ok(vcpus),
+        Err(_not_a_number) => Err(ArgsError::NotANumber {
+            flag: "--shard-vcpus",
+            value: value.to_owned(),
+        }),
+    }
 }
 
 fn backends(name: String) -> Result<Backends, ArgsError> {

@@ -31,6 +31,8 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             running_attempts: vec![1_000, 10_000],
             profile: None,
             remote: None,
+            shards: 1,
+            shard_vcpus: None,
         }
     );
 }
@@ -130,6 +132,8 @@ fn every_flag_sets_its_option() {
             running_attempts: vec![5, 20],
             profile: Some("/a/profiles".into()),
             remote: None,
+            shards: 1,
+            shard_vcpus: None,
         }
     );
 }
@@ -352,4 +356,111 @@ fn an_only_that_names_no_benchmark_is_refused_at_parse_time_with_the_name() {
 #[test]
 fn an_only_that_names_a_benchmark_is_kept() {
     assert_eq!(parse(&["--only", "storm"]).unwrap().only, ["storm"]);
+}
+
+#[test]
+fn the_shards_of_a_run_default_to_one_of_the_size_of_the_baseline() {
+    let options = parse(&[]).unwrap();
+
+    assert_eq!((options.shards, options.shard_vcpus), (1, None));
+}
+
+#[test]
+fn the_shards_and_their_size_come_from_the_flags_on_redis() {
+    let options = parse(&["--backend", "redis", "--shards", "4", "--shard-vcpus", "1"]).unwrap();
+
+    assert_eq!((options.shards, options.shard_vcpus), (4, Some(1)));
+}
+
+#[test]
+fn a_shard_count_of_zero_is_refused_with_its_message() {
+    let error = parse(&["--shards", "0"]).unwrap_err();
+
+    assert_eq!(error, ArgsError::NoShards);
+    assert_eq!(
+        error.to_string(),
+        "`--shards` is zero: a Backend needs at least one shard"
+    );
+}
+
+#[test]
+fn more_shards_than_slots_are_refused_with_the_slot_count() {
+    let error = parse(&["--backend", "redis", "--shards", "1025"]).unwrap_err();
+
+    assert_eq!(error, ArgsError::MoreShardsThanSlots { found: 1025 });
+    assert_eq!(
+        error.to_string(),
+        "`--shards` is 1025, more than the 1024 slots there are to share"
+    );
+}
+
+#[test]
+fn exactly_as_many_shards_as_slots_are_taken() {
+    assert_eq!(
+        parse(&["--backend", "redis", "--shards", "1024"])
+            .unwrap()
+            .shards,
+        1024
+    );
+}
+
+#[test]
+fn a_shard_count_that_is_not_a_number_or_overflows_is_refused() {
+    assert_eq!(
+        parse(&["--shards", "some"]),
+        Err(ArgsError::NotANumber {
+            flag: "--shards",
+            value: "some".to_owned()
+        })
+    );
+    assert_eq!(
+        parse(&["--shards", "70000"]),
+        Err(ArgsError::NotANumber {
+            flag: "--shards",
+            value: "70000".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_shard_size_of_zero_vcpus_is_refused_with_its_message() {
+    let error = parse(&["--shard-vcpus", "0"]).unwrap_err();
+
+    assert_eq!(error, ArgsError::NoShardVcpus);
+    assert_eq!(
+        error.to_string(),
+        "`--shard-vcpus` is zero: a shard needs at least one vCPU"
+    );
+}
+
+#[test]
+fn a_shard_flag_beside_a_run_that_is_not_on_redis_alone_is_refused() {
+    for backend in ["memory", "postgres", "both", "all"] {
+        assert_eq!(
+            parse(&["--backend", backend, "--shards", "2"]),
+            Err(ArgsError::ShardFlagBesideNoRedis { flag: "--shards" }),
+            "{backend}"
+        );
+        assert_eq!(
+            parse(&["--backend", backend, "--shard-vcpus", "1"]),
+            Err(ArgsError::ShardFlagBesideNoRedis {
+                flag: "--shard-vcpus"
+            }),
+            "{backend}"
+        );
+    }
+    assert_eq!(
+        ArgsError::ShardFlagBesideNoRedis { flag: "--shards" }.to_string(),
+        "`--shards` belongs to a run on Redis alone: give `--backend redis`"
+    );
+}
+
+#[test]
+fn one_shard_is_taken_on_any_backend() {
+    assert_eq!(
+        parse(&["--backend", "postgres", "--shards", "1"])
+            .unwrap()
+            .shards,
+        1
+    );
 }

@@ -355,7 +355,7 @@ fn admitted(call_id: CallId) -> NewCall {
             ..CallRecordInit::default()
         },
         forwarded_token: None,
-        deadline: later(),
+        timeout: Duration::from_secs(60),
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
@@ -391,7 +391,7 @@ fn an_admission_that_differs_in_any_other_field_is_another_call() {
             ..sent.clone()
         },
         NewCall {
-            deadline: Ts::try_from(3_000_000).unwrap(),
+            timeout: Duration::from_secs(3),
             ..sent.clone()
         },
         NewCall {

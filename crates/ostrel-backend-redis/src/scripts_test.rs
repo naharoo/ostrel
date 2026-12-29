@@ -98,6 +98,22 @@ fn every_script_has_a_distinct_name() {
             "sweep_revisions",
             "put_dek",
             "dek",
+            "reserve_quota",
+            "confirm_quota",
+            "release_quota",
+            "free_place",
+            "slot_holds",
+            "fence_admission",
+            "take_credit",
+            "give_credit",
+            "spend_credits",
+            "settle_credits",
+            "free_credits",
+            "lock_group",
+            "unlock_group",
+            "group_running",
+            "open_claim_anchor",
+            "settle_claim_anchor",
         ]
     );
 }
@@ -115,6 +131,82 @@ fn a_script_is_the_time_prelude_the_constants_the_shared_declarations_it_reaches
             include_str!("scripts/time_redis.lua"),
             include_str!("scripts/now.lua")
         )
+    );
+}
+
+fn lines_reading_arguments_beyond_what_the_caller_sent(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .filter(|line| {
+            line.contains("#ARGV")
+                || (line.contains("ARGV[") && line.contains("] or ") && !line.contains("ARG_COUNT"))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn no_script_counts_its_arguments_or_defaults_one_it_may_not_have_been_sent() {
+    let mut offending = Vec::new();
+    for name in ScriptName::ALL {
+        for line in lines_reading_arguments_beyond_what_the_caller_sent(name.body()) {
+            offending.push(format!("{}: {line}", name.as_str()));
+        }
+    }
+    for line in
+        lines_reading_arguments_beyond_what_the_caller_sent(include_str!("scripts/shared.lua"))
+    {
+        offending.push(format!("shared: {line}"));
+    }
+
+    assert_eq!(offending, Vec::<String>::new());
+}
+
+#[test]
+fn a_script_reads_its_optional_trailing_arguments_only_within_the_count_the_caller_sent() {
+    for (name, optional) in [
+        (ScriptName::Claim, "ARGV[10]"),
+        (ScriptName::DispatchAndClaim, "ARGV[20]"),
+    ] {
+        let reads: Vec<&str> = name
+            .body()
+            .lines()
+            .filter(|line| line.contains(optional) && !line.trim_start().starts_with("--"))
+            .collect();
+        assert!(
+            !reads.is_empty() && reads.iter().all(|line| line.contains("ARG_COUNT")),
+            "{}: {reads:?}",
+            name.as_str()
+        );
+    }
+    let mode_reads: Vec<&str> = ScriptName::Admit
+        .body()
+        .lines()
+        .filter(|line| line.starts_with("local mode ="))
+        .collect();
+    assert!(
+        !mode_reads.is_empty() && mode_reads.iter().all(|line| line.contains("ARG_COUNT")),
+        "admit: {mode_reads:?}"
+    );
+}
+
+#[test]
+fn the_time_prelude_says_how_many_arguments_the_caller_sent() {
+    let prelude = TimeSource::Redis.prelude(&prefix());
+
+    assert!(prelude.contains("local ARG_COUNT = #ARGV\n"), "{prelude}");
+}
+
+#[cfg(feature = "test-clock")]
+#[test]
+fn the_injected_time_prelude_leaves_the_time_it_is_given_out_of_the_count() {
+    let clock = std::sync::Arc::new(ostrel_backend::ManualClock::new(crate::test_support::ts(1)));
+    let prelude = TimeSource::Injected(clock).prelude(&prefix());
+
+    assert!(
+        prelude.contains("local ARG_COUNT = #ARGV - 1\n"),
+        "{prelude}"
     );
 }
 

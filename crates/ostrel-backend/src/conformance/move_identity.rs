@@ -3,6 +3,7 @@
 //! back. Every scenario admits at a time other than the start and uses an op, an exchange pattern and a group no
 //! other conformance test does, so a Backend that answers a constant fails.
 
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptRef, Branch, GroupName, OpId};
@@ -232,7 +233,7 @@ pub(super) async fn running_reporting_every<B: Backend>(
         admitted_reporting_every(fixture, pattern, false, progress_interval).await?;
     let responder = responder_in(backend, "billing", BILLING).await?;
     backend
-        .dispatch(&call.call_id, dispatch_to(&group(BILLING), call.deadline))
+        .dispatch(&call.call_id, dispatch_to(&group(BILLING), call.deadline()))
         .await?;
     let claimed = backend
         .claim_invocations(claim_request(&responder, "claim-billing", 1))
@@ -282,7 +283,7 @@ async fn a_wait_a_dispatch_and_a_cancel_name_their_call<F: BackendFactory>(
     time.on(&fixture).await?;
     let dispatched = applied(
         backend
-            .dispatch(&id, dispatch_to(&group(BILLING), call.deadline))
+            .dispatch(&id, dispatch_to(&group(BILLING), call.deadline()))
             .await?,
     )?;
     whose.is_named_by("a dispatch", &dispatched, 0);
@@ -404,7 +405,7 @@ async fn a_cancel_of_a_call_no_responder_claimed_names_its_call<F: BackendFactor
         if queued {
             time.on(&fixture).await?;
             backend
-                .dispatch(&call.call_id, dispatch_to(&group(BILLING), call.deadline))
+                .dispatch(&call.call_id, dispatch_to(&group(BILLING), call.deadline()))
                 .await?;
         }
         time.on(&fixture).await?;
@@ -461,7 +462,7 @@ async fn a_deadline_and_an_ended_stop_grace_name_the_attempt_they_stop_and_end<
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let (call, whose, attempt) = running(&fixture, ExchangePattern::Channel).await?;
-    fixture.clock().set(call.deadline)?;
+    fixture.clock().set(call.deadline())?;
     let stopped = applied(
         backend
             .resolve(of_call(ResolveReason::Deadline, call.call_id, Next::Final))
@@ -539,7 +540,7 @@ impl Retrying {
                     &self.call.call_id,
                     DispatchSpec {
                         attempt: number(2),
-                        ..dispatch_to(&group(ELSEWHERE), self.call.deadline)
+                        ..dispatch_to(&group(ELSEWHERE), self.call.deadline())
                     },
                 )
                 .await?,
@@ -660,7 +661,7 @@ pub async fn f246_a_move_of_a_broadcast_names_the_group_of_the_branch_whose_atte
         backend
             .dispatch(
                 &id,
-                broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline),
+                broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline()),
             )
             .await?,
     )?;
@@ -738,7 +739,7 @@ async fn a_retry_of_a_branch_names_the_call_it_dispatches_again<F: BackendFactor
                         branch: Branch::Group(group("eu")),
                         group: group("eu"),
                     },
-                    ..dispatch_to(&group("eu"), call.deadline)
+                    ..dispatch_to(&group("eu"), call.deadline())
                 },
             )
             .await?,
@@ -761,7 +762,7 @@ pub(super) async fn broadcast_running<B: Backend>(
     backend
         .dispatch(
             &call.call_id,
-            broadcast_to(&["eu", "us"], Some(rule), call.deadline),
+            broadcast_to(&["eu", "us"], Some(rule), call.deadline()),
         )
         .await?;
     time.on(fixture).await?;
@@ -818,7 +819,7 @@ async fn a_deadline_names_the_group_of_each_branch_it_stops<F: BackendFactory>(
     let backend = fixture.backend();
     let mut time = Passing::new();
     let (call, whose) = broadcast_running(&fixture, CollectRule::All, &mut time).await?;
-    fixture.clock().set(call.deadline)?;
+    fixture.clock().set(call.deadline())?;
     let stopped = applied(
         backend
             .resolve(of_call(ResolveReason::Deadline, call.call_id, Next::Final))

@@ -13,6 +13,7 @@ use ostrel_backend::types::ExpiryKind;
 use ostrel_contract_fixtures::billing_contract::{self, Invoices};
 use ostrel_contract_fixtures::broadcast_contract::Notices;
 use ostrel_contract_fixtures::example_contract::{Orders, OrdersClient, pb as orders_pb};
+use ostrel_core::armed_waits::{ATTACHMENT_POLL_LABEL, CALL_WATCH_LABEL, instance_label};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
@@ -564,7 +565,23 @@ async fn reported_call(
     let attempt = invocation
         .r#ref
         .ok_or("the invocation has no attempt reference")?;
+    until_watching(cluster, call_id, 1).await?;
     Ok((session, attempt, caller, call_id))
+}
+
+/// Answers once `parties` waiting on the call hold its watch open on node 0. A watch the Backend has not
+/// subscribed by the time the node's manual clock passes its bound polls instead, and a poll on a clock the
+/// scenario does not move again never comes: a scenario that moves the clock, or reports progress, and then
+/// waits for a frame waits for the watch first.
+async fn until_watching(
+    cluster: &Cluster,
+    call_id: CallId,
+    parties: usize,
+) -> Result<(), Box<dyn Error>> {
+    cluster
+        .until_exactly_instances_live(0, &instance_label(CALL_WATCH_LABEL, &call_id), parties)
+        .await?;
+    Ok(())
 }
 
 /// The next progress frame of a call stream, which only keepalives may precede. The wait for it as a whole is
@@ -642,12 +659,20 @@ async fn a_caller_that_lists_progress_reads_the_time_the_clock_had_when_each_rep
 async fn the_frames_a_caller_is_sent_for_reports_made_in_quick_succession_are_some_of_them_in_order_and_the_last_is_the_last_report()
 -> Test {
     let cluster = cluster_with(asking_for_progress()).await?;
-    let (mut session, attempt, mut caller, _call_id) = reported_call(&cluster, "progress").await?;
+    let (mut session, attempt, mut caller, call_id) = reported_call(&cluster, "progress").await?;
+    let poll = instance_label(ATTACHMENT_POLL_LABEL, &call_id);
 
     heartbeat_reporting_progress(&mut session, &attempt, 40).await?;
     let mut percents = vec![next_progress(&mut caller).await?.percent];
+    let idle = cluster.until_exactly_instances_asleep(0, &poll, 1).await?;
     heartbeat_reporting_progress(&mut session, &attempt, 41).await?;
+    let holding_41 = cluster
+        .until_exactly_instances_asleep_after(0, &poll, 1, &idle)
+        .await?;
     heartbeat_reporting_progress(&mut session, &attempt, 42).await?;
+    cluster
+        .until_exactly_instances_asleep_after(0, &poll, 1, &holding_41)
+        .await?;
     cluster.advance_clock(Duration::from_secs(10)).await?;
     while percents.last() != Some(&Some(42)) {
         percents.push(next_progress(&mut caller).await?.percent);
@@ -701,6 +726,7 @@ async fn a_caller_that_does_not_list_progress_is_sent_none_while_one_that_lists_
     let mut listing = cluster.raw_client(0).await?.attach();
     listing.send(attach_header_frame(call_id)).await?;
     accepted_call_id(&mut listing).await?;
+    until_watching(&cluster, call_id, 2).await?;
 
     heartbeat_reporting_progress(&mut session, &attempt, 40).await?;
     let first = next_progress(&mut listing).await?;
@@ -766,8 +792,9 @@ async fn a_caller_that_lists_progress_is_sent_the_reports_of_two_groups_of_a_bro
     caller
         .send(notice_header(Notices::ANNOUNCE, &notice, BROADCAST_CALL)?)
         .await?;
-    accepted_call_id(&mut caller).await?;
+    let call_id = accepted_call_id(&mut caller).await?;
     until_started(&responders, &notice).await?;
+    until_watching(&cluster, call_id, 1).await?;
 
     responders[0].release("east-report").await?;
     let first = next_progress(&mut caller).await?;

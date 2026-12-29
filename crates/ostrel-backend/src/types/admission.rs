@@ -222,7 +222,7 @@ impl From<CallRecordError> for crate::BackendError {
     }
 }
 
-fn quota_terms(call: &NewCall) -> Result<Vec<QuotaTerms>, CallRecordError> {
+pub(crate) fn quota_terms(call: &NewCall) -> Result<Vec<QuotaTerms>, CallRecordError> {
     let call_id = call.call_id;
     let mut terms: Vec<QuotaTerms> = Vec::with_capacity(call.quotas.len());
     for check in &call.quotas {

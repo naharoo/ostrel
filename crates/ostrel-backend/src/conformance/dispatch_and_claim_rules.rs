@@ -1,6 +1,7 @@
 //! `dispatch_and_claim`: the rules the first rows leave open. What it holds back for, in which order, which calls
 //! it takes for the same registration as a claim does, and how it answers a step that is sent again.
 
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::OpId;
@@ -37,7 +38,7 @@ fn prefers_zone(zone: &str, call: &NewCall, r: &Registration) -> DispatchSpec {
             labels: [("zone".to_owned(), zone.to_owned())].into(),
             wait: Duration::from_secs(10),
         }),
-        ..dispatch_to(&r.group, call.deadline)
+        ..dispatch_to(&r.group, call.deadline())
     }
 }
 
@@ -65,7 +66,7 @@ pub async fn f444_an_older_invocation_of_any_op_the_registration_serves_holds_th
         responder(backend, "s2", GROUP_NAME, std::slice::from_ref(&placing), 5).await?;
     let older = admitted(backend, &amending).await?;
     backend
-        .dispatch(&older.call_id, dispatch_to(&both.group, older.deadline))
+        .dispatch(&older.call_id, dispatch_to(&both.group, older.deadline()))
         .await?;
 
     let first = admitted(backend, &placing).await?;
@@ -115,7 +116,7 @@ pub async fn f444_an_older_invocation_of_any_op_the_registration_serves_holds_th
                     allowed_groups: None,
                     span_id: attempt_span_id(),
                 },
-                ..dispatch_to(&both.group, in_unassigned.deadline)
+                ..dispatch_to(&both.group, in_unassigned.deadline())
             },
         )
         .await?;
@@ -170,7 +171,7 @@ pub async fn f445_an_older_invocation_that_is_held_back_by_labels_a_full_group_o
     let full = limited(&create, backend.now().await?, 1);
     backend.admit(full.clone()).await?;
     backend
-        .dispatch(&full.call_id, dispatch_to(&r.group, full.deadline))
+        .dispatch(&full.call_id, dispatch_to(&r.group, full.deadline()))
         .await?;
     let call = admitted(backend, &create).await?;
     let invocation = claimed(combined(backend, &call, &r, "claim-3").await?)?;
@@ -268,7 +269,7 @@ async fn misused<B: Backend>(
     let refused = backend
         .dispatch_and_claim(
             &call.call_id,
-            dispatch_to(&group(target), call.deadline),
+            dispatch_to(&group(target), call.deadline()),
             local_claim(by, claim_id),
         )
         .await;
@@ -397,7 +398,7 @@ async fn a_call_in_any_state_is_refused_for_a_registration_that_is_not_its_own<B
     backend
         .dispatch(
             &running.call_id,
-            dispatch_to(&serving.group, running.deadline),
+            dispatch_to(&serving.group, running.deadline()),
         )
         .await?;
     let taken = backend
@@ -412,7 +413,7 @@ async fn a_call_in_any_state_is_refused_for_a_registration_that_is_not_its_own<B
     backend
         .dispatch(
             &finished.call_id,
-            dispatch_to(&serving.group, finished.deadline),
+            dispatch_to(&serving.group, finished.deadline()),
         )
         .await?;
     let taken = backend
@@ -428,7 +429,7 @@ async fn a_call_in_any_state_is_refused_for_a_registration_that_is_not_its_own<B
     backend
         .dispatch(
             &queued.call_id,
-            dispatch_to(&serving.group, queued.deadline),
+            dispatch_to(&serving.group, queued.deadline()),
         )
         .await?;
     for (state, call) in [
@@ -475,7 +476,7 @@ async fn a_registration_the_backend_no_longer_holds_cannot_be_checked<B: Backend
         backend
             .dispatch_and_claim(
                 &after.call_id,
-                dispatch_to(&group(GROUP_NAME), after.deadline),
+                dispatch_to(&group(GROUP_NAME), after.deadline()),
                 local_claim(&leaving, "claim-gone"),
             )
             .await?,
@@ -499,7 +500,7 @@ pub async fn f448_a_claim_id_used_by_claim_invocations_or_by_the_step_is_a_confl
     let r = responder(backend, "s1", GROUP_NAME, std::slice::from_ref(&create), 9).await?;
     let queued = admitted(backend, &create).await?;
     backend
-        .dispatch(&queued.call_id, dispatch_to(&r.group, queued.deadline))
+        .dispatch(&queued.call_id, dispatch_to(&r.group, queued.deadline()))
         .await?;
     let by_claim = backend
         .claim_invocations(claim_request(&r, "shared-1", 1))
@@ -510,7 +511,7 @@ pub async fn f448_a_claim_id_used_by_claim_invocations_or_by_the_step_is_a_confl
     let refused = backend
         .dispatch_and_claim(
             &call.call_id,
-            dispatch_to(&r.group, call.deadline),
+            dispatch_to(&r.group, call.deadline()),
             local_claim(&r, "shared-1"),
         )
         .await;
@@ -552,14 +553,14 @@ pub async fn f449_a_step_that_is_sent_again_is_validated_before_it_is_recognised
                 what: "an instant beyond Backend time is representable",
             },
         )?,
-        ..dispatch_to(&r.group, call.deadline)
+        ..dispatch_to(&r.group, call.deadline())
     };
     let no_wait = DispatchSpec {
         prefer: Some(InstancePreference {
             labels: [("zone".to_owned(), "a".to_owned())].into(),
             wait: Duration::ZERO,
         }),
-        ..dispatch_to(&r.group, call.deadline)
+        ..dispatch_to(&r.group, call.deadline())
     };
     for (what, spec) in [
         ("a queue expiry beyond Backend time", beyond_range),
@@ -578,7 +579,7 @@ pub async fn f449_a_step_that_is_sent_again_is_validated_before_it_is_recognised
     let refused = backend
         .dispatch_and_claim(
             &call.call_id,
-            dispatch_to(&r.group, call.deadline),
+            dispatch_to(&r.group, call.deadline()),
             zero_lease,
         )
         .await;
@@ -807,7 +808,7 @@ impl Pair {
         let now = backend.now().await?;
         let call = limited(&create, now, 1);
         backend.admit(call.clone()).await?;
-        let to_group = dispatch_to(&r.group, call.deadline);
+        let to_group = dispatch_to(&r.group, call.deadline());
         let at_limit = async {
             let running = limited(&create, now, 1);
             backend.admit(running.clone()).await?;
@@ -856,7 +857,7 @@ impl Pair {
             Self::KeptBeforeOlderWaits => {
                 let older = admitted(backend, &create).await?;
                 backend
-                    .dispatch(&older.call_id, dispatch_to(&r.group, older.deadline))
+                    .dispatch(&older.call_id, dispatch_to(&r.group, older.deadline()))
                     .await?;
                 let spec = DispatchSpec {
                     avoid_session: Some(r.session_id.clone()),
@@ -902,7 +903,7 @@ async fn kept_from_by<B: Backend>(
                 &call.call_id,
                 DispatchSpec {
                     avoid_session: Some(r.session_id.clone()),
-                    ..dispatch_to(&r.group, call.deadline)
+                    ..dispatch_to(&r.group, call.deadline())
                 },
             )
             .await?;

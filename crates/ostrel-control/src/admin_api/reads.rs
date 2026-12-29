@@ -13,7 +13,7 @@ use ostrel_core::contract_diff::RevisionDiff;
 use ostrel_core::contract_listing::{ContractView, RevisionMeta, RevisionNumber};
 use ostrel_core::inspection::{Clearance, Inspected, InspectionRefused, PayloadPart};
 use ostrel_core::live_counts::LiveCounts;
-use ostrel_core::membership_listing::{NodesAt, RegFilter, RegistrationInfo};
+use ostrel_core::membership_listing::{NodesAt, RegFilter, RegistrationInfo, ShardInfo};
 pub use ostrel_core::op_listing::OpView;
 use ostrel_core::stream_view::StreamView;
 use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, OpId};
@@ -95,6 +95,8 @@ pub struct AdminReads {
     pub registrations: Read<(RegFilter, Page), Paged<RegistrationInfo>>,
     /// The nodes the Backend lists, by node id.
     pub nodes: Read<Page, NodesAt>,
+    /// The shards of the Backend, in the order of their indices.
+    pub shards: Read<(), Vec<ShardInfo>>,
     /// The Listeners this node's config declares, by name.
     pub listeners: Read<Page, Paged<ListenerConfig>>,
     /// The Clients of the client registry, by id.

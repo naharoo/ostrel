@@ -2,10 +2,10 @@
 
 ## 19.1 Design rules (normative)
 
-1. **Semantic, atomic operations.** Each trait method performs one atomic state transition of Ostrel's state machines (call, attempt, registration, stream, dedup, quota). Backends implement them natively (Redis Lua scripts; Postgres PL/pgSQL functions). There are no generic get/set/CAS primitives in the trait.
+1. **Semantic, atomic operations.** Each trait method performs one atomic state transition of Ostrel's state machines (call, attempt, registration, stream, dedup, quota). With more than one shard each step stays atomic on its shard, and an admission or claim that a limit or an exact quota bounds is a composition of steps on several shards (a reservation, then the step of the call's shard), each idempotent and safe to retry: a limit is never exceeded, and a crash between steps may leave the limit briefly under-admitting until the reservation lapses. Backends implement them natively (Redis Lua scripts; Postgres PL/pgSQL functions). There are no generic get/set/CAS primitives in the trait.
 2. **The core owns policy; the backend owns state.** Backends never evaluate CEL, never decide retries, never compute timeouts or backoff. When a transition depends on policy, the core computes the decision and passes it in (e.g. `Next::RetryAt(ts)`), and the backend applies it only if its preconditions still hold (optimistic concurrency on attempt identity).
 3. **Idempotent where retried.** Methods that nodes may retry after a timeout MUST be idempotent: repeating the same request yields the same result and no extra effect. This covers `admit` (by `call_id`: a replay returns the original `Admitted`/`Attached`/`Conflict`; a `Throttled` result changed nothing and is simply re-evaluated), `register` (by `reg_id`), `complete` (an exact replay — same attempt ref and result hash — returns the original `Completion`), `resolve` (stale-checked), `dispatch` (precondition-checked), `dispatch_and_claim` (by `claim_id`, as `claim_invocations`), `claim_invocations` (by `claim_id`: a replay within 60 s [SD] returns the same invocations), `append` (by seq + payload hash), `grant` (monotonic), `cancel`, `progress`, `put_revision`, `ack_expired`.
-4. **Backend time.** Every comparison against `expires_at`, deadlines, leases or quota windows happens inside the backend using its own clock. `now()` exposes that clock to nodes.
+4. **Backend time.** Every comparison against `expires_at`, deadlines, leases or quota windows happens inside the backend using its own clock. `now()` exposes that clock to nodes. A time that is stored is stamped by the Backend from a duration, or derived from a time the same shard returned: `admit` takes the call's timeout, stamps `admitted_at` and the deadline from its own clock in one step and answers them, so that a Backend of several shards, each with a clock of its own, never compares times read from two of them.
 5. **Lazy expiry for correctness.** Every read treats records whose `expires_at ≤ now` as absent. Deletion (sweeping, native TTL) is only an optimization.
 6. **Active expiry via claimable expiry index.** Anything that must *cause an action* when it expires is placed in an expiry index and handled by reapers through `claim_expired` ([§19.4](19-backend-abstraction.md)).
 7. **Notifications are hints.** Backends publish notifications on state changes; consumers MUST converge via polling if notifications are lost or unsupported.
@@ -71,9 +71,9 @@ pub trait Backend: Send + Sync + 'static {
     async fn admit(&self, c: NewCall) -> Result<Admission>;
         // atomic: rate quotas → dedup lookup → concurrency quotas → dedup claim, call record (ADMITTED), CallDeadline + Dispatch expiry entries;
         // nothing is written, and no quota consumed, unless every check passes (§26.2)
-        // a deadline beyond MAX_BACKEND_TIME_MICROS (2^53 µs), or a group limit of zero, is Invalid
-        // idempotent by c.call_id (a replay returns the original Admitted/Attached/Conflict; Throttled is re-evaluated)
-        // Admission::Admitted{call_id, made} | Attached{call_id, record_state, made} | Conflict{call_id, made}
+        // a timeout that is zero or whose deadline lies beyond MAX_BACKEND_TIME_MICROS (2^53 µs), or a group limit of zero, is Invalid
+        // idempotent by c.call_id (a replay returns the original Admitted/Attached/Conflict, with the `admitted_at` and `deadline` of the first admission; Throttled is re-evaluated)
+        // Admission::Admitted{call_id, made, admitted_at, deadline} | Attached{call_id, record_state, made} | Conflict{call_id, made}
         //          | Throttled{quota, retry_after}
         // `made` is Made::New for the admission this request made and Made::Replay for a call id sent again;
         // an Attached or Conflict answer is kept until the deadline of the call it answered, to be replayed
@@ -269,7 +269,7 @@ Key types (abbreviated; full definitions in `ostrel-backend/src/types/`):
 pub struct NewCall {
     pub call_id: CallId, pub op: OpId, pub record: CallRecordInit,   // everything in §11.7 known at admission
     pub forwarded_token: Option<ForwardedToken>,                     // the raw user token of an op with forward_token, never empty
-    pub deadline: Ts, pub dispatch_grace: Duration,                  // Dispatch watchdog at admitted_at + dispatch_grace
+    pub timeout: Duration, pub dispatch_grace: Duration,             // deadline = admitted_at + timeout, stamped by the Backend; Dispatch watchdog at admitted_at + dispatch_grace
     pub dedup: Option<DedupSpec>, pub quotas: Vec<QuotaCheck>,
     pub span_id: SpanId,                                             // the call's span, drawn by the node; stored, never derived
 }

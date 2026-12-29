@@ -21,6 +21,7 @@ local reg = keys.reg(reg_id)
 local ops_json = cjson.encode(ops)
 local stored = redis.call('HMGET', reg, 'group', 'ops', 'advertised_credits', 'expires_at', 'client', 'claimed')
 local advertised_credits, claimed = capacity, 0
+local carried_over = false
 if stored[1] then
   if tonumber(stored[4]) > now then
     if stored[5] ~= client then
@@ -30,12 +31,16 @@ if stored[1] then
       return {'redefined'}
     end
     advertised_credits, claimed = stored[3], stored[6] or 0
+    carried_over = true
   end
   for _, op in ipairs(cjson.decode(stored[2])) do
     remove_member(op, stored[1], reg_id)
   end
 else
   remove_recorded_members(reg_id)
+end
+if not carried_over then
+  redis.call('DEL', keys.credited(reg_id))
 end
 redis.call('HSET', reg, 'client', client, 'session', session, 'node', node_id, 'group', group, 'ops', ops_json,
   'capacity', capacity, 'advertised_credits', advertised_credits, 'claimed', claimed, 'labels', cjson.encode(labels),

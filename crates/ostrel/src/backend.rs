@@ -6,11 +6,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::Retention;
-use ostrel_backend::{Backend, BackendError, Clock, LAYOUT_VERSION, SystemClock};
+use ostrel_backend::{
+    Backend, BackendError, Clock, LAYOUT_VERSION, LockRetry, ShardCount, ShardedBackend,
+    ShardedBackendError, SlotMap, SlotMapError, SystemClock,
+};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_backend_postgres::{PostgresBackend, PostgresSettings};
 use ostrel_backend_redis::{ConnectError, RedisBackend, RedisSettings, SettingsError};
 use ostrel_config::{BackendConfig, BackendKind, PostgresConfig, RedisConfig, SecretSource};
+
+use crate::node::shard_view::{ShardReport, ShardView, ShardViewError};
 
 /// Why a node cannot work with the Backend its config names.
 #[derive(Debug, thiserror::Error)]
@@ -23,6 +28,18 @@ pub enum BackendOpenError {
     Unreachable(#[from] ConnectError),
     #[error("the backend cannot be reached: {0}")]
     PostgresUnreachable(#[from] ostrel_backend_postgres::ConnectError),
+    #[error("shard {shard} of the backend cannot be reached: {source}")]
+    ShardUnreachable {
+        shard: u16,
+        #[source]
+        source: ConnectError,
+    },
+    #[error("the shards cannot be told apart in the slot map: {0}")]
+    SlotMap(#[from] SlotMapError),
+    #[error("the shards cannot be joined into one backend: {0}")]
+    Sharding(#[from] ShardedBackendError),
+    #[error("the shards cannot be listed: {0}")]
+    ShardListing(#[from] ShardViewError),
     #[error("`backend.kind` is {kind} but the `backend.{kind}` section is missing")]
     SectionMissing { kind: BackendKind },
     #[error("the backend's data layout cannot be written: {0}")]
@@ -34,6 +51,44 @@ pub enum BackendOpenError {
 pub struct OpenedBackend {
     pub backend: Box<dyn Backend>,
     pub kind: BackendKind,
+    /// The shards `backend` is made of, when it is made of several.
+    pub shards: Option<Arc<dyn ShardReport>>,
+}
+
+/// How many shards the `backend.redis` section names endpoints for.
+pub fn shard_count_of(config: &RedisConfig) -> usize {
+    config.endpoints.len()
+}
+
+/// Connects each endpoint's shard in order and joins them into one Backend, with a view of them for the probe and
+/// the control plane.
+async fn sharded_redis(
+    config: &RedisConfig,
+    secrets: &SecretSource<'_>,
+    retention: Retention,
+) -> Result<(Box<dyn Backend>, Arc<dyn ShardReport>), BackendOpenError> {
+    let settings = RedisSettings::shards_from_config(config, secrets)?;
+    if let Some(warning) = settings
+        .first()
+        .and_then(|first| first.transport().warning())
+    {
+        tracing::warn!("{warning}");
+    }
+    let endpoints: Vec<String> = settings.iter().map(RedisSettings::endpoint).collect();
+    let mut shards = Vec::with_capacity(settings.len());
+    for (shard, settings) in (0_u16..).zip(settings) {
+        let connected = RedisBackend::connect(settings.with_retention(retention))
+            .await
+            .map_err(|source| BackendOpenError::ShardUnreachable { shard, source })?;
+        shards.push(connected);
+    }
+    let map = SlotMap::new(ShardCount::new(
+        u16::try_from(shards.len()).unwrap_or(u16::MAX),
+    )?);
+    let router =
+        ShardedBackend::new(map, shards)?.with_lock_retry(LockRetry::on(Arc::new(SystemClock)));
+    let view: Arc<dyn ShardReport> = Arc::new(ShardView::new(router.clone(), endpoints)?);
+    Ok((Box::new(router), view))
 }
 
 /// The Redis settings of the `backend.redis` section, with the warning a node logs about how its
@@ -123,6 +178,7 @@ async fn open_for(
     clock: Arc<dyn Clock>,
     retention: Retention,
 ) -> Result<OpenedBackend, BackendOpenError> {
+    let mut shards = None;
     let backend: Box<dyn Backend> = match config.kind {
         BackendKind::Memory => {
             let backend = MemoryBackend::new(clock).with_retention(retention);
@@ -136,12 +192,18 @@ async fn open_for(
                 .ok_or(BackendOpenError::SectionMissing {
                     kind: BackendKind::Redis,
                 })?;
-            let (settings, warning) = redis_settings(redis, secrets)?;
-            let settings = settings.with_retention(retention);
-            if let Some(warning) = warning {
-                tracing::warn!("{warning}");
+            if shard_count_of(redis) > 1 {
+                let (router, view) = sharded_redis(redis, secrets, retention).await?;
+                shards = Some(view);
+                router
+            } else {
+                let (settings, warning) = redis_settings(redis, secrets)?;
+                let settings = settings.with_retention(retention);
+                if let Some(warning) = warning {
+                    tracing::warn!("{warning}");
+                }
+                Box::new(RedisBackend::connect(settings).await?)
             }
-            Box::new(RedisBackend::connect(settings).await?)
         }
         BackendKind::Postgres => {
             let postgres = config
@@ -165,6 +227,7 @@ async fn open_for(
     Ok(OpenedBackend {
         backend,
         kind: config.kind,
+        shards,
     })
 }
 
@@ -201,6 +264,10 @@ where
         match connect().await {
             Err(
                 error @ (BackendOpenError::Unreachable(ConnectError::Unreachable { .. })
+                | BackendOpenError::ShardUnreachable {
+                    source: ConnectError::Unreachable { .. },
+                    ..
+                }
                 | BackendOpenError::PostgresUnreachable(
                     ostrel_backend_postgres::ConnectError::Unreachable { .. },
                 )),

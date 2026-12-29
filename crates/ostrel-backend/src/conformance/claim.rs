@@ -1,3 +1,4 @@
+use crate::conformance::samples::SampleDeadline as _;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -239,7 +240,10 @@ pub async fn f33_claim_creates_the_attempt_lease_attempt_timeout_and_progress_en
     for call in [&timed, &untimed] {
         backend.admit(call.clone()).await?;
         backend
-            .dispatch(&call.call_id, dispatch_to(&group("default"), call.deadline))
+            .dispatch(
+                &call.call_id,
+                dispatch_to(&group("default"), call.deadline()),
+            )
             .await?;
     }
     let claimed_at = fixture.clock().advance(Duration::from_secs(1))?;
@@ -311,7 +315,7 @@ pub async fn f33_claim_creates_the_attempt_lease_attempt_timeout_and_progress_en
         "every claimed attempt has an AttemptLease entry at its lease end"
     );
     assert_eq!(
-        due(ExpiryKind::Queue, timed.deadline).await?,
+        due(ExpiryKind::Queue, timed.deadline()).await?,
         Vec::new(),
         "claiming removed the invocations' Queue entries"
     );
@@ -327,17 +331,20 @@ pub async fn f76_claim_never_hands_out_an_invocation_of_a_terminal_call<F: Backe
     let r = responder("default", std::slice::from_ref(&create));
     backend.register(r.clone()).await?;
     let short = NewCall {
-        deadline: later(conformance_start(), Duration::from_secs(10)),
+        timeout: Duration::from_secs(10),
         ..new_call(&create, conformance_start())
     };
     let long = new_call(&create, conformance_start());
     for call in [&short, &long] {
         backend.admit(call.clone()).await?;
         backend
-            .dispatch(&call.call_id, dispatch_to(&group("default"), long.deadline))
+            .dispatch(
+                &call.call_id,
+                dispatch_to(&group("default"), long.deadline()),
+            )
             .await?;
     }
-    fixture.clock().set(short.deadline)?;
+    fixture.clock().set(short.deadline())?;
     backend
         .resolve(Resolve {
             reason: ResolveReason::Deadline,
@@ -594,9 +601,8 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
     let mut call = new_call(&create, conformance_start());
     "order-42".clone_into(&mut call.record.idempotency_key);
     backend.admit(call.clone()).await?;
-    backend
-        .dispatch(&call.call_id, dispatch_to(&group("default"), call.deadline))
-        .await?;
+    let queue = dispatch_to(&group("default"), call.deadline());
+    backend.dispatch(&call.call_id, queue).await?;
     let mut call_events = backend.subscribe(&[Channel::Call(call.call_id)]).await?;
     let claimed_at = fixture.clock().advance(Duration::from_secs(1))?;
     let claim = ClaimRequest {
@@ -614,7 +620,7 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
             op: create,
             revision: rev(1),
             exchange_pattern: ExchangePattern::RequestResponse,
-            deadline: call.deadline,
+            deadline: call.deadline(),
             idempotency_key: Some("order-42".to_owned()),
             payload: Bytes::from(call.record.request.clone()),
             metadata: Bytes::from(call.record.metadata.clone()),
@@ -670,7 +676,7 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
     backend
         .dispatch(
             &without_key.call_id,
-            dispatch_to(&group("default"), without_key.deadline),
+            dispatch_to(&group("default"), without_key.deadline()),
         )
         .await?;
     assert_eq!(

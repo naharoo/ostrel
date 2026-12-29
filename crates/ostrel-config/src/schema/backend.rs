@@ -72,7 +72,8 @@ impl PostgresNotificationsConfig {
 /// `backend.redis`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedisConfig {
-    pub url: SecretRef,
+    /// The Redis servers, one per shard in the order of the shard list; the plain `url` keys name exactly one.
+    pub endpoints: Vec<SecretRef>,
     pub mode: RedisMode,
     pub sentinel: Option<SentinelConfig>,
     pub tls: BackendTlsConfig,
@@ -259,6 +260,7 @@ struct RedisKeys {
     url: Option<IgnoredAny>,
     url_env: Option<String>,
     url_file: Option<PathBuf>,
+    shards: Option<Vec<ShardKeys>>,
     mode: RedisMode,
     sentinel: Option<SentinelConfig>,
     tls: BackendTlsConfig,
@@ -274,6 +276,7 @@ impl Default for RedisKeys {
             url: None,
             url_env: None,
             url_file: None,
+            shards: None,
             mode: RedisMode::default(),
             sentinel: None,
             tls: BackendTlsConfig::default(),
@@ -289,8 +292,21 @@ impl TryFrom<RedisKeys> for RedisConfig {
     type Error = SecretReferenceError;
 
     fn try_from(keys: RedisKeys) -> Result<Self, Self::Error> {
+        let url = SecretKeys::new(keys.url, keys.url_env, keys.url_file);
+        let endpoints = match keys.shards {
+            None => vec![url.required("url")?],
+            Some(shards) => {
+                if url.is_set() {
+                    return Err(SecretReferenceError::ShardsBesideUrl);
+                }
+                shards
+                    .into_iter()
+                    .map(ShardKeys::endpoint)
+                    .collect::<Result<_, _>>()?
+            }
+        };
         Ok(Self {
-            url: SecretKeys::new(keys.url, keys.url_env, keys.url_file).required("url")?,
+            endpoints,
             mode: keys.mode,
             sentinel: keys.sentinel,
             tls: keys.tls,
@@ -299,6 +315,20 @@ impl TryFrom<RedisKeys> for RedisConfig {
             pubsub_connections: keys.pubsub_connections,
             command_timeout: keys.command_timeout,
         })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShardKeys {
+    url: Option<IgnoredAny>,
+    url_env: Option<String>,
+    url_file: Option<PathBuf>,
+}
+
+impl ShardKeys {
+    fn endpoint(self) -> Result<SecretRef, SecretReferenceError> {
+        SecretKeys::new(self.url, self.url_env, self.url_file).required("url")
     }
 }
 
@@ -372,7 +402,7 @@ impl<'de> Deserialize<'de> for SentinelConfig {
 impl Serialize for RedisConfig {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let Self {
-            url,
+            endpoints,
             mode,
             sentinel,
             tls,
@@ -382,7 +412,10 @@ impl Serialize for RedisConfig {
             command_timeout,
         } = self;
         let mut map = serializer.serialize_map(None)?;
-        serialize_secret(&mut map, "url", url)?;
+        match endpoints.as_slice() {
+            [url] => serialize_secret(&mut map, "url", url)?,
+            shards => map.serialize_entry("shards", &ShardList(shards))?,
+        }
         map.serialize_entry("mode", mode)?;
         map.serialize_entry("sentinel", sentinel)?;
         map.serialize_entry("tls", tls)?;
@@ -390,6 +423,24 @@ impl Serialize for RedisConfig {
         map.serialize_entry("pool_size", pool_size)?;
         map.serialize_entry("pubsub_connections", pubsub_connections)?;
         map.serialize_entry("command_timeout", command_timeout)?;
+        map.end()
+    }
+}
+
+struct ShardList<'a>(&'a [SecretRef]);
+
+impl Serialize for ShardList<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(Shard))
+    }
+}
+
+struct Shard<'a>(&'a SecretRef);
+
+impl Serialize for Shard<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(1))?;
+        serialize_secret(&mut map, "url", self.0)?;
         map.end()
     }
 }

@@ -215,7 +215,7 @@ mod stored_structure {
             op: _,
             record,
             forwarded_token: _,
-            deadline: _,
+            timeout: _,
             dispatch_grace: _,
             dedup: _,
             quotas: _,

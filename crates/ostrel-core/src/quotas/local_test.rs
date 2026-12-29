@@ -1,3 +1,4 @@
+use crate::test_support::StartDeadline as _;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1150,7 +1151,7 @@ async fn an_admission_dropped_before_the_backend_answered_keeps_its_slot_only_un
     let (gate, held) = held_admit(AdmitReply::Apply);
     node.backend.script_admits([held]);
     let call = a_call(&node);
-    let deadline = call.deadline;
+    let deadline = call.deadline();
     tokio::select! {
         _dropped = node.quotas.admit(&node.backend, &node.clock, &quotas, call) => {
             panic!("the admission is held");
@@ -1547,10 +1548,7 @@ async fn a_call_resent_after_an_answer_that_was_lost_takes_its_local_rate_once()
     );
     assert_eq!(
         resent.unwrap(),
-        Admission::Admitted {
-            call_id: call.call_id,
-            made: Made::Replay
-        }
+        crate::test_support::admission_of(&call, Made::Replay)
     );
     assert!(admitted(&other), "{other:?}");
     assert_eq!(

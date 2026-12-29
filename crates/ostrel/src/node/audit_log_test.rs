@@ -75,7 +75,6 @@ async fn the_log_of_a_node_reads_the_trace_of_the_call_a_late_record_is_about() 
             .unwrap(),
     ));
     let call_id = CallId::generate();
-    let admitted_at = node_clock.backend_now().unwrap();
     backend
         .admit(NewCall {
             forwarded_token: None,
@@ -109,7 +108,7 @@ async fn the_log_of_a_node_reads_the_trace_of_the_call_a_late_record_is_about() 
                 }),
                 ..CallRecordInit::default()
             },
-            deadline: Ts::try_from(admitted_at.unix_micros() + 60_000_000).unwrap(),
+            timeout: std::time::Duration::from_secs(60),
             dispatch_grace: std::time::Duration::from_secs(5),
             dedup: None,
             quotas: Vec::new(),

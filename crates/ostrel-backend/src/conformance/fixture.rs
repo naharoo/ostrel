@@ -18,7 +18,7 @@ impl<B: Backend> ConformanceFixture<B> {
         F: BackendFactory<Backend = B>,
     {
         let clock = Arc::new(ManualClock::new(conformance_start()));
-        Self::around(factory.create(Arc::clone(&clock)).await, clock)
+        Self::around(factory.create(Arc::clone(&clock)).await, clock, factory)
     }
 
     /// Like [`Self::new`], with a Backend whose storage was never set up.
@@ -27,18 +27,24 @@ impl<B: Backend> ConformanceFixture<B> {
         F: BackendFactory<Backend = B>,
     {
         let clock = Arc::new(ManualClock::new(conformance_start()));
-        Self::around(factory.create_unmigrated(Arc::clone(&clock)).await, clock)
+        Self::around(
+            factory.create_unmigrated(Arc::clone(&clock)).await,
+            clock,
+            factory,
+        )
     }
 
-    fn around(
+    fn around<F: BackendFactory<Backend = B>>(
         created: Result<B, crate::BoxError>,
         clock: Arc<ManualClock>,
+        factory: &F,
     ) -> Result<Self, ConformanceError> {
         let backend = created.map_err(|source| ConformanceError::Factory { source })?;
-        Ok(Self {
-            backend: FaultyBackend::new(backend),
-            clock,
-        })
+        let backend = FaultyBackend::new(backend);
+        if factory.clocks_apart() {
+            backend.faults().follow_stamped_times();
+        }
+        Ok(Self { backend, clock })
     }
 
     pub fn backend(&self) -> &FaultyBackend<B> {

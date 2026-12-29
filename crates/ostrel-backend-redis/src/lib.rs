@@ -44,6 +44,7 @@ mod sampler;
 mod script_assembly;
 mod scripts;
 mod settings;
+mod shard;
 mod stored_result;
 mod streams;
 mod sweeping;

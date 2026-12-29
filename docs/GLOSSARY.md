@@ -27,6 +27,19 @@ The allowed uses of "provider" are **Key provider**, the implementation of the `
 | **Ostrel** | The application (gateway). |
 | **Node** | One Ostrel process (one k8s pod). Has a unique `node_id` generated at startup [SD: `n_` + UUIDv7]. |
 | **Cluster** | All nodes sharing one Backend. |
+| **Shard** | One independent engine behind a Backend, with a clock of its own; a Backend of one shard behaves as before. |
+| **Slot** | One of 1024 divisions of the key space, the first 10 bits of the SHA-256 hash of a key; the call id of a call carries the slot of its keys. |
+| **Slot map** | The assignment of every slot to one shard, owned by Ostrel, as contiguous ranges. |
+| **Home shard** | The shard that holds what belongs to no call: contracts, keys, the audit log and node records; the shard of slot 0. |
+| **Designated shard** | The shard that enforces one group limit or exact quota, the shard of the hash of its limit key, so that the calls of the limit reserve on one shard. |
+| **Shard endpoint** | The `backend.redis.shards` entry that names where one shard is; its place in the list is the shard's index. |
+| **Reservation** | A hold taken on one shard for a step that needs the answer of another shard before it commits. |
+| **Per-shard time** | The time one shard's clock reads. A time is stamped on the shard that stores it, from a duration, or derived from a time that same shard returned; no transition compares times read from two shards. |
+| **Room** | The places a group claim may take on a shard for the ops of a group limit, which the router grants after it holds the limit's lock; it is good for a time of the claiming shard's own clock. |
+| **Admission fence** | The mark a reclaimed reservation leaves on the shard of its call, so that an admission arriving after the reclaim is refused. |
+| **Claim anchor** | The mark `anchor:{claim}` that a claim id leaves on the first shard of its visit order, taken as `Open` by one router (`AnchorOwner`) with `open_claim_anchor` before any shard claims and written `Held` or released with `settle_claim_anchor`; it names which shards may hold entries under the id and is the serialisation point of the id across routers. |
+| **Credit keeper** | The shard that counts the free credits of one registration, the shard of the hash of the registration id; a claim takes its credits there before its attempts start. |
+| **Lock token** | The holder name one send of a claim presents when it takes a group limit's lock, so that a send again can neither re-take nor free the lock an earlier send holds. |
 | **Backend** | The pluggable adapter holding all shared state and moving invocations, results and stream items. One concept; adapters declare **Capabilities**. Adapters: `memory`, `redis`, `postgres`. |
 | **Listener** | One edge transport endpoint (a bound port speaking one protocol). Kinds: `grpc`, `http`. |
 | **Edge** | All data-plane listeners together. |

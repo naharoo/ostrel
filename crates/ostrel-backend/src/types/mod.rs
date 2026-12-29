@@ -3,6 +3,7 @@
 mod admission;
 mod calls;
 mod capabilities;
+mod claim_anchor;
 mod contracts;
 mod dedup;
 mod dispatch_claim;
@@ -17,6 +18,7 @@ mod notifications;
 mod opaque_id;
 mod quota;
 mod report_id;
+mod reservation;
 mod retention;
 mod sampled;
 mod sampler;
@@ -24,6 +26,7 @@ mod span_id;
 mod streams;
 mod waiting;
 
+pub(crate) use admission::quota_terms;
 pub use admission::{
     CallRecordError, CancelReason, CancelReasonError, Ttl, TtlError, UnsupportedFeature,
     ValidatedCall, expires_at, pinned_group,
@@ -39,6 +42,7 @@ pub use calls::{
     Transition, UnclaimedEnd, UnicastStatus, check_time_range,
 };
 pub use capabilities::Capabilities;
+pub use claim_anchor::{AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor};
 pub use contracts::{
     ContractChange, ContractChanges, ContractDeletion, PutRevision, Revision, RevisionMeta,
     RevisionNumber, RevisionNumberError, RevisionWrite, Seq, SeqError,
@@ -62,6 +66,11 @@ pub use ostrel_proto::ostrel::internal::v1::{
 pub use ostrel_values::{DekId, Ts};
 pub use quota::{QuotaTerms, QuotaTermsError, RateDecision, RateTerms, quota_key_hash};
 pub use report_id::ReportId;
+pub use reservation::{
+    AdmissionPeek, Confirmation, CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch,
+    GroupRoom, HoldState, PlacedAdmission, Placement, QuotaReservation, ReservationRequestId,
+    Reserved, SlotHold, SlotHoldCursor,
+};
 pub use retention::Retention;
 pub use sampled::{is_sampled, sampled_trace_id};
 pub use sampler::{ClusterCounts, SamplerLease};

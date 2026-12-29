@@ -1,6 +1,7 @@
 //! The reselection of an invocation no registration of its group claimed: it moves, whole, to the queue of
 //! another group.
 
+use crate::conformance::samples::SampleDeadline as _;
 use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName};
@@ -261,7 +262,7 @@ pub async fn f320_a_reselection_is_stale_before_the_queue_expiry_at_the_deadline
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let (call, _) = queued_for(backend, "alpha", &["alpha", "beta"]).await?;
-    fixture.clock().set(call.deadline)?;
+    fixture.clock().set(call.deadline())?;
     assert_eq!(
         backend
             .resolve(reselect(first_attempt(call.call_id), "beta", new_expiry))

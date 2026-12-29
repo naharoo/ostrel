@@ -1,3 +1,4 @@
+use crate::test_support::StartDeadline as _;
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::time::Duration;
@@ -897,7 +898,7 @@ async fn a_registration_dispatches_the_call_waiting_for_its_op() {
         .expect("the call is admitted");
     fixture
         .backend
-        .wait_one(&call.call_id, call.deadline, None)
+        .wait_one(&call.call_id, call.deadline(), None)
         .await
         .expect("the call waits");
 
@@ -931,7 +932,7 @@ async fn the_attempt_a_registration_dispatches_for_a_waiting_call_carries_the_sp
         .expect("the call is admitted");
     fixture
         .backend
-        .wait_one(&call.call_id, call.deadline, None)
+        .wait_one(&call.call_id, call.deadline(), None)
         .await
         .expect("the call waits");
     fixture.backend.take_calls();
@@ -1419,8 +1420,6 @@ async fn queued_call_shaped(
     use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
     let call_id = CallId::generate();
-    let deadline =
-        Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).expect("the test deadline is valid");
     let mut policy = PolicySnapshot {
         dispatch: Dispatch::Unicast.into(),
         max_response_bytes: 1024,
@@ -1444,7 +1443,7 @@ async fn queued_call_shaped(
             call_id,
             op: op(CREATE),
             record,
-            deadline,
+            timeout: Duration::from_secs(3_600),
             dispatch_grace: Duration::from_secs(5),
             dedup: None,
             quotas: Vec::new(),

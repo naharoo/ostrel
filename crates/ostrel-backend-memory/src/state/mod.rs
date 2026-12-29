@@ -1,6 +1,7 @@
 //! The in-memory Backend's state, one part per concern, so each family of Backend methods extends only its own.
 
 mod admission;
+mod admission_fences;
 mod attempt_progress;
 mod audit;
 mod call_deadline;
@@ -9,6 +10,7 @@ mod call_snapshot;
 mod calls;
 mod cancellation;
 mod claim;
+mod claim_anchors;
 mod claim_continuation;
 mod claim_replays;
 mod completion;
@@ -18,6 +20,7 @@ mod deks;
 mod dispatch;
 mod dispatch_claim;
 mod expiry;
+mod group_locks;
 mod group_places;
 mod layout;
 mod membership;
@@ -26,6 +29,7 @@ mod notifications;
 mod outcomes;
 mod queues;
 mod quotas;
+mod reservations;
 mod resolution;
 mod sampler;
 mod stored;
@@ -38,8 +42,10 @@ pub(crate) mod test_support;
 mod time;
 mod waiting;
 
+use admission_fences::AdmissionFencesState;
 use audit::AuditState;
 use calls::CallsState;
+use claim_anchors::ClaimAnchorsState;
 use claim_replays::ClaimReplaysState;
 use contracts::ContractsState;
 use dedup::DedupState;
@@ -47,6 +53,7 @@ pub(crate) use dedup::RecordKey;
 use deks::DeksState;
 use expiry::ExpiryState;
 pub(crate) use expiry::{ClaimIdReused, node_lease};
+use group_locks::GroupLocksState;
 use group_places::GroupPlacesState;
 use layout::LayoutState;
 use membership::MembershipState;
@@ -54,6 +61,7 @@ use nodes::NodesState;
 use notifications::NotificationsState;
 use queues::QueuesState;
 use quotas::QuotasState;
+use reservations::ReservationsState;
 use sampler::SamplerState;
 use streams::StreamsState;
 pub(crate) use time::{TimeState, expires_at};
@@ -71,9 +79,13 @@ pub(crate) struct State {
     pub(crate) calls: CallsState,
     pub(crate) dedup: DedupState,
     pub(crate) quotas: QuotasState,
+    pub(crate) reservations: ReservationsState,
+    pub(crate) fences: AdmissionFencesState,
     pub(crate) queues: QueuesState,
     pub(crate) places: GroupPlacesState,
+    pub(crate) group_locks: GroupLocksState,
     pub(crate) claim_replays: ClaimReplaysState,
+    pub(crate) claim_anchors: ClaimAnchorsState,
     pub(crate) expiry: ExpiryState,
     pub(crate) notifications: NotificationsState,
     pub(crate) streams: StreamsState,
