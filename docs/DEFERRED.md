@@ -49,3 +49,13 @@ The rest: A Postgres primary-failover end-to-end scenario: [#127](https://github
 ## More than one Backend engine thread
 
 [#121](https://github.com/naharoo/ostrel/issues/121).
+
+## What M14 leaves out
+
+[M14](milestones/M14.md) measured and built the sharded Backend without these, one issue each (issue to be filed for every item).
+
+The sweep's findings: the node's CPU per call, which keeps 5 000 unary calls/s out of reach on 2 CPUs (issue to be filed). The p99 added latency of a lone call, whose rise with the shards has no identified cause (issue to be filed). What held the rate at N=2 and N=4 (issue to be filed). Whether the one-shard path regressed against the M13 record (issue to be filed). The harness's label of the 256-in-flight line (issue to be filed).
+
+The Backend: a contract deletion can leave a live call of its contract, [ADR 1514](adr/1514-a-contract-deletion-is-decided-by-the-home-shard-before-the-use-of-its-ops-is-looked-at.md) (issue to be filed). Eleven keyed-call catalogue tests on the shards-apart run, and a per-shard clock offset in the node, [ADR 1515](adr/1515-the-catalogue-runs-on-shards-whose-clocks-are-apart-with-the-keyed-calls-listed-as-deferred.md) (issue to be filed). Router tests of a claim continuation and of the sweep rotation (issue to be filed). Resharding (issue to be filed). Per-shard options and Sentinel per shard (issue to be filed).
+
+The node and its tests: per-shard series for the calls of a node (issue to be filed). Probing the shards concurrently (issue to be filed). A node-level end-to-end of N Redis shards (issue to be filed). A core dispatch test with one shard down (issue to be filed). The e2e scenarios that advance the clock before a watch is live (issue to be filed).
