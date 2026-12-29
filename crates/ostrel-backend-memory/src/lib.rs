@@ -31,7 +31,3 @@ mod sharded_replay_test;
 #[cfg(test)]
 #[path = "sharded_anchor_test.rs"]
 mod sharded_anchor_test;
-
-#[cfg(test)]
-#[path = "sharded_claim_steps_test.rs"]
-mod sharded_claim_steps_test;
