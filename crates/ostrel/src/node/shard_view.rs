@@ -59,23 +59,23 @@ impl<B: ShardableBackend> ShardView<B> {
 
     pub async fn probe(&self, metrics: &Metrics) -> bool {
         let home = self.router.map().home_shard();
-        let mut home_answered = false;
-        for (index, reachable) in (0_u16..).zip(&self.reachable) {
-            let Some(shard) = self.router.shard(ShardIndex::new(index)) else {
-                continue;
-            };
-            let label = index.to_string();
-            let started = Instant::now();
-            let answered = shard.now().await;
-            metrics.backend_request(&label, "now", started.elapsed(), answered.as_ref().err());
-            let up = answered.is_ok();
-            reachable.store(up, Ordering::SeqCst);
-            metrics.set_backend_shard_up(&label, up);
-            if ShardIndex::new(index) == home {
-                home_answered = up;
-            }
-        }
-        home_answered
+        let probes = (0_u16..).zip(&self.reachable).filter_map(|(index, reachable)| {
+            let shard = self.router.shard(ShardIndex::new(index))?;
+            Some(async move {
+                let label = index.to_string();
+                let started = Instant::now();
+                let answered = shard.now().await;
+                metrics.backend_request(&label, "now", started.elapsed(), answered.as_ref().err());
+                let up = answered.is_ok();
+                reachable.store(up, Ordering::SeqCst);
+                metrics.set_backend_shard_up(&label, up);
+                (ShardIndex::new(index), up)
+            })
+        });
+        futures_util::future::join_all(probes)
+            .await
+            .into_iter()
+            .any(|(index, up)| index == home && up)
     }
 
     pub fn listing(&self) -> Vec<ShardInfo> {
