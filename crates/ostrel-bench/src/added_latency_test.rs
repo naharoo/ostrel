@@ -8,7 +8,7 @@ use tokio::time::{Instant, sleep};
 
 use super::{
     AddedLatencyError, UNARY_IN_FLIGHT, added_latencies, added_latency, handled_of, handler_times,
-    names,
+    names, storm_in_flight,
 };
 
 fn ms(milliseconds: u64) -> Duration {
@@ -211,5 +211,24 @@ fn each_unary_row_has_an_added_latency_row_beside_it_named_for_the_same_calls_in
             "unary call, 256 in flight".to_owned(),
             "unary added latency, 256 in flight".to_owned()
         )
+    );
+}
+
+#[test]
+fn the_storm_runs_at_the_default_calls_in_flight_unless_the_environment_names_another_number() {
+    assert_eq!(storm_in_flight(None, 64), Ok(64));
+    assert_eq!(storm_in_flight(Some("1"), 64), Ok(1));
+    assert_eq!(storm_in_flight(Some("256"), 64), Ok(256));
+}
+
+#[test]
+fn a_storm_in_flight_that_is_zero_or_not_a_number_is_refused_with_what_was_asked() {
+    assert_eq!(
+        storm_in_flight(Some("0"), 64),
+        Err("OSTREL_BENCH_STORM_IN_FLIGHT is `0`: at least one call must be in flight".to_owned())
+    );
+    assert_eq!(
+        storm_in_flight(Some("many"), 64),
+        Err("OSTREL_BENCH_STORM_IN_FLIGHT is `many`, which is not a number".to_owned())
     );
 }
