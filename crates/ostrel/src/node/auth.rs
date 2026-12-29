@@ -83,8 +83,14 @@ pub fn client_auth(
     )?;
     Ok(Some(ClientAuthentication {
         auth: Arc::new(
-            ClientAuth::new(registry, AccessTokens::new(settings, keys), federation)
-                .with_private_key_jwt(private_key_jwt),
+            ClientAuth::new(
+                registry,
+                AccessTokens::new(settings, keys).with_verified_cache(
+                    usize::try_from(config.auth.token_cache.capacity).unwrap_or(usize::MAX),
+                ),
+                federation,
+            )
+            .with_private_key_jwt(private_key_jwt),
         ),
         limits: Arc::new(limits),
     }))

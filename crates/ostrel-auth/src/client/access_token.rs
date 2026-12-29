@@ -249,6 +249,20 @@ impl AccessTokens {
         token: &str,
         now: SystemTime,
     ) -> Result<(String, SystemTime), AccessTokenError> {
+        if let Some(kept) = self.verified.get(token, 0, now) {
+            return Ok(kept);
+        }
+        let verified = self.verify_signature_and_claims(token, now)?;
+        self.verified
+            .insert(token, verified.clone(), 0, verified.1, now);
+        Ok(verified)
+    }
+
+    fn verify_signature_and_claims(
+        &self,
+        token: &str,
+        now: SystemTime,
+    ) -> Result<(String, SystemTime), AccessTokenError> {
         #[cfg(test)]
         self.signature_checks.fetch_add(1, Ordering::SeqCst);
         let verified = UnverifiedJws::parse(token)?.verify(

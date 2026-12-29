@@ -260,7 +260,7 @@ fn unknown_key_cases_from_auth_to_quotas() -> Vec<(String, &'static str)> {
     vec![
         (
             format!("{MINIMAL_CONFIG}auth:\n  bogus: 1\n"),
-            "unknown field `bogus`, expected one of client, user, control, authz, cel",
+            "unknown field `bogus`, expected one of client, user, control, authz, cel, token_cache",
         ),
         (
             format!(
