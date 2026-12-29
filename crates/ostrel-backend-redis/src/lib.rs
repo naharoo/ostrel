@@ -45,6 +45,8 @@ mod script_assembly;
 mod scripts;
 mod settings;
 mod shard;
+#[cfg(feature = "step-log")]
+mod step_log;
 mod stored_result;
 mod streams;
 mod sweeping;
