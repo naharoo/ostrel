@@ -5,6 +5,7 @@ pub mod affinity;
 pub mod args;
 pub mod claim_chain;
 pub mod claim_cost;
+pub mod command_lines;
 pub mod command_stats;
 pub mod connection_check;
 pub mod connections;
