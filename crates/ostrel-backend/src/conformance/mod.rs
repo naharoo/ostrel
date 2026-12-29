@@ -75,6 +75,7 @@ mod scheduled_retries;
 mod shards;
 mod span_ids;
 mod stale_continuations;
+mod step_tape;
 mod streams;
 mod subscribing;
 mod superseded_branch;
@@ -447,6 +448,7 @@ pub use shards::{
     f502_a_claim_sent_again_through_another_router_or_after_a_restart_is_answered_by_the_shard_that_holds_its_entries,
     f503_a_claim_sent_through_two_routers_at_once_is_started_by_one_and_the_other_is_refused_as_not_executed,
 };
+pub use step_tape::StepTape;
 #[doc(hidden)]
 pub use subscribing::skips;
 pub use superseded_branch::f385_a_result_that_wins_a_branch_names_the_live_attempts_of_the_branch_it_superseded;

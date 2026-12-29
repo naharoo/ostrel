@@ -6,6 +6,7 @@ use tokio::sync::{Notify, watch};
 
 use ostrel_values::Ts;
 
+use super::StepTape;
 use crate::types::{ExpiryId, ExpiryKind, SweepKind};
 
 /// The faults a [`FaultyBackend`](super::FaultyBackend) injects into the calls passing through it. Each count
@@ -24,6 +25,7 @@ struct FaultPlan {
     dropped_claims: u32,
     notifications: NotificationDelivery,
     hold: Option<Arc<Hold>>,
+    tape: Option<Arc<StepTape>>,
     subscription_hold: Option<Arc<Hold>>,
     audit_hold: Option<Arc<Hold>>,
     record_read_hold: Option<Arc<Hold>>,
@@ -272,6 +274,15 @@ impl Faults {
 
     pub fn deliver_notifications(&self) {
         self.plan().notifications = NotificationDelivery::Delivered;
+    }
+
+    /// Puts every later call on `tape` as one step.
+    pub fn tape_steps(&self, tape: &Arc<StepTape>) {
+        self.plan().tape = Some(Arc::clone(tape));
+    }
+
+    pub(crate) fn tape(&self) -> Option<Arc<StepTape>> {
+        self.plan().tape.clone()
     }
 
     /// Closes a gate in front of every later call: each waits there until the returned [`Hold`] is released.

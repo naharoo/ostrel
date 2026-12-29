@@ -59,6 +59,17 @@ impl<B: Backend> FaultyBackend<B> {
         Call: Fn() -> Reply + Send,
         Reply: Future<Output = Result<T>> + Send,
     {
+        match self.faults.tape() {
+            Some(tape) => tape.take(self.deliver_untaped(call)).await,
+            None => self.deliver_untaped(call).await,
+        }
+    }
+
+    async fn deliver_untaped<T, Call, Reply>(&self, call: Call) -> Result<T>
+    where
+        Call: Fn() -> Reply + Send,
+        Reply: Future<Output = Result<T>> + Send,
+    {
         if let Some(hold) = self.faults.hold() {
             hold.pass().await;
         }
