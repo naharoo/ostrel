@@ -7,7 +7,7 @@ The complete key reference of the cluster config file (`ostrel.yaml`), distilled
 - [Rules of the file](#rules-of-the-file)
 - [cluster](#cluster) · [node](#node) · [backend](#backend) · [listeners](#listeners) · [control](#control) · [ops](#ops)
 - [responders](#responders) · [defaults](#defaults) · [caps](#caps) · [groups](#groups) · [tenancy](#tenancy) · [metadata](#metadata)
-- [auth](#auth): [auth.client](#authclient), [auth.user](#authuser), [auth.control](#authcontrol), [auth.authz](#authauthz), [auth.cel](#authcel)
+- [auth](#auth): [auth.client](#authclient), [auth.user](#authuser), [auth.control](#authcontrol), [auth.authz](#authauthz), [auth.cel](#authcel), [auth.token_cache](#authtoken_cache)
 - [registry](#registry) · [quotas](#quotas) · [crypto](#crypto) · [observability](#observability) · [audit](#audit) · [housekeeping](#housekeeping) · [sdk](#sdk)
 - [What `config check` validates](#what-config-check-validates)
 - [Policy resolution and caps](#policy-resolution-and-caps)
@@ -342,6 +342,14 @@ Limits on every CEL expression.
 | `auth.cel.max_expression_length` | int | `4096` |
 | `auth.cel.max_cost` | int | `100000` |
 | `auth.cel.eval_timeout` | duration | `10ms` |
+
+### auth.token_cache
+
+The tokens whose signature a node verified and does not verify again: Client access tokens and the bearer tokens of User and Control auth. An entry lives no longer than the `exp` of its token, and is dropped when the keys it was verified under change; a token that fails verification is never kept.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `auth.token_cache.capacity` | int | `1024` | Tokens kept per node, the one used least recently dropped first. `0` verifies every token on every request. |
 
 ## registry
 
