@@ -50,6 +50,10 @@ The rest: A Postgres primary-failover end-to-end scenario: [#127](https://github
 
 [#121](https://github.com/naharoo/ostrel/issues/121).
 
+## What the closing of the adapter's windows leaves out
+
+The Postgres adapter's windows of one transaction that the closing of four of them left: a claimer that passes a queued sibling branch while a dispatch, completion, resolution, cancel, progress report or wait holds the call row, or while a claim that held it rolls back, is woken only by its poll, because only a committed claim sends the wake ([#160](https://github.com/naharoo/ostrel/issues/160)). An admit answer a resend still depends on can be deleted by the sweep of dedup on a sweeper's later clock ([#161](https://github.com/naharoo/ostrel/issues/161)).
+
 ## What M14 leaves out
 
 [M14](milestones/M14.md) measured and built the sharded Backend without these, one issue each.
