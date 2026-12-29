@@ -162,6 +162,10 @@ run "one_shard_is_the_cache_of_the_baseline_with_one_url_in_the_node_config" {
     condition     = toset(keys(aws_secretsmanager_secret.bench)) == toset(["node_backend_url", "signing_keys", "bench_admin_url", "bench_runner_url", "client_secret", "admin_client_secret"])
     error_message = "one shard adds no secret"
   }
+  assert {
+    condition     = !contains(keys(output.bench_host_environment), "BENCH_ADMIN_SHARD_URL_SECRETS")
+    error_message = "one shard gives the reset no secret beyond the first's"
+  }
 }
 
 run "four_shards_are_four_caches_of_one_size_that_the_nodes_list_in_order" {
@@ -205,8 +209,8 @@ run "each_shard_after_the_first_has_a_secret_of_its_own_that_the_node_task_and_i
   }
 
   assert {
-    condition     = toset(keys(aws_secretsmanager_secret.bench)) == toset(["node_backend_url", "signing_keys", "bench_admin_url", "bench_runner_url", "client_secret", "admin_client_secret", "node_shard_url_1", "node_shard_url_2"])
-    error_message = "a secret per shard after the first"
+    condition     = toset(keys(aws_secretsmanager_secret.bench)) == toset(["node_backend_url", "signing_keys", "bench_admin_url", "bench_runner_url", "client_secret", "admin_client_secret", "node_shard_url_1", "node_shard_url_2", "bench_admin_shard_url_1", "bench_admin_shard_url_2"])
+    error_message = "a node URL secret and a bench-admin URL secret per shard after the first"
   }
   assert {
     condition     = { for s in one([for c in jsondecode(aws_ecs_task_definition.node.container_definitions) : c.secrets if c.name == "ostrel"]) : s.name => s.valueFrom } == { OSTREL_REDIS_URL = aws_secretsmanager_secret.bench["node_backend_url"].arn, OSTREL_SIGNING_KEYS = aws_secretsmanager_secret.bench["signing_keys"].arn, OSTREL_REDIS_URL_1 = aws_secretsmanager_secret.bench["node_shard_url_1"].arn, OSTREL_REDIS_URL_2 = aws_secretsmanager_secret.bench["node_shard_url_2"].arn }
@@ -217,8 +221,12 @@ run "each_shard_after_the_first_has_a_secret_of_its_own_that_the_node_task_and_i
     error_message = "the execution role reads the secrets of every shard and no other"
   }
   assert {
-    condition     = toset(one([for s in jsondecode(aws_iam_role_policy.bench_host.policy).Statement : s.Resource if contains(flatten([s.Action]), "secretsmanager:GetSecretValue")])) == toset([for k in ["bench_admin_url", "bench_runner_url", "client_secret", "admin_client_secret"] : aws_secretsmanager_secret.bench[k].arn])
-    error_message = "the bench host reads no shard's node URL"
+    condition     = toset(one([for s in jsondecode(aws_iam_role_policy.bench_host.policy).Statement : s.Resource if contains(flatten([s.Action]), "secretsmanager:GetSecretValue")])) == toset([for k in ["bench_admin_url", "bench_runner_url", "client_secret", "admin_client_secret", "bench_admin_shard_url_1", "bench_admin_shard_url_2"] : aws_secretsmanager_secret.bench[k].arn])
+    error_message = "the bench host reads the bench-admin URL of every shard and no shard's node URL"
+  }
+  assert {
+    condition     = output.bench_host_environment.BENCH_ADMIN_SHARD_URL_SECRETS == "ostrel-bench/bench_admin_shard_url_1 ostrel-bench/bench_admin_shard_url_2"
+    error_message = "the reset is told the bench-admin URL secret of each shard after the first, in order"
   }
 }
 

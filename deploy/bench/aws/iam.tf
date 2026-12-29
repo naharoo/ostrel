@@ -133,7 +133,7 @@ resource "aws_iam_role_policy" "bench_host" {
       [{
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue"]
-        Resource = [for key in concat(["bench_admin_url", "bench_runner_url", "client_secret", "admin_client_secret"], var.rds_enabled ? ["node_backend_url"] : []) : aws_secretsmanager_secret.bench[key].arn]
+        Resource = [for key in concat(["bench_admin_url", "bench_runner_url", "client_secret", "admin_client_secret"], [for position in local.shard_positions : "bench_admin_shard_url_${position}"], var.rds_enabled ? ["node_backend_url"] : []) : aws_secretsmanager_secret.bench[key].arn]
       }],
       local.ecs_control_statements,
     )

@@ -2,7 +2,9 @@
 # Moves the nodes of the bench environment: down, their Backend state cleared, migrated, and back up.
 #
 #   bench-cluster.sh stop          the service to zero tasks, and each task it had stopped
-#   bench-cluster.sh unlink        (redis) every key under each prefix of BENCH_UNLINK_PREFIXES, as bench-admin
+#   bench-cluster.sh unlink        (redis) every key under each prefix of BENCH_UNLINK_PREFIXES, as bench-admin, on
+#                                  every shard: the first by BENCH_ADMIN_URL_SECRET, the others by the secrets of
+#                                  BENCH_ADMIN_SHARD_URL_SECRETS
 #   bench-cluster.sh drop-schemas  (postgres) every schema under each prefix of BENCH_DROP_SCHEMA_PREFIXES, as the
 #                                  admin role, and the nodes' schema recreated empty, owned by the serving role
 #   bench-cluster.sh bootstrap     (postgres) the serving and runner roles, their grants, pg_stat_statements and the
@@ -125,15 +127,21 @@ read_secret() {
     aws secretsmanager get-secret-value --region "$BENCH_REGION" --secret-id "$1" --query SecretString --output text
 }
 
+# Every shard is cleared: the first by BENCH_ADMIN_URL_SECRET, each further one by its own secret of
+# BENCH_ADMIN_SHARD_URL_SECRETS, in the order of the shards. A reset that left one shard's keys behind would hand the
+# next benchmark the state of the last.
 unlink_prefixes() {
-    OSTREL_BENCH_ADMIN_URL=$(read_secret "$BENCH_ADMIN_URL_SECRET") \
-        || fail "the bench-admin URL could not be read from Secrets Manager"
-    export OSTREL_BENCH_ADMIN_URL
     set -f
     # shellcheck disable=SC2086 # the list is split on whitespace on purpose, with globbing off
-    for prefix in $BENCH_UNLINK_PREFIXES; do
-        "${BENCH_HARNESS:-ostrel-bench}" unlink --backend-url-env OSTREL_BENCH_ADMIN_URL --key-prefix "$prefix" \
-            || fail "the keys under '$prefix' could not be unlinked"
+    for secret in "$BENCH_ADMIN_URL_SECRET" ${BENCH_ADMIN_SHARD_URL_SECRETS:-}; do
+        OSTREL_BENCH_ADMIN_URL=$(read_secret "$secret") \
+            || fail "the bench-admin URL could not be read from Secrets Manager ($secret)"
+        export OSTREL_BENCH_ADMIN_URL
+        # shellcheck disable=SC2086 # the list is split on whitespace on purpose, with globbing off
+        for prefix in $BENCH_UNLINK_PREFIXES; do
+            "${BENCH_HARNESS:-ostrel-bench}" unlink --backend-url-env OSTREL_BENCH_ADMIN_URL --key-prefix "$prefix" \
+                || fail "the keys under '$prefix' could not be unlinked (the shard of $secret)"
+        done
     done
     set +f
     unset OSTREL_BENCH_ADMIN_URL

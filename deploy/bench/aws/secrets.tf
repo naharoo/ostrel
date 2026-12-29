@@ -20,15 +20,25 @@ locals {
   backend_url = var.rds_enabled ? local.postgres_url : local.valkey_url
 
   # The shards after the first, by position: the nodes read each one's URL from a secret of its own, in the order of
-  # backend.redis.shards. The harness's and the reset's users reach the first shard alone.
+  # backend.redis.shards, and the reset reads the bench-admin URL of each from another. The harness's user reaches the
+  # first shard alone; the users are one group on every shard, so bench-admin has the same password on each.
   shard_positions = var.valkey_enabled ? [for position in range(1, var.valkey_shards) : tostring(position)] : []
-  shard_secrets = {
-    for position in local.shard_positions :
-    "node_shard_url_${position}" => {
-      value   = "rediss://ostrel-node:${random_password.user["node"].result}@${aws_elasticache_replication_group.shard[position].primary_endpoint_address}:6379"
-      purpose = "The nodes' Backend URL of shard ${position}"
-    }
-  }
+  shard_secrets = merge(
+    {
+      for position in local.shard_positions :
+      "node_shard_url_${position}" => {
+        value   = "rediss://ostrel-node:${random_password.user["node"].result}@${aws_elasticache_replication_group.shard[position].primary_endpoint_address}:6379"
+        purpose = "The nodes' Backend URL of shard ${position}"
+      }
+    },
+    {
+      for position in local.shard_positions :
+      "bench_admin_shard_url_${position}" => {
+        value   = "rediss://bench-admin:${random_password.user["bench_admin"].result}@${aws_elasticache_replication_group.shard[position].primary_endpoint_address}:6379"
+        purpose = "The reset's Backend URL of shard ${position} (bench-admin)"
+      }
+    },
+  )
 
   secrets = merge({
     node_backend_url    = { value = local.backend_url["node"], purpose = "The nodes' Backend URL" }
