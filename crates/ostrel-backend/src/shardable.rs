@@ -174,12 +174,11 @@ pub trait ShardableBackend: Backend {
     ) -> Result<AnchorOpening>;
 
     /// In one step, closes `ops` to admission for `owner` until `lease` has passed on the clock of this shard: the
-    /// shard refuses `admit` and `admit_placed` of a call of any of them that is not a send of a call it
-    /// holds already or an answer it holds for one, as not executed with an [`crate::types::OpClosureRefusal`]. Closing again as the owner renews the closure; where another owner's
-    /// closure of any of the ops is within its lease nothing is changed and the answer is [`OpsClosing::Occupied`].
-    /// A closure whose lease has passed is taken over. A `lease` the shard cannot represent is
-    /// [`crate::BackendError::Invalid`]. The router closes the ops of a contract on every shard before it looks for
-    /// their calls, so that a call admitted before the closure is seen and none is admitted after it.
+    /// shard refuses `admit` and `admit_placed` of a call of any of them, as not executed with an
+    /// [`crate::types::OpClosureRefusal`], unless it is a send of a call the shard holds already or an answer it
+    /// holds for one. Closing again as the owner renews the closure; where another owner's closure of any of the ops
+    /// is within its lease nothing is changed and the answer is [`OpsClosing::Occupied`]. A closure whose lease has
+    /// passed is taken over. A `lease` the shard cannot represent is [`crate::BackendError::Invalid`].
     async fn close_ops(
         &self,
         owner: &ClosureOwner,

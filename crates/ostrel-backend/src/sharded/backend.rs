@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::num::NonZeroU32;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -19,6 +18,7 @@ use super::routes::{
     subscribe_shards,
 };
 use super::tagged::{tag, untag};
+use crate::types::quota_terms;
 use crate::types::{
     Admission, AnchoredClaim, AppendResult, AttemptProgress, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, CallFilter, CallRecord, CallSelector, CallStatus, CallSummary,
@@ -31,7 +31,6 @@ use crate::types::{
     StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WaitAnswer, WaitEntry,
     WrappedDek, check_wait_batch,
 };
-use crate::types::{StateFilter, quota_terms};
 use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend};
 
 fn refused(detail: impl Into<String>) -> BackendError {
@@ -93,33 +92,6 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             return self.admit_under_quotas(c, quotas).await;
         }
         self.of_call(&c.call_id)?.admit(c).await
-    }
-
-    /// The ops of `ops` that have a call, on any shard, that is not terminal. A shard that cannot be asked fails the
-    /// look: an op is never reported free for want of an answer.
-    pub(super) async fn ops_with_live_calls(&self, ops: &BTreeSet<OpId>) -> Result<BTreeSet<OpId>> {
-        let mut busy = BTreeSet::new();
-        for op in ops {
-            let filter = CallFilter {
-                op: Some(op.clone()),
-                state: Some(StateFilter::NonTerminal),
-                ..CallFilter::default()
-            };
-            let page = Page {
-                after: None,
-                limit: NonZeroU32::MIN,
-            };
-            if self
-                .calls(filter, page)
-                .await?
-                .items
-                .iter()
-                .any(|call| !call.state.is_terminal())
-            {
-                busy.insert(op.clone());
-            }
-        }
-        Ok(busy)
     }
 
     /// The answer a shard of `order` already holds for the claim, if any does, whatever the shards before it hold

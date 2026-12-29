@@ -1,16 +1,59 @@
 use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 
 use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
 use ostrel_values::{DELETION_OPS_BUDGET, NodeId, deletion_lease};
 
 use crate::types::{
-    Admission, ClosureOwner, ContractDeletion, NewCall, OpClosureRefusal, OpsClosing, Seq,
+    Admission, CallFilter, ClosureOwner, ContractDeletion, NewCall, OpClosureRefusal, OpsClosing,
+    Page, Seq,
 };
-use crate::{BackendError, Result, ShardIndex, ShardableBackend};
+use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend};
 
 use super::ShardedBackend;
 
+/// How many calls of an op one look at a shard reads: a page of the listing by op, which a shard reads in chunks and
+/// whose cost does not grow with the calls the shard holds in flight.
+pub(super) const CALLS_SCANNED_PER_PAGE: u32 = 256;
+
+/// The filter and the page of the look for calls of `op`, resuming after `after`. It carries no state filter: a
+/// shard answers one by reading and ordering every call in flight it holds.
+pub(super) fn scan_of_op(op: &OpId, after: Option<crate::types::Cursor>) -> (CallFilter, Page) {
+    (
+        CallFilter {
+            op: Some(op.clone()),
+            ..CallFilter::default()
+        },
+        Page {
+            after,
+            limit: NonZeroU32::MIN.saturating_add(CALLS_SCANNED_PER_PAGE - 1),
+        },
+    )
+}
+
 impl<B: ShardableBackend> ShardedBackend<B> {
+    /// The ops of `ops` that have a call, on any shard, that is not terminal. A shard that cannot be asked fails the
+    /// look: an op is never reported free for want of an answer.
+    pub(super) async fn ops_with_live_calls(&self, ops: &BTreeSet<OpId>) -> Result<BTreeSet<OpId>> {
+        let mut busy = BTreeSet::new();
+        for op in ops {
+            let mut after = None;
+            loop {
+                let (filter, page) = scan_of_op(op, after.take());
+                let listed = self.calls(filter, page).await?;
+                if listed.items.iter().any(|call| !call.state.is_terminal()) {
+                    busy.insert(op.clone());
+                    break;
+                }
+                match listed.next {
+                    Some(next) => after = Some(next),
+                    None => break,
+                }
+            }
+        }
+        Ok(busy)
+    }
+
     /// Deletes the contract once its ops are closed to admission on every shard and have no call that is not
     /// terminal on any, and writes it on the home shard under the closure the home shard holds still. A call
     /// admitted before the closure of its shard is seen by the look; none is admitted under a closure that holds. An

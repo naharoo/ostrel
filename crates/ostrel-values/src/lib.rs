@@ -7,6 +7,8 @@ pub mod frame_bounds;
 mod ids;
 mod ts;
 
-pub use deletion_lease::{DELETION_OPS_BUDGET, MAX_CLOSURE_LEASE, deletion_lease};
+pub use deletion_lease::{
+    DELETION_OPS_BUDGET, MAX_CLOSURE_LEASE, SCAN_PAGES_PER_OP, deletion_lease,
+};
 pub use ids::{DekId, DekKind, NodeId, NodeKind};
 pub use ts::{Ts, TsError};

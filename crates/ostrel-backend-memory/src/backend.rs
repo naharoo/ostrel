@@ -92,6 +92,27 @@ impl MemoryBackend {
     }
 }
 
+/// The deletion as one step of the shard: whoever calls it holds the lock and has read the one time it decides at.
+fn delete_in(
+    state: &mut State,
+    now: Ts,
+    package: &ContractPackage,
+    expect_seq: Seq,
+    ops: &BTreeSet<OpId>,
+) -> Result<ContractDeletion> {
+    let deletion = state.contracts.delete(package, expect_seq, || {
+        let calls = state.calls.in_flight_by_op(now);
+        ops.iter()
+            .filter(|op| calls.contains_key(*op) || state.membership.serves(op, now))
+            .cloned()
+            .collect()
+    })?;
+    if let ContractDeletion::Decided(put) = &deletion {
+        publish_contract_change(state, *put);
+    }
+    Ok(deletion)
+}
+
 /// Publishes `ContractsChanged` when a contract write or deletion advanced the sequence.
 fn publish_contract_change(state: &mut State, put: PutRevision) {
     match put {
@@ -150,18 +171,7 @@ impl Backend for MemoryBackend {
         ops: &BTreeSet<OpId>,
     ) -> Result<ContractDeletion> {
         let (mut state, now) = self.lock_at_now()?;
-        let state = &mut *state;
-        let deletion = state.contracts.delete(package, expect_seq, || {
-            let calls = state.calls.in_flight_by_op(now);
-            ops.iter()
-                .filter(|op| calls.contains_key(*op) || state.membership.serves(op, now))
-                .cloned()
-                .collect()
-        })?;
-        if let ContractDeletion::Decided(put) = &deletion {
-            publish_contract_change(state, *put);
-        }
-        Ok(deletion)
+        Ok(delete_in(&mut state, now, package, expect_seq, ops)?)
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
@@ -564,19 +574,17 @@ impl ShardableBackend for MemoryBackend {
         expect_seq: Seq,
         ops: &BTreeSet<OpId>,
     ) -> Result<ContractDeletion> {
+        let (mut state, now) = self.lock_at_now()?;
+        if !state
+            .op_closures
+            .is_closed_for(owner, ops.iter().cloned(), now)
         {
-            let (state, now) = self.lock_at_now()?;
-            if !state
-                .op_closures
-                .is_closed_for(owner, ops.iter().cloned(), now)
-            {
-                return Err(BackendError::NotExecuted {
-                    source: "the closure of the ops did not last until the write of the deletion"
-                        .into(),
-                });
-            }
+            return Err(BackendError::NotExecuted {
+                source: "the closure of the ops did not last until the write of the deletion"
+                    .into(),
+            });
         }
-        self.delete_contract(package, expect_seq, ops).await
+        delete_in(&mut state, now, package, expect_seq, ops)
     }
 
     async fn reopen_ops(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<()> {

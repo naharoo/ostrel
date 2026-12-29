@@ -33,9 +33,17 @@ A call refused for a closure was not written, so it ends `UNAVAILABLE`, executed
 
 ### The lease
 
-The closures of a deletion last as long as the commands it sends before its write can take: each is bounded by `command_timeout`, up to twice it where the connection must be re-established first, and there are one closing and one check on each shard, one look for the calls of each op on each shard and the write. The lease is `2 x command_timeout x (shards x (ops + 2) + 1)`, for at most 32 ops, and a deletion of more is invalid. `config check` refuses a `backend.redis.command_timeout` of a Redis of several shards for which the lease passes 30 minutes, the longest a router that dies leaves an op closed.
+The closures of a deletion last as long as the commands it sends before its write can take: each is bounded by `command_timeout`, up to twice it where the connection must be re-established first, and there are one closing and one check on each shard, up to two pages of one look for the calls of each op on each shard and the write. A page is one command that reads at most 256 calls of the op in the order of their ids, without a filter on state, which a shard answers by reading and ordering every call in flight it holds; so the cost of a page does not grow with the calls the shard holds. The lease is `2 x command_timeout x (shards x (2 x ops + 2) + 1)`, for at most 32 ops, and a deletion of more is refused as invalid, naming the limit and the number of ops. A look that needs a third page for an op outlasts its lease and is refused at the check of the closures as not executed, which is safe. `config check` refuses a `backend.redis.command_timeout` of a Redis of several shards for which the lease passes 30 minutes, the longest a router that dies leaves an op closed.
 
 A Backend of one shard deletes as before.
+
+### What the reclaim costs
+
+`reclaim_ops` ends every closure of the ops on the home shard, of any owner, lapsed or not. That is correct, as the contract stands, but a rival deletion running at the time fails its check as not executed and is sent again.
+
+## Notes
+
+The fix round that added the home check and the reclaim wrote the tests of the node path and the retry beside the code of its commit, and not before it, which test-first asks. The conformance tests F507 and F508, and the memory race tests, were committed red before.
 
 ## Consequences
 

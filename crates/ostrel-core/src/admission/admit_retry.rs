@@ -154,6 +154,9 @@ pub enum AdmitFailure {
     /// Every try proved that the admission never ran, and the last was refused because the contract of the op is
     /// being deleted: the call ends `UNAVAILABLE` and says so.
     ContractBeingDeleted,
+    /// A shard found the contract of the op deleted: the call ends as a call of an unknown op, and is not tried
+    /// again.
+    ContractDeleted,
     /// A try may have run: the call ends `INTERNAL/BACKEND_AMBIGUOUS`.
     Ambiguous,
     /// A quota refused the call, and the policy does not retry it or its `retry_after` ends past the deadline.
@@ -307,6 +310,9 @@ where
             Some(Err(LocalAdmitError::Backend(error))) => {
                 if !error.proves_not_executed() {
                     every_try_proved_not_executed = false;
+                }
+                if let Some(OpClosureRefusal::Deleted { .. }) = OpClosureRefusal::of(&error) {
+                    return Err(AdmitFailure::ContractDeleted);
                 }
                 last_refused_for_a_deletion = OpClosureRefusal::of(&error).is_some();
                 if !error.is_retryable() {

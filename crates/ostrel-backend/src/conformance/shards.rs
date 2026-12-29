@@ -906,7 +906,7 @@ pub async fn f508_a_closure_that_lapses_before_the_deletion_writes_leaves_no_cal
         matches!(
             late,
             Ok(Admission::Admitted {
-                made: crate::types::Made::New,
+                made: Made::New,
                 ..
             })
         ),
