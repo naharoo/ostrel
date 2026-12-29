@@ -215,9 +215,9 @@ async fn migrate_writes_the_layout_version() {
 
     backend.migrate(LAYOUT_VERSION).await.unwrap();
 
-    assert_eq!(backend.layout_version().await.unwrap(), Some(4));
+    assert_eq!(backend.layout_version().await.unwrap(), Some(5));
     let stored: String = redis.admin().await.get("test:meta:layout").await.unwrap();
-    assert_eq!(stored, "4");
+    assert_eq!(stored, "5");
 }
 
 #[tokio::test]
@@ -228,7 +228,7 @@ async fn migrate_is_idempotent() {
     backend.migrate(LAYOUT_VERSION).await.unwrap();
     backend.migrate(LAYOUT_VERSION).await.unwrap();
 
-    assert_eq!(backend.layout_version().await.unwrap(), Some(4));
+    assert_eq!(backend.layout_version().await.unwrap(), Some(5));
     assert_eq!(stored_keys(&redis).await, ["test:meta:layout"]);
 }
 
@@ -236,7 +236,7 @@ async fn migrate_is_idempotent() {
 async fn migrate_rejects_a_layout_this_node_does_not_support_and_writes_nothing() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
-    for to in [0, 1, 2, 3, 5] {
+    for to in [0, 1, 2, 3, 4, 6] {
         let error = backend.migrate(to).await.unwrap_err();
 
         let BackendError::Invalid { detail } = &error else {
@@ -244,26 +244,26 @@ async fn migrate_rejects_a_layout_this_node_does_not_support_and_writes_nothing(
         };
         assert_eq!(
             detail,
-            &format!("cannot migrate to layout {to}: this node supports layout 4 only")
+            &format!("cannot migrate to layout {to}: this node supports layout 5 only")
         );
     }
     assert_eq!(backend.layout_version().await.unwrap(), None);
 }
 
 #[tokio::test]
-async fn migrate_moves_layout_three_to_layout_four_and_writes_nothing_else() {
+async fn migrate_moves_layout_four_to_layout_five_and_writes_nothing_else() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
     redis
         .admin()
         .await
-        .set::<_, _, ()>("test:meta:layout", "3")
+        .set::<_, _, ()>("test:meta:layout", "4")
         .await
         .unwrap();
 
     backend.migrate(LAYOUT_VERSION).await.unwrap();
 
-    assert_eq!(backend.layout_version().await.unwrap(), Some(4));
+    assert_eq!(backend.layout_version().await.unwrap(), Some(5));
     assert_eq!(
         check_layout(backend.layout_version().await.unwrap()),
         Ok(())
@@ -278,7 +278,7 @@ async fn migrate_never_downgrades_a_newer_layout() {
     redis
         .admin()
         .await
-        .set::<_, _, ()>("test:meta:layout", "5")
+        .set::<_, _, ()>("test:meta:layout", "6")
         .await
         .unwrap();
     let error = backend.migrate(LAYOUT_VERSION).await.unwrap_err();
@@ -288,14 +288,14 @@ async fn migrate_never_downgrades_a_newer_layout() {
     };
     assert_eq!(
         detail,
-        "the backend layout 5 is newer than layout 4; a migration never downgrades"
+        "the backend layout 6 is newer than layout 5; a migration never downgrades"
     );
-    assert_eq!(backend.layout_version().await.unwrap(), Some(5));
+    assert_eq!(backend.layout_version().await.unwrap(), Some(6));
     assert_eq!(
         check_layout(backend.layout_version().await.unwrap()),
         Err(LayoutCheckError::Newer {
-            found: 5,
-            supported: 4
+            found: 6,
+            supported: 5
         })
     );
 }
@@ -348,7 +348,7 @@ async fn backends_with_different_prefixes_do_not_share_state() {
 
     first.migrate(LAYOUT_VERSION).await.unwrap();
 
-    assert_eq!(first.layout_version().await.unwrap(), Some(4));
+    assert_eq!(first.layout_version().await.unwrap(), Some(5));
     assert_eq!(second.layout_version().await.unwrap(), None);
 }
 

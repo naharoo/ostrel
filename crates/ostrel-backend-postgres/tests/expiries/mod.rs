@@ -25,6 +25,8 @@ const PAST_THE_DISPATCH_GRACE: Duration = Duration::from_secs(6);
 const PAST_THE_RESULT_RETENTION: Duration = Duration::from_secs(86_401);
 const ONE_SECOND_BEFORE_THE_RESULT_EXPIRES: Duration = Duration::from_secs(86_399);
 const REPLAY_WINDOW: Duration = Duration::from_secs(60);
+/// The replay window and, past it, twice the command timeout of five seconds the rigs run on.
+const END_OF_THE_CLAIM_ROWS: Duration = Duration::from_secs(REPLAY_WINDOW.as_secs() + 10);
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 
 fn claim_id(text: &str) -> Result<ClaimId, BoxError> {
@@ -493,7 +495,7 @@ async fn a_sweep_of_calls_deletes_the_claim_rows_past_the_replay_window_and_coun
     let rig = rig(Duration::from_secs(5)).await.unwrap();
     three_claims(&rig).await.unwrap();
     rig.clock
-        .advance(REPLAY_WINDOW.checked_sub(ONE_MICROSECOND).unwrap())
+        .advance(END_OF_THE_CLAIM_ROWS.checked_sub(ONE_MICROSECOND).unwrap())
         .unwrap();
 
     let within = rig.backend.sweep(SweepKind::Calls, 10).await.unwrap();
@@ -507,7 +509,7 @@ async fn a_sweep_of_calls_deletes_the_claim_rows_past_the_replay_window_and_coun
     assert_eq!(
         (within, kept),
         (0, 3),
-        "a claim can still be sent again at the last instant of its window"
+        "a claim can still be sent again at the last instant of its window, and a claim in flight a command timeout twice over after it"
     );
     assert_eq!(
         (first, after_first),
@@ -895,7 +897,7 @@ async fn a_sweep_of_calls_passes_the_claim_rows_another_transaction_holds_and_de
  {
     let rig = rig(Duration::from_secs(5)).await.unwrap();
     three_claims(&rig).await.unwrap();
-    rig.clock.advance(REPLAY_WINDOW).unwrap();
+    rig.clock.advance(END_OF_THE_CLAIM_ROWS).unwrap();
     let gate = rig.gate().await.unwrap();
     lock_rows(&gate, &rig, "claims", "true").await.unwrap();
 

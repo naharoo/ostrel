@@ -41,7 +41,7 @@ fn migrating_to_the_supported_layout_is_allowed() {
 
 #[test]
 fn migrating_to_any_other_layout_is_invalid() {
-    for to in [0, 1, 2, 3, 5, u32::MAX] {
+    for to in [0, 1, 2, 3, 4, 6, u32::MAX] {
         let error = check_migration_target(to).unwrap_err();
 
         let BackendError::Invalid { detail } = &error else {
@@ -49,7 +49,7 @@ fn migrating_to_any_other_layout_is_invalid() {
         };
         assert_eq!(
             detail,
-            &format!("cannot migrate to layout {to}: this node supports layout 4 only")
+            &format!("cannot migrate to layout {to}: this node supports layout 5 only")
         );
     }
 }
@@ -72,14 +72,14 @@ fn a_migration_to_the_layout_already_there_succeeds() {
 
 #[test]
 fn a_migration_never_downgrades_a_newer_layout() {
-    let error = migration_outcome(Some(5), 4).unwrap_err();
+    let error = migration_outcome(Some(6), 5).unwrap_err();
 
     let BackendError::Conflict { detail } = &error else {
         panic!("expected a conflict, got {error:?}");
     };
     assert_eq!(
         detail,
-        "the backend layout 5 is newer than layout 4; a migration never downgrades"
+        "the backend layout 6 is newer than layout 5; a migration never downgrades"
     );
 }
 

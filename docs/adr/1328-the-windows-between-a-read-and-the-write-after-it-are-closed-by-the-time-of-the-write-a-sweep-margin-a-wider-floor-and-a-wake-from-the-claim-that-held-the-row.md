@@ -19,6 +19,8 @@ Four windows of the Postgres adapter were recorded as deferred, each the length 
 - The listing's floor is the lowest seq among the first rows by millisecond, as many as the listing's scan budget.
 - A claim that takes a branch of a Broadcast publishes `Enqueued` for the queue of every sibling branch still queued. The notice is delivered when the claim commits, which is when the call row is free again, so a claimer that passed the sibling retries at once.
 
+- `LAYOUT_VERSION` goes from 4 to 5. A migration installs every function of the adapter each time it runs, whatever the layout it finds, so a layout-5 migration replaces the four function bodies and adds `backend_instant()` in one transaction; the bump keeps a node of layout 4 from running against a schema holding the new functions, and a node of layout 5 from running against one that does not. The step from 4 is a rewrite of the version; a Redis or memory Backend changes nothing else. There is no path from layout 3.
+
 A claim still never waits for a call row.
 
 ## Consequences
@@ -28,7 +30,11 @@ A claim still never waits for a call row.
 - The floor is exact for overlaps among a scan budget of appends; a larger overlap is beyond what concurrent appends of one transaction length produce.
 - Every claim of a Broadcast branch sends one notice for each sibling still queued.
 
-## Alternatives considered
+## Windows that are not the same pattern
+
+- Time stamped from the transaction's start that orders nothing: `dispatched_attempts.queued_at` (reported, never ordered), `claims.claimed_at` (a start that is too early only lets the sweep margin cover more), `attempts.claimed_at` and leases (a lease that begins early ends early), `revisions.pushed_at` (revisions are ordered by their number, the time only ages them), `audit.appended_ms` (the floor of the listing now allows for it).
+- Deletes that judge a row against the deleter's clock: expiries of a time to live that the reader judges with the same comparison (`sweep_deks`, the dedup records and admit answers of `sweep_dedup`, `sweep_streams`, `sweep_nodes`, `sweep_registrations`, `sweep_revisions`, `expire_audit`, `sweep_quotas`' rates and slots), where the row past its time is dead whichever clock is read and a command in flight at the boundary sees the answer of a command that began just after it. A claim row differs because it makes a resend an answer instead of a second claim, whatever the time.
+
 
 - Waiting for the held call row in the claim: it can deadlock against the group locks the claim holds while it takes call rows.
 - Serialising audit appends with a lock: it makes the order exact at the cost of every append waiting for the one before it.
