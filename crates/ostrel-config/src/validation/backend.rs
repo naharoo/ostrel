@@ -1,5 +1,6 @@
 use super::{Condition, Report, ViolationKind};
 use ostrel_gateway_proto::identifiers::SLOT_COUNT;
+use ostrel_values::{DELETION_OPS_BUDGET, MAX_CLOSURE_LEASE, deletion_lease};
 
 use crate::{BackendConfig, BackendKind, PostgresConfig, RedisConfig, RedisMode, SecretRef};
 
@@ -80,6 +81,7 @@ fn check_redis(redis: &RedisConfig, report: &mut Report) {
     report.positive("backend.redis.pool_size", redis.pool_size);
     report.positive("backend.redis.pubsub_connections", redis.pubsub_connections);
     report.positive_duration("backend.redis.command_timeout", redis.command_timeout);
+    check_deletion_lease(redis, report);
     if !redis.tls.enabled {
         let tls_disabled = ViolationKind::NotAllowed {
             when: Condition::RedisTlsDisabled,
@@ -171,6 +173,23 @@ fn check_postgres(postgres: &PostgresConfig, report: &mut Report) {
 mod backend_test;
 
 /// One endpoint is the plain `url`; only a list can be empty, repeat an endpoint or outnumber the slots.
+fn check_deletion_lease(redis: &RedisConfig, report: &mut Report) {
+    let Ok(shards) = u16::try_from(redis.endpoints.len()) else {
+        return;
+    };
+    if shards > 1
+        && deletion_lease(redis.command_timeout.into(), shards, DELETION_OPS_BUDGET).is_none()
+    {
+        report.push(
+            "backend.redis.command_timeout",
+            ViolationKind::TooLongForContractDeletion {
+                shards,
+                limit_secs: MAX_CLOSURE_LEASE.as_secs(),
+            },
+        );
+    }
+}
+
 fn check_shards(endpoints: &[SecretRef], report: &mut Report) {
     if endpoints.is_empty() {
         report.push("backend.redis.shards", ViolationKind::Empty);

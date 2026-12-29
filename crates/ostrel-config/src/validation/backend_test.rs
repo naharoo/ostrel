@@ -600,7 +600,10 @@ fn redis_an_env_and_a_file_reference_are_two_endpoints() {
 fn redis_accepts_as_many_shards_as_there_are_slots_and_refuses_one_more() {
     let list = |count: usize| {
         let shards: Vec<String> = (0..count).map(|n| format!("{{ url_env: S{n} }}")).collect();
-        redis(&format!("shards: [{}]", shards.join(", ")))
+        redis(&format!(
+            "{{ shards: [{}], command_timeout: 1ms }}",
+            shards.join(", ")
+        ))
     };
     assert_eq!(violations(&redis_backend(list(1024))), []);
     assert_eq!(
@@ -610,4 +613,32 @@ fn redis_accepts_as_many_shards_as_there_are_slots_and_refuses_one_more() {
             ViolationKind::TooLarge { limit: 1024 }
         )
     );
+}
+
+fn two_shards(command_timeout: &str) -> RedisConfig {
+    redis(&format!(
+        "{{ shards: [{{ url_env: A }}, {{ url_env: B }}], command_timeout: {command_timeout} }}"
+    ))
+}
+
+#[test]
+fn rejects_a_command_timeout_no_contract_deletion_across_the_shards_can_be_bounded_by() {
+    assert_eq!(violations(&redis_backend(two_shards("2s"))), []);
+    assert_eq!(
+        violations(&redis_backend(two_shards("10m"))),
+        violation(
+            "backend.redis.command_timeout",
+            ViolationKind::TooLongForContractDeletion {
+                shards: 2,
+                limit_secs: 1_800
+            }
+        )
+    );
+}
+
+#[test]
+fn a_single_shard_deletes_contracts_without_a_closure_so_its_command_timeout_is_not_bounded_by_one()
+{
+    let one = redis("{ url_env: OSTREL_REDIS_URL, command_timeout: 10m }");
+    assert_eq!(violations(&redis_backend(one)), []);
 }

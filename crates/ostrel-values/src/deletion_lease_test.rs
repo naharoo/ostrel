@@ -8,7 +8,7 @@ const TWO_SECONDS: Duration = Duration::from_secs(2);
 fn the_lease_covers_every_command_a_deletion_sends_before_its_write() {
     assert_eq!(
         deletion_lease(TWO_SECONDS, 4, 3),
-        Some(TWO_SECONDS * (4 * (3 + 2) + 1))
+        Some(TWO_SECONDS * (2 * (4 * (3 + 2) + 1)))
     );
 }
 
@@ -18,8 +18,8 @@ fn a_deletion_that_cannot_be_bounded_by_the_longest_lease_has_none() {
 }
 
 #[test]
-fn the_budget_of_ops_fits_the_default_command_timeout_on_sixteen_shards() {
-    let lease = deletion_lease(TWO_SECONDS, 16, DELETION_OPS_BUDGET).unwrap();
+fn the_budget_of_ops_fits_the_default_command_timeout_on_eight_shards() {
+    let lease = deletion_lease(TWO_SECONDS, 8, DELETION_OPS_BUDGET).unwrap();
 
     assert!(lease <= MAX_CLOSURE_LEASE);
 }

@@ -85,8 +85,9 @@ async fn sharded_redis(
     let map = SlotMap::new(ShardCount::new(
         u16::try_from(shards.len()).unwrap_or(u16::MAX),
     )?);
-    let router =
-        ShardedBackend::new(map, shards)?.with_lock_retry(LockRetry::on(Arc::new(SystemClock)));
+    let router = ShardedBackend::new(map, shards)?
+        .with_lock_retry(LockRetry::on(Arc::new(SystemClock)))
+        .with_command_timeout(config.command_timeout.into());
     let view: Arc<dyn ShardReport> = Arc::new(ShardView::new(router.clone(), endpoints)?);
     Ok((Box::new(router), view))
 }
