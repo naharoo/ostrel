@@ -1669,3 +1669,26 @@ async fn a_subscription_made_while_its_pub_sub_connection_is_down_starts_interru
         "the reopening subscribed the channel the subscription was made for"
     );
 }
+
+#[test]
+fn a_message_is_handed_only_to_the_subscriptions_that_hold_its_channel_however_many_are_open() {
+    let hub = Hub::default();
+    let held: Vec<Arc<Subscription>> = (0..1_000)
+        .map(|n| Subscription::new(vec![format!("test:call:{n}")]))
+        .collect();
+    for subscription in &held {
+        hub.add(subscription);
+    }
+    let changed = Event::ContractsChanged { seq: Seq::from(1) };
+
+    hub.publish("test:call:7", &changed);
+
+    assert_eq!(
+        (
+            hub.examined.load(Ordering::SeqCst),
+            held[7].inbox().events.len(),
+            held[8].inbox().events.len()
+        ),
+        (1, 1, 0)
+    );
+}

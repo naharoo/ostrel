@@ -432,6 +432,8 @@ pub(crate) fn published(
 #[derive(Debug, Default)]
 struct Hub {
     subscriptions: Mutex<Vec<Weak<Subscription>>>,
+    #[cfg(test)]
+    examined: std::sync::atomic::AtomicUsize,
 }
 
 impl Hub {
@@ -503,6 +505,8 @@ impl Hub {
 
     fn publish(&self, channel: &str, event: &Event) {
         for subscription in self.open() {
+            #[cfg(test)]
+            self.examined.fetch_add(1, Ordering::SeqCst);
             if subscription.holds(channel) {
                 subscription.deliver(event);
             }
