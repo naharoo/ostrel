@@ -151,9 +151,7 @@ impl JwksCache {
 
     #[cfg(test)]
     pub(crate) fn change_keys_after_each_read_of_the_generation_from(&self, nth: usize) {
-        self.reads
-            .change_from
-            .store(nth, std::sync::atomic::Ordering::SeqCst);
+        self.reads.change_from.store(nth, Ordering::SeqCst);
     }
 
     #[cfg(test)]

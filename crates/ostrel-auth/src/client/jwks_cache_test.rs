@@ -196,7 +196,7 @@ impl HeldFetch {
             self.outcome.clone(),
         );
         Arc::new(move || {
-            fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            fetches.fetch_add(1, Ordering::SeqCst);
             let (release, outcome) = (Arc::clone(&release), outcome.clone());
             Box::pin(async move {
                 release.acquire().await.unwrap().forget();
@@ -210,7 +210,7 @@ impl HeldFetch {
     }
 
     fn fetches(&self) -> usize {
-        self.fetches.load(std::sync::atomic::Ordering::SeqCst)
+        self.fetches.load(Ordering::SeqCst)
     }
 }
 
