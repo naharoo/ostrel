@@ -12,4 +12,5 @@ pub mod tenancy;
 mod test_support;
 pub mod token_issuers;
 pub mod untrusted;
+pub mod verified_cache;
 pub mod user_auth;
