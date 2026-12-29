@@ -19,7 +19,6 @@ use super::routes::{
     subscribe_shards,
 };
 use super::tagged::{tag, untag};
-use crate::types::quota_terms;
 use crate::types::{
     Admission, AnchoredClaim, AppendResult, AttemptProgress, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, CallFilter, CallRecord, CallSelector, CallStatus, CallSummary,
@@ -32,9 +31,8 @@ use crate::types::{
     StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WaitAnswer, WaitEntry,
     WrappedDek, check_wait_batch,
 };
+use crate::types::{StateFilter, quota_terms};
 use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend};
-
-const CALLS_SCANNED_PER_PAGE: u32 = 256;
 
 fn refused(detail: impl Into<String>) -> BackendError {
     BackendError::Invalid {
@@ -74,7 +72,6 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             .collect()
     }
 
-    /// The ops of `ops` that have a call, on any shard, that is not terminal.
     /// Whether `package` has revisions at `expect_seq`: only then is the use of its ops what decides a deletion,
     /// as a moved sequence, a contract deleted already and an unknown one are answered by the home shard first.
     pub(super) async fn contract_stands_at(
@@ -87,28 +84,38 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             && !home.revisions(package).await?.is_empty())
     }
 
+    /// The call admitted by the shard that stores it, or under the quotas other shards enforce.
+    pub(super) async fn admit_on_its_shard(&self, c: NewCall) -> Result<Admission> {
+        if !self.only_shard()
+            && !c.quotas.is_empty()
+            && let Ok(quotas) = quota_terms(&c)
+        {
+            return self.admit_under_quotas(c, quotas).await;
+        }
+        self.of_call(&c.call_id)?.admit(c).await
+    }
+
+    /// The ops of `ops` that have a call, on any shard, that is not terminal.
     pub(super) async fn ops_with_live_calls(&self, ops: &BTreeSet<OpId>) -> Result<BTreeSet<OpId>> {
         let mut busy = BTreeSet::new();
         for op in ops {
             let filter = CallFilter {
                 op: Some(op.clone()),
+                state: Some(StateFilter::NonTerminal),
                 ..CallFilter::default()
             };
-            let mut after = None;
-            loop {
-                let page = Page {
-                    after: after.take(),
-                    limit: NonZeroU32::MIN.saturating_add(CALLS_SCANNED_PER_PAGE - 1),
-                };
-                let listed = self.calls(filter.clone(), page).await?;
-                if listed.items.iter().any(|call| !call.state.is_terminal()) {
-                    busy.insert(op.clone());
-                    break;
-                }
-                match listed.next {
-                    Some(next) => after = Some(next),
-                    None => break,
-                }
+            let page = Page {
+                after: None,
+                limit: NonZeroU32::MIN,
+            };
+            if self
+                .calls(filter, page)
+                .await?
+                .items
+                .iter()
+                .any(|call| !call.state.is_terminal())
+            {
+                busy.insert(op.clone());
             }
         }
         Ok(busy)
@@ -542,13 +549,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                 c.call_id
             )));
         }
-        if !self.only_shard()
-            && !c.quotas.is_empty()
-            && let Ok(quotas) = quota_terms(&c)
-        {
-            return self.admit_under_quotas(c, quotas).await;
-        }
-        self.of_call(&c.call_id)?.admit(c).await
+        self.admit_past_lapsed_closure(c).await
     }
 
     async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {

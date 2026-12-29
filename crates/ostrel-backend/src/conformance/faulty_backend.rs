@@ -571,6 +571,32 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
         self.deliver(|| self.inner.ops_closed_for(owner, ops)).await
     }
 
+    async fn reclaim_ops(&self, package: &ContractPackage, ops: &BTreeSet<OpId>) -> Result<bool> {
+        self.deliver(|| self.inner.reclaim_ops(package, ops)).await
+    }
+
+    async fn clear_lapsed_op_closures(&self, ops: &BTreeSet<OpId>) -> Result<()> {
+        self.deliver(|| self.inner.clear_lapsed_op_closures(ops))
+            .await
+    }
+
+    async fn delete_contract_closed(
+        &self,
+        owner: &ClosureOwner,
+        package: &ContractPackage,
+        expect_seq: Seq,
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
+        if let Some(hold) = self.faults.contract_deletion_hold() {
+            hold.pass().await;
+        }
+        self.deliver(|| {
+            self.inner
+                .delete_contract_closed(owner, package, expect_seq, ops)
+        })
+        .await
+    }
+
     async fn reopen_ops(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<()> {
         self.deliver(|| self.inner.reopen_ops(owner, ops)).await
     }

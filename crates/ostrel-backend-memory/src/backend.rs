@@ -542,6 +542,43 @@ impl ShardableBackend for MemoryBackend {
             .is_closed_for(owner, ops.iter().cloned(), now))
     }
 
+    async fn reclaim_ops(&self, package: &ContractPackage, ops: &BTreeSet<OpId>) -> Result<bool> {
+        let mut state = self.lock()?;
+        if state.contracts.revisions(package).is_empty() {
+            return Ok(false);
+        }
+        state.op_closures.clear(ops.iter().cloned());
+        Ok(true)
+    }
+
+    async fn clear_lapsed_op_closures(&self, ops: &BTreeSet<OpId>) -> Result<()> {
+        let (mut state, now) = self.lock_at_now()?;
+        state.op_closures.clear_lapsed(ops.iter().cloned(), now);
+        Ok(())
+    }
+
+    async fn delete_contract_closed(
+        &self,
+        owner: &ClosureOwner,
+        package: &ContractPackage,
+        expect_seq: Seq,
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
+        {
+            let (state, now) = self.lock_at_now()?;
+            if !state
+                .op_closures
+                .is_closed_for(owner, ops.iter().cloned(), now)
+            {
+                return Err(BackendError::NotExecuted {
+                    source: "the closure of the ops did not last until the write of the deletion"
+                        .into(),
+                });
+            }
+        }
+        self.delete_contract(package, expect_seq, ops).await
+    }
+
     async fn reopen_ops(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<()> {
         self.lock()?.op_closures.reopen(owner, ops.iter().cloned());
         Ok(())

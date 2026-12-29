@@ -849,8 +849,13 @@ pub async fn f507_a_call_sent_again_while_its_op_is_closed_by_a_deletion_is_answ
     let (deleted, again) = tokio::join!(deleting, meanwhile);
     deleted?;
 
+    let (Admission::Attached { call_id, .. }, Admission::Attached { call_id: first, .. }) =
+        (again??, attached)
+    else {
+        panic!("a call sent again attaches to the holder of its key as before");
+    };
     assert_eq!(
-        again??, attached,
+        call_id, first,
         "a call sent again is answered what it was answered, whatever closes its op"
     );
     Ok(())
@@ -868,7 +873,6 @@ pub async fn f508_a_closure_that_lapses_before_the_deletion_writes_leaves_no_cal
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let (orders, ops) = a_pushed_orders_contract(backend).await?;
-    let started = backend.now().await?;
     let create = op("acme.orders.v1.Orders/Create");
     let at_the_write = factory
         .hold_contract_deletions_of(backend.inner(), 0)

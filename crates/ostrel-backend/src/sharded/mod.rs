@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{CallId, Slot};
 use ostrel_values::NodeId;
@@ -58,13 +59,18 @@ fn what_every_shard_has(shards: impl Iterator<Item = Capabilities>) -> Capabilit
 pub struct ShardedBackend<B> {
     shared: Arc<Shared<B>>,
     lock_retry: LockRetry,
+    command_timeout: Duration,
 }
+
+/// The command timeout a router assumes of its shards until it is told theirs: the default of `backend.redis`.
+const ASSUMED_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl<B> Clone for ShardedBackend<B> {
     fn clone(&self) -> Self {
         Self {
             shared: Arc::clone(&self.shared),
             lock_retry: self.lock_retry.clone(),
+            command_timeout: self.command_timeout,
         }
     }
 }
@@ -166,6 +172,17 @@ impl<B: ShardableBackend> ShardedBackend<B> {
                 hold_cursors: Mutex::new(vec![None; shard_count]),
             }),
             lock_retry: LockRetry::never(),
+            command_timeout: ASSUMED_COMMAND_TIMEOUT,
+        }
+    }
+
+    /// How long each command to a shard is bounded by, which is what a contract deletion derives the lease of its
+    /// closures from.
+    #[must_use]
+    pub fn with_command_timeout(self, command_timeout: Duration) -> Self {
+        Self {
+            command_timeout,
+            ..self
         }
     }
 

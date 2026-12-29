@@ -1,4 +1,4 @@
-use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, GroupName, OpId, RegId};
 
 use std::time::Duration;
 
@@ -8,10 +8,10 @@ use crate::Result;
 use crate::backend::Backend;
 use crate::types::{
     AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest,
-    Claimed, ClosureOwner, Confirmation, CreditDecision, CreditTaken, DispatchSpec, Expired,
-    ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, LocalClaim, NewCall, OpsClosing,
-    PlacedAdmission, Placement, QuotaReservation, ReservationRequestId, Reserved, SessionId,
-    SlotHold, SlotHoldCursor,
+    Claimed, ClosureOwner, Confirmation, ContractDeletion, CreditDecision, CreditTaken,
+    DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, LocalClaim,
+    NewCall, OpsClosing, PlacedAdmission, Placement, QuotaReservation, ReservationRequestId,
+    Reserved, Seq, SessionId, SlotHold, SlotHoldCursor,
 };
 
 /// A Backend that can be one shard of a sharded Backend: besides the port, it takes part in the steps that span
@@ -174,8 +174,8 @@ pub trait ShardableBackend: Backend {
     ) -> Result<AnchorOpening>;
 
     /// In one step, closes `ops` to admission for `owner` until `lease` has passed on the clock of this shard: the
-    /// shard refuses ([`crate::BackendError::Conflict`]) `admit` and `admit_placed` of a call of any of them that is
-    /// not a send of a call it holds already. Closing again as the owner renews the closure; where another owner's
+    /// shard refuses `admit` and `admit_placed` of a call of any of them that is not a send of a call it
+    /// holds already or an answer it holds for one, as not executed with an [`crate::types::OpClosureRefusal`]. Closing again as the owner renews the closure; where another owner's
     /// closure of any of the ops is within its lease nothing is changed and the answer is [`OpsClosing::Occupied`].
     /// A closure whose lease has passed is taken over. A `lease` the shard cannot represent is
     /// [`crate::BackendError::Invalid`]. The router closes the ops of a contract on every shard before it looks for
@@ -190,6 +190,28 @@ pub trait ShardableBackend: Backend {
     /// Whether every op of `ops` is closed to admission for `owner` now, which is so only if it has been since the
     /// closure was made: a closure whose lease has passed, or that another owner took over, is not.
     async fn ops_closed_for(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<bool>;
+
+    /// Whether the contract `package` stands on this shard, which is the home shard, and in that one step ends the
+    /// closures of `ops` here, whoever made them: a deletion that closed them has no closure to write under, and is
+    /// refused as not executed. `false`, and nothing ended, where the contract was deleted or never pushed. A router
+    /// asks it of an admission that found a closure whose lease passed and was not reopened, so that the admission
+    /// and the deletion of the contract are ordered by this step alone and never by the clocks of two shards.
+    async fn reclaim_ops(&self, package: &ContractPackage, ops: &BTreeSet<OpId>) -> Result<bool>;
+
+    /// Opens the ops of `ops` whose closure's lease has passed, whoever made them; a closure within its lease is left
+    /// as it is. Idempotent.
+    async fn clear_lapsed_op_closures(&self, ops: &BTreeSet<OpId>) -> Result<()>;
+
+    /// Deletes the contract as [`crate::Backend::delete_contract`] does, and in the same step asks that every op of
+    /// `ops` is closed for `owner` on this shard within its lease: a deletion that would be written under a closure
+    /// that lapsed, was ended by [`ShardableBackend::reclaim_ops`], or never was, is refused as not executed.
+    async fn delete_contract_closed(
+        &self,
+        owner: &ClosureOwner,
+        package: &ContractPackage,
+        expect_seq: Seq,
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion>;
 
     /// Opens the ops of `ops` that `owner` closed; one that is closed by another owner, or is not closed, is left as
     /// it is. Idempotent.

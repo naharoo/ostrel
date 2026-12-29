@@ -26,11 +26,10 @@ impl OpClosuresState {
         lease_ends_at: Ts,
         now: Ts,
     ) -> OpsClosing {
-        self.closed.retain(|_, closure| closure.lease_ends_at > now);
         let taken = ops.clone().into_iter().any(|op| {
             self.closed
                 .get(&op)
-                .is_some_and(|closure| closure.by != *owner)
+                .is_some_and(|closure| closure.by != *owner && closure.lease_ends_at > now)
         });
         if taken {
             return OpsClosing::Occupied;
@@ -72,12 +71,36 @@ impl OpClosuresState {
         }
     }
 
-    /// Whether admissions of `op` are refused at `now`.
-    pub(crate) fn refuses(&self, op: &OpId, now: Ts) -> bool {
-        self.closed
-            .get(op)
-            .is_some_and(|closure| closure.lease_ends_at > now)
+    /// How admission of `op` stands at `now`: a closure whose lease has passed stays until it is reopened, taken over
+    /// or cleared, so that an admission can tell it from an op nobody closed.
+    pub(crate) fn state_of(&self, op: &OpId, now: Ts) -> OpClosureState {
+        match self.closed.get(op) {
+            None => OpClosureState::Open,
+            Some(closure) if closure.lease_ends_at > now => OpClosureState::Closed,
+            Some(_) => OpClosureState::Lapsed,
+        }
     }
+
+    pub(crate) fn clear_lapsed(&mut self, ops: impl IntoIterator<Item = OpId>, now: Ts) {
+        for op in ops {
+            if self.state_of(&op, now) == OpClosureState::Lapsed {
+                self.closed.remove(&op);
+            }
+        }
+    }
+
+    pub(crate) fn clear(&mut self, ops: impl IntoIterator<Item = OpId>) {
+        for op in ops {
+            self.closed.remove(&op);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpClosureState {
+    Open,
+    Closed,
+    Lapsed,
 }
 
 #[cfg(test)]

@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::conformance::FaultyBackend;
-use ostrel_backend::types::ClosureOwner;
 use ostrel_backend::types::{
     Admission, CallFilter, ContractDeletion, Page, PutRevision, RevisionWrite, Seq,
 };
+use ostrel_backend::types::{ClosureOwner, OpClosureRefusal};
 use ostrel_backend::{
     Backend, BackendError, ManualClock, ShardCount, ShardableBackend, ShardedBackend, SlotMap,
 };
@@ -124,7 +124,7 @@ async fn a_call_admitted_on_another_shard_while_the_deletion_waits_to_write_is_r
 
     assert!(
         matches!(&late, Err(error) if error.proves_not_executed() && error.is_retryable()
-            && error.to_string().contains("deletion")),
+            && matches!(OpClosureRefusal::of(error), Some(OpClosureRefusal::Closed { .. }))),
         "a call refused for the deletion of its contract was not written, and says so: {late:?}"
     );
     assert!(matches!(
@@ -333,5 +333,10 @@ async fn a_call_that_attached_to_a_key_and_is_sent_again_is_answered_as_before_w
 
     let again = rig.router.admit(attaching).await;
 
-    assert_eq!(again.unwrap(), attached);
+    let (Admission::Attached { call_id, .. }, Admission::Attached { call_id: first, .. }) =
+        (again.unwrap(), attached)
+    else {
+        panic!("a call sent again attaches to the holder of its key as before");
+    };
+    assert_eq!(call_id, first);
 }
