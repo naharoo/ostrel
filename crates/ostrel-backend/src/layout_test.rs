@@ -36,7 +36,7 @@ fn an_older_layout_must_be_migrated() {
 #[test]
 fn a_newer_layout_is_refused() {
     assert_eq!(
-        check_layout(Some(5)),
+        check_layout(Some(6)),
         Err(LayoutCheckError::Newer {
             found: 6,
             supported: 5
