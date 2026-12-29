@@ -78,7 +78,11 @@ DECLARE
     v_floor bigint;
 BEGIN
     v_oldest := greatest(greatest(v_cutoff, coalesce(p_since, 0), 0) / 1000 - p_bound / 1000, 0);
-    SELECT a.seq INTO v_floor FROM {schema}.audit a WHERE a.appended_ms >= v_oldest ORDER BY a.appended_ms, a.seq LIMIT 1;
+    -- Two appends that overlapped can take their seqs in the opposite order of their milliseconds, so the first
+    -- row by millisecond is not always the lowest seq in the window; the lowest of the first rows is.
+    SELECT min(f.seq) INTO v_floor FROM (
+        SELECT a.seq FROM {schema}.audit a WHERE a.appended_ms >= v_oldest ORDER BY a.appended_ms, a.seq LIMIT p_budget
+    ) f;
     IF v_floor IS NULL THEN
         RETURN;
     END IF;

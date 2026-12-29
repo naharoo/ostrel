@@ -12,7 +12,7 @@ BEGIN
     INSERT INTO {schema}.invocations (
         op, grp, call_id, branch, attempt, enqueued_at, expires_at, avoid_session, allowed_groups, prefer_labels, prefer_wait
     ) VALUES (
-        p_call.op, p_group, p_call.call_id, p_branch, p_attempt, p_now, p_queue_expires_at, coalesce(p_avoid, ''),
+        p_call.op, p_group, p_call.call_id, p_branch, p_attempt, {schema}.backend_instant(), p_queue_expires_at, coalesce(p_avoid, ''),
         p_allowed, p_labels, p_wait
     );
     INSERT INTO {schema}.expiry (kind, subject, due_at)

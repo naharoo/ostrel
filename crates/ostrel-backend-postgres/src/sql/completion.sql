@@ -1075,7 +1075,7 @@ BEGIN
         INSERT INTO {schema}.invocations (
             op, grp, call_id, branch, attempt, enqueued_at, expires_at, avoid_session, allowed_groups, prefer_labels,
             prefer_wait
-        ) VALUES (v_call.op, p_group, p_call_id, p_branch, p_attempt, v_now, p_queue_expires, '', NULL,
+        ) VALUES (v_call.op, p_group, p_call_id, p_branch, p_attempt, {schema}.backend_instant(), p_queue_expires, '', NULL,
                   v_call.prefer_labels, v_call.prefer_wait);
         PERFORM {schema}.schedule_expiry('Queue', {schema}.attempt_subject(p_call_id, p_branch, p_attempt),
             p_queue_expires);
