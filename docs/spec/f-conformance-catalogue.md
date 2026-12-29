@@ -390,8 +390,12 @@ F502 a claim sent again through another router, or after a restart of the router
 
 F503 a claim id sent through two routers at once is started by one, and the other is refused as not executed and retryable and takes nothing; sent again once the first has ended, it is answered what the first took
 
-F504 a call admitted on another shard while a contract deletion waits to write is refused as a conflict, and the deletion that saw no call is written, so no call outlives its contract
+F504 a call admitted on another shard while a contract deletion waits to write is refused as not executed and retryable, and the deletion that saw no call is written, so no call outlives its contract
 
 F505 a contract deletion refused as in use leaves every op of the contract open to admission on every shard
 
 F506 a contract deletion while a shard cannot be asked is refused as not executed and retryable, deletes nothing and leaves every op open to admission
+
+F507 a call sent again while a deletion has closed its op is answered what it was answered before, whatever closes its op
+
+F508 a closure that lapses before the deletion writes leaves no call of a deleted contract: the deletion is refused as not executed, and the op is open to admission again

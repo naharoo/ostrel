@@ -2,18 +2,25 @@
 //! op is admitted, or a shard cannot be asked.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use bytes::Bytes;
+use ostrel_backend::conformance::FaultyBackend;
+use ostrel_backend::types::ClosureOwner;
 use ostrel_backend::types::{
     Admission, CallFilter, ContractDeletion, Page, PutRevision, RevisionWrite, Seq,
 };
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{
+    Backend, BackendError, ManualClock, ShardCount, ShardableBackend, ShardedBackend, SlotMap,
+};
 use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
+use ostrel_values::NodeId;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use crate::sharded_races_test::{Gated, gated};
-use crate::state::test_support::create;
+use crate::MemoryBackend;
+use crate::sharded_races_test::{Gated, gated, keyed};
+use crate::state::test_support::{create, ts};
 
 const HOME: u16 = 0;
 const APART: u16 = 2;
@@ -31,7 +38,34 @@ fn seq(number: u64) -> Seq {
 }
 
 async fn a_pushed_contract() -> Arc<Gated> {
-    let rig = gated();
+    pushed_on(gated()).await
+}
+
+/// A rig whose shards each read a clock of their own, so that a lease lapses on one shard and not on another.
+fn shards_on_clocks_of_their_own() -> (Arc<Gated>, Vec<Arc<ManualClock>>) {
+    let clocks: Vec<Arc<ManualClock>> = (0..4)
+        .map(|_| Arc::new(ManualClock::new(ts(1_000))))
+        .collect();
+    let map = SlotMap::new(ShardCount::new(4).unwrap());
+    let shards = clocks
+        .iter()
+        .map(|clock| FaultyBackend::new(MemoryBackend::new(Arc::<ManualClock>::clone(clock))))
+        .collect();
+    let rig = Arc::new(Gated {
+        router: ShardedBackend::new(map, shards).unwrap(),
+        clock: Arc::clone(&clocks[0]),
+        map,
+    });
+    (rig, clocks)
+}
+
+const LONG_PAST_ANY_LEASE: Duration = Duration::from_secs(600);
+
+fn lapse(clock: &ManualClock) {
+    clock.advance(LONG_PAST_ANY_LEASE).unwrap();
+}
+
+async fn pushed_on(rig: Arc<Gated>) -> Arc<Gated> {
     rig.router
         .put_revision(
             RevisionWrite {
@@ -89,8 +123,9 @@ async fn a_call_admitted_on_another_shard_while_the_deletion_waits_to_write_is_r
     let deleted = deletion.await.unwrap().unwrap();
 
     assert!(
-        matches!(late, Err(BackendError::Conflict { .. })),
-        "the call outlived the contract it was admitted under: {late:?}"
+        matches!(&late, Err(error) if error.proves_not_executed() && error.is_retryable()
+            && error.to_string().contains("deletion")),
+        "a call refused for the deletion of its contract was not written, and says so: {late:?}"
     );
     assert!(matches!(
         deleted,
@@ -141,4 +176,162 @@ async fn a_shard_that_cannot_be_asked_refuses_the_deletion_and_leaves_every_op_o
         "nothing was deleted"
     );
     assert!(matches!(after, Admission::Admitted { .. }), "{after:?}");
+}
+
+async fn a_deletion_held_at_its_write(
+    rig: &Arc<Gated>,
+) -> (
+    Arc<ostrel_backend::conformance::Hold>,
+    tokio::task::JoinHandle<ostrel_backend::Result<ContractDeletion>>,
+) {
+    let at_the_write = rig.shard(HOME).faults().hold_contract_deletions();
+    let deletion = deleting(rig);
+    at_the_write.until_calls(1).await;
+    (at_the_write, deletion)
+}
+
+fn written(deleted: &ostrel_backend::Result<ContractDeletion>) -> bool {
+    matches!(
+        deleted,
+        Ok(ContractDeletion::Decided(PutRevision::Written { .. }))
+    )
+}
+
+#[tokio::test]
+async fn a_closure_that_lapses_on_another_shard_before_the_home_write_does_not_leave_a_call_of_the_deleted_contract()
+ {
+    let (rig, clocks) = shards_on_clocks_of_their_own();
+    let rig = pushed_on(rig).await;
+    let (at_the_write, deletion) = a_deletion_held_at_its_write(&rig).await;
+
+    lapse(&clocks[usize::from(APART)]);
+    let late = rig.router.admit(rig.call_in(APART, Vec::new())).await;
+    at_the_write.release();
+    let deleted = deletion.await.unwrap();
+
+    assert!(
+        !(matches!(late, Ok(Admission::Admitted { .. })) && written(&deleted)),
+        "the call outlived the contract: admitted {late:?}, deletion {deleted:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_closure_that_lapsed_on_the_home_shard_refuses_the_deletion_at_its_write() {
+    let (rig, clocks) = shards_on_clocks_of_their_own();
+    let rig = pushed_on(rig).await;
+    let (at_the_write, deletion) = a_deletion_held_at_its_write(&rig).await;
+
+    lapse(&clocks[usize::from(HOME)]);
+    at_the_write.release();
+    let deleted = deletion.await.unwrap();
+
+    assert!(
+        matches!(&deleted, Err(error) if error.proves_not_executed() && error.is_retryable()),
+        "{deleted:?}"
+    );
+    assert_eq!(rig.router.revisions(&orders()).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_reopen_that_was_lost_leaves_no_way_to_admit_a_call_of_the_deleted_contract_once_its_lease_lapsed()
+ {
+    let (rig, clocks) = shards_on_clocks_of_their_own();
+    let rig = pushed_on(rig).await;
+    let (at_the_write, deletion) = a_deletion_held_at_its_write(&rig).await;
+
+    rig.shard(3).faults().make_unavailable(1);
+    at_the_write.release();
+    let deleted = deletion.await.unwrap();
+    lapse(&clocks[3]);
+    let late = rig.router.admit(rig.call_in(3, Vec::new())).await;
+
+    assert!(written(&deleted), "{deleted:?}");
+    assert!(
+        matches!(&late, Err(error) if error.proves_not_executed()),
+        "a call of a deleted contract was admitted through a closure nobody reopened: {late:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_closure_whose_deleter_died_is_reopened_by_the_first_admission_that_finds_it_lapsed() {
+    let (rig, clocks) = shards_on_clocks_of_their_own();
+    let rig = pushed_on(rig).await;
+    let dead = ClosureOwner::of_deletion(&NodeId::generate());
+    for index in 0..4 {
+        rig.shard(index)
+            .close_ops(&dead, &the_ops(), Duration::from_secs(30))
+            .await
+            .unwrap();
+    }
+    lapse(&clocks[usize::from(APART)]);
+
+    let first = rig.router.admit(rig.call_in(APART, Vec::new())).await;
+    let second = rig.router.admit(rig.call_in(APART, Vec::new())).await;
+
+    assert!(matches!(first, Ok(Admission::Admitted { .. })), "{first:?}");
+    assert!(
+        matches!(second, Ok(Admission::Admitted { .. })),
+        "{second:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_closure_that_lapses_on_a_shard_during_the_scan_refuses_the_deletion() {
+    let (rig, clocks) = shards_on_clocks_of_their_own();
+    let rig = pushed_on(rig).await;
+    let on_its_last_shard = rig.shard(3).faults().hold_calls();
+    let deletion = deleting(&rig);
+    on_its_last_shard.until_calls(1).await;
+
+    lapse(&clocks[1]);
+    on_its_last_shard.release();
+    let deleted = deletion.await.unwrap();
+
+    assert!(
+        matches!(&deleted, Err(error) if error.proves_not_executed() && error.is_retryable()),
+        "{deleted:?}"
+    );
+    assert_eq!(rig.router.revisions(&orders()).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_closure_of_a_rival_deletion_refuses_the_deletion_as_not_executed_and_is_left_as_it_was()
+{
+    let rig = a_pushed_contract().await;
+    let rival = ClosureOwner::of_deletion(&NodeId::generate());
+    rig.shard(APART)
+        .close_ops(&rival, &the_ops(), Duration::from_secs(30))
+        .await
+        .unwrap();
+
+    let refused = rig
+        .router
+        .delete_contract(&orders(), seq(1), &the_ops())
+        .await;
+    let held = rig.shard(APART).ops_closed_for(&rival, &the_ops()).await;
+
+    assert!(
+        matches!(&refused, Err(error) if error.proves_not_executed() && error.is_retryable()),
+        "{refused:?}"
+    );
+    assert!(held.unwrap(), "the rival's closure was taken over");
+}
+
+#[tokio::test]
+async fn a_call_that_attached_to_a_key_and_is_sent_again_is_answered_as_before_while_its_op_is_closed()
+ {
+    let rig = a_pushed_contract().await;
+    let key_shard = rig.map.shard_of(keyed(7, Vec::new()).call_id.slot());
+    rig.router.admit(keyed(7, Vec::new())).await.unwrap();
+    let attaching = keyed(7, Vec::new());
+    let attached = rig.router.admit(attaching.clone()).await.unwrap();
+    let closer = ClosureOwner::of_deletion(&NodeId::generate());
+    rig.shard(key_shard.get())
+        .close_ops(&closer, &the_ops(), Duration::from_secs(30))
+        .await
+        .unwrap();
+
+    let again = rig.router.admit(attaching).await;
+
+    assert_eq!(again.unwrap(), attached);
 }

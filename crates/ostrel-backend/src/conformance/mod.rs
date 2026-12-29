@@ -449,6 +449,8 @@ pub use shards::{
     f504_a_call_admitted_on_another_shard_while_a_contract_deletion_waits_to_write_is_refused_and_the_deletion_leaves_no_call_of_the_contract,
     f505_a_contract_deletion_refused_as_in_use_leaves_every_op_of_it_open_to_admission_on_every_shard,
     f506_a_contract_deletion_while_a_shard_cannot_be_asked_is_refused_as_not_executed_and_leaves_the_contract_and_every_op_open,
+    f507_a_call_sent_again_while_its_op_is_closed_by_a_deletion_is_answered_as_before,
+    f508_a_closure_that_lapses_before_the_deletion_writes_leaves_no_call_of_a_deleted_contract_and_no_op_closed,
 };
 #[doc(hidden)]
 pub use subscribing::skips;
@@ -984,6 +986,8 @@ macro_rules! run_conformance {
             f504_a_call_admitted_on_another_shard_while_a_contract_deletion_waits_to_write_is_refused_and_the_deletion_leaves_no_call_of_the_contract,
             f505_a_contract_deletion_refused_as_in_use_leaves_every_op_of_it_open_to_admission_on_every_shard,
             f506_a_contract_deletion_while_a_shard_cannot_be_asked_is_refused_as_not_executed_and_leaves_the_contract_and_every_op_open,
+            f507_a_call_sent_again_while_its_op_is_closed_by_a_deletion_is_answered_as_before,
+            f508_a_closure_that_lapses_before_the_deletion_writes_leaves_no_call_of_a_deleted_contract_and_no_op_closed,
             f481_an_empty_batch_of_waits_is_refused_and_writes_nothing,
             f482_a_batch_of_the_bound_is_answered_whole_and_one_above_it_is_refused_whole,
             f483_an_entry_the_backend_cannot_keep_refuses_the_whole_batch_before_any_write,

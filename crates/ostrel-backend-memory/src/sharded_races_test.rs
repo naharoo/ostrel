@@ -430,7 +430,7 @@ async fn the_sweep_of_confirmed_places_resumes_where_the_last_pass_stopped() {
     );
 }
 
-fn keyed(request: u8, quotas: Vec<QuotaCheck>) -> ostrel_backend::types::NewCall {
+pub(crate) fn keyed(request: u8, quotas: Vec<QuotaCheck>) -> ostrel_backend::types::NewCall {
     let mut call = idempotent_call(&create(), ts(1_000_000), request);
     call.call_id = call.call_id.with_slot(call.dedup.as_ref().unwrap().slot());
     call.record.call_id = call.call_id.to_string();

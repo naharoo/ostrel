@@ -678,8 +678,8 @@ pub async fn f504_a_call_admitted_on_another_shard_while_a_contract_deletion_wai
     let late = late?;
 
     assert!(
-        matches!(late, Err(BackendError::Conflict { .. })),
-        "a call of an op of the contract, admitted once its deletion has looked for calls and not yet written, is refused: {late:?}"
+        matches!(&late, Err(error) if error.proves_not_executed() && error.is_retryable()),
+        "a call of an op of the contract, admitted once its deletion has looked for calls and not yet written, is refused as not executed and retryable: {late:?}"
     );
     assert!(
         matches!(
@@ -688,7 +688,31 @@ pub async fn f504_a_call_admitted_on_another_shard_while_a_contract_deletion_wai
         ),
         "the deletion that saw no call is written"
     );
+    assert_eq!(
+        calls_of(backend, &op("acme.orders.v1.Orders/Create")).await?,
+        0,
+        "no call of the deleted contract is left"
+    );
     Ok(())
+}
+
+async fn calls_of<B: Backend>(
+    backend: &B,
+    op: &ostrel_gateway_proto::identifiers::OpId,
+) -> Result<usize, ConformanceError> {
+    let listed = backend
+        .calls(
+            crate::types::CallFilter {
+                op: Some(op.clone()),
+                ..crate::types::CallFilter::default()
+            },
+            crate::types::Page {
+                after: None,
+                limit: std::num::NonZeroU32::new(100).ok_or_else(|| setup("a page"))?,
+            },
+        )
+        .await?;
+    Ok(listed.items.len())
 }
 
 pub async fn f505_a_contract_deletion_refused_as_in_use_leaves_every_op_of_it_open_to_admission_on_every_shard<
@@ -777,6 +801,121 @@ pub async fn f506_a_contract_deletion_while_a_shard_cannot_be_asked_is_refused_a
         assert!(
             matches!(admitted, Admission::Admitted { .. }),
             "the op is open to admission on shard {shard} after the refusal: {admitted:?}"
+        );
+    }
+    Ok(())
+}
+
+pub async fn f507_a_call_sent_again_while_its_op_is_closed_by_a_deletion_is_answered_as_before<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let shards = factory.shard_count();
+    if shards < 2 {
+        return Ok(());
+    }
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let (orders, ops) = a_pushed_orders_contract(backend).await?;
+    let started = backend.now().await?;
+    let holder = idempotent(started, "request-one");
+    let attaching = idempotent(started, "request-one");
+    backend.admit(holder.clone()).await?;
+    let attached = backend.admit(attaching.clone()).await?;
+    backend
+        .cancel(
+            crate::types::CallSelector::CallId(holder.call_id),
+            crate::types::CancelRequest {
+                reason: "the holder gave up".to_owned(),
+                by: "client-a".to_owned(),
+            },
+        )
+        .await?;
+    let at_the_write = factory
+        .hold_contract_deletions_of(backend.inner(), 0)
+        .await
+        .map_err(|source| ConformanceError::Factory { source })?;
+
+    let deleting = backend.delete_contract(&orders, super::samples::seq(1), &ops);
+    let meanwhile = async {
+        tokio::time::timeout(HELD_BOUND, at_the_write.until_calls(1))
+            .await
+            .map_err(|_elapsed| setup("the deletion reaches its write"))?;
+        let again = backend.admit(attaching.clone()).await;
+        at_the_write.release();
+        Ok::<_, ConformanceError>(again)
+    };
+    let (deleted, again) = tokio::join!(deleting, meanwhile);
+    deleted?;
+
+    assert_eq!(
+        again??, attached,
+        "a call sent again is answered what it was answered, whatever closes its op"
+    );
+    Ok(())
+}
+
+pub async fn f508_a_closure_that_lapses_before_the_deletion_writes_leaves_no_call_of_a_deleted_contract_and_no_op_closed<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let shards = factory.shard_count();
+    if shards < 2 {
+        return Ok(());
+    }
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let (orders, ops) = a_pushed_orders_contract(backend).await?;
+    let started = backend.now().await?;
+    let create = op("acme.orders.v1.Orders/Create");
+    let at_the_write = factory
+        .hold_contract_deletions_of(backend.inner(), 0)
+        .await
+        .map_err(|source| ConformanceError::Factory { source })?;
+
+    let deleting = backend.delete_contract(&orders, super::samples::seq(1), &ops);
+    let meanwhile = async {
+        tokio::time::timeout(HELD_BOUND, at_the_write.until_calls(1))
+            .await
+            .map_err(|_elapsed| setup("the deletion reaches its write"))?;
+        fixture
+            .clock()
+            .advance(Duration::from_secs(60 * 60))
+            .map_err(|_unused| setup("a clock that moves"))?;
+        let late = backend
+            .admit(remade_in(
+                new_call(&create, backend.now().await?),
+                first_slot_of(shards, shards - 1)?,
+            ))
+            .await;
+        at_the_write.release();
+        Ok::<_, ConformanceError>(late)
+    };
+    let (deleted, late) = tokio::join!(deleting, meanwhile);
+    let late = late?;
+    let written = matches!(
+        deleted,
+        Ok(crate::types::ContractDeletion::Decided(
+            crate::types::PutRevision::Written { .. }
+        ))
+    );
+
+    assert!(
+        !(matches!(late, Ok(Admission::Admitted { .. })) && written),
+        "a call of the contract was admitted and the contract deleted: {late:?}"
+    );
+    let reopened = backend
+        .admit(remade_in(
+            new_call(&create, backend.now().await?),
+            first_slot_of(shards, 1)?,
+        ))
+        .await;
+    if !written {
+        assert!(
+            matches!(reopened, Ok(Admission::Admitted { .. })),
+            "the contract stands, so its op is open to admission after the lease lapsed: {reopened:?}"
         );
     }
     Ok(())
