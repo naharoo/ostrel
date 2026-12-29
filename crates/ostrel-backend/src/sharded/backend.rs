@@ -13,7 +13,7 @@ use super::claim_start::start_shard;
 use super::counts::merge_counts;
 use super::events::MergedEvents;
 use super::layout_agreement::agreed_layout;
-use super::listing::{Fetched, merge};
+use super::listing::{Answered, Fetched, answered, merge};
 use super::routes::{
     all_placed, notify_shard, place, positions_by_shard, slot_of_key, slot_of_selector,
     subscribe_shards,
@@ -23,10 +23,10 @@ use crate::types::quota_terms;
 use crate::types::{
     Admission, AnchoredClaim, AppendResult, AttemptProgress, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, CallFilter, CallRecord, CallSelector, CallStatus, CallSummary,
-    CancelRequest, CancelResult, Capabilities, Channel, ClaimAnchor, ClaimId, ClaimRequest,
-    Claimed, ClusterCounts, Completion, ContractChanges, ContractDeletion, DedupRecord,
-    Deregistration, DispatchSpec, DispatchedClaim, Event, EventStream, Expired, ExpiryId,
-    ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall, Next, NodeInfo, Page, Paged,
+    CallsShown, CancelRequest, CancelResult, Capabilities, Channel, ClaimAnchor, ClaimId,
+    ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges, ContractDeletion,
+    DedupRecord, Deregistration, DispatchSpec, DispatchedClaim, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall, Next, NodeInfo, Page, Paged,
     PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, ResolveTarget,
     Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId,
     StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WaitAnswer, WaitEntry,
@@ -62,6 +62,63 @@ fn resolve_call(target: &ResolveTarget) -> CallId {
 }
 
 impl<B: ShardableBackend> ShardedBackend<B> {
+    /// The calls of every shard merged by call id. With `skip_unreachable` a shard out of reach is named in the
+    /// answer; without it any shard that fails fails the listing.
+    async fn calls_shown_of(
+        &self,
+        f: CallFilter,
+        page: Page,
+        skip_unreachable: bool,
+    ) -> Result<CallsShown> {
+        if self.only_shard() {
+            return self.home()?.calls(f, page).await.map(CallsShown::Complete);
+        }
+        let mut answers = Vec::with_capacity(self.shards.len());
+        for shard in self.shards.iter() {
+            answers.push(
+                shard
+                    .calls(f.clone(), page.clone())
+                    .await
+                    .map(|paged| Fetched {
+                        items: paged.items,
+                        more: paged.next.is_some(),
+                    }),
+            );
+        }
+        let answered = if skip_unreachable {
+            answered(answers, self.map.home_shard())?
+        } else {
+            Answered {
+                fetched: answers.into_iter().collect::<Result<Vec<_>>>()?,
+                unanswered: Vec::new(),
+            }
+        };
+        let limit = usize::try_from(page.limit.get()).unwrap_or(usize::MAX);
+        let merged = merge(answered.fetched, limit, |call: &CallSummary| call.call_id);
+        let next = match merged.items.last() {
+            Some(last) if merged.more => Some(
+                crate::types::Cursor::try_from(last.call_id.to_string()).map_err(|error| {
+                    BackendError::Internal {
+                        source: error.into(),
+                    }
+                })?,
+            ),
+            _ => None,
+        };
+        let shown = Paged {
+            items: merged.items,
+            next,
+        };
+        Ok(if answered.unanswered.is_empty() {
+            CallsShown::Complete(shown)
+        } else {
+            CallsShown::Partial {
+                shown,
+                unanswered: answered.unanswered,
+            }
+        })
+    }
+
     /// The shards in the order a call of `claim_id` visits them.
     fn visit_order(&self, claim_id: &ClaimId) -> Vec<ShardIndex> {
         let first = usize::from(start_shard(claim_id, self.map.shard_count()).get());
@@ -639,33 +696,16 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
-        if self.only_shard() {
-            return self.home()?.calls(f, page).await;
+        match self.calls_shown_of(f, page, false).await? {
+            CallsShown::Complete(paged) => Ok(paged),
+            CallsShown::Partial { .. } => Err(BackendError::Internal {
+                source: "a listing that is acted on came back partial".into(),
+            }),
         }
-        let mut fetched = Vec::with_capacity(self.shards.len());
-        for shard in self.shards.iter() {
-            let paged = shard.calls(f.clone(), page.clone()).await?;
-            fetched.push(Fetched {
-                items: paged.items,
-                more: paged.next.is_some(),
-            });
-        }
-        let limit = usize::try_from(page.limit.get()).unwrap_or(usize::MAX);
-        let merged = merge(fetched, limit, |call: &CallSummary| call.call_id);
-        let next = match merged.items.last() {
-            Some(last) if merged.more => Some(
-                crate::types::Cursor::try_from(last.call_id.to_string()).map_err(|error| {
-                    BackendError::Internal {
-                        source: error.into(),
-                    }
-                })?,
-            ),
-            _ => None,
-        };
-        Ok(Paged {
-            items: merged.items,
-            next,
-        })
+    }
+
+    async fn calls_shown(&self, f: CallFilter, page: Page) -> Result<CallsShown> {
+        self.calls_shown_of(f, page, true).await
     }
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {

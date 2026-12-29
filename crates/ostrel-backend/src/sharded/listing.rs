@@ -21,11 +21,22 @@ pub(crate) fn answered<T>(
     answers: Vec<Result<Fetched<T>, BackendError>>,
     home: ShardIndex,
 ) -> Result<Answered<T>> {
-    let _ = home;
-    let fetched = answers.into_iter().collect::<Result<Vec<_>>>()?;
+    let mut fetched = Vec::with_capacity(answers.len());
+    let mut unanswered = Vec::new();
+    for (index, answer) in (0_u16..).zip(answers) {
+        match answer {
+            Ok(shard) => fetched.push(shard),
+            Err(BackendError::NotExecuted { .. } | BackendError::Ambiguous { .. })
+                if ShardIndex::new(index) != home =>
+            {
+                unanswered.push(ShardIndex::new(index));
+            }
+            Err(error) => return Err(error),
+        }
+    }
     Ok(Answered {
         fetched,
-        unanswered: Vec::new(),
+        unanswered,
     })
 }
 
