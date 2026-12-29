@@ -75,6 +75,9 @@ CREATE TABLE IF NOT EXISTS {schema}.calls (
     completed_at bigint,
     result_dropped boolean NOT NULL DEFAULT false
 );
+-- The calls a claim must serialise on their group for: those of an op that carry a group limit and have not ended.
+CREATE INDEX IF NOT EXISTS calls_limited_by_op ON {schema}.calls (op)
+    WHERE state <> 'COMPLETED' AND (group_limit_default IS NOT NULL OR cardinality(group_limit_groups) > 0);
 CREATE INDEX IF NOT EXISTS calls_by_op ON {schema}.calls (op) WHERE state <> 'COMPLETED';
 -- The listing of calls reads the ids in byte order, which the primary key's collation does not give.
 CREATE INDEX IF NOT EXISTS calls_by_id_bytes ON {schema}.calls (call_id COLLATE "C");

@@ -31,15 +31,20 @@ LANGUAGE sql STABLE AS $$
     WHERE a.op = p_op AND a.grp = p_group AND a.ended_at IS NULL AND a.lease_expires_at > p_now
 $$;
 
--- Whether the policy of the call leaves a group room for one more attempt of its op: the group's own limit, else
--- the default one, and none at all if the call names neither.
+-- The limit the policy of the call puts on a group: the group's own, else the default one, and none if the call names
+-- neither.
+CREATE OR REPLACE FUNCTION {schema}.group_limit_of(p_call {schema}.calls, p_group text) RETURNS bigint
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN array_position(p_call.group_limit_groups, p_group) IS NULL THEN p_call.group_limit_default
+                ELSE p_call.group_limit_values[array_position(p_call.group_limit_groups, p_group)] END
+$$;
+
+-- Whether the policy of the call leaves a group room for one more attempt of its op.
 CREATE OR REPLACE FUNCTION {schema}.group_has_room(p_call {schema}.calls, p_group text, p_now bigint) RETURNS boolean
 LANGUAGE plpgsql STABLE AS $$
 DECLARE
-    v_index integer := array_position(p_call.group_limit_groups, p_group);
-    v_limit bigint;
+    v_limit bigint := {schema}.group_limit_of(p_call, p_group);
 BEGIN
-    v_limit := CASE WHEN v_index IS NULL THEN p_call.group_limit_default ELSE p_call.group_limit_values[v_index] END;
     RETURN v_limit IS NULL OR {schema}.group_running_attempts(p_call.op, p_group, p_now) < v_limit;
 END
 $$;
@@ -234,6 +239,9 @@ DECLARE
     v_cont jsonb;
     v_bad boolean := false;
     v_ops text[];
+    v_probed text[];
+    v_limited boolean;
+    v_locked boolean := false;
     v_count integer;
     v_slots integer;
     v_i integer;
@@ -319,6 +327,12 @@ BEGIN
         RETURN;
     END IF;
 
+    SELECT r.ops INTO v_probed FROM {schema}.registrations r WHERE r.reg_id = p_reg_id;
+    SELECT EXISTS (
+        SELECT FROM {schema}.calls c
+        WHERE c.op = ANY (coalesce(v_probed, '{}')) AND c.state <> 'COMPLETED'
+          AND (c.group_limit_default IS NOT NULL OR cardinality(c.group_limit_groups) > 0)
+    ) INTO v_limited;
     SELECT * INTO v_reg FROM {schema}.registrations WHERE reg_id = p_reg_id FOR UPDATE;
     IF FOUND AND v_reg.session_id = p_session AND v_reg.expires_at > v_now THEN
         SELECT array_agg(o ORDER BY o) INTO v_ops FROM unnest(v_reg.ops) AS o;
@@ -353,7 +367,10 @@ BEGIN
                 END IF;
             END LOOP;
         END IF;
-        PERFORM {schema}.lock_groups(v_ops, v_reg.grp);
+        v_locked := v_limited OR NOT (v_reg.ops <@ coalesce(v_probed, '{}'));
+        IF v_locked THEN
+            PERFORM {schema}.lock_groups(v_ops, v_reg.grp);
+        END IF;
 
         LOOP
             EXIT WHEN cardinality(v_claimed_calls) >= p_max;
@@ -413,7 +430,8 @@ BEGIN
                 v_gone := false;
                 IF v_takeable THEN
                     SELECT * INTO v_call FROM {schema}.calls WHERE call_id = v_row.call_id;
-                    v_takeable := {schema}.group_has_room(v_call, v_reg.grp, v_now);
+                    v_takeable := (v_locked OR {schema}.group_limit_of(v_call, v_reg.grp) IS NULL)
+                        AND {schema}.group_has_room(v_call, v_reg.grp, v_now);
                 END IF;
                 IF v_takeable THEN
                     SELECT * INTO v_call FROM {schema}.calls WHERE call_id = v_row.call_id FOR UPDATE SKIP LOCKED;
@@ -567,7 +585,9 @@ BEGIN
             NULL::text, NULL::text, NULL::text, NULL::integer, NULL::bigint, NULL::bytea, NULL::text, NULL::bytea;
         RETURN;
     END IF;
-    PERFORM {schema}.lock_groups(ARRAY[v_call.op], p_group);
+    IF {schema}.group_limit_of(v_call, p_group) IS NOT NULL THEN
+        PERFORM {schema}.lock_groups(ARRAY[v_call.op], p_group);
+    END IF;
     SELECT * INTO v_unicast FROM {schema}.call_branches WHERE call_id = p_call_id AND branch = '';
     IF NOT FOUND OR v_now >= v_call.deadline THEN
         RETURN QUERY SELECT 'dispatched'::text, 'call_not_admitted'::text, 'stale'::text, NULL::text, NULL::text,

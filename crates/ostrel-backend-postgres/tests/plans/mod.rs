@@ -169,3 +169,38 @@ async fn the_quota_sweep_reads_the_slots_oldest_first_from_an_index_without_a_so
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn the_probe_for_a_limited_call_reads_only_the_limited_calls_of_the_op_from_a_partial_index()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    fill(&rig).await?;
+    let admin = rig.connection().await?;
+    admin
+        .client
+        .batch_execute(&format!(
+            "UPDATE \"{s}\".calls SET group_limit_default = 1 WHERE call_id = 'c_7'; ANALYZE \"{s}\".calls",
+            s = rig.schema
+        ))
+        .await?;
+    let query = between(
+        CLAIM_SQL,
+        "SELECT EXISTS (\n        ",
+        "\n    ) INTO v_limited",
+        &rig.schema,
+    )?
+    .replace("coalesce(v_probed, '{}')", "$1");
+
+    let planned = plan(
+        &rig,
+        &format!("PREPARE probe(text[]) AS SELECT EXISTS ({query})"),
+        "EXECUTE probe(ARRAY['x'])",
+    )
+    .await?;
+
+    assert!(
+        planned.contains("calls_limited_by_op") && !planned.contains("Seq Scan"),
+        "{planned}"
+    );
+    Ok(())
+}
