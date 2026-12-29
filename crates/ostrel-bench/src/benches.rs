@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ostrel_bench::added_latency::{UNARY_IN_FLIGHT, names};
+use ostrel_bench::command_lines::command_lines;
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::ticks_per_second;
 use ostrel_bench::per_call::node_cpu_line;
@@ -327,7 +328,7 @@ async fn calls_in_flight(
         )?;
     }
     if let (Some(before), Some(after)) = (counters_before, rig.redis_command_stats().await?) {
-        report_commands(&before, &after, storm_took)?;
+        report_commands(limit, &before, &after, storm_took)?;
     }
     if let (Some(before), Some(after)) = (dispatches_before, dispatches_of(rig).await?) {
         report_dispatches(&format!("{limit} in flight"), before, after)?;
@@ -522,30 +523,18 @@ fn report_saturation(
     Ok(())
 }
 
-/// What Redis ran while the calls were in flight, printed beside the table: the scripts it ran per second and the
-/// time they took in all, as a share of the run.
+/// What Redis ran while `in_flight` calls were in flight, printed beside the table: the scripts it ran per second and
+/// the time they took in all, as a share of the run.
 fn report_commands(
+    in_flight: usize,
     before: &CommandStats,
     after: &CommandStats,
     took: Duration,
 ) -> Result<(), BenchError> {
     let between = after.since(before)?;
     let mut out = std::io::stdout();
-    for command in ["evalsha", "eval", "publish"] {
-        let stat = between.get(command);
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "counts far below 2^52 are exact as floats"
-        )]
-        let (per_second, busy) = (
-            stat.calls as f64 / took.as_secs_f64(),
-            stat.usec as f64 / 1e6 / took.as_secs_f64() * 100.0,
-        );
-        writeln!(
-            out,
-            "redis during 64 in flight: {command} {} calls, {per_second:.0}/s, {} us in all ({busy:.1}% of the run)",
-            stat.calls, stat.usec
-        )?;
+    for line in command_lines(in_flight, &between, took) {
+        writeln!(out, "{line}")?;
     }
     Ok(())
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::command_stats::CommandStats;
 
 /// One line per command of the window `between`, naming the number of calls in flight it covers.
-pub fn command_lines(_in_flight: usize, between: &CommandStats, took: Duration) -> Vec<String> {
+pub fn command_lines(in_flight: usize, between: &CommandStats, took: Duration) -> Vec<String> {
     ["evalsha", "eval", "publish"]
         .into_iter()
         .map(|command| {
@@ -19,7 +19,7 @@ pub fn command_lines(_in_flight: usize, between: &CommandStats, took: Duration) 
                 stat.usec as f64 / 1e6 / took.as_secs_f64() * 100.0,
             );
             format!(
-                "redis during 64 in flight: {command} {} calls, {per_second:.0}/s, {} us in all ({busy:.1}% of the run)",
+                "redis during {in_flight} in flight: {command} {} calls, {per_second:.0}/s, {} us in all ({busy:.1}% of the run)",
                 stat.calls, stat.usec
             )
         })
