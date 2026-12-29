@@ -168,6 +168,9 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         expect_seq: Seq,
         ops: &BTreeSet<OpId>,
     ) -> Result<ContractDeletion> {
+        if let Some(hold) = self.faults.contract_deletion_hold() {
+            hold.pass().await;
+        }
         self.deliver(|| self.inner.delete_contract(package, expect_seq, ops))
             .await
     }
