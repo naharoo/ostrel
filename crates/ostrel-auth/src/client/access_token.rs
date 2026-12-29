@@ -3,12 +3,15 @@ use std::time::{Duration, SystemTime};
 
 use ostrel_config::ClientAuthConfig;
 use serde_json::{Map, Value, json};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::random::RandomSource;
 use super::registry::{ClientLookupError, ClientRegistry, RegisteredClient};
 use super::signing_keys::{SigningKeySet, TokenSigningAlgorithm};
 use crate::cel::ClientIdentity;
 use crate::jwt::{ClaimError, ClaimRules, JwsError, UnverifiedJws, encode};
+use crate::verified_cache::VerifiedCache;
 
 /// The `typ` of issued access tokens (RFC 9068).
 const ACCESS_TOKEN_TYPE: &str = "at+jwt";
@@ -39,6 +42,9 @@ pub enum AccessTokenSettingsError {
 pub struct AccessTokens {
     settings: AccessTokenSettings,
     keys: SigningKeySet,
+    verified: VerifiedCache<(String, SystemTime)>,
+    #[cfg(test)]
+    signature_checks: AtomicUsize,
 }
 
 /// A bearer access token. Its `Debug` output is redacted.
@@ -120,7 +126,27 @@ impl AccessTokenSettings {
 
 impl AccessTokens {
     pub fn new(settings: AccessTokenSettings, keys: SigningKeySet) -> Self {
-        Self { settings, keys }
+        Self {
+            settings,
+            keys,
+            verified: VerifiedCache::new(0),
+            #[cfg(test)]
+            signature_checks: AtomicUsize::new(0),
+        }
+    }
+
+    /// Keeps the tokens whose signature verified, at most `capacity` of them and each no longer than its expiry,
+    /// so that a token presented again is not verified again. The keys never change while the tokens live, so a
+    /// rotation of them is a new set of tokens and an empty cache.
+    #[must_use]
+    pub fn with_verified_cache(mut self, capacity: usize) -> Self {
+        self.verified = VerifiedCache::new(capacity);
+        self
+    }
+
+    #[cfg(test)]
+    fn signature_checks(&self) -> usize {
+        self.signature_checks.load(Ordering::SeqCst)
     }
 
     /// The JWKS document of the signing keys.
@@ -223,6 +249,8 @@ impl AccessTokens {
         token: &str,
         now: SystemTime,
     ) -> Result<(String, SystemTime), AccessTokenError> {
+        #[cfg(test)]
+        self.signature_checks.fetch_add(1, Ordering::SeqCst);
         let verified = UnverifiedJws::parse(token)?.verify(
             &[
                 TokenSigningAlgorithm::EdDsa.jws(),
