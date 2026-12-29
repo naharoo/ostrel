@@ -240,3 +240,37 @@ async fn what_the_router_reclaimed_is_counted_once_however_often_it_is_published
 
     assert_eq!(counted(), "0");
 }
+
+const GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_shard_is_asked_before_any_answer_is_waited_for() {
+    let (view, router) = view_of(3);
+    let (metrics, _node) = metrics();
+    let holds: Vec<_> = (0..3)
+        .map(|shard| {
+            router
+                .shard(ShardIndex::new(shard))
+                .unwrap()
+                .faults()
+                .hold_calls()
+        })
+        .collect();
+
+    let probing = view.probe(&metrics);
+    let arrivals = async {
+        for hold in &holds {
+            hold.until_calls(1).await;
+        }
+    };
+    let arrived = tokio::select! {
+        () = arrivals => true,
+        _gave_up = tokio::time::sleep(GRACE) => false,
+        _answered = probing => false,
+    };
+    assert!(
+        arrived,
+        "the shards that reached their gate: {:?}",
+        holds.iter().map(|hold| hold.calls()).collect::<Vec<_>>()
+    );
+}
