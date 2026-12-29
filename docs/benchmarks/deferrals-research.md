@@ -214,3 +214,14 @@ Verdicts:
 
 - **#146, the bimodality: not reproduced.** Fifteen runs show one mode on each shard count; the rate varies by at most 10 % within a count (the lowest run at one shard, 1 150 calls/s, has the same hit rate as the others), and the hit rate is stable to a point within a count. The one fast run of the earlier round is unexplained. The best two hypotheses, each with what decides it: (a) a fast run is one where the Responder's seat held credits the claim loop had not promised, which a counter in `LocalSeats::reserve` of why it refused (no seat for the op, no room, no credit) would show per run; (b) a run whose node started on a quiet host with its claim loop late, which the start order in the log of a run would show. Neither was built; the cause is **not named**.
 - **`promise_all` blocking the fast path: still not isolated.** The hit rate depends on the load (20.6 % at one in flight, 2.6 % at 64 on one shard) and on the shards (1-2 % at four), which fits the credits being promised to a waiting claim while the call arrives, but the seat refuses for three reasons and the harness cannot say which. The counter of (a) is the decider.
+
+### The verified-token cache
+
+The unary call at 64 in flight, `hub` build against the build with the cache, five alternating rounds, node on CPUs 0-1 (median [min-max]):
+
+| | node CPU per call | calls per second |
+|---|---|---|
+| before | 884 [875-905] us | 1 240 [1 128-1 248] |
+| after | 642 [624-654] us | 1 426 [1 400-1 436] |
+
+-27 % of the node's CPU per call, against the 14-19 % the profile named for the verification; the rest is the allocation and parsing of the JWS that a hit no longer does.
