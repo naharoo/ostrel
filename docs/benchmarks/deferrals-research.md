@@ -135,8 +135,8 @@ Ranked cost of the node's CPU (profile, 64 in flight): Redis client 33 %, JWT ve
 | sequential 3xN steps explain the added claim time | confirmed (0.21-0.25 ms per added script, scripts 11.6, 25.3, 37.7) |
 | anchor and credit scripts add a second share | confirmed (about 3 ms at four shards) |
 | `members` / `renew` serial | refuted for `members` (started in parallel); `renew` not seen in a lone call |
-| `promise_all` blocks the fast path | unmeasured (needs a forced fast path) |
-| fast / slow bimodality (#146) | unmeasured (8 runs of 256 all slow; one fast run seen, not explained) |
+| `promise_all` blocks the fast path | not isolated (the weight cannot force it with one group; a refusal counter decides) |
+| fast / slow bimodality (#146) | not reproduced (15 runs, one mode per shard count) |
 | held calls cost the node (item 5) | confirmed, superlinear (x2 at 1k, x4.5 at 8k, x37 at 20k) |
 | `pool_size` 16 is too high | confirmed at 64 in flight (+18 % calls/s at 1-4) |
 | JWT verification per call (not a suspicion before the profile) | 14-19 % of the node's CPU |
@@ -151,3 +151,66 @@ Recommended fixes, each a candidate deferral for the orchestrator:
 6. A bench that forces the fast path and one that logs each run's hit rate, to settle `promise_all` and the bimodality.
 
 ADRs the numbers reopen: none of 0813 and 0815 is shown wrong, because no regression of master against M3 exists to explain; fixes 1 and 2 would change the claim path of ADRs 1510 and 1512 and need the orchestrator's decision. (The content of 0813 and 0815 was not re-read here, so this is a statement about the numbers, not about those texts.)
+
+## Fixes tried
+
+Each fix was built test first on the same rig and measured against the tree before it: five alternating rounds a side, median [min-max]. The binaries are built with the release profile of this round.
+
+### Claim on the shard of the claim id first (fix 1): built, measured, not kept
+
+The design asked the shard of the claim id first and, when it held nothing, asked the others together with a read-only `may_claim` script, then claimed only on the shards that might hold an invocation. A red test pinned that the steps of an empty claim that wait on one another do not grow with the shards (`[(2, 6), (4, 12), (8, 24)]` before); the full catalogue passed unmodified on one, two and four shards on the memory, Redis and Valkey Backends, with divergent clocks.
+
+A lone call (one in flight, 1 000 calls a run):
+
+| shards | p50 before | p50 after | p99 before | p99 after | fast-path hit rate before | after |
+|---|---|---|---|---|---|---|
+| 1 | 2.35 [2.24-2.38] ms | 2.32 [2.26-2.38] ms | 3.31 [3.28-3.98] ms | 3.41 [3.16-3.52] ms | 20.5-20.6 % | 20.5-20.6 % |
+| 2 | 6.29 [6.20-6.40] ms | 6.44 [6.27-6.61] ms | 10.33 [9.21-10.62] ms | 10.42 [10.16-11.04] ms | 12.0-15.1 % | 0.9-1.4 % |
+| 4 | 7.37 [7.03-7.47] ms | 7.58 [7.32-7.78] ms | 11.07 [10.65-11.84] ms | 12.32 [11.44-13.58] ms | 1.1-1.9 % | 2.1-4.0 % |
+
+Scripts for 500 lone calls (step log): at two shards 4 800 before and 5 700 after (1 288 `may_claim`); at four shards 7 500 before and 8 300 after (3 141 `may_claim`). The `claim` script itself fell only from 2 441 to 2 790 (two shards, more) and from 4 252 to 3 881 (four shards).
+
+Verdict: **refuted as the lever.** The empty claims counted in the earlier profile are mostly not on the path of the call: they are the claim loop of the Responder's Session retrying while nothing is queued, so cutting the steps of one empty claim did not cut the latency of a call, and the probe added about six scripts a call. The p50 of two and four shards moved by +2 % and +3 %, inside the ranges; the p99 at four shards rose by 11 %; the hit rate at two shards fell from 12-15 % to about 1 %. The goal of the fix (lone-call p50 and p99 down on two and four shards, one shard no slower) was not met, so the router, the probe and the test were reverted and the `StepTape` seam of the faulty Backend stays, with its tests, for the next attempt. The sequential-steps verdict above stays "confirmed" as an arithmetic of the scripts of a call, and is **not** a cause of the latency.
+
+What would decide where the added milliseconds of a sharded lone call are: the step log carries the start of every script, so grouping the scripts of one call by call id (the claim id of the claim that took it) would put the critical path of one call in a list; the log does not carry the call id yet.
+
+### Hub subscriptions by channel (fix 3): built, gain within the noise
+
+Node CPU per call of 4 000 calls at 64 in flight with K calls held open (five alternating rounds):
+
+| held K | before | after |
+|---|---|---|
+| 1 | 972 [935-975] us | 917 [912-937] us |
+| 1 000 | 1 835 [1 812-1 950] us | 1 800 [1 762-1 840] us |
+| 8 000 | 4 027 [3 865-4 360] us | 3 807 [3 600-4 045] us |
+| 20 000 | 36 240 [31 967-39 630] us | 34 252 [32 357-41 270] us |
+
+Verdict: **the walk was not the cause of the superlinear held-call cost.** The red test pinned the index (a publish examines 1 subscription with 1 000 open, 1 000 before) and it is kept, but the measured gain is at most 6 %, inside the ranges at 1 000 and 20 000. The cost still doubles at 1 000 held, grows 4.2 times at 8 000 and 37 times at 20 000, with the system share up at 20 000 and the node 1.7 GiB resident. The two hypotheses left: the per-connection memory and wake cost of 20 000 open streams (memory per held connection grows from 33 KiB at 1 000 to 79 KiB at 20 000), and the cost of the Redis pub/sub connection that carries the channels (1 437 channels for 8 000 held). What would decide them: a profile of the node at 8 000 and 20 000 held (`--profile`), whose frames show the share of the stream tasks, the allocator and the pub/sub reader.
+
+### Default `pool_size` of 4 (fix 5): built
+
+The matrix above is the evidence; the default of `backend.redis.pool_size` is 4, the spec, guide and skill say so, and the advice of keeping `admission_max_in_flight` under the pool is for Postgres only. A test pins the default.
+
+### Fast path (fix 6): the harness, and what it showed
+
+`OSTREL_BENCH_LOCAL_GROUP_WEIGHT` was built to force the fast path through `housekeeping.local_group_weight` and was reverted: the rig has one group, and the weight only reweights the draw between groups, so the hit rate did not move (one shard 20.6 % with and without, four shards 1.2-2.1 % against 1.1-1.9 %; ten runs each). The hit rate of each run was already printed beside the table, and it is what the runs below list.
+
+Lone calls, hit rate and p50 of each of five runs:
+
+| shards | hit rate | p50 ms |
+|---|---|---|
+| 1 | 20.6, 20.6, 20.6, 20.6, 20.6 % | 2.77, 2.56, 2.55, 2.46, 2.63 |
+| 4 | 1.2, 1.7, 1.5, 1.1, 1.9 % | 8.26, 8.19, 8.19, 8.14, 8.27 |
+
+Calls a second and hit rate at 64 in flight, five runs each:
+
+| shards | calls/s | hit rate |
+|---|---|---|
+| 1 | 1 268, 1 253, 1 282, 1 150, 1 261 | 2.6, 2.6, 3.0, 2.5, 3.1 % |
+| 2 | 1 409, 1 384, 1 408, 1 396, 1 379 | 0.9, 0.4, 0.7, 0.8, 0.9 % |
+| 4 | 1 221, 1 241, 1 176, 1 206, 1 229 | 1.0, 0.7, 0.4, 0.7, 0.4 % |
+
+Verdicts:
+
+- **#146, the bimodality: not reproduced.** Fifteen runs show one mode on each shard count; the rate varies by at most 10 % within a count (the lowest run at one shard, 1 150 calls/s, has the same hit rate as the others), and the hit rate is stable to a point within a count. The one fast run of the earlier round is unexplained. The best two hypotheses, each with what decides it: (a) a fast run is one where the Responder's seat held credits the claim loop had not promised, which a counter in `LocalSeats::reserve` of why it refused (no seat for the op, no room, no credit) would show per run; (b) a run whose node started on a quiet host with its claim loop late, which the start order in the log of a run would show. Neither was built; the cause is **not named**.
+- **`promise_all` blocking the fast path: still not isolated.** The hit rate depends on the load (20.6 % at one in flight, 2.6 % at 64 on one shard) and on the shards (1-2 % at four), which fits the credits being promised to a waiting claim while the call arrives, but the seat refuses for three reasons and the harness cannot say which. The counter of (a) is the decider.
