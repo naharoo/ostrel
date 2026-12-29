@@ -440,7 +440,7 @@ fn control_auth(
     Ok(Some(
         ControlAuth::new(
             TokenIssuers::new(issuers, cel, refresh)?
-                .with_verified_cache(verified_cache_capacity(config)),
+                .with_verified_cache(crate::node::auth::verified_cache_entries(config)),
             &control.roles,
             cel,
         )
@@ -458,12 +458,8 @@ fn user_tokens(
     let issuers = trusted_issuers(&user.issuers, &user.jwks)?;
     Ok(Some(
         TokenIssuers::new(issuers, cel, refresh_policy(&user.jwks)?)?
-            .with_verified_cache(verified_cache_capacity(config)),
+            .with_verified_cache(crate::node::auth::verified_cache_entries(config)),
     ))
-}
-
-fn verified_cache_capacity(config: &ClusterConfig) -> usize {
-    usize::try_from(config.auth.token_cache.capacity).unwrap_or(usize::MAX)
 }
 
 /// Pairs every configured issuer with the fetcher of its key set. Building a fetcher fetches nothing.

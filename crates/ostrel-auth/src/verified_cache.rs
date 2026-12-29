@@ -78,6 +78,8 @@ impl<V: Clone> VerifiedCache<V> {
         state.clock += 1;
         let used = state.clock;
         if !state.entries.contains_key(&key) && state.entries.len() >= self.capacity {
+            // Only tokens that verified are inserted, so the entries scanned here number at most `capacity`, which
+            // validation bounds.
             let oldest = state
                 .entries
                 .iter()

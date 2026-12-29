@@ -49,6 +49,12 @@ impl ClientAuthentication {
     }
 }
 
+/// How many tokens a node keeps. Validation caps the setting far below any `usize`, so the fallback to a cache
+/// that keeps nothing is never taken.
+pub fn verified_cache_entries(config: &ClusterConfig) -> usize {
+    usize::try_from(config.auth.token_cache.capacity).unwrap_or_default()
+}
+
 /// Reads the signing keys and the client registry, which is what makes a node able to issue and validate
 /// access tokens. A cluster that configured no client auth gets none, and its Listeners accept no Client. Its
 /// token limits tell `throttled` of each request they refuse.
@@ -85,9 +91,8 @@ pub fn client_auth(
         auth: Arc::new(
             ClientAuth::new(
                 registry,
-                AccessTokens::new(settings, keys).with_verified_cache(
-                    usize::try_from(config.auth.token_cache.capacity).unwrap_or(usize::MAX),
-                ),
+                AccessTokens::new(settings, keys)
+                    .with_verified_cache(verified_cache_entries(config)),
                 federation,
             )
             .with_private_key_jwt(private_key_jwt),
