@@ -1,6 +1,6 @@
 # 1316. Locks are taken in one written order, and a claim never waits for a call row
 
-- Status: Accepted. Amended by [1328](1328-the-windows-between-a-read-and-the-write-after-it-are-closed-by-the-time-of-the-write-a-sweep-margin-a-wider-floor-and-a-wake-from-the-claim-that-held-the-row.md) and [1329](1329-the-group-lock-is-taken-only-where-a-limit-can-be-in-play-and-a-claim-that-took-none-leaves-a-limited-call-for-the-next.md)
+- Status: Accepted. Amended by [1328](1328-the-windows-between-a-read-and-the-write-after-it-are-closed-by-the-time-of-the-write-a-sweep-margin-a-wider-floor-and-a-wake-from-the-claim-that-held-the-row.md) and [1329](1329-the-group-lock-is-taken-only-where-a-limit-can-be-in-play-and-a-claim-that-took-none-leaves-a-limited-call-for-the-next.md) and [1330](1330-a-heartbeat-batch-locks-the-call-rows-only-of-the-calls-it-reports-for-and-the-attempt-rows-of-all-in-one-sorted-order.md)
 - Date: 2026-12-24
 
 ## Context

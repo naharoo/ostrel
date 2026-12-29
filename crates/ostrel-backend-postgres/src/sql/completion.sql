@@ -1274,6 +1274,13 @@ $$;
 -- Renews the leases of attempts and records the progress they report. One row for each entry in the order given: its
 -- state, and for a stopping attempt the reason it stops; or the position of the entry whose lease reaches beyond the
 -- time range.
+--
+-- The call rows are locked only of the calls an entry reports for or that the batch names twice, in the order of
+-- their ids, so that a batch that only renews leases does not make a claim pass a call over. The attempt rows
+-- follow in the order of their call, branch and attempt. Every other writer of an attempt row holds the call row
+-- of that attempt and no other call's attempt, and takes the attempt row before the expiry entries of the attempt
+-- as this batch does; the batch holds at most one attempt of a call whose row it does not hold, so none waits for
+-- a row the other holds.
 CREATE OR REPLACE FUNCTION {schema}.progress_attempts(
     p_call_ids text[], p_branches text[], p_attempts integer[], p_sessions text[], p_nodes text[], p_ttls bigint[],
     p_reported boolean[], p_percents integer[], p_messages text[], p_report_ids text[]
@@ -1296,7 +1303,14 @@ BEGIN
             RETURN;
         END IF;
     END LOOP;
-    PERFORM 1 FROM {schema}.calls WHERE call_id = ANY (p_call_ids) ORDER BY call_id FOR UPDATE;
+    PERFORM 1 FROM {schema}.calls WHERE call_id IN (
+        SELECT e.call_id FROM unnest(p_call_ids, p_reported) AS e (call_id, reported)
+        GROUP BY e.call_id HAVING bool_or(e.reported) OR count(*) > 1
+    ) ORDER BY call_id FOR UPDATE;
+    PERFORM 1 FROM {schema}.attempts a
+    JOIN unnest(p_call_ids, p_branches, p_attempts) AS e (call_id, branch, attempt)
+        ON a.call_id = e.call_id AND a.branch = e.branch AND a.attempt = e.attempt
+    WHERE a.ended_at IS NULL ORDER BY a.call_id, a.branch, a.attempt FOR UPDATE OF a;
     FOR v_index IN 1 .. coalesce(cardinality(p_call_ids), 0) LOOP
         SELECT * INTO v_call FROM {schema}.calls
         WHERE call_id = p_call_ids[v_index] AND (expires_at IS NULL OR expires_at > v_now);
