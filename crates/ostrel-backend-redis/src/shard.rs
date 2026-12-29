@@ -423,6 +423,14 @@ impl ShardableBackend for RedisBackend {
         }
     }
 
+    async fn may_claim(&self, c: &ClaimRequest) -> Result<bool> {
+        let args = ScriptArgs::new().text(c.reg_id).text(&c.session_id);
+        let mut reply = self.step(ScriptName::MayClaim, args).await?;
+        let may = reply.number::<u8>()? == 1;
+        reply.finish()?;
+        Ok(may)
+    }
+
     async fn replay_claim(&self, c: &ClaimRequest) -> Result<Option<Claimed>> {
         let claiming = Claiming::new(c)?;
         let reply = self
