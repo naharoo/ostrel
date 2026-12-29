@@ -38,29 +38,69 @@ struct NavItem {
 }
 
 struct NavBadge {
-    number: u64,
+    text: String,
     title: String,
 }
 
 /// What the rail's badges and the problem pill are told from, which the counts and the ops answer.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+///
+/// A badge whose read failed is `None`, which is unknown and never zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Badges {
-    pub(super) queued: u64,
-    pub(super) invalid_ops: u64,
-    pub(super) groups_out_of_credit: u64,
+    pub(super) queued: Option<u64>,
+    pub(super) invalid_ops: Option<u64>,
+    pub(super) groups_out_of_credit: Option<u64>,
+}
+
+impl Default for Badges {
+    /// The badges of a page that read nothing: none is shown.
+    fn default() -> Self {
+        Self {
+            queued: Some(0),
+            invalid_ops: Some(0),
+            groups_out_of_credit: Some(0),
+        }
+    }
 }
 
 impl Badges {
     fn problems(self) -> u64 {
-        self.invalid_ops + self.groups_out_of_credit
+        self.invalid_ops.unwrap_or(0) + self.groups_out_of_credit.unwrap_or(0)
+    }
+
+    fn unknown(self) -> bool {
+        self.queued.is_none() || self.invalid_ops.is_none() || self.groups_out_of_credit.is_none()
+    }
+
+    fn pill(self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.problems() > 0 {
+            parts.push(plural(self.problems(), "problem", "problems"));
+        }
+        if self.unknown() {
+            parts.push("some reads failed".to_owned());
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
 }
 
-fn badge(number: u64, noun: impl Fn(u64) -> String) -> Option<NavBadge> {
-    (number > 0).then(|| NavBadge {
-        number,
-        title: noun(number),
-    })
+/// The badge of a count: none for zero, `?` and `unknown_title` where the count could not be read.
+fn badge(
+    number: Option<u64>,
+    noun: impl Fn(u64) -> String,
+    unknown_title: &str,
+) -> Option<NavBadge> {
+    match number {
+        Some(0) => None,
+        Some(number) => Some(NavBadge {
+            text: number.to_string(),
+            title: noun(number),
+        }),
+        None => Some(NavBadge {
+            text: "?".to_owned(),
+            title: unknown_title.to_owned(),
+        }),
+    }
 }
 
 fn plural(count: u64, one: &str, many: &str) -> String {
@@ -87,22 +127,27 @@ fn nav(current: &str, badges: Badges) -> Vec<NavGroup> {
                 item("/ui/", "Overview", "i-overview"),
                 with(
                     item("/ui/calls", "Calls", "i-calls"),
-                    badge(badges.queued, |n| format!("{n} calls queued")),
+                    badge(
+                        badges.queued,
+                        |n| format!("{n} calls queued"),
+                        "calls queued: unknown, the counts could not be read",
+                    ),
                 ),
                 with(
                     item("/ui/ops", "Ops", "i-ops"),
-                    badge(badges.invalid_ops, |n| {
-                        format!("{n} op INVALID").replace(
-                            "op INVALID",
-                            if n == 1 { "op INVALID" } else { "ops INVALID" },
-                        )
-                    }),
+                    badge(
+                        badges.invalid_ops,
+                        |n| plural(n, "op INVALID", "ops INVALID"),
+                        "ops INVALID: unknown, the ops could not be read",
+                    ),
                 ),
                 with(
                     item("/ui/registrations", "Registrations", "i-regs"),
-                    badge(badges.groups_out_of_credit, |n| {
-                        plural(n, "group out of credit", "groups out of credit")
-                    }),
+                    badge(
+                        badges.groups_out_of_credit,
+                        |n| plural(n, "group out of credit", "groups out of credit"),
+                        "groups out of credit: unknown, the counts could not be read",
+                    ),
                 ),
             ],
         },
@@ -143,7 +188,6 @@ impl Shell {
         .filter(|candidate| role.holds(*candidate))
         .map(ControlRole::name)
         .collect();
-        let problems = badges.problems();
         Self {
             subject: subject.to_owned(),
             role: role.name(),
@@ -157,7 +201,7 @@ impl Shell {
             csrf_token,
             signs_out,
             nav: nav(current, badges),
-            problems: (problems > 0).then(|| plural(problems, "problem", "problems")),
+            problems: badges.pill(),
             can_operate: role.holds(ControlRole::Operator),
             can_admin: role.holds(ControlRole::Admin),
         }
@@ -228,6 +272,10 @@ pub(super) struct OverviewPage<'a> {
     pub(super) counts: J,
     pub(super) calls: J,
     pub(super) nodes: J,
+    /// Why each read failed, or empty where it answered.
+    pub(super) counts_unread: String,
+    pub(super) calls_unread: String,
+    pub(super) nodes_unread: String,
     pub(super) attention: Vec<Attention>,
     pub(super) groups: Vec<GroupCapacity>,
     pub(super) live: bool,
@@ -316,6 +364,8 @@ pub(super) struct RegistrationsPage<'a> {
     pub(super) shell: Shell,
     pub(super) data: J,
     pub(super) groups: Vec<GroupCapacity>,
+    /// Why the counts the groups are made of could not be read, or empty.
+    pub(super) groups_unread: String,
     pub(super) pager: Pager,
 }
 

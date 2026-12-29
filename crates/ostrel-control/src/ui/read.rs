@@ -25,7 +25,19 @@ use super::{UiState, audit, form};
 pub(super) struct Chrome {
     pub(super) counts: J,
     pub(super) ops: J,
+    /// Why the counts could not be read, or empty where they were.
+    pub(super) counts_unread: String,
+    pub(super) ops_unread: String,
     pub(super) badges: Badges,
+}
+
+/// Why a read failed, or empty where it answered.
+fn unread(answer: &Answer) -> String {
+    if answer.is_ok() {
+        String::new()
+    } else {
+        answer.detail()
+    }
 }
 
 impl UiState {
@@ -80,24 +92,30 @@ impl UiState {
     pub(super) async fn chrome(&self, signed: &Signed, request: &Via) -> Chrome {
         let counts = self.get(signed, request, "/api/v1/counts").await;
         let ops = self.get_whole(signed, request, "/api/v1/ops").await;
+        let (counts_unread, ops_unread) = (unread(&counts), unread(&ops));
         let (counts, ops) = (counts.j(), ops.j());
+        let counted = |count: usize| u64::try_from(count).unwrap_or(0);
         let badges = Badges {
-            queued: u64::try_from(counts.at("totals").n("queueDepth")).unwrap_or(0),
-            invalid_ops: u64::try_from(
-                ops.list("items").iter().filter(|op| !op.b("valid")).count(),
-            )
-            .unwrap_or(0),
-            groups_out_of_credit: u64::try_from(
-                groups_of(&counts)
-                    .iter()
-                    .filter(|g| g.free == 0 && g.registrations > 0)
-                    .count(),
-            )
-            .unwrap_or(0),
+            queued: counts_unread
+                .is_empty()
+                .then(|| u64::try_from(counts.at("totals").n("queueDepth")).unwrap_or(0)),
+            invalid_ops: ops_unread
+                .is_empty()
+                .then(|| counted(ops.list("items").iter().filter(|op| !op.b("valid")).count())),
+            groups_out_of_credit: counts_unread.is_empty().then(|| {
+                counted(
+                    groups_of(&counts)
+                        .iter()
+                        .filter(|g| g.free == 0 && g.registrations > 0)
+                        .count(),
+                )
+            }),
         };
         Chrome {
             counts,
             ops,
+            counts_unread,
+            ops_unread,
             badges,
         }
     }
@@ -216,14 +234,28 @@ pub(super) async fn overview(state: UiState, request: Request) -> Response {
     let chrome = state.chrome(&signed, &via).await;
     let calls = state
         .get(&signed, &via, "/api/v1/calls?state=NON_TERMINAL&limit=8")
-        .await
-        .j();
-    let nodes = state
-        .get(&signed, &via, "/api/v1/nodes?limit=100")
-        .await
-        .j();
+        .await;
+    let nodes = state.get(&signed, &via, "/api/v1/nodes?limit=100").await;
+    let (calls_unread, nodes_unread) = (unread(&calls), unread(&nodes));
+    let (calls, nodes) = (calls.j(), nodes.j());
     let groups = groups_of(&chrome.counts);
     let mut attention = Vec::new();
+    for (subject, why) in [
+        ("Counts", &chrome.counts_unread),
+        ("Ops", &chrome.ops_unread),
+        ("Calls", &calls_unread),
+        ("Nodes", &nodes_unread),
+    ] {
+        if !why.is_empty() {
+            attention.push(Attention {
+                tone: "bad",
+                subject: subject.to_owned(),
+                href: String::new(),
+                is_op: false,
+                text: format!("could not be read: {why}"),
+            });
+        }
+    }
     for group in groups.iter().filter(|g| g.free == 0 && g.registrations > 0) {
         attention.push(Attention {
             tone: "bad",
@@ -275,8 +307,11 @@ pub(super) async fn overview(state: UiState, request: Request) -> Response {
         cluster: &state.cluster,
         shell: state.shell_of(&signed, "/ui/", chrome.badges),
         counts: chrome.counts,
+        counts_unread: chrome.counts_unread,
         calls,
+        calls_unread,
         nodes,
+        nodes_unread,
         attention,
         groups,
         live: true,
@@ -500,6 +535,7 @@ pub(super) async fn registrations(state: UiState, request: Request) -> Response 
         cluster: &state.cluster,
         shell: state.shell_of(&signed, "/ui/registrations", chrome.badges),
         groups: groups_of(&chrome.counts),
+        groups_unread: chrome.counts_unread,
         pager: pager_of(&request, &data, "/ui/registrations"),
         data,
     };

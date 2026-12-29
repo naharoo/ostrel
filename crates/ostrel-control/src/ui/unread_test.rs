@@ -340,3 +340,34 @@ async fn the_problem_pill_never_counts_an_unread_read_as_no_problem() {
     assert!(body.contains("env-pill"), "{body}");
     assert!(body.contains("some reads failed"), "{body}");
 }
+
+#[tokio::test]
+async fn the_registrations_page_says_its_groups_could_not_be_read_instead_of_listing_none() {
+    let mut rig = rig().await;
+    rig.counts.set(true);
+
+    let body = rig.get("/ui/registrations").await;
+
+    let groups = panel_of(&body, "p-groups");
+    assert!(groups.contains("callout-bad"), "{groups}");
+    assert!(groups.contains(COUNTS_WHY), "{groups}");
+    assert!(!groups.contains("<tbody></tbody>"), "{groups}");
+    assert!(
+        body.contains("orders-app"),
+        "the registrations are still listed: {body}"
+    );
+}
+
+#[tokio::test]
+async fn the_registrations_page_lists_its_groups_again_once_the_counts_answer() {
+    let mut rig = rig().await;
+    rig.counts.set(true);
+    rig.get("/ui/registrations").await;
+    rig.counts.set(false);
+
+    let body = rig.get("/ui/registrations").await;
+
+    let groups = panel_of(&body, "p-groups");
+    assert!(!groups.contains("callout-bad"), "{groups}");
+    assert!(groups.contains("blue"), "{groups}");
+}
