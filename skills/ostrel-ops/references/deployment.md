@@ -79,7 +79,7 @@ on >password ~PREFIX* &PREFIX* +@read +@write +@scripting +@pubsub +@connection 
 
 **Persistence is your choice.** The recommendation is AOF with `appendfsync everysec`. Without persistence a Redis that restarts loses every call, registration and dedup record; with it, at most what the last second held. The example Redis runs `--save "" --appendonly no`: an example, not a production Redis.
 
-**Connections.** Each node opens `backend.redis.pool_size` command connections (16) and `backend.redis.pubsub_connections` notification connections (1), and gives up on a command after `backend.redis.command_timeout` (2 s). A dropped connection is replaced on next use; a notification connection that stops answering a `PING` sent every `command_timeout` is reopened. A primary lost without closing its connections is left by each node after one `command_timeout` per connection. Size the server's `maxclients` for nodes × (`pool_size` + `pubsub_connections`).
+**Connections.** Each node opens `backend.redis.pool_size` command connections (4) and `backend.redis.pubsub_connections` notification connections (1), and gives up on a command after `backend.redis.command_timeout` (2 s). A dropped connection is replaced on next use; a notification connection that stops answering a `PING` sent every `command_timeout` is reopened. A primary lost without closing its connections is left by each node after one `command_timeout` per connection. Size the server's `maxclients` for nodes × (`pool_size` + `pubsub_connections`).
 
 **Standalone or Sentinel.** Two shapes are built and tested:
 
