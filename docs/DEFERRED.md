@@ -40,11 +40,9 @@ A reset that really replaces the nodes, run against real nodes: [#117](https://g
 
 [M12](milestones/M12.md) measured and tested the Postgres Backend without these, one issue each.
 
-The bench record: a PgBouncer deployment on AWS: [#123](https://github.com/naharoo/ostrel/issues/123). The `decomposition` benchmark on Postgres: [#124](https://github.com/naharoo/ostrel/issues/124). The `slow-backend` benchmark at `--backend-latency-ms 5` on Postgres: [#125](https://github.com/naharoo/ostrel/issues/125).
+The bench record: a PgBouncer deployment on AWS: [#123](https://github.com/naharoo/ostrel/issues/123).
 
-The adapter's windows, each the length of one transaction: a heartbeat batch's lock window passes a queued attempt over: [#129](https://github.com/naharoo/ostrel/issues/129).
-
-The rest: A Postgres primary-failover end-to-end scenario: [#127](https://github.com/naharoo/ostrel/issues/127). A Postgres restart in the middle of a call as a scenario: [#135](https://github.com/naharoo/ostrel/issues/135). No index serves the quota sweep: [#132](https://github.com/naharoo/ostrel/issues/132). The notification inbox is written three times: [#134](https://github.com/naharoo/ostrel/issues/134).
+The rest: A Postgres primary-failover end-to-end scenario: [#127](https://github.com/naharoo/ostrel/issues/127). The notification inbox is written three times: [#134](https://github.com/naharoo/ostrel/issues/134).
 
 ## More than one Backend engine thread
 
