@@ -479,6 +479,8 @@ mod routes_test;
 #[cfg(test)]
 mod session_test;
 #[cfg(test)]
+mod shards_test;
+#[cfg(test)]
 mod templates_test;
 #[cfg(test)]
 mod tokens_test;

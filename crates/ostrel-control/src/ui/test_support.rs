@@ -203,6 +203,7 @@ pub(crate) fn quiet_reads() -> crate::admin_api::AdminReads {
             })
         })
         .0,
+        shards: scripted_read(|| Ok(Vec::new())).0,
         ..unreachable_reads()
     }
 }

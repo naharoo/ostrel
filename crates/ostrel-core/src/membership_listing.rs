@@ -25,4 +25,6 @@ pub struct ShardInfo {
     pub first_slot: u16,
     pub last_slot: u16,
     pub reachable: bool,
+    /// Whether this is the home shard, which holds the contracts, the node list, the data keys and the audit.
+    pub home: bool,
 }

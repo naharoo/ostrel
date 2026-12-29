@@ -33,6 +33,7 @@ impl From<ShardInfo> for ShardBody {
             first_slot,
             last_slot,
             reachable,
+            home: _,
         } = info;
         Self {
             shard,

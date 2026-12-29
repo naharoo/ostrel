@@ -240,3 +240,18 @@ async fn what_the_router_reclaimed_is_counted_once_however_often_it_is_published
 
     assert_eq!(counted(), "0");
 }
+
+#[tokio::test]
+async fn exactly_the_home_shard_of_the_slot_map_is_marked_home() {
+    let (view, router) = view_of(3);
+    let (metrics, _node) = metrics();
+    view.probe(&metrics).await;
+
+    let home: Vec<_> = view.listing().iter().map(|shard| shard.home).collect();
+
+    let expected: Vec<_> = (0..3)
+        .map(|index| ShardIndex::new(index) == router.map().home_shard())
+        .collect();
+    assert_eq!(expected.iter().filter(|home| **home).count(), 1);
+    assert_eq!(home, expected);
+}
