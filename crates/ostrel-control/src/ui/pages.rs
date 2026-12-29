@@ -450,6 +450,10 @@ pub(super) struct NodesPage<'a> {
     pub(super) nodes: J,
     pub(super) listeners: J,
     pub(super) listeners_error: String,
+    /// The shards of a sharded Backend; empty for a Backend of one.
+    pub(super) shards: J,
+    /// Why the shards could not be listed, or empty.
+    pub(super) shards_unread: String,
 }
 
 #[derive(Template)]

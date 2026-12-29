@@ -236,8 +236,10 @@ pub(super) async fn overview(state: UiState, request: Request) -> Response {
         .get(&signed, &via, "/api/v1/calls?state=NON_TERMINAL&limit=8")
         .await;
     let nodes = state.get(&signed, &via, "/api/v1/nodes?limit=100").await;
-    let (calls_unread, nodes_unread) = (unread(&calls), unread(&nodes));
-    let (calls, nodes) = (calls.j(), nodes.j());
+    let shards = state.get(&signed, &via, "/api/v1/shards").await;
+    let (calls_unread, nodes_unread, shards_unread) =
+        (unread(&calls), unread(&nodes), unread(&shards));
+    let (calls, nodes, shards) = (calls.j(), nodes.j(), shards.j());
     let groups = groups_of(&chrome.counts);
     let mut attention = Vec::new();
     for (subject, why) in [
@@ -245,6 +247,7 @@ pub(super) async fn overview(state: UiState, request: Request) -> Response {
         ("Ops", &chrome.ops_unread),
         ("Calls", &calls_unread),
         ("Nodes", &nodes_unread),
+        ("Shards", &shards_unread),
     ] {
         if !why.is_empty() {
             attention.push(Attention {
@@ -255,6 +258,23 @@ pub(super) async fn overview(state: UiState, request: Request) -> Response {
                 text: format!("could not be read: {why}"),
             });
         }
+    }
+    for shard in shards
+        .list("items")
+        .iter()
+        .filter(|s| s.s("health") != "reachable")
+    {
+        attention.push(Attention {
+            tone: "bad",
+            subject: format!("Shard {}", shard.n("shard")),
+            href: "/ui/nodes".to_owned(),
+            is_op: false,
+            text: format!(
+                "({}) is {}: this node's last probe got no answer",
+                shard.s("endpoint"),
+                shard.s("health")
+            ),
+        });
     }
     for group in groups.iter().filter(|g| g.free == 0 && g.registrations > 0) {
         attention.push(Attention {
@@ -785,7 +805,10 @@ pub(super) async fn nodes(state: UiState, request: Request) -> Response {
         return state.problem(signed, "Nodes", &nodes);
     }
     let listeners = state.get_whole(&signed, &via, "/api/v1/listeners").await;
+    let shards = state.get(&signed, &via, "/api/v1/shards").await;
     let page = NodesPage {
+        shards_unread: unread(&shards),
+        shards: shards.j(),
         cluster: &state.cluster,
         shell: state.shell_of(&signed, "/ui/nodes", chrome.badges),
         nodes: nodes.j(),

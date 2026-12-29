@@ -77,7 +77,7 @@ async fn the_nodes_page_lists_each_shard_with_its_slots_its_health_and_which_is_
     );
     assert!(!second.contains("home"), "{second}");
     assert!(
-        panel.contains("as this node last saw it"),
+        panel.contains("as this node last probed it"),
         "the health is what THIS node last probed: {panel}"
     );
 }
@@ -93,11 +93,11 @@ async fn a_shard_that_is_down_is_unreachable_on_the_nodes_page_and_named_in_need
     assert!(second.contains("oc-bad"), "{second}");
     assert!(!row(panel, "redis-0:6379").contains("unreachable"));
     let needs = attention(&overview.body);
-    assert!(needs.contains("shard 1"), "{needs}");
+    assert!(needs.contains("Shard 1"), "{needs}");
     assert!(needs.contains("redis-1:6379"), "{needs}");
     assert!(needs.contains("is unreachable"), "{needs}");
     assert!(needs.contains("href=\"/ui/nodes\""), "{needs}");
-    assert!(!needs.contains("shard 0"), "{needs}");
+    assert!(!needs.contains("Shard 0"), "{needs}");
 }
 
 #[tokio::test]
@@ -105,7 +105,7 @@ async fn the_overview_names_no_shard_while_every_shard_answers() {
     let (_h, overview) = page_as(two(true), viewer(), "/ui/").await;
 
     assert!(
-        !attention(&overview.body).contains("shard"),
+        !attention(&overview.body).to_lowercase().contains("shard"),
         "{}",
         overview.body
     );
@@ -123,7 +123,7 @@ async fn a_backend_of_one_shard_has_no_shards_panel_and_the_overview_says_nothin
     assert_eq!(page.status, StatusCode::OK);
     assert!(!page.body.contains("p-shards"), "{}", page.body);
     assert!(!page.body.contains("Shards"), "{}", page.body);
-    assert!(!attention(&overview.body).contains("shard"));
+    assert!(!attention(&overview.body).to_lowercase().contains("shard"));
 }
 
 #[tokio::test]

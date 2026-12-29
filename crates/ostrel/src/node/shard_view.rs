@@ -89,7 +89,7 @@ impl<B: ShardableBackend> ShardView<B> {
                     first_slot: slots.start,
                     last_slot: slots.end.saturating_sub(1),
                     reachable: reachable.load(Ordering::SeqCst),
-                    home: false,
+                    home: ShardIndex::new(index) == self.router.map().home_shard(),
                 })
             })
             .collect()
