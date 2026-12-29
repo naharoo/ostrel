@@ -12,7 +12,7 @@ fn migrating_to_the_supported_layout_writes_its_version() {
     layout.migrate(LAYOUT_VERSION).unwrap();
 
     assert_eq!(layout.version(), Some(LAYOUT_VERSION));
-    assert_eq!(layout.version(), Some(4));
+    assert_eq!(layout.version(), Some(5));
 }
 
 #[test]
