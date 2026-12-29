@@ -27,7 +27,7 @@ Measured on the rig, five alternating rounds a side of the unary call at 64 in f
 
 The node's CPU per call falls by 27 %. A token revoked at its issuer stays accepted by a node holding it until its `exp`, as it was accepted until then before; the lifetime of the token is the bound, and `auth.token_cache.capacity: 0` turns the cache off.
 
-A key removed from an issuer's key set is noticed when the node next refreshes the key set, not when a cached token is presented again: a hit does not read the key set, and making it do so would give back the gain. Until the refresh, the tokens verified under the removed key stay accepted, up to their `exp`. The operator's guide says both.
+A key removed from an issuer's key set is noticed when the node next refreshes the key set (user issuers every `auth.user.jwks.refresh_interval`, control issuers every 10 minutes, fixed), not when a cached token is presented again: a hit does not read the key set, and making it do so would give back the gain. Until the refresh, the tokens verified under the removed key stay accepted, up to their `exp`. The operator's guide says both.
 
 ## Alternatives considered
 

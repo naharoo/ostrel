@@ -248,8 +248,8 @@ impl JwksCache {
         }
     }
 
-    /// How many times the keys held changed since the cache was made: a fetch that brings the same keys is no
-    /// change. What was verified under an earlier generation was verified under keys that may be gone.
+    /// The shared counter of changes as it reads now: a fetch that brings the same keys is no change.
+    #[cfg(test)]
     pub fn generation(&self) -> u64 {
         let generation = self.lock().changes.load(Ordering::SeqCst);
         #[cfg(test)]

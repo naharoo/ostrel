@@ -49,8 +49,8 @@ impl ClientAuthentication {
     }
 }
 
-/// How many tokens a node keeps. Validation caps the setting far below any `usize`, so the fallback to a cache
-/// that keeps nothing is never taken.
+/// How many tokens a node keeps. The conversion cannot fail on a supported target; `unwrap_or_default` is a
+/// formality that would yield a cache that keeps nothing.
 pub fn verified_cache_entries(config: &ClusterConfig) -> usize {
     usize::try_from(config.auth.token_cache.capacity).unwrap_or_default()
 }
