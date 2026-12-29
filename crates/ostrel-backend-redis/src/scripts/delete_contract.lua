@@ -1,4 +1,4 @@
-local package, expect_seq, channel = ARGV[1], ARGV[2], ARGV[3]
+local package, expect_seq, channel, closed_for = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
 local contract = keys.contract(package)
 local latest = tonumber(redis.call('HGET', contract, 'latest'))
 if not latest then
@@ -52,8 +52,16 @@ local function has_open_call(op, now)
 end
 
 local now = backend_now()
+if closed_for ~= '' then
+  for i = 5, ARG_COUNT do
+    local held = redis.call('HMGET', keys.op_closure(ARGV[i]), 'owner', 'until')
+    if held[1] ~= closed_for or tonumber(held[2]) <= now then
+      return {'closure_lapsed'}
+    end
+  end
+end
 local in_use = {'in_use'}
-for i = 4, ARG_COUNT do
+for i = 5, ARG_COUNT do
   if is_served(ARGV[i], now) or has_open_call(ARGV[i], now) then
     table.insert(in_use, ARGV[i])
   end

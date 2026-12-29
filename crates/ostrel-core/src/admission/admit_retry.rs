@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_backend::types::{Admission, DedupRecordState, NewCall};
+use ostrel_backend::types::{Admission, DedupRecordState, NewCall, OpClosureRefusal};
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::Delivery;
@@ -151,6 +151,9 @@ impl AdmitAnswer {
 pub enum AdmitFailure {
     /// Every try proved that the admission never ran: the call ends `UNAVAILABLE`.
     Unavailable,
+    /// Every try proved that the admission never ran, and the last was refused because the contract of the op is
+    /// being deleted: the call ends `UNAVAILABLE` and says so.
+    ContractBeingDeleted,
     /// A try may have run: the call ends `INTERNAL/BACKEND_AMBIGUOUS`.
     Ambiguous,
     /// A quota refused the call, and the policy does not retry it or its `retry_after` ends past the deadline.
@@ -254,6 +257,7 @@ where
     let mut tries = 0_u32;
     let mut failed_tries = 0_u32;
     let mut every_try_proved_not_executed = true;
+    let mut last_refused_for_a_deletion = false;
     loop {
         let tried_at = clock.now();
         let elapsed = spent_between(started, tried_at);
@@ -304,6 +308,7 @@ where
                 if !error.proves_not_executed() {
                     every_try_proved_not_executed = false;
                 }
+                last_refused_for_a_deletion = OpClosureRefusal::of(&error).is_some();
                 if !error.is_retryable() {
                     return Err(AdmitFailure::Ambiguous);
                 }
@@ -328,7 +333,9 @@ where
         };
         clock.sleep_until(wake_at).await;
     }
-    if every_try_proved_not_executed {
+    if every_try_proved_not_executed && last_refused_for_a_deletion {
+        Err(AdmitFailure::ContractBeingDeleted)
+    } else if every_try_proved_not_executed {
         Err(AdmitFailure::Unavailable)
     } else {
         Err(AdmitFailure::Ambiguous)

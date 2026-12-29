@@ -1444,6 +1444,7 @@ fn refused_admission(
 ) -> AdmissionError {
     match failure {
         AdmitFailure::Unavailable => AdmissionError::Unavailable,
+        AdmitFailure::ContractBeingDeleted => AdmissionError::ContractBeingDeleted,
         AdmitFailure::Throttled { quota, retry_after } => {
             let terms = terms_of(quotas, &quota);
             AdmissionError::Throttled {

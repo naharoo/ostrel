@@ -50,8 +50,9 @@ if mode == 'peek' or mode == 'attaching' then
   end
 end
 
-if is_op_closed(op, now) then
-  return {'op_closed'}
+local closure = op_closure_state(op, now)
+if closure ~= 'open' then
+  return {'op_closed', closure}
 end
 
 local deadline = lease_end(now, tonumber(timeout))

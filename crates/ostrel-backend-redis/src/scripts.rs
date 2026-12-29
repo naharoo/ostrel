@@ -75,6 +75,8 @@ pub(crate) enum ScriptName {
     CloseOps,
     OpsClosedFor,
     ReopenOps,
+    ReclaimOps,
+    ClearLapsedOpClosures,
     TakeCredit,
     GiveCredit,
     SpendCredits,
@@ -89,7 +91,7 @@ pub(crate) enum ScriptName {
 
 impl ScriptName {
     /// Every script, in declaration order.
-    pub(crate) const ALL: [Self; 72] = [
+    pub(crate) const ALL: [Self; 74] = [
         Self::Now,
         Self::Migrate,
         Self::PutRevision,
@@ -152,6 +154,8 @@ impl ScriptName {
         Self::CloseOps,
         Self::OpsClosedFor,
         Self::ReopenOps,
+        Self::ReclaimOps,
+        Self::ClearLapsedOpClosures,
         Self::TakeCredit,
         Self::GiveCredit,
         Self::SpendCredits,
@@ -218,6 +222,8 @@ impl ScriptName {
             Self::CloseOps => "close_ops",
             Self::OpsClosedFor => "ops_closed_for",
             Self::ReopenOps => "reopen_ops",
+            Self::ReclaimOps => "reclaim_ops",
+            Self::ClearLapsedOpClosures => "clear_lapsed_op_closures",
             Self::TakeCredit => "take_credit",
             Self::GiveCredit => "give_credit",
             Self::SpendCredits => "spend_credits",
@@ -307,6 +313,8 @@ impl ScriptName {
             Self::CloseOps => include_str!("scripts/close_ops.lua"),
             Self::OpsClosedFor => include_str!("scripts/ops_closed_for.lua"),
             Self::ReopenOps => include_str!("scripts/reopen_ops.lua"),
+            Self::ReclaimOps => include_str!("scripts/reclaim_ops.lua"),
+            Self::ClearLapsedOpClosures => include_str!("scripts/clear_lapsed_op_closures.lua"),
             Self::TakeCredit => include_str!("scripts/take_credit.lua"),
             Self::GiveCredit => include_str!("scripts/give_credit.lua"),
             Self::SpendCredits => include_str!("scripts/spend_credits.lua"),

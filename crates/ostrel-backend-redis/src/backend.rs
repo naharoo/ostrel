@@ -8,7 +8,7 @@ use ostrel_backend::Clock;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClosureOwner, ClusterCounts, Completion,
     ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
     Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
     Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
@@ -83,6 +83,25 @@ pub struct RedisBackend {
 }
 
 impl RedisBackend {
+    /// Deletes the contract as the port does; with an `owner`, only if the ops are closed for it within its lease,
+    /// checked in the step that writes.
+    pub(crate) async fn delete_contract_under(
+        &self,
+        owner: Option<&ClosureOwner>,
+        package: &ContractPackage,
+        expect_seq: Seq,
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
+        let channel = self.keys.channel(&Channel::Contracts);
+        let reply = self
+            .run(
+                ScriptName::DeleteContract,
+                &delete_contract_args(package, expect_seq, &channel, owner, ops),
+            )
+            .await?;
+        deletion_outcome(package, reply)
+    }
+
     /// Connects, refuses a Redis that evicts keys, and loads every script.
     ///
     /// Logs a warning when the eviction policy cannot be read, as on managed Redis that forbids `CONFIG`.
@@ -244,14 +263,8 @@ impl Backend for RedisBackend {
         expect_seq: Seq,
         ops: &BTreeSet<OpId>,
     ) -> Result<ContractDeletion> {
-        let channel = self.keys.channel(&Channel::Contracts);
-        let reply = self
-            .run(
-                ScriptName::DeleteContract,
-                &delete_contract_args(package, expect_seq, &channel, ops),
-            )
-            .await?;
-        deletion_outcome(package, reply)
+        self.delete_contract_under(None, package, expect_seq, ops)
+            .await
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {

@@ -39,11 +39,11 @@ use ostrel_backend::types::{
     DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms, Deregistration, DispatchSpec,
     DispatchedAttempt, DispatchedClaim, Event, EventStream, Expired, ExpiryId, ExpiryKind,
     ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, LocalClaim, Made, Moved, NewCall,
-    Next, NodeInfo, NotClaimed, Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, ReportId, Resolve, ResolveReason, ResolveTarget, Revision,
-    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, SpanId,
-    StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition,
-    WaitAnswer, WaitEntry, WrappedDek, dedup_hash, expires_at,
+    Next, NodeInfo, NotClaimed, OpClosureRefusal, Page, Paged, PutRevision, RecordEffect,
+    RegFilter, RegRenewal, Registration, RegistrationInfo, ReportId, Resolve, ResolveReason,
+    ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq,
+    SessionId, SpanId, StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Target, Transition, WaitAnswer, WaitEntry, WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
@@ -273,6 +273,8 @@ pub(crate) enum FailingMethod {
 pub(crate) enum AdmitReply {
     /// Fails as never sent: nothing is admitted.
     NotExecuted,
+    /// Fails as the shard of the op refuses it for the deletion of its contract: nothing is admitted.
+    ClosedByDeletion,
     /// Fails as a lost reply; `executed` says whether the call was admitted before the reply was lost.
     Ambiguous { executed: bool },
     /// Fails as invalid, as a Backend that finds the record contradicting itself: nothing is admitted.
@@ -4806,6 +4808,9 @@ impl Backend for FakeBackend {
                 None | Some(AdmitReply::Apply) => return self.apply_admit(c),
                 Some(AdmitReply::NotExecuted) => {
                     return scripted(|source| BackendError::NotExecuted { source });
+                }
+                Some(AdmitReply::ClosedByDeletion) => {
+                    return Err(OpClosureRefusal::Closed { op: c.op.clone() }.into_error());
                 }
                 Some(AdmitReply::Ambiguous { executed }) => {
                     if executed {

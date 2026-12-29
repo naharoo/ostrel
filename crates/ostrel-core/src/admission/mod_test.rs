@@ -744,6 +744,33 @@ async fn a_backend_that_never_admits_ends_the_call_unavailable() {
 }
 
 #[tokio::test]
+async fn an_op_closed_for_the_deletion_of_its_contract_ends_the_call_unavailable_naming_the_deletion()
+ {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits(vec![crate::test_backend::AdmitReply::ClosedByDeletion; 3]);
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        Outcome {
+            code: OutcomeCode::Unavailable.into(),
+            executed: Executed::No.into(),
+            detail: "the contract of the op is being deleted; the call was not admitted".to_owned(),
+            detail_code: "CONTRACT_BEING_DELETED".to_owned(),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!(fixture.backend.admitted(), Vec::new());
+}
+
+#[tokio::test]
 async fn a_backend_that_admits_without_its_reply_ends_the_call_internal_with_the_call_id() {
     let fixture = fixture().await;
     fixture.backend.script_admits(vec![

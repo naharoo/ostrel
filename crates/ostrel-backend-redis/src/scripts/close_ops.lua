@@ -13,6 +13,5 @@ end
 for index = 3, ARG_COUNT do
   local closure = keys.op_closure(ARGV[index])
   redis.call('HSET', closure, 'owner', owner, 'until', digits(ends))
-  set_native_expiry(closure, ends)
 end
 return {'closed'}

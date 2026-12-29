@@ -6,13 +6,13 @@ use std::time::Duration;
 
 use ostrel_backend::types::{
     AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest,
-    Claimed, ClosureOwner, Confirmation, CreditDecision, CreditTaken, DispatchSpec, Expired,
-    ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, HoldState, LocalClaim, NewCall,
-    OpsClosing, PlacedAdmission, Placement, QuotaReservation, QuotaTerms, ReservationRequestId,
-    Reserved, SessionId, SlotHold, SlotHoldCursor,
+    Claimed, ClosureOwner, Confirmation, ContractDeletion, CreditDecision, CreditTaken,
+    DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, HoldState,
+    LocalClaim, NewCall, OpsClosing, PlacedAdmission, Placement, QuotaReservation, QuotaTerms,
+    ReservationRequestId, Reserved, Seq, SessionId, SlotHold, SlotHoldCursor,
 };
 use ostrel_backend::{BackendError, Result, ShardIndex, ShardableBackend};
-use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, GroupName, OpId, RegId};
 use redis::Value;
 
 use crate::admission::Admitting;
@@ -264,6 +264,39 @@ impl ShardableBackend for RedisBackend {
                 detail: format!("ops_closed_for answered {tag:?}"),
             }),
         }
+    }
+
+    async fn reclaim_ops(&self, package: &ContractPackage, ops: &BTreeSet<OpId>) -> Result<bool> {
+        let args = ops
+            .iter()
+            .fold(ScriptArgs::new().text(package), ScriptArgs::text);
+        let mut reply = self.step(ScriptName::ReclaimOps, args).await?;
+        let tag = reply.text()?;
+        reply.finish()?;
+        match tag.as_str() {
+            "stands" => Ok(true),
+            "gone" => Ok(false),
+            _ => Err(BackendError::Invalid {
+                detail: format!("reclaim_ops answered {tag:?}"),
+            }),
+        }
+    }
+
+    async fn clear_lapsed_op_closures(&self, ops: &BTreeSet<OpId>) -> Result<()> {
+        let args = ops.iter().fold(ScriptArgs::new(), ScriptArgs::text);
+        self.acknowledged(ScriptName::ClearLapsedOpClosures, args)
+            .await
+    }
+
+    async fn delete_contract_closed(
+        &self,
+        owner: &ClosureOwner,
+        package: &ContractPackage,
+        expect_seq: Seq,
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
+        self.delete_contract_under(Some(owner), package, expect_seq, ops)
+            .await
     }
 
     async fn reopen_ops(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<()> {
