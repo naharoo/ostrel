@@ -114,7 +114,6 @@ fn every_script_has_a_distinct_name() {
             "group_running",
             "open_claim_anchor",
             "settle_claim_anchor",
-            "may_claim",
         ]
     );
 }
