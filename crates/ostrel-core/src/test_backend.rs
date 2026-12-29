@@ -275,6 +275,8 @@ pub(crate) enum AdmitReply {
     NotExecuted,
     /// Fails as the shard of the op refuses it for the deletion of its contract: nothing is admitted.
     ClosedByDeletion,
+    /// Fails as the shard of the op refuses it because the contract of its op is gone: nothing is admitted.
+    ContractDeleted,
     /// Fails as a lost reply; `executed` says whether the call was admitted before the reply was lost.
     Ambiguous { executed: bool },
     /// Fails as invalid, as a Backend that finds the record contradicting itself: nothing is admitted.
@@ -4808,6 +4810,9 @@ impl Backend for FakeBackend {
                 None | Some(AdmitReply::Apply) => return self.apply_admit(c),
                 Some(AdmitReply::NotExecuted) => {
                     return scripted(|source| BackendError::NotExecuted { source });
+                }
+                Some(AdmitReply::ContractDeleted) => {
+                    return Err(OpClosureRefusal::Deleted { op: c.op.clone() }.into_error());
                 }
                 Some(AdmitReply::ClosedByDeletion) => {
                     return Err(OpClosureRefusal::Closed { op: c.op.clone() }.into_error());

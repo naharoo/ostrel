@@ -126,3 +126,7 @@ fn closure_lapsed(shard: ShardIndex) -> BackendError {
         .into(),
     }
 }
+
+#[cfg(test)]
+#[path = "contract_deletion_test.rs"]
+mod contract_deletion_test;

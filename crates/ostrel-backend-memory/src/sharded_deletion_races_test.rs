@@ -340,3 +340,76 @@ async fn a_call_that_attached_to_a_key_and_is_sent_again_is_answered_as_before_w
     };
     assert_eq!(call_id, first);
 }
+
+struct CountingClock {
+    now: ManualClock,
+    reads: std::sync::atomic::AtomicU32,
+}
+
+impl ostrel_backend::Clock for CountingClock {
+    fn now(&self) -> ostrel_values::Ts {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.now.now()
+    }
+
+    fn sleep_until(&self, until: ostrel_values::Ts) -> ostrel_backend::Sleep<'_> {
+        self.now.sleep_until(until)
+    }
+}
+
+#[tokio::test]
+async fn a_deletion_written_under_its_closure_checks_the_closure_and_writes_in_one_step_at_one_time()
+ {
+    let clock = Arc::new(CountingClock {
+        now: ManualClock::new(ts(1_000)),
+        reads: std::sync::atomic::AtomicU32::new(0),
+    });
+    let shard = MemoryBackend::new(Arc::<CountingClock>::clone(&clock));
+    shard
+        .put_revision(
+            RevisionWrite {
+                package: orders(),
+                content_hash: format!("sha256:{:1<64}", "").parse().unwrap(),
+                descriptor_set: Bytes::from_static(b"one"),
+                pushed_by: "admin".to_owned(),
+                forced: false,
+                change_summary: String::new(),
+            },
+            seq(0),
+        )
+        .await
+        .unwrap();
+    let owner = ClosureOwner::of_deletion(&NodeId::generate());
+    shard
+        .close_ops(&owner, &the_ops(), Duration::from_secs(30))
+        .await
+        .unwrap();
+    let before = clock.reads.load(std::sync::atomic::Ordering::SeqCst);
+
+    shard
+        .delete_contract_closed(&owner, &orders(), seq(1), &the_ops())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        clock.reads.load(std::sync::atomic::Ordering::SeqCst) - before,
+        1,
+        "the closure was checked at one time and the contract written at another, with the shard open to others between"
+    );
+}
+
+#[tokio::test]
+async fn a_deletion_of_more_ops_than_its_closures_are_bounded_for_names_the_limit_and_the_count() {
+    let rig = a_pushed_contract().await;
+    let many: BTreeSet<OpId> = (0..33)
+        .map(|n| format!("acme.orders.v1.Orders/Op{n}").parse().unwrap())
+        .collect();
+
+    let refused = rig.router.delete_contract(&orders(), seq(1), &many).await;
+
+    let detail = match refused {
+        Err(BackendError::Invalid { detail }) => detail,
+        other => panic!("{other:?}"),
+    };
+    assert!(detail.contains("33") && detail.contains("32"), "{detail}");
+}

@@ -901,16 +901,20 @@ pub async fn f508_a_closure_that_lapses_before_the_deletion_writes_leaves_no_cal
     };
     let (deleted, late) = tokio::join!(deleting, meanwhile);
     let late = late?;
-    let written = matches!(
-        deleted,
-        Ok(crate::types::ContractDeletion::Decided(
-            crate::types::PutRevision::Written { .. }
-        ))
-    );
 
     assert!(
-        !(matches!(late, Ok(Admission::Admitted { .. })) && written),
-        "a call of the contract was admitted and the contract deleted: {late:?}"
+        matches!(
+            late,
+            Ok(Admission::Admitted {
+                made: crate::types::Made::New,
+                ..
+            })
+        ),
+        "a call of a contract that stands is admitted once the closure that lapsed is settled with the home shard: {late:?}"
+    );
+    assert!(
+        matches!(&deleted, Err(error) if error.proves_not_executed() && error.is_retryable()),
+        "the deletion that lost its closure is refused as not executed and retryable: {deleted:?}"
     );
     let reopened = backend
         .admit(remade_in(
@@ -918,11 +922,9 @@ pub async fn f508_a_closure_that_lapses_before_the_deletion_writes_leaves_no_cal
             first_slot_of(shards, 1)?,
         ))
         .await;
-    if !written {
-        assert!(
-            matches!(reopened, Ok(Admission::Admitted { .. })),
-            "the contract stands, so its op is open to admission after the lease lapsed: {reopened:?}"
-        );
-    }
+    assert!(
+        matches!(reopened, Ok(Admission::Admitted { .. })),
+        "the contract stands, so its op is open to admission on every shard: {reopened:?}"
+    );
     Ok(())
 }

@@ -771,6 +771,30 @@ async fn an_op_closed_for_the_deletion_of_its_contract_ends_the_call_unavailable
 }
 
 #[tokio::test]
+async fn an_op_whose_contract_was_deleted_ends_the_call_as_an_unknown_op_without_a_retry() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits(vec![crate::test_backend::AdmitReply::ContractDeleted; 3]);
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        AdmissionError::Rejected(Rejection::UnknownOp).outcome()
+    );
+    assert_eq!(
+        admit_calls(&fixture),
+        1,
+        "a deleted contract is not retried"
+    );
+}
+
+#[tokio::test]
 async fn a_backend_that_admits_without_its_reply_ends_the_call_internal_with_the_call_id() {
     let fixture = fixture().await;
     fixture.backend.script_admits(vec![
