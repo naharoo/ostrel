@@ -8,6 +8,7 @@ use std::time::Duration;
 use tokio_postgres::SimpleQueryMessage;
 
 const CLAIM_SQL: &str = include_str!("../../src/sql/claim.sql");
+const EXPIRING_SQL: &str = include_str!("../../src/sql/expiring.sql");
 
 /// The text between two markers of a shipped SQL file, with the schema filled in.
 fn between(file: &str, from: &str, to: &str, schema: &str) -> Result<String, BoxError> {
@@ -122,6 +123,46 @@ async fn the_listing_of_calls_reads_the_byte_order_of_their_ids_from_an_index_af
             && planned
                 .lines()
                 .any(|line| line.contains("Index Cond") && line.contains("call_id"))
+            && !planned.contains("Sort")
+            && !planned.contains("Seq Scan"),
+        "{planned}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_quota_sweep_reads_the_slots_oldest_first_from_an_index_without_a_sort()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(30)).await?;
+    let admin = rig.connection().await?;
+    admin
+        .client
+        .batch_execute(&format!(
+            "INSERT INTO \"{s}\".quota_slots (key, call_id, taken_at) \
+             SELECT 'quota_' || (n % 50), 'c_' || n, 1700000000000000 + n \
+             FROM generate_series(1, 30000) AS n; \
+             ANALYZE \"{s}\".quota_slots",
+            s = rig.schema
+        ))
+        .await?;
+    let query = between(
+        EXPIRING_SQL,
+        "WITH stale AS (\n            ",
+        "\n        ), deleted AS (\n            DELETE FROM {schema}.quota_slots",
+        &rig.schema,
+    )?
+    .replace("v_now", "$1")
+    .replace("p_batch - v_rates", "$2");
+
+    let planned = plan(
+        &rig,
+        &format!("PREPARE stale(bigint, bigint) AS {query}"),
+        "EXECUTE stale(1800000000000000, 100)",
+    )
+    .await?;
+
+    assert!(
+        planned.contains("Index Scan using quota_slots_by_taken")
             && !planned.contains("Sort")
             && !planned.contains("Seq Scan"),
         "{planned}"
