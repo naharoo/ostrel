@@ -16,6 +16,7 @@ pub mod held_load;
 pub mod members_share;
 pub mod method_costs;
 pub mod per_call;
+pub mod local_weight;
 pub mod pool_size;
 pub mod postgres;
 pub mod postgres_reading;
