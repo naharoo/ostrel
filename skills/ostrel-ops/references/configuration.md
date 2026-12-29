@@ -349,7 +349,7 @@ The tokens whose signature a node verified and does not verify again: Client acc
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `auth.token_cache.capacity` | int | `1024` | Tokens kept per node, the one used least recently dropped first. `0` verifies every token on every request. |
+| `auth.token_cache.capacity` | int | `1024` | Tokens kept per node (at most `1000000`), the one used least recently dropped first. `0` verifies every token on every request. A token revoked at its issuer stays accepted until its `exp`, and a removed key is noticed at the next key-set refresh. |
 
 ## registry
 

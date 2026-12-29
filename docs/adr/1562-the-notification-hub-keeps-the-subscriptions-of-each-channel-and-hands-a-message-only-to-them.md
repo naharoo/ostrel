@@ -9,6 +9,10 @@
 
 The research round (`benchmarks/deferrals-research.md`, "Held calls") measured the node's CPU per call of 4 000 calls at 64 in flight while K calls were held open: 1 052-1 107 us with 1 held, 2 100-2 157 us with 1 000, 4 632-4 895 us with 8 000 and 38 175-39 120 us with 20 000. The profile put 5.2 % of the node on the hub walk at 64 subscriptions.
 
+## Verdict of the record
+
+The hub walk was **not** the cause of the superlinear cost of held calls, and the win measured was at most 6 %, inside the ranges of the runs. The index is kept as the plainer structure, not as the fix of that cost.
+
 ## Decision
 
 - The hub keeps its open subscriptions by channel, in addition to the list of all of them. `publish` takes the subscriptions of the channel of the message and hands it to those.

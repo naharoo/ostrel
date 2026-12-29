@@ -89,6 +89,14 @@ Every node serves Prometheus text on `/metrics` of the ops port; [Deployment](de
 - The audit log records every write of the Admin API and every refusal, for `audit.retention` (7 days by default): `ostrel ctl --output json audit list --since 1h`.
 - `ostrel ctl` leaves with 3 when it cannot tell whether a write was applied: read before you repeat.
 
+## Verified tokens
+
+A node keeps the tokens whose signature it verified, so that a token presented again is not verified again: the access tokens of Clients and the bearer tokens of the issuers of `auth.user` and `auth.control`. `auth.token_cache.capacity` is how many it keeps (1024 by default, at most 1 000 000), and `0` verifies every token on every request. A token that fails verification is never kept, so a flood of forged tokens costs the node what it cost before and displaces nothing.
+
+- **A token revoked at its issuer stays accepted until its `exp`.** A node holding it has no reason to ask the issuer again; the lifetime of the token is the bound, as it was without the cache. Keep lifetimes short where revocation matters, or set the capacity to `0`.
+- **A key removed from an issuer's key set is noticed at the next refresh of that key set.** The cache drops what was verified under keys that changed, but the node learns of the change when it refetches the key set (every `auth.user.jwks.refresh_interval`, or when a token names an unknown `kid`); a cached token that is presented again does not make the node refetch. Until then the tokens it verified stay accepted, up to their `exp`.
+- **A Client disabled in the registry is refused at once**, cached token or not: the registry is read on every request.
+
 ## Rotating a signing key
 
 Tokens are signed with the one `active` key of the keys in `OSTREL_SIGNING_KEYS` (`auth.client.signing_keys_env`; the file form is `signing_keys_file`); `verify_only` keys are accepted and published, not used to sign. `ostrel keygen --kind signing` makes an entry. Rotate with two rolling restarts and a third that removes the old key:

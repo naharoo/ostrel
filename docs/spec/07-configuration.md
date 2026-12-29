@@ -170,7 +170,7 @@ auth:
     max_cost: int                    # [SD] 100000 evaluation cost units
     eval_timeout: duration           # [SD] 10ms
   token_cache:
-    capacity: int                    # [SD] 1024 verified tokens kept per node; 0 verifies every token every time
+    capacity: int                    # [SD] 1024 verified tokens kept per node, at most 1000000; 0 verifies every token every time
 
 registry:
   retained_revisions: int            # [SD] 20

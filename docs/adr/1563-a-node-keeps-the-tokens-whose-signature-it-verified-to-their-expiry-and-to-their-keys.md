@@ -11,9 +11,9 @@ The research round profiled the node at 64 calls in flight: verifying the ES256 
 
 - A node keeps the result of verifying a token: the attributes of a bearer token of User and Control auth, and the `client_id` and expiry of a Client access token. The key is the SHA-256 digest of the token, never the token.
 - An entry lives no longer than the `exp` of its token, read against the injected clock at the instant of the lookup (a token is verified again from the instant it expires, where verification itself allows the clock skew beyond it).
-- The cache is bounded: `auth.token_cache.capacity` entries (1024 by default, `0` keeps none) and the entry used least recently goes first.
+- The cache is bounded: `auth.token_cache.capacity` entries (1024 by default, `0` keeps none, one million at most) and the entry used least recently goes first.
 - An entry is inserted only after the signature, the audience and the time claims verified, so a token that fails verification takes no place and cannot push a good entry out: a flood of forged tokens costs the node the verifications it always cost, and nothing more.
-- An entry is tied to the keys it was verified under. A key-set cache counts the changes of its keys (a refetch that brings the same keys is no change), and an entry holds the sum of the counts of all issuers at its insertion; a rotation or removal of a key moves the sum and every entry verified before it is dropped when found. A token is inserted only where the keys it was verified with are the keys held at the end of its verification, so a rotation during a verification keeps the token out.
+- An entry is tied to the keys it was verified under. The key-set caches of a node count their changes (a refetch that brings the same keys is no change) into one counter, and an entry holds the value of that counter read in the same lock acquisition that confirms the keys it was verified with are still the keys held; a rotation or removal of a key moves the counter and every entry verified before it is dropped when found. No arithmetic over two reads remains: a refresh that lands during a verification keeps the token out of the cache or leaves it stale-marked, never panics.
 - Client access tokens are signed by the node's own keys, which never change while the process lives, and take no generation. The tokens of a federation's issuers and the client assertions of `private_key_jwt` are not kept.
 
 ## Consequences
@@ -26,6 +26,8 @@ Measured on the rig, five alternating rounds a side of the unary call at 64 in f
 | after | 642 [624-654] us | 1 426 [1 400-1 436] |
 
 The node's CPU per call falls by 27 %. A token revoked at its issuer stays accepted by a node holding it until its `exp`, as it was accepted until then before; the lifetime of the token is the bound, and `auth.token_cache.capacity: 0` turns the cache off.
+
+A key removed from an issuer's key set is noticed when the node next refreshes the key set, not when a cached token is presented again: a hit does not read the key set, and making it do so would give back the gain. Until the refresh, the tokens verified under the removed key stay accepted, up to their `exp`. The operator's guide says both.
 
 ## Alternatives considered
 
