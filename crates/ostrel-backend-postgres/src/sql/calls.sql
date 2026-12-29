@@ -153,6 +153,7 @@ CREATE TABLE IF NOT EXISTS {schema}.quota_slots (
     taken_at bigint NOT NULL,
     PRIMARY KEY (key, call_id)
 );
+CREATE INDEX IF NOT EXISTS quota_slots_by_taken ON {schema}.quota_slots (taken_at);
 
 -- One row for each attempt that was dispatched, claimed or not: the span id of its dispatch and when it was queued.
 CREATE TABLE IF NOT EXISTS {schema}.dispatched_attempts (
