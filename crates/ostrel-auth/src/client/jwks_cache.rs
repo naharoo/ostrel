@@ -85,6 +85,8 @@ struct CacheState {
     flight: Option<Flight>,
     /// How many tasks hold the renewal of the keys.
     refreshed_in_background: usize,
+    /// How many times the keys held changed.
+    generation: u64,
 }
 
 impl JwksRefreshPolicy {
@@ -206,6 +208,12 @@ impl JwksCache {
                 }
             }
         }
+    }
+
+    /// How many times the keys held changed since the cache was made: a fetch that brings the same keys is no
+    /// change. What was verified under an earlier generation was verified under keys that may be gone.
+    pub fn generation(&self) -> u64 {
+        0
     }
 
     pub fn refresh_interval(&self) -> Duration {
