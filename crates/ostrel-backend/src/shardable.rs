@@ -144,6 +144,13 @@ pub trait ShardableBackend: Backend {
     /// lets any claim afresh, so that a claim id is never given entries on two shards.
     async fn replay_claim(&self, c: &ClaimRequest) -> Result<Option<Claimed>>;
 
+    /// Whether a claim of `c` may find an invocation on this shard, read and nothing written. `false` is a proof:
+    /// the registration is held here and nothing it may take waits in a queue it reads. A shard that cannot tell
+    /// answers `true`, which only makes the router claim there as it would without the question.
+    async fn may_claim(&self, _c: &ClaimRequest) -> Result<bool> {
+        Ok(true)
+    }
+
     /// The entries the live claim `claim_id` of `kind` still holds on this shard, earliest due first, and nothing
     /// written; `None` when the shard has no live claim of that id. A `batch` or `claim_ttl` other than the claim's is
     /// [`crate::BackendError::Invalid`], as it is for `claim_expired`.

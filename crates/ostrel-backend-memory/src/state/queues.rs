@@ -205,6 +205,16 @@ impl QueuesState {
         found.into_inner()
     }
 
+    /// Whether any invocation waits for `ops` in the queue of `group` or in the unassigned queue, claimable by
+    /// the claimer or not: a claim that finds one it may not take says it passed it over.
+    pub(crate) fn has_queued(&self, ops: &[OpId], group: &GroupName) -> bool {
+        ops.iter().any(|op| {
+            self.queues
+                .contains_key(&(op.clone(), Place::Group(group.clone())))
+                || self.queues.contains_key(&(op.clone(), Place::Unassigned))
+        })
+    }
+
     /// Whether some invocation of `op` that the claimer may claim and `admits` accepts waits in the claimer's
     /// group queue or in the unassigned queue, or whether that cannot be shown to be false without reading more
     /// than a claim reads.

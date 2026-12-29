@@ -239,44 +239,29 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         Ok(held)
     }
 
-    /// Claims on the shards in turn until one answers entries: those, and the shard that holds them, or nothing.
+    /// Claims on the shard the claim starts on and, when that answers nothing, on the others that may hold an
+    /// invocation, in turn, until one answers entries: those, and the shard that holds them, or nothing. The
+    /// others are asked together whether they may, so that the steps one after another do not grow with their
+    /// number; a shard that cannot be asked is visited as one that may.
     async fn claim_in_order(
         &self,
         order: Vec<ShardIndex>,
         mut request: ClaimRequest,
     ) -> Result<(Claimed, Option<ShardIndex>)> {
         let mut passed_over = false;
-        for shard in order {
-            self.reserve_credits_of(&request.reg_id, &request.claim_id, shard, request.max)
-                .await?;
-            let mut claimed = match self.claim_on(shard, request.clone()).await {
-                Ok(claimed) => claimed,
-                Err(error) if error.proves_not_executed() => {
-                    self.settle_credits_of(&request.reg_id, &request.claim_id, shard, 0)
-                        .await;
-                    request.continuation = None;
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            self.settle_credits_of(
-                &request.reg_id,
-                &request.claim_id,
-                shard,
-                claimed.invocations.len(),
-            )
-            .await;
-            passed_over |= claimed.passed_over;
-            if !claimed.invocations.is_empty() || claimed.continuation.is_some() {
-                claimed.passed_over = passed_over;
-                self.remember_holder(&request.claim_id, shard);
-                claimed.continuation = claimed
-                    .continuation
-                    .map(|inner| tagged_continuation(shard, inner.as_str()))
-                    .transpose()?;
-                return Ok((claimed, Some(shard)));
+        let mut order = order.into_iter();
+        let mut rest = Vec::new();
+        if let Some(first) = order.next() {
+            if let Some(found) = self.claim_visit(first, &request, &mut passed_over).await? {
+                return Ok((found, Some(first)));
             }
             request.continuation = None;
+            rest = self.shards_that_may_claim(order.collect(), &request).await;
+        }
+        for shard in rest {
+            if let Some(found) = self.claim_visit(shard, &request, &mut passed_over).await? {
+                return Ok((found, Some(shard)));
+            }
         }
         Ok((
             Claimed {
@@ -286,6 +271,66 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             },
             None,
         ))
+    }
+
+    /// The claim on one shard, with the credits it counts: what the shard answers when it answers entries, and
+    /// nothing when it answers none or is down.
+    async fn claim_visit(
+        &self,
+        shard: ShardIndex,
+        request: &ClaimRequest,
+        passed_over: &mut bool,
+    ) -> Result<Option<Claimed>> {
+        self.reserve_credits_of(&request.reg_id, &request.claim_id, shard, request.max)
+            .await?;
+        let mut claimed = match self.claim_on(shard, request.clone()).await {
+            Ok(claimed) => claimed,
+            Err(error) if error.proves_not_executed() => {
+                self.settle_credits_of(&request.reg_id, &request.claim_id, shard, 0)
+                    .await;
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        self.settle_credits_of(
+            &request.reg_id,
+            &request.claim_id,
+            shard,
+            claimed.invocations.len(),
+        )
+        .await;
+        *passed_over |= claimed.passed_over;
+        if claimed.invocations.is_empty() && claimed.continuation.is_none() {
+            return Ok(None);
+        }
+        claimed.passed_over = *passed_over;
+        self.remember_holder(&request.claim_id, shard);
+        claimed.continuation = claimed
+            .continuation
+            .map(|inner| tagged_continuation(shard, inner.as_str()))
+            .transpose()?;
+        Ok(Some(claimed))
+    }
+
+    /// The shards of `shards`, in their order, that may hold an invocation for the claim: those that say so and
+    /// those that cannot be asked.
+    async fn shards_that_may_claim(
+        &self,
+        shards: Vec<ShardIndex>,
+        request: &ClaimRequest,
+    ) -> Vec<ShardIndex> {
+        let asking = shards.iter().map(|shard| async move {
+            match self.at(*shard) {
+                Ok(shard) => shard.may_claim(request).await.unwrap_or(true),
+                Err(_unreachable) => true,
+            }
+        });
+        let answers = futures_util::future::join_all(asking).await;
+        shards
+            .into_iter()
+            .zip(answers)
+            .filter_map(|(shard, may)| may.then_some(shard))
+            .collect()
     }
 
     async fn claim_expired_in_order(
