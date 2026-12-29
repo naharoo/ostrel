@@ -85,7 +85,7 @@ async fn migrate_records_the_layout_in_a_meta_table_of_the_schema_and_creates_no
             ))
             .await
             .unwrap(),
-        "5"
+        "4"
     );
     assert_eq!(
         admin
@@ -179,41 +179,63 @@ async fn migrating_twice_leaves_one_layout() {
     );
 }
 
-/// The schema of a populated layout 4 deployment: the layout-5 schema with the function of the time at an insert
-/// that layout 4 did not have undone.
-async fn made_layout_four(admin: &Admin, schema: &str) -> Result<(), BoxError> {
+/// The schema of a populated layout 3 deployment: the layout-4 schema with the column and the function that
+/// layout 3 did not have undone, the function of the time at an insert layout 3 did not have, and an answer stored
+/// the way layout 3 stored it.
+async fn made_layout_three(admin: &Admin, schema: &str) -> Result<(), BoxError> {
+    let arguments = admin
+        .text(&format!(
+            "SELECT pg_get_function_identity_arguments(p.oid) FROM pg_proc p \
+             JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '{schema}' AND p.proname = 'admit'"
+        ))
+        .await?;
+    let old_arguments = arguments.replace("p_timeout bigint", "p_deadline bigint");
     for statement in [
+        format!("DROP FUNCTION {schema}.admit({arguments})"),
+        format!(
+            "CREATE FUNCTION {schema}.admit({old_arguments}) RETURNS integer LANGUAGE sql AS 'SELECT 1'"
+        ),
         format!("DROP FUNCTION {schema}.backend_instant()"),
-        format!("UPDATE {schema}.meta SET value = '4' WHERE key = 'layout'"),
+        format!("ALTER TABLE {schema}.admit_answers DROP COLUMN admitted_at"),
+        format!(
+            "INSERT INTO {schema}.admit_answers (call_id, kind, original_call_id, state, cached, init, deadline, \
+             dispatch_grace, request_hash, expires_at) \
+             VALUES ('c_old', 'attached', 'c_first', 'IN_FLIGHT', false, '\\x'::bytea, 1, 1, 'h', 1)"
+        ),
+        format!("UPDATE {schema}.meta SET value = '3' WHERE key = 'layout'"),
     ] {
         admin.client.batch_execute(&statement).await?;
     }
     Ok(())
 }
 
+async fn instant_functions(admin: &Admin, schema: &str) -> Result<i64, BoxError> {
+    admin
+        .count(&format!(
+            "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = '{schema}' AND p.proname = 'backend_instant'"
+        ))
+        .await
+}
+
 #[tokio::test]
-async fn a_populated_layout_four_schema_advances_to_five_with_the_functions_of_layout_five_and_then_admits_and_attaches()
- {
+async fn a_populated_layout_three_schema_advances_to_four_and_then_admits_and_attaches() {
     let running = support::start(Variant::Plain, OLDEST).await.unwrap();
     let schema = fresh_schema();
     let backend = connect(&running, &schema).await.unwrap();
     backend.migrate(LAYOUT_VERSION).await.unwrap();
     let admin = admin(&running).await.unwrap();
-    made_layout_four(&admin, &schema).await.unwrap();
-    assert_eq!(backend.layout_version().await.unwrap(), Some(4));
-    assert_eq!(
-        admin
-            .count(&format!(
-                "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
-                 WHERE n.nspname = '{schema}' AND p.proname = 'backend_instant'"
-            ))
-            .await
-            .unwrap(),
-        0
-    );
+    made_layout_three(&admin, &schema).await.unwrap();
+    assert_eq!(backend.layout_version().await.unwrap(), Some(3));
+    assert_eq!(instant_functions(&admin, &schema).await.unwrap(), 0);
 
     backend.migrate(LAYOUT_VERSION).await.unwrap();
 
+    assert_eq!(
+        instant_functions(&admin, &schema).await.unwrap(),
+        1,
+        "the function of the time at an insert arrives with the step"
+    );
     assert_eq!(
         backend.layout_version().await.unwrap(),
         Some(LAYOUT_VERSION)
@@ -221,12 +243,12 @@ async fn a_populated_layout_four_schema_advances_to_five_with_the_functions_of_l
     assert_eq!(
         admin
             .count(&format!(
-                "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
-                 WHERE n.nspname = '{schema}' AND p.proname = 'backend_instant'"
+                "SELECT admitted_at FROM {schema}.admit_answers WHERE call_id = 'c_old'"
             ))
             .await
             .unwrap(),
-        1
+        0,
+        "an answer stored before has no time it was admitted at"
     );
     let original = crate::admission::keyed(7).unwrap();
     let attaching = crate::admission::keyed(7).unwrap();
@@ -241,33 +263,6 @@ async fn a_populated_layout_four_schema_advances_to_five_with_the_functions_of_l
 }
 
 #[tokio::test]
-async fn a_layout_three_schema_has_no_migration_path_to_layout_five() {
-    let running = support::start(Variant::Plain, OLDEST).await.unwrap();
-    let schema = fresh_schema();
-    let backend = connect(&running, &schema).await.unwrap();
-    backend.migrate(LAYOUT_VERSION).await.unwrap();
-    let admin = admin(&running).await.unwrap();
-    admin
-        .client
-        .batch_execute(&format!(
-            "UPDATE {schema}.meta SET value = '3' WHERE key = 'layout'"
-        ))
-        .await
-        .unwrap();
-
-    let error = backend.migrate(LAYOUT_VERSION).await.unwrap_err();
-
-    let BackendError::Internal { source } = error else {
-        panic!("{error:?}");
-    };
-    assert_eq!(
-        source.downcast_ref::<PostgresBackendError>(),
-        Some(&PostgresBackendError::NoMigrationPath { from: 3, to: 5 })
-    );
-    assert_eq!(backend.layout_version().await.unwrap(), Some(3));
-}
-
-#[tokio::test]
 async fn a_migration_to_a_layout_this_node_does_not_write_is_invalid() {
     let running = support::start(Variant::Plain, OLDEST).await.unwrap();
     let backend = connect(&running, &fresh_schema()).await.unwrap();
@@ -276,7 +271,7 @@ async fn a_migration_to_a_layout_this_node_does_not_write_is_invalid() {
 
     assert!(
         matches!(&error, BackendError::Invalid { detail }
-            if detail == "cannot migrate to layout 6: this node supports layout 5 only"),
+            if detail == "cannot migrate to layout 5: this node supports layout 4 only"),
         "{error:?}"
     );
     assert_eq!(
@@ -296,7 +291,7 @@ async fn a_newer_layout_is_refused_by_the_check_and_never_downgraded() {
     admin
         .client
         .batch_execute(&format!(
-            "UPDATE {schema}.meta SET value = '6' WHERE key = 'layout'"
+            "UPDATE {schema}.meta SET value = '5' WHERE key = 'layout'"
         ))
         .await
         .unwrap();
@@ -304,17 +299,17 @@ async fn a_newer_layout_is_refused_by_the_check_and_never_downgraded() {
     let found = backend.layout_version().await.unwrap();
     let migrated = backend.migrate(LAYOUT_VERSION).await.unwrap_err();
 
-    assert_eq!(found, Some(6));
+    assert_eq!(found, Some(5));
     assert_eq!(
         check_layout(found),
         Err(LayoutCheckError::Newer {
-            found: 6,
-            supported: 5
+            found: 5,
+            supported: 4
         })
     );
     assert!(
         matches!(&migrated, BackendError::Conflict { detail }
-            if detail == "the backend layout 6 is newer than layout 5; a migration never downgrades"),
+            if detail == "the backend layout 5 is newer than layout 4; a migration never downgrades"),
         "{migrated:?}"
     );
     assert_eq!(
@@ -324,7 +319,7 @@ async fn a_newer_layout_is_refused_by_the_check_and_never_downgraded() {
             ))
             .await
             .unwrap(),
-        "6",
+        "5",
         "the refused migration changed nothing"
     );
 }

@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn this_release_writes_layout_four() {
-    assert_eq!(LAYOUT_VERSION, 5);
+    assert_eq!(LAYOUT_VERSION, 4);
 }
 
 #[test]
@@ -21,14 +21,14 @@ fn an_older_layout_must_be_migrated() {
         check_layout(Some(0)),
         Err(LayoutCheckError::Older {
             found: 0,
-            required: 5
+            required: 4
         })
     );
     assert_eq!(
         check_layout(Some(1)),
         Err(LayoutCheckError::Older {
             found: 1,
-            required: 5
+            required: 4
         })
     );
 }
@@ -36,10 +36,10 @@ fn an_older_layout_must_be_migrated() {
 #[test]
 fn a_newer_layout_is_refused() {
     assert_eq!(
-        check_layout(Some(6)),
+        check_layout(Some(5)),
         Err(LayoutCheckError::Newer {
-            found: 6,
-            supported: 5
+            found: 5,
+            supported: 4
         })
     );
 }
@@ -53,17 +53,17 @@ fn layout_check_failures_tell_the_operator_what_to_do() {
     assert_eq!(
         LayoutCheckError::Older {
             found: 1,
-            required: 5
+            required: 4
         }
         .to_string(),
-        "the backend layout 1 is older than layout 5 this node requires: run ostrel migrate"
+        "the backend layout 1 is older than layout 4 this node requires: run ostrel migrate"
     );
     assert_eq!(
         LayoutCheckError::Newer {
-            found: 6,
-            supported: 5
+            found: 5,
+            supported: 4
         }
         .to_string(),
-        "the backend layout 6 is newer than layout 5 this node supports: upgrade the node"
+        "the backend layout 5 is newer than layout 4 this node supports: upgrade the node"
     );
 }

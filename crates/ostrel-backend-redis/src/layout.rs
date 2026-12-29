@@ -29,8 +29,7 @@ pub(crate) fn check_migration_target(to: u32) -> Result<(), BackendError> {
 
 /// The layout a node migrates to `to` from: the one before it. Layout 3 only adds the `member_info:{op}` hashes,
 /// which the members read repairs where one is missing, so the step is a rewrite of the version alone. Layout 4
-/// stores the timeout a call was admitted with and the times its shard stamped, and keeps no call of an older layout. Layout 5
-/// changes only what the Postgres adapter's functions do, so the step is a rewrite of the version alone.
+/// stores the timeout a call was admitted with and the times its shard stamped, and keeps no call of an older layout.
 pub(crate) fn migration_source(to: u32) -> u32 {
     to.saturating_sub(1)
 }
