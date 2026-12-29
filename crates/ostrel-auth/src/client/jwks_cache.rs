@@ -216,6 +216,17 @@ impl JwksCache {
         self.lock().generation
     }
 
+    /// The generation of the keys where `keys` are the keys held now, so that what was verified with them is
+    /// known to be verified under that generation.
+    pub fn generation_if_held(&self, keys: &Arc<KeySet>) -> Option<u64> {
+        let state = self.lock();
+        state
+            .keys
+            .as_ref()
+            .filter(|held| Arc::ptr_eq(held, keys))
+            .map(|_held| state.generation)
+    }
+
     pub fn refresh_interval(&self) -> Duration {
         self.policy.refresh_interval
     }
@@ -257,8 +268,8 @@ impl JwksCache {
                 if let Ok(keys) = &outcome {
                     if state.keys.as_deref() != Some(&**keys) {
                         state.generation += 1;
+                        state.keys = Some(Arc::clone(keys));
                     }
-                    state.keys = Some(Arc::clone(keys));
                     state.fetched_at = Some(now);
                 }
                 state.flight = None;

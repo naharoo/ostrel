@@ -15,7 +15,9 @@ use crate::cel::{
     CompiledExpression, Variables,
 };
 use crate::client::{FetchKeySet, JwksCache, JwksCacheError, JwksRefreshPolicy};
-use crate::jwt::{ClaimError, ClaimRules, JwsAlgorithm, JwsError, UnverifiedJws, VerifiedJws};
+use crate::jwt::{
+    ClaimError, ClaimRules, JwsAlgorithm, JwsError, KeySet, UnverifiedJws, VerifiedJws,
+};
 use crate::untrusted::Untrusted;
 use crate::verified_cache::VerifiedCache;
 
@@ -191,6 +193,10 @@ impl TokenIssuers {
         token: &BearerToken,
         now: SystemTime,
     ) -> Result<Attributes, IssuedTokenError> {
+        let generation = self.key_generation();
+        if let Some(kept) = self.verified.get(token.expose(), generation, now) {
+            return Ok(kept);
+        }
         let jws = UnverifiedJws::parse(token.expose())?;
         let iss = jws.issuer().ok_or(IssuedTokenError::MissingIssuer)?;
         let issuer = self
@@ -202,9 +208,28 @@ impl TokenIssuers {
             })?;
         #[cfg(test)]
         self.signature_checks.fetch_add(1, Ordering::SeqCst);
-        let verified = issuer.signed(jws, now).await?;
-        issuer.check_claims(&verified, now)?;
-        issuer.attributes(verified.claims)
+        let (verified, keys) = issuer.signed(jws, now).await?;
+        let expires_at = issuer.check_claims(&verified, now)?;
+        let attributes = issuer.attributes(verified.claims)?;
+        if let Some(held) = issuer.keys.generation_if_held(&keys) {
+            let others = self.key_generation() - issuer.keys.generation();
+            self.verified.insert(
+                token.expose(),
+                attributes.clone(),
+                others + held,
+                expires_at,
+                now,
+            );
+        }
+        Ok(attributes)
+    }
+
+    /// Moves whenever the keys of any issuer change, so an entry verified under an earlier value is dropped.
+    fn key_generation(&self) -> u64 {
+        self.issuers
+            .iter()
+            .map(|issuer| issuer.keys.generation())
+            .sum()
     }
 
     /// Verifies the ID token a login got from the issuer configured as `issuer_name`: signed by its keys, issued
@@ -226,7 +251,7 @@ impl TokenIssuers {
                 issuer: issuer_name.to_owned(),
             })?;
         let jws = UnverifiedJws::parse(token.expose())?;
-        let verified = issuer.signed(jws, now).await?;
+        let (verified, _keys) = issuer.signed(jws, now).await?;
         ClaimRules {
             issuer: &issuer.issuer,
             audience,
@@ -310,14 +335,15 @@ impl TrustedTokenIssuer {
         &self,
         jws: UnverifiedJws,
         now: SystemTime,
-    ) -> Result<VerifiedJws, IssuedTokenError> {
+    ) -> Result<(VerifiedJws, Arc<KeySet>), IssuedTokenError> {
         jws.algorithm(&self.algorithms)?;
         let keys = self
             .keys
             .key_set(jws.key_id(), now)
             .await
             .map_err(IssuedTokenError::Keys)?;
-        Ok(jws.verify(&self.algorithms, &keys)?)
+        let verified = jws.verify(&self.algorithms, &keys)?;
+        Ok((verified, keys))
     }
 
     /// The registered claims must hold for at least one of the issuer's audiences.
@@ -325,7 +351,7 @@ impl TrustedTokenIssuer {
         &self,
         verified: &VerifiedJws,
         now: SystemTime,
-    ) -> Result<(), IssuedTokenError> {
+    ) -> Result<SystemTime, IssuedTokenError> {
         let mut outcome = Err(ClaimError::AudienceMismatch);
         for audience in &self.audiences {
             outcome = ClaimRules {
@@ -334,8 +360,7 @@ impl TrustedTokenIssuer {
                 clock_skew: self.clock_skew,
                 issued_at_leeway: Duration::ZERO,
             }
-            .check(&verified.claims, now)
-            .map(|_expires_at| ());
+            .check(&verified.claims, now);
             if outcome != Err(ClaimError::AudienceMismatch) {
                 break;
             }
