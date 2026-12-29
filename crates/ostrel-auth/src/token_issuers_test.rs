@@ -556,3 +556,18 @@ async fn tokens_that_fail_verification_take_no_place_and_push_no_token_out() {
 
     assert_eq!(issuers.signature_checks() - before, 20);
 }
+
+#[tokio::test]
+async fn a_refresh_between_the_reads_of_the_generation_neither_panics_nor_leaves_the_token_kept() {
+    let issuers = cached_issuers(8, corp_keys());
+    let token = corp_token(&corp_claims());
+    let (_issuer, keys) = issuers.warmup_targets().remove(0);
+    keys.warm(at(NOW)).await.unwrap();
+    keys.change_keys_after_each_read_of_the_generation_from(2);
+    let before = issuers.signature_checks();
+
+    issuers.verify(&token, at(NOW)).await.unwrap();
+    issuers.verify(&token, at(NOW + 1)).await.unwrap();
+
+    assert_eq!(issuers.signature_checks() - before, 2);
+}

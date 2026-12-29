@@ -48,6 +48,17 @@ pub struct JwksCache {
     fetch: FetchKeySet,
     policy: JwksRefreshPolicy,
     state: Arc<Mutex<CacheState>>,
+    #[cfg(test)]
+    reads: ReadsOfTheGeneration,
+}
+
+/// Changes the keys right after each read of the generation from the `n`th on, which holds open the race of a
+/// refresh that lands between two reads.
+#[cfg(test)]
+#[derive(Default)]
+struct ReadsOfTheGeneration {
+    made: std::sync::atomic::AtomicUsize,
+    change_from: std::sync::atomic::AtomicUsize,
 }
 
 type FetchOutcome = Result<Arc<KeySet>, JwksFetchError>;
@@ -124,6 +135,25 @@ impl JwksCache {
             fetch,
             policy,
             state: Arc::default(),
+            #[cfg(test)]
+            reads: ReadsOfTheGeneration::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn change_keys_after_each_read_of_the_generation_from(&self, nth: usize) {
+        self.reads
+            .change_from
+            .store(nth, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    fn after_read_of_the_generation(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let nth = self.reads.made.fetch_add(1, SeqCst) + 1;
+        let from = self.reads.change_from.load(SeqCst);
+        if from != 0 && nth >= from {
+            self.lock().generation += 1;
         }
     }
 
@@ -213,18 +243,26 @@ impl JwksCache {
     /// How many times the keys held changed since the cache was made: a fetch that brings the same keys is no
     /// change. What was verified under an earlier generation was verified under keys that may be gone.
     pub fn generation(&self) -> u64 {
-        self.lock().generation
+        let generation = self.lock().generation;
+        #[cfg(test)]
+        self.after_read_of_the_generation();
+        generation
     }
 
     /// The generation of the keys where `keys` are the keys held now, so that what was verified with them is
     /// known to be verified under that generation.
     pub fn generation_if_held(&self, keys: &Arc<KeySet>) -> Option<u64> {
-        let state = self.lock();
-        state
-            .keys
-            .as_ref()
-            .filter(|held| Arc::ptr_eq(held, keys))
-            .map(|_held| state.generation)
+        let held = {
+            let state = self.lock();
+            state
+                .keys
+                .as_ref()
+                .filter(|held| Arc::ptr_eq(held, keys))
+                .map(|_held| state.generation)
+        };
+        #[cfg(test)]
+        self.after_read_of_the_generation();
+        held
     }
 
     pub fn refresh_interval(&self) -> Duration {
