@@ -563,7 +563,6 @@ fn cluster_options_of(options: &Options, backend: Backend, settings: &Settings) 
             ..ConfigOptions::default()
         },
         redis_pool_size: options.redis_pool_size,
-        local_group_weight: options.local_group_weight,
         profile_output: settings.profile.clone(),
         more_listeners: if settings.http {
             vec![HTTP_LISTENER.to_owned()]
