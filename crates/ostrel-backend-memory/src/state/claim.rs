@@ -125,19 +125,6 @@ impl State {
         Ok(Some(replayed))
     }
 
-    /// Whether a claim of the request may find an invocation here: false only when the Session holds its
-    /// registration and nothing waits in a queue the registration reads.
-    pub(crate) fn may_claim(&self, request: &ClaimRequest, now: Ts) -> bool {
-        let Some(registration) = self
-            .membership
-            .held(&request.reg_id, &request.session_id, now)
-        else {
-            return true;
-        };
-        self.queues
-            .has_queued(&registration.ops, &registration.group)
-    }
-
     /// As [`Self::claim`], with the attempts of limited ops that run on other shards counted as `room` says when
     /// there is one; the ops whose limited candidates the claim passed over for want of room are answered.
     pub(crate) fn claim_gated(

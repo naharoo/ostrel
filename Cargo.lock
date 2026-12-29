@@ -2850,7 +2850,6 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures-core",
- "futures-util",
  "ostrel-gateway-proto",
  "ostrel-proto",
  "ostrel-values",

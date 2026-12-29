@@ -665,10 +665,6 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
         self.deliver(|| self.inner.replay_claim(c)).await
     }
 
-    async fn may_claim(&self, c: &ClaimRequest) -> Result<bool> {
-        self.deliver(|| self.inner.may_claim(c)).await
-    }
-
     async fn replay_expired(
         &self,
         claim_id: &ClaimId,

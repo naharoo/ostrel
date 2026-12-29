@@ -649,11 +649,6 @@ impl ShardableBackend for MemoryBackend {
         Ok(())
     }
 
-    async fn may_claim(&self, c: &ClaimRequest) -> Result<bool> {
-        let (state, now) = self.lock_at_now()?;
-        Ok(state.may_claim(c, now))
-    }
-
     async fn replay_claim(&self, c: &ClaimRequest) -> Result<Option<Claimed>> {
         let (mut state, now) = self.lock_at_now()?;
         Ok(state.replay_of(c, now)?)

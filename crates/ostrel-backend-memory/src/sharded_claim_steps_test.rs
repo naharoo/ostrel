@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ostrel_backend::conformance::{FaultyBackend, StepTape};
 use ostrel_backend::types::{ClaimId, Transition};
 use ostrel_backend::{
-    Backend, ManualClock, ShardCount, ShardIndex, ShardableBackend, ShardedBackend, SlotMap,
+    Backend, Clock, ManualClock, ShardCount, ShardIndex, ShardedBackend, SlotMap,
 };
 use ostrel_gateway_proto::identifiers::{CallId, Slot};
 
@@ -132,46 +132,4 @@ async fn a_claim_that_finds_its_invocation_on_the_last_shard_it_would_visit_take
             .all(|(_, taken)| *taken <= CLAIM_ON_ANOTHER_SHARD),
         "{steps:?}"
     );
-}
-
-#[tokio::test]
-async fn a_shard_with_nothing_queued_for_the_registration_may_not_claim() {
-    let rig = rig(2);
-    let registration = workers();
-    rig.router.register(registration.clone()).await.unwrap();
-    let request = claim_request(&registration, "claim-a", 10);
-
-    let answers = (0..2)
-        .map(|shard| rig.router.shard(ShardIndex::new(shard)).unwrap())
-        .map(|shard| shard.may_claim(&request));
-
-    for answer in answers {
-        assert!(!answer.await.unwrap());
-    }
-}
-
-#[tokio::test]
-async fn a_shard_with_an_invocation_queued_for_the_registration_may_claim() {
-    let rig = rig(2);
-    let registration = workers();
-    rig.router.register(registration.clone()).await.unwrap();
-    rig.queue_in(1).await;
-    let request = claim_request(&registration, "claim-a", 10);
-
-    let shard_0 = rig.router.shard(ShardIndex::new(0)).unwrap();
-    let shard_1 = rig.router.shard(ShardIndex::new(1)).unwrap();
-
-    assert!(!shard_0.may_claim(&request).await.unwrap());
-    assert!(shard_1.may_claim(&request).await.unwrap());
-}
-
-#[tokio::test]
-async fn a_shard_that_does_not_hold_the_registration_may_claim() {
-    let rig = rig(2);
-    let registration = workers();
-    let request = claim_request(&registration, "claim-a", 10);
-
-    let shard = rig.router.shard(ShardIndex::new(0)).unwrap();
-
-    assert!(shard.may_claim(&request).await.unwrap());
 }

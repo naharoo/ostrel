@@ -10,7 +10,6 @@ publish.workspace = true
 async-trait = { workspace = true }
 bytes = { workspace = true }
 futures-core = { workspace = true }
-futures-util = { workspace = true }
 ostrel-gateway-proto = { path = "../ostrel-gateway-proto" }
 ostrel-values = { path = "../ostrel-values" }
 ostrel-proto = { path = "../ostrel-proto" }
