@@ -480,10 +480,14 @@ async fn nodes_whose_server_crashed_and_recovered_answer_calls_again() -> Test {
     cluster.stack.crash().await?;
 
     let after = Behaviour::Answer.order_id("o-after-the-crash");
-    let answered = until("a call after the crash answered", GRACE * 3, || async {
-        let call = issue_call(&after, LONG_CALL).ok()?;
-        let completion = bounded("the call ending", GRACE, caller.call(call)).await.ok()?;
-        invoice_of(completion).ok()
+    let answered = until("a call after the crash answered", GRACE * 3, || {
+        Box::pin(async {
+            let call = issue_call(&after, LONG_CALL).ok()?;
+            let completion = bounded("the call ending", GRACE, caller.call(call))
+                .await
+                .ok()?;
+            invoice_of(completion).ok()
+        })
     })
     .await?;
     assert_eq!(answered, invoice_number(&after));

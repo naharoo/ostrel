@@ -505,7 +505,10 @@ async fn a_claim_that_meets_a_call_a_reporting_heartbeat_batch_holds_passes_it_o
     let (first, last) = a_queued_retry_ahead_of_another_running_call(&rig).await?;
     let (gate, watcher) = holding(&rig, &last.call_id).await?;
     let backend = Arc::clone(&rig.backend);
-    let batch = vec![reporting_heartbeat_of(&first), reporting_heartbeat_of(&last)];
+    let batch = vec![
+        reporting_heartbeat_of(&first),
+        reporting_heartbeat_of(&last),
+    ];
     let mut heartbeat = tokio::spawn(async move { backend.progress(&batch).await });
     rig.until_waiting_in(&watcher, "progress_attempts", &mut heartbeat)
         .await?;

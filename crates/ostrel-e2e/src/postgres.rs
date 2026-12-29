@@ -71,8 +71,7 @@ fn server_command(settings: &ServerSettings) -> Vec<String> {
     command
 }
 
-const WAL_WRITER_PID: &str =
-    "SELECT pid FROM pg_stat_activity WHERE backend_type = 'walwriter'";
+const WAL_WRITER_PID: &str = "SELECT pid FROM pg_stat_activity WHERE backend_type = 'walwriter'";
 
 /// The process id the answer to [`WAL_WRITER_PID`] names.
 fn writer_pid_of(answer: &str) -> Option<u32> {
@@ -197,10 +196,14 @@ impl PostgresStack {
         })?;
         self.in_server(&["sh", "-c", &format!("kill -9 {killed}")])
             .await?;
-        until("the server recovered with a new WAL writer", GRACE * 3, || async {
-            let now = writer_pid_of(&self.sql(WAL_WRITER_PID).await.ok()?)?;
-            (now != killed).then_some(())
-        })
+        until(
+            "the server recovered with a new WAL writer",
+            GRACE * 3,
+            || async {
+                let now = writer_pid_of(&self.sql(WAL_WRITER_PID).await.ok()?)?;
+                (now != killed).then_some(())
+            },
+        )
         .await?;
         Ok(())
     }

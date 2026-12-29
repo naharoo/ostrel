@@ -380,10 +380,7 @@ async fn hold_group_lock(gate: &crate::contention::Gate, rig: &Rig) -> Result<()
     Ok(())
 }
 
-pub(crate) async fn queued_with_limit(
-    rig: &Rig,
-    span: u8,
-) -> Result<ostrel_gateway_proto::identifiers::CallId, BoxError> {
+pub(crate) async fn queued_with_limit(rig: &Rig, span: u8) -> Result<CallId, BoxError> {
     let limited = limited_to_one()?;
     rig.backend.admit(limited.clone()).await?;
     rig.backend
@@ -491,7 +488,7 @@ async fn a_claim_that_read_no_limited_call_leaves_one_that_arrived_before_it_rea
 
     assert_eq!(
         calls_of(&passed),
-        Vec::<ostrel_gateway_proto::identifiers::CallId>::new(),
+        Vec::<CallId>::new(),
         "a limit is counted by claims that hold the group lock, and this one took none"
     );
     assert_eq!(rows_of(&rig, "invocations", &limited).await?, 1);

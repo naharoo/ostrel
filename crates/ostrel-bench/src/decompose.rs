@@ -8,12 +8,12 @@ use ostrel_bench::args::Options;
 
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::{
-    CpuMicros, CpuTicks, ThreadStat, Window, clients_line, headline, cpu_by_thread_name, micros_of_ticks,
-    parse_redis_clients, parse_redis_cpu, parse_redis_reads, reads_line, section_of, thread_report,
-    threads_of, ticks_per_second,
+    CpuMicros, CpuTicks, ThreadStat, Window, clients_line, cpu_by_thread_name, headline,
+    micros_of_ticks, parse_redis_clients, parse_redis_cpu, parse_redis_reads, reads_line,
+    section_of, thread_report, threads_of, ticks_per_second,
 };
-use ostrel_bench::postgres_functions::{FunctionsReading, lines as postgres_lines};
 use ostrel_bench::method_costs::{method_costs, method_lines};
+use ostrel_bench::postgres_functions::{FunctionsReading, lines as postgres_lines};
 use ostrel_bench::profile;
 use ostrel_e2e::warehouse::Behaviour;
 use tokio::sync::Semaphore;
