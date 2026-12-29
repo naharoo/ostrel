@@ -79,7 +79,7 @@ async fn next_event(events: &mut EventStream) -> Event {
 /// The newest event in the inbox of the first open subscription.
 fn newest_delivered(notifications: &Notifications) -> Option<Event> {
     let subscriptions = notifications.hub.subscriptions();
-    let subscription = subscriptions.first()?.upgrade()?;
+    let subscription = subscriptions.all.values().next()?.upgrade()?;
     subscription.inbox().events.back().cloned()
 }
 
@@ -452,7 +452,7 @@ async fn a_dropped_subscription_no_longer_receives_events() {
         next_event(&mut kept).await,
         Event::ContractsChanged { seq: Seq::from(6) }
     );
-    assert_eq!(notifications.hub.subscriptions().len(), 1);
+    assert_eq!(notifications.hub.subscriptions().all.len(), 1);
 }
 
 #[tokio::test]
@@ -1398,7 +1398,7 @@ async fn a_subscribe_takes_the_turn_of_the_connections_that_own_its_channels_and
 
     assert!(!finished);
     assert_eq!(
-        notifications.hub.subscriptions().len(),
+        notifications.hub.subscriptions().all.len(),
         0,
         "it waits for the turn before it enters the hub"
     );
@@ -1406,13 +1406,13 @@ async fn a_subscribe_takes_the_turn_of_the_connections_that_own_its_channels_and
         .await
         .expect("a subscribe of a channel of the other connection does not wait for the held turn")
         .unwrap();
-    assert_eq!(notifications.hub.subscriptions().len(), 1);
+    assert_eq!(notifications.hub.subscriptions().all.len(), 1);
     drop(outside);
     let held = tokio::time::timeout(WAIT, waiting)
         .await
         .expect("the subscribe has its turn once the held one is given back")
         .unwrap();
-    assert_eq!(notifications.hub.subscriptions().len(), 2);
+    assert_eq!(notifications.hub.subscriptions().all.len(), 2);
     drop((held, other));
 }
 
@@ -1509,6 +1509,7 @@ fn stream_of(subscription: &Arc<Subscription>) -> EventStream {
     let (closing, _closed) = mpsc::unbounded_channel();
     Box::pin(Subscriber {
         subscription: Arc::clone(subscription),
+        hub: Arc::default(),
         closing,
     })
 }
@@ -1690,5 +1691,30 @@ fn a_message_is_handed_only_to_the_subscriptions_that_hold_its_channel_however_m
             held[8].inbox().events.len()
         ),
         (1, 1, 0)
+    );
+}
+
+#[test]
+fn dropping_the_stream_of_a_subscription_forgets_it_and_the_channels_only_it_held() {
+    let hub = Arc::new(Hub::default());
+    let alone = Subscription::new(vec!["test:call:1".to_owned(), "test:shared".to_owned()]);
+    let other = Subscription::new(vec!["test:shared".to_owned()]);
+    hub.add(&alone);
+    hub.add(&other);
+    let (closing, _closed) = mpsc::unbounded_channel();
+    let stream = Subscriber {
+        subscription: Arc::clone(&alone),
+        hub: Arc::clone(&hub),
+        closing,
+    };
+
+    drop(stream);
+
+    let subscriptions = hub.subscriptions();
+    let mut indexed: Vec<_> = subscriptions.by_channel.keys().cloned().collect();
+    indexed.sort();
+    assert_eq!(
+        (subscriptions.all.len(), indexed),
+        (1, vec!["test:shared".to_owned()])
     );
 }
