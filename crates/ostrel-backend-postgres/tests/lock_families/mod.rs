@@ -79,6 +79,7 @@ async fn a_claim_waits_for_the_group_lock_of_each_op_it_serves_and_takes_it_once
     let rig = rig(Duration::from_secs(60)).await?;
     let claimer = registration(NodeId::generate())?;
     rig.backend.register(claimer.clone()).await?;
+    crate::claim_paths::queued_with_limit(&rig, 1).await?;
 
     let outcome = waits_for(
         &rig,
@@ -92,7 +93,7 @@ async fn a_claim_waits_for_the_group_lock_of_each_op_it_serves_and_takes_it_once
     )
     .await?;
 
-    assert_eq!(outcome?.invocations.len(), 0);
+    assert_eq!(outcome?.invocations.len(), 1);
     Ok(())
 }
 

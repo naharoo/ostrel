@@ -272,7 +272,7 @@ async fn a_claim_of_a_group_does_not_wait_behind_a_step_that_waits_for_its_call(
     Ok(())
 }
 
-fn limited_to_one() -> Result<ostrel_backend::types::NewCall, BoxError> {
+pub(crate) fn limited_to_one() -> Result<ostrel_backend::types::NewCall, BoxError> {
     let mut limited = call(None)?;
     if let Some(policy) = limited.record.policy.as_mut() {
         policy.group_max_in_flight = Some(GroupLimits {
@@ -364,4 +364,206 @@ async fn rows_of(rig: &Rig, table: &str, call_id: &CallId) -> Result<i64, BoxErr
         rig.schema
     ))
     .await
+}
+
+fn group_lock_text(rig: &Rig) -> String {
+    format!("\"{}\".group:{OP}:default", rig.schema)
+}
+
+async fn hold_group_lock(gate: &crate::contention::Gate, rig: &Rig) -> Result<(), BoxError> {
+    gate.client
+        .batch_execute(&format!(
+            "SELECT pg_advisory_xact_lock(hashtextextended('{}', 0))",
+            group_lock_text(rig)
+        ))
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn queued_with_limit(
+    rig: &Rig,
+    span: u8,
+) -> Result<ostrel_gateway_proto::identifiers::CallId, BoxError> {
+    let limited = limited_to_one()?;
+    rig.backend.admit(limited.clone()).await?;
+    rig.backend
+        .dispatch(&limited.call_id, to_group("default", span)?)
+        .await?;
+    Ok(limited.call_id)
+}
+
+fn stepping_claim(registration: &Registration, claim_id: &str) -> Result<LocalClaim, BoxError> {
+    Ok(LocalClaim {
+        claim_id: ClaimId::try_from(claim_id)?,
+        reg_id: registration.reg_id,
+        session_id: registration.session_id.clone(),
+        node_id: registration.node_id,
+        lease_ttl: Duration::from_secs(30),
+    })
+}
+
+#[tokio::test]
+async fn a_claim_of_an_op_none_of_whose_calls_carries_a_limit_takes_no_group_lock()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let claimer = registered_in("default", "session-a")?;
+    rig.backend.register(claimer.clone()).await?;
+    let unlimited = queued(&rig, 1).await?;
+    let gate = rig.gate().await?;
+    let watcher = rig.watcher().await?;
+    hold_group_lock(&gate, &rig).await?;
+    let claim = {
+        let backend = Arc::clone(&rig.backend);
+        let request = claiming(&claimer, "claim-1", 1)?;
+        tokio::spawn(async move { backend.claim_invocations(request).await })
+    };
+
+    rig.until_waiting_or_ended(&watcher, "claim_invocations", &claim)
+        .await?;
+    let ended_without_waiting = claim.is_finished();
+    gate.client.batch_execute("ROLLBACK").await?;
+
+    assert!(
+        ended_without_waiting,
+        "the claim waited for the group lock though no call of the op carries a limit"
+    );
+    assert_eq!(
+        calls_of(&crate::contention::done(claim).await??),
+        vec![unlimited]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_claim_of_an_op_with_a_limited_call_in_flight_waits_for_the_group_lock_though_it_takes_an_unlimited_one()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let claimer = registered_in("default", "session-a")?;
+    rig.backend.register(claimer.clone()).await?;
+    let limited = queued_with_limit(&rig, 1).await?;
+    let gate = rig.gate().await?;
+    let watcher = rig.watcher().await?;
+    hold_group_lock(&gate, &rig).await?;
+    let mut claim = {
+        let backend = Arc::clone(&rig.backend);
+        let request = claiming(&claimer, "claim-1", 1)?;
+        tokio::spawn(async move { backend.claim_invocations(request).await })
+    };
+
+    let waiting = rig
+        .until_waiting_in(&watcher, "claim_invocations", &mut claim)
+        .await;
+    gate.client.batch_execute("ROLLBACK").await?;
+    waiting?;
+
+    assert_eq!(
+        calls_of(&crate::contention::done(claim).await??),
+        vec![limited]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_claim_that_read_no_limited_call_leaves_one_that_arrived_before_it_read_its_queue_for_the_next_claim()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let claimer = registered_in("default", "session-a")?;
+    rig.backend.register(claimer.clone()).await?;
+    let gate = rig.gate().await?;
+    let watcher = rig.watcher().await?;
+    gate.client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".registrations WHERE reg_id = '{}' FOR UPDATE",
+            rig.schema, claimer.reg_id
+        ))
+        .await?;
+    let mut first = {
+        let backend = Arc::clone(&rig.backend);
+        let request = claiming(&claimer, "claim-1", 1)?;
+        tokio::spawn(async move { backend.claim_invocations(request).await })
+    };
+    rig.until_waiting_in(&watcher, "claim_invocations", &mut first)
+        .await?;
+    let limited = queued_with_limit(&rig, 1).await?;
+    gate.client.batch_execute("ROLLBACK").await?;
+
+    let passed = crate::contention::done(first).await??;
+
+    assert_eq!(
+        calls_of(&passed),
+        Vec::<ostrel_gateway_proto::identifiers::CallId>::new(),
+        "a limit is counted by claims that hold the group lock, and this one took none"
+    );
+    assert_eq!(rows_of(&rig, "invocations", &limited).await?, 1);
+    let next = rig
+        .backend
+        .claim_invocations(claiming(&claimer, "claim-2", 1)?)
+        .await?;
+    assert_eq!(calls_of(&next), vec![limited]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_of_a_call_without_a_limit_takes_no_group_lock() -> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let stepping = registered_in("default", "session-a")?;
+    rig.backend.register(stepping.clone()).await?;
+    let unlimited = admitted(&rig).await?;
+    let gate = rig.gate().await?;
+    let watcher = rig.watcher().await?;
+    hold_group_lock(&gate, &rig).await?;
+    let step = {
+        let backend = Arc::clone(&rig.backend);
+        let spec = to_group("default", 2)?;
+        let local = stepping_claim(&stepping, "step-1")?;
+        tokio::spawn(async move { backend.dispatch_and_claim(&unlimited, spec, local).await })
+    };
+
+    rig.until_waiting_or_ended(&watcher, "dispatch_and_claim", &step)
+        .await?;
+    let ended_without_waiting = step.is_finished();
+    gate.client.batch_execute("ROLLBACK").await?;
+
+    assert!(
+        ended_without_waiting,
+        "the step waited for the group lock though its call carries no limit"
+    );
+    let stepped = crate::contention::done(step).await??;
+    assert!(
+        matches!(stepped, DispatchedClaim::Claimed { .. }),
+        "{stepped:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_of_a_limited_call_waits_for_the_group_lock() -> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let stepping = registered_in("default", "session-a")?;
+    rig.backend.register(stepping.clone()).await?;
+    let limited = limited_to_one()?;
+    rig.backend.admit(limited.clone()).await?;
+    let gate = rig.gate().await?;
+    let watcher = rig.watcher().await?;
+    hold_group_lock(&gate, &rig).await?;
+    let mut step = {
+        let backend = Arc::clone(&rig.backend);
+        let spec = to_group("default", 2)?;
+        let local = stepping_claim(&stepping, "step-1")?;
+        let call_id = limited.call_id;
+        tokio::spawn(async move { backend.dispatch_and_claim(&call_id, spec, local).await })
+    };
+
+    let waiting = rig
+        .until_waiting_in(&watcher, "dispatch_and_claim", &mut step)
+        .await;
+    gate.client.batch_execute("ROLLBACK").await?;
+    waiting?;
+
+    let stepped = crate::contention::done(step).await??;
+    assert!(
+        matches!(stepped, DispatchedClaim::Claimed { .. }),
+        "{stepped:?}"
+    );
+    Ok(())
 }
