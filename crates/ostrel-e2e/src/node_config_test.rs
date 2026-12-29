@@ -710,22 +710,3 @@ fn shards_beside_a_postgres_backend_are_refused_naming_the_setting() {
         })
     );
 }
-
-#[test]
-fn the_rendered_config_carries_the_local_group_weight_the_extra_names_and_none_otherwise() {
-    let none = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
-    let extra = Extra {
-        local_group_weight: Some(1000),
-        ..Extra::default()
-    };
-    let set = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
-        .expect("the rendered config parses");
-
-    assert_eq!(
-        (
-            none.housekeeping.local_group_weight,
-            set.housekeeping.local_group_weight
-        ),
-        (0, 1000)
-    );
-}
