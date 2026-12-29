@@ -12,6 +12,7 @@ pub mod connections;
 pub mod cpu_plan;
 pub mod decomposition;
 pub mod engine;
+pub mod held_load;
 pub mod members_share;
 pub mod method_costs;
 pub mod per_call;

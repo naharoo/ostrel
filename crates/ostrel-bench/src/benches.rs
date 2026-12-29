@@ -292,13 +292,13 @@ async fn warm_up(client: &Client) -> Result<(), BenchError> {
 }
 
 /// The order id of a call that answers at once and reports nothing.
-fn plain_order(tag: &str) -> String {
+pub(crate) fn plain_order(tag: &str) -> String {
     Behaviour::Answer.order_id(tag)
 }
 
 /// `calls` calls with at most `limit` of them in flight, each with the order id `order_of` makes of its tag: the row
 /// of their times, and each call's order with the time it took.
-async fn calls_in_flight(
+pub(crate) async fn calls_in_flight(
     rig: &impl Rig,
     calls: usize,
     limit: usize,
