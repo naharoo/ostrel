@@ -4,7 +4,9 @@ use std::io::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ostrel_bench::added_latency::{UNARY_IN_FLIGHT, names};
+use ostrel_bench::added_latency::{
+    STORM_IN_FLIGHT_VARIABLE, UNARY_IN_FLIGHT, names, storm_in_flight,
+};
 use ostrel_bench::command_lines::command_lines;
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::ticks_per_second;
@@ -187,14 +189,18 @@ fn durations_of(served: &[(String, Duration)]) -> Vec<Duration> {
     served.iter().map(|(_order, took)| *took).collect()
 }
 
-/// The second half of [`unary`] alone: [`CALLS_IN_FLIGHT`] calls in flight and none before them, so that a profile of
+/// The second half of [`unary`] alone: [`CALLS_IN_FLIGHT`] calls in flight, or the number the environment names, and none before them, so that a profile of
 /// the node is a profile of that load.
 pub(crate) async fn storm(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
+    let in_flight = storm_in_flight(
+        std::env::var(STORM_IN_FLIGHT_VARIABLE).ok().as_deref(),
+        CALLS_IN_FLIGHT,
+    )?;
     warm_up_every_node(rig).await?;
     let (row, _served) = windowed(
         rig,
-        &format!("unary call, {CALLS_IN_FLIGHT} in flight"),
-        calls_in_flight(rig, calls, CALLS_IN_FLIGHT, plain_order),
+        &format!("unary call, {in_flight} in flight"),
+        calls_in_flight(rig, calls, in_flight, plain_order),
     )
     .await?;
     Ok(vec![row])
