@@ -87,7 +87,7 @@ Acceptance:
 Not in M12: Redis Cluster-style variants, Aurora, multi-region, a PgBouncer deployment on AWS, the `decomposition` benchmark on Postgres, a primary-failover scenario, an agent applying infrastructure, the release itself, any performance gate.
 
 ## M13 — Backend efficiency
-Scope ([ADR 1400](../adr/1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md), the plan in [`docs/milestones/M13.md`](../milestones/M13.md)), with no delivery, safety or security guarantee weakened, except the one the maintainer is asked to accept in [ADR 1514](../adr/1514-a-contract-deletion-is-decided-by-the-home-shard-before-the-use-of-its-ops-is-looked-at.md): a call admitted between a contract deletion's use check and its delete can outlive the contract:
+Scope ([ADR 1400](../adr/1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md), the plan in [`docs/milestones/M13.md`](../milestones/M13.md)), with no delivery, safety or security guarantee weakened:
 - the claim's count of a group's running attempts made only when a group limit needs it, on Redis and the in-memory Backend;
 - the shared library of the Redis scripts evaluated once rather than on every script, by Redis Functions or by trimmed scripts;
 - the waiter pass renewing many waiters in one `wait` request, which also returns each call's state;
@@ -107,7 +107,7 @@ Not in M13: sharding the Backend or Redis Cluster; a node owning a call's state;
 *Amended 2026-12-27: acceptance 5, the AWS record, is postponed into M14.*
 
 ## M14 — Sharding the Backend
-Scope ([ADR 1500](../adr/1500-the-roadmap-continues-past-m13-with-m14-sharding-the-backend.md), the plan in [`docs/milestones/M14.md`](../milestones/M14.md)), with no delivery, safety or security guarantee weakened:
+Scope ([ADR 1500](../adr/1500-the-roadmap-continues-past-m13-with-m14-sharding-the-backend.md), the plan in [`docs/milestones/M14.md`](../milestones/M14.md)), with no delivery, safety or security guarantee weakened, except the one the maintainer is asked to accept in [ADR 1514](../adr/1514-a-contract-deletion-is-decided-by-the-home-shard-before-the-use-of-its-ops-is-looked-at.md): a call admitted between a contract deletion's use check and its delete can outlive the contract:
 - a slot map owned by Ostrel over N plain Valkey or Redis instances (shards), 1 024 fixed slots, the slot encoded in the random bits of the call id, `LAYOUT_VERSION` raised;
 - group limits and exact quotas enforced by a reservation against one designated shard, never exceeded and, after a crash, briefly too strict;
 - time per shard: no transition compares times read from two shards (R4 amended);
