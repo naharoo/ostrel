@@ -134,6 +134,19 @@ pub trait BackendFactory: Sync {
         std::future::ready(Err("this factory cannot hold the steps of a shard".into()))
     }
 
+    /// Closes a gate in front of every later `delete_contract` of `shard` of `backend`: each waits there until the
+    /// returned [`Hold`] is released.
+    fn hold_contract_deletions_of(
+        &self,
+        backend: &Self::Backend,
+        shard: u16,
+    ) -> impl Future<Output = Result<Arc<Hold>, BoxError>> + Send {
+        let _ = (backend, shard);
+        std::future::ready(Err(
+            "this factory cannot hold the deletions of a shard".into()
+        ))
+    }
+
     /// Sets the clock of `shard` of `backend` `micros` ahead of the clock the tests move, or behind it when
     /// negative, and keeps it there as that clock moves.
     fn skew_shard_clock(

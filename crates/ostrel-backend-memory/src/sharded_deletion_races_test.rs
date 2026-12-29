@@ -51,7 +51,11 @@ async fn a_pushed_contract() -> Arc<Gated> {
 
 fn deleting(rig: &Arc<Gated>) -> tokio::task::JoinHandle<ostrel_backend::Result<ContractDeletion>> {
     let rig = Arc::clone(rig);
-    tokio::spawn(async move { rig.router.delete_contract(&orders(), seq(1), &the_ops()).await })
+    tokio::spawn(async move {
+        rig.router
+            .delete_contract(&orders(), seq(1), &the_ops())
+            .await
+    })
 }
 
 async fn calls_of_the_op(rig: &Gated) -> usize {
@@ -98,7 +102,11 @@ async fn a_call_admitted_on_another_shard_while_the_deletion_waits_to_write_is_r
 #[tokio::test]
 async fn a_deletion_that_found_a_call_in_use_leaves_the_op_open_to_admission() {
     let rig = a_pushed_contract().await;
-    let first = rig.router.admit(rig.call_in(APART, Vec::new())).await.unwrap();
+    let first = rig
+        .router
+        .admit(rig.call_in(APART, Vec::new()))
+        .await
+        .unwrap();
     assert!(matches!(first, Admission::Admitted { .. }));
 
     let refused = rig
@@ -117,7 +125,10 @@ async fn a_shard_that_cannot_be_asked_refuses_the_deletion_and_leaves_every_op_o
     let rig = a_pushed_contract().await;
     rig.shard(3).faults().make_unavailable(1);
 
-    let refused = rig.router.delete_contract(&orders(), seq(1), &the_ops()).await;
+    let refused = rig
+        .router
+        .delete_contract(&orders(), seq(1), &the_ops())
+        .await;
     let after = rig.router.admit(rig.call_in(1, Vec::new())).await.unwrap();
 
     assert!(

@@ -24,9 +24,10 @@ use crate::types::{
     WaitAnswer, WaitEntry, WrappedDek,
 };
 use crate::types::{
-    AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, Confirmation,
-    CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch, GroupRoom, PlacedAdmission,
-    Placement, QuotaReservation, ReservationRequestId, Reserved, SlotHold, SlotHoldCursor,
+    AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClosureOwner,
+    Confirmation, CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch, GroupRoom,
+    OpsClosing, PlacedAdmission, Placement, QuotaReservation, ReservationRequestId, Reserved,
+    SlotHold, SlotHoldCursor,
 };
 use crate::{Backend, BackendError, Result, ShardableBackend};
 
@@ -554,6 +555,24 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
     ) -> Result<()> {
         self.deliver(|| self.inner.settle_claim_anchor(claim, owner, to, retention))
             .await
+    }
+
+    async fn close_ops(
+        &self,
+        owner: &ClosureOwner,
+        ops: &BTreeSet<OpId>,
+        lease: Duration,
+    ) -> Result<OpsClosing> {
+        self.deliver(|| self.inner.close_ops(owner, ops, lease))
+            .await
+    }
+
+    async fn ops_closed_for(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<bool> {
+        self.deliver(|| self.inner.ops_closed_for(owner, ops)).await
+    }
+
+    async fn reopen_ops(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<()> {
+        self.deliver(|| self.inner.reopen_ops(owner, ops)).await
     }
 
     async fn fence_admission(&self, call_id: &CallId, retention: Duration) -> Result<Fence> {

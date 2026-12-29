@@ -209,6 +209,15 @@ impl<'c> Admitting<'c> {
                     Err(AdmissionError::Reused { call_id }.into())
                 }
             }
+            "op_closed" => {
+                reply.finish()?;
+                Err(BackendError::Conflict {
+                    detail: format!(
+                        "op {} is closed to admission: its contract is being deleted",
+                        self.call.op
+                    ),
+                })
+            }
             "attached" => {
                 let original = reply.parse()?;
                 let record_state = record_state(&mut reply)?;

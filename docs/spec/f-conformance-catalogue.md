@@ -389,3 +389,9 @@ F501 calls of different slots are claimed by one registration and each ends with
 F502 a claim sent again through another router, or after a restart of the router, is answered by the shard that holds its entries and takes no entry of any other shard
 
 F503 a claim id sent through two routers at once is started by one, and the other is refused as not executed and retryable and takes nothing; sent again once the first has ended, it is answered what the first took
+
+F504 a call admitted on another shard while a contract deletion waits to write is refused as a conflict, and the deletion that saw no call is written, so no call outlives its contract
+
+F505 a contract deletion refused as in use leaves every op of the contract open to admission on every shard
+
+F506 a contract deletion while a shard cannot be asked is refused as not executed and retryable, deletes nothing and leaves every op open to admission

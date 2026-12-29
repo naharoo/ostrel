@@ -2,13 +2,16 @@ use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, RegId};
 
 use std::time::Duration;
 
+use std::collections::BTreeSet;
+
 use crate::Result;
 use crate::backend::Backend;
 use crate::types::{
     AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest,
-    Claimed, Confirmation, CreditDecision, CreditTaken, DispatchSpec, Expired, ExpiryKind, Fence,
-    GatedClaim, GatedDispatch, GroupRoom, LocalClaim, NewCall, PlacedAdmission, Placement,
-    QuotaReservation, ReservationRequestId, Reserved, SessionId, SlotHold, SlotHoldCursor,
+    Claimed, ClosureOwner, Confirmation, CreditDecision, CreditTaken, DispatchSpec, Expired,
+    ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, LocalClaim, NewCall, OpsClosing,
+    PlacedAdmission, Placement, QuotaReservation, ReservationRequestId, Reserved, SessionId,
+    SlotHold, SlotHoldCursor,
 };
 
 /// A Backend that can be one shard of a sharded Backend: besides the port, it takes part in the steps that span
@@ -169,6 +172,28 @@ pub trait ShardableBackend: Backend {
         lease: Duration,
         retention: Duration,
     ) -> Result<AnchorOpening>;
+
+    /// In one step, closes `ops` to admission for `owner` until `lease` has passed on the clock of this shard: the
+    /// shard refuses ([`crate::BackendError::Conflict`]) `admit` and `admit_placed` of a call of any of them that is
+    /// not a send of a call it holds already. Closing again as the owner renews the closure; where another owner's
+    /// closure of any of the ops is within its lease nothing is changed and the answer is [`OpsClosing::Occupied`].
+    /// A closure whose lease has passed is taken over. A `lease` the shard cannot represent is
+    /// [`crate::BackendError::Invalid`]. The router closes the ops of a contract on every shard before it looks for
+    /// their calls, so that a call admitted before the closure is seen and none is admitted after it.
+    async fn close_ops(
+        &self,
+        owner: &ClosureOwner,
+        ops: &BTreeSet<OpId>,
+        lease: Duration,
+    ) -> Result<OpsClosing>;
+
+    /// Whether every op of `ops` is closed to admission for `owner` now, which is so only if it has been since the
+    /// closure was made: a closure whose lease has passed, or that another owner took over, is not.
+    async fn ops_closed_for(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<bool>;
+
+    /// Opens the ops of `ops` that `owner` closed; one that is closed by another owner, or is not closed, is left as
+    /// it is. Idempotent.
+    async fn reopen_ops(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<()>;
 
     /// Ends the send of `owner` on the shard that anchors `claim`: the mark says where the entries are on, or that
     /// it has none ([`ClaimAnchor::Absent`], which removes it), or that any shard may hold them

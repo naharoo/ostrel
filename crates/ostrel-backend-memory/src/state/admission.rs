@@ -5,7 +5,7 @@ use ostrel_backend::types::{
     Admission, AdmissionPeek, DedupSpec, ExpiryKind, Fence, Made, NewCall, PlacedAdmission,
     Placement, check_time_range,
 };
-use ostrel_gateway_proto::identifiers::CallId;
+use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_values::Ts;
 
 use super::State;
@@ -27,13 +27,15 @@ pub(crate) enum AdmitError {
     DedupWindow(TtlError),
     #[error("the admission of call {call_id} was fenced: the place reserved for it was taken back")]
     Fenced { call_id: CallId },
+    #[error("op {op} is closed to admission: its contract is being deleted")]
+    OpClosed { op: OpId },
 }
 
 impl From<AdmitError> for BackendError {
     fn from(error: AdmitError) -> Self {
         match error {
             AdmitError::Call(call) => call.into(),
-            AdmitError::Fenced { .. } => Self::Conflict {
+            AdmitError::Fenced { .. } | AdmitError::OpClosed { .. } => Self::Conflict {
                 detail: error.to_string(),
             },
             AdmitError::Timeout(_) | AdmitError::DispatchGrace(_) | AdmitError::DedupWindow(_) => {
@@ -71,6 +73,9 @@ impl State {
                 admitted_at,
                 deadline,
             });
+        }
+        if self.op_closures.refuses(&call.op, now) {
+            return Err(AdmitError::OpClosed { op: call.op });
         }
         if let Some(answer) = self.dedup.answer(&call, now)? {
             return Ok(answer);

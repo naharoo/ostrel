@@ -26,6 +26,7 @@ mod layout;
 mod membership;
 mod nodes;
 mod notifications;
+mod op_closures;
 mod outcomes;
 mod queues;
 mod quotas;
@@ -59,6 +60,7 @@ use layout::LayoutState;
 use membership::MembershipState;
 use nodes::NodesState;
 use notifications::NotificationsState;
+use op_closures::OpClosuresState;
 use queues::QueuesState;
 use quotas::QuotasState;
 use reservations::ReservationsState;
@@ -86,6 +88,7 @@ pub(crate) struct State {
     pub(crate) group_locks: GroupLocksState,
     pub(crate) claim_replays: ClaimReplaysState,
     pub(crate) claim_anchors: ClaimAnchorsState,
+    pub(crate) op_closures: OpClosuresState,
     pub(crate) expiry: ExpiryState,
     pub(crate) notifications: NotificationsState,
     pub(crate) streams: StreamsState,

@@ -3,6 +3,7 @@
 mod anchor;
 mod backend;
 mod claim_start;
+mod contract_deletion;
 mod counts;
 mod credits;
 mod events;

@@ -15,9 +15,10 @@ use ostrel_backend::types::{
     Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
 };
 use ostrel_backend::types::{
-    AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, Confirmation,
-    CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch, GroupRoom, PlacedAdmission,
-    Placement, QuotaReservation, ReservationRequestId, Reserved, SlotHold, SlotHoldCursor,
+    AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClosureOwner,
+    Confirmation, CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch, GroupRoom,
+    OpsClosing, PlacedAdmission, Placement, QuotaReservation, ReservationRequestId, Reserved,
+    SlotHold, SlotHoldCursor,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result, ShardableBackend};
 use ostrel_gateway_proto::identifiers::{
@@ -517,6 +518,33 @@ impl ShardableBackend for MemoryBackend {
     async fn admit_placed(&self, c: NewCall, placement: Placement) -> Result<PlacedAdmission> {
         let (mut state, now) = self.lock_at_now()?;
         Ok(state.admit_placed(c, placement, now)?)
+    }
+
+    async fn close_ops(
+        &self,
+        owner: &ClosureOwner,
+        ops: &BTreeSet<OpId>,
+        lease: Duration,
+    ) -> Result<OpsClosing> {
+        let (mut state, now) = self.lock_at_now()?;
+        let lease_ends_at = expires_at(now, lease).map_err(|error| BackendError::Invalid {
+            detail: format!("the lease of the closure is unusable: {error}"),
+        })?;
+        Ok(state
+            .op_closures
+            .close(owner, ops.iter().cloned(), lease_ends_at, now))
+    }
+
+    async fn ops_closed_for(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<bool> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state
+            .op_closures
+            .is_closed_for(owner, ops.iter().cloned(), now))
+    }
+
+    async fn reopen_ops(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<()> {
+        self.lock()?.op_closures.reopen(owner, ops.iter().cloned());
+        Ok(())
     }
 
     async fn fence_admission(&self, call_id: &CallId, retention: Duration) -> Result<Fence> {

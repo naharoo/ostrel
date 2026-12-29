@@ -78,6 +78,7 @@ local keys = {
   credited = function(reg_id) return key('credited:' .. reg_id) end,
   group_lock = function(op, group) return key('glock:' .. op .. ':' .. group) end,
   claim_anchor = function(claim) return key('anchor:' .. claim) end,
+  op_closure = function(op) return key('closure:' .. op) end,
 }
 
 -- The notification channels of the calls and queues a script finds in the state it reads.
@@ -1403,6 +1404,12 @@ end
 -- Whether the admission of the call is fenced at `now`.
 local function is_fenced(call_id, now)
   local until_ = redis.call('GET', keys.fence(call_id))
+  return until_ ~= false and tonumber(until_) > now
+end
+
+-- Whether the admission of calls of `op` is closed at `now`: its contract is being deleted.
+local function is_op_closed(op, now)
+  local until_ = redis.call('HGET', keys.op_closure(op), 'until')
   return until_ ~= false and tonumber(until_) > now
 end
 

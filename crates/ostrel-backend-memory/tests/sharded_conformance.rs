@@ -212,6 +212,19 @@ impl<const SHARDS: u16, const APART_SECS: i64> BackendFactory
         )
     }
 
+    fn hold_contract_deletions_of(
+        &self,
+        backend: &Self::Backend,
+        shard: u16,
+    ) -> impl Future<Output = Result<Arc<Hold>, BoxError>> + Send {
+        ready(
+            backend
+                .shard(ostrel_backend::ShardIndex::new(shard))
+                .map(|held| held.faults().hold_contract_deletions())
+                .ok_or_else(|| "the vehicle has no such shard".into()),
+        )
+    }
+
     fn skew_shard_clock(
         &self,
         _backend: &Self::Backend,

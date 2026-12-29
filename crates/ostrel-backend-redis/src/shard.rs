@@ -1,14 +1,15 @@
 //! The steps that make a [`RedisBackend`] one shard of a sharded Backend: each is one script, so each is one atomic
 //! step of the shard, and each reads the time of the shard it runs on.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ostrel_backend::types::{
     AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest,
-    Claimed, Confirmation, CreditDecision, CreditTaken, DispatchSpec, Expired, ExpiryKind, Fence,
-    GatedClaim, GatedDispatch, GroupRoom, HoldState, LocalClaim, NewCall, PlacedAdmission,
-    Placement, QuotaReservation, QuotaTerms, ReservationRequestId, Reserved, SessionId, SlotHold,
-    SlotHoldCursor,
+    Claimed, ClosureOwner, Confirmation, CreditDecision, CreditTaken, DispatchSpec, Expired,
+    ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, HoldState, LocalClaim, NewCall,
+    OpsClosing, PlacedAdmission, Placement, QuotaReservation, QuotaTerms, ReservationRequestId,
+    Reserved, SessionId, SlotHold, SlotHoldCursor,
 };
 use ostrel_backend::{BackendError, Result, ShardIndex, ShardableBackend};
 use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, RegId};
@@ -221,6 +222,57 @@ impl ShardableBackend for RedisBackend {
             "key_free" => fields.finish().map(|()| PlacedAdmission::KeyFree),
             _ => admitting.outcome(reply).map(PlacedAdmission::Admitted),
         }
+    }
+
+    async fn close_ops(
+        &self,
+        owner: &ClosureOwner,
+        ops: &BTreeSet<OpId>,
+        lease: Duration,
+    ) -> Result<OpsClosing> {
+        let lease = ttl(lease)?;
+        let args = ops.iter().fold(
+            ScriptArgs::new().text(owner.as_str()).text(lease.micros()),
+            |args, op| args.text(op),
+        );
+        let mut reply = self.step(ScriptName::CloseOps, args).await?;
+        let tag = reply.text()?;
+        reply.finish()?;
+        match tag.as_str() {
+            "closed" => Ok(OpsClosing::Closed),
+            "occupied" => Ok(OpsClosing::Occupied),
+            "lease_unusable" => Err(unusable("lease of the closure")),
+            _ => Err(BackendError::Invalid {
+                detail: format!("close_ops answered {tag:?}"),
+            }),
+        }
+    }
+
+    async fn ops_closed_for(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<bool> {
+        let args = ops
+            .iter()
+            .fold(ScriptArgs::new().text(owner.as_str()), |args, op| {
+                args.text(op)
+            });
+        let mut reply = self.step(ScriptName::OpsClosedFor, args).await?;
+        let tag = reply.text()?;
+        reply.finish()?;
+        match tag.as_str() {
+            "closed" => Ok(true),
+            "open" => Ok(false),
+            _ => Err(BackendError::Invalid {
+                detail: format!("ops_closed_for answered {tag:?}"),
+            }),
+        }
+    }
+
+    async fn reopen_ops(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<()> {
+        let args = ops
+            .iter()
+            .fold(ScriptArgs::new().text(owner.as_str()), |args, op| {
+                args.text(op)
+            });
+        self.acknowledged(ScriptName::ReopenOps, args).await
     }
 
     async fn fence_admission(&self, call_id: &CallId, retention: Duration) -> Result<Fence> {

@@ -446,6 +446,9 @@ pub use shards::{
     f501_calls_of_different_slots_are_claimed_by_one_registration_and_each_ends_with_its_own_result,
     f502_a_claim_sent_again_through_another_router_or_after_a_restart_is_answered_by_the_shard_that_holds_its_entries,
     f503_a_claim_sent_through_two_routers_at_once_is_started_by_one_and_the_other_is_refused_as_not_executed,
+    f504_a_call_admitted_on_another_shard_while_a_contract_deletion_waits_to_write_is_refused_and_the_deletion_leaves_no_call_of_the_contract,
+    f505_a_contract_deletion_refused_as_in_use_leaves_every_op_of_it_open_to_admission_on_every_shard,
+    f506_a_contract_deletion_while_a_shard_cannot_be_asked_is_refused_as_not_executed_and_leaves_the_contract_and_every_op_open,
 };
 #[doc(hidden)]
 pub use subscribing::skips;
@@ -978,6 +981,9 @@ macro_rules! run_conformance {
             f501_calls_of_different_slots_are_claimed_by_one_registration_and_each_ends_with_its_own_result,
             f502_a_claim_sent_again_through_another_router_or_after_a_restart_is_answered_by_the_shard_that_holds_its_entries,
             f503_a_claim_sent_through_two_routers_at_once_is_started_by_one_and_the_other_is_refused_as_not_executed,
+            f504_a_call_admitted_on_another_shard_while_a_contract_deletion_waits_to_write_is_refused_and_the_deletion_leaves_no_call_of_the_contract,
+            f505_a_contract_deletion_refused_as_in_use_leaves_every_op_of_it_open_to_admission_on_every_shard,
+            f506_a_contract_deletion_while_a_shard_cannot_be_asked_is_refused_as_not_executed_and_leaves_the_contract_and_every_op_open,
             f481_an_empty_batch_of_waits_is_refused_and_writes_nothing,
             f482_a_batch_of_the_bound_is_answered_whole_and_one_above_it_is_refused_whole,
             f483_an_entry_the_backend_cannot_keep_refuses_the_whole_batch_before_any_write,
