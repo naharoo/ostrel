@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 
+use crate::{BackendError, Result, ShardIndex};
+
 pub(crate) struct Fetched<T> {
     pub(crate) items: Vec<T>,
     pub(crate) more: bool,
@@ -8,6 +10,23 @@ pub(crate) struct Fetched<T> {
 pub(crate) struct Merged<T> {
     pub(crate) items: Vec<T>,
     pub(crate) more: bool,
+}
+
+pub(crate) struct Answered<T> {
+    pub(crate) fetched: Vec<Fetched<T>>,
+    pub(crate) unanswered: Vec<ShardIndex>,
+}
+
+pub(crate) fn answered<T>(
+    answers: Vec<Result<Fetched<T>, BackendError>>,
+    home: ShardIndex,
+) -> Result<Answered<T>> {
+    let _ = home;
+    let fetched = answers.into_iter().collect::<Result<Vec<_>>>()?;
+    Ok(Answered {
+        fetched,
+        unanswered: Vec::new(),
+    })
 }
 
 pub(crate) fn merge<T, K: Ord>(

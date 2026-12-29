@@ -134,3 +134,147 @@ async fn a_shard_that_missed_a_registration_answers_gone_when_it_returns_so_the_
 
     assert_eq!(renewed, vec![LeaseState::Gone]);
 }
+
+mod calls_shown {
+    use ostrel_backend::ShardIndex;
+    use ostrel_backend::types::{CallFilter, CallsShown, Cursor};
+    use ostrel_gateway_proto::identifiers::CallId;
+
+    use super::*;
+
+    fn page_of(limit: u32, after: Option<Cursor>) -> Page {
+        Page {
+            after,
+            limit: NonZeroU32::new(limit).unwrap(),
+        }
+    }
+
+    async fn admit_in(rig: &Gated, shard: u16) -> CallId {
+        let call = rig.call_in(shard, Vec::new());
+        let id = call.call_id;
+        rig.router.admit(call).await.unwrap();
+        id
+    }
+
+    fn ids(shown: &CallsShown) -> Vec<CallId> {
+        shown
+            .shown()
+            .items
+            .iter()
+            .map(|call| call.call_id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn every_shard_answering_is_a_complete_listing() {
+        let rig = gated();
+        admit_in(&rig, 0).await;
+        admit_in(&rig, 2).await;
+
+        let shown = rig
+            .router
+            .calls_shown(CallFilter::default(), page_of(10, None))
+            .await
+            .unwrap();
+
+        assert!(matches!(shown, CallsShown::Complete(_)), "{shown:?}");
+        assert_eq!(shown.shown().items.len(), 2);
+        assert!(shown.unanswered().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_shard_down_leaves_the_calls_of_the_others_and_is_named() {
+        let rig = gated();
+        let mut kept = vec![admit_in(&rig, 0).await, admit_in(&rig, 2).await];
+        kept.sort();
+        admit_in(&rig, 1).await;
+        down(&rig, 1);
+
+        let shown = rig
+            .router
+            .calls_shown(CallFilter::default(), page_of(10, None))
+            .await
+            .unwrap();
+
+        assert!(matches!(shown, CallsShown::Partial { .. }), "{shown:?}");
+        assert_eq!(ids(&shown), kept);
+        assert_eq!(shown.unanswered(), [ShardIndex::new(1)]);
+    }
+
+    #[tokio::test]
+    async fn the_same_listing_by_calls_still_fails_while_a_shard_is_down() {
+        let rig = gated();
+        admit_in(&rig, 0).await;
+        down(&rig, 1);
+
+        let refused = rig
+            .router
+            .calls(CallFilter::default(), page_of(10, None))
+            .await;
+
+        assert!(
+            matches!(refused, Err(BackendError::NotExecuted { .. })),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_home_shard_down_fails_the_listing_for_display_too() {
+        let rig = gated();
+        admit_in(&rig, 1).await;
+        down(&rig, 0);
+
+        let refused = rig
+            .router
+            .calls_shown(CallFilter::default(), page_of(10, None))
+            .await;
+
+        assert!(
+            matches!(refused, Err(BackendError::NotExecuted { .. })),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn paging_across_a_shard_going_down_and_coming_back_names_it_only_while_it_is_down() {
+        let rig = gated();
+        let mut all = vec![
+            admit_in(&rig, 0).await,
+            admit_in(&rig, 1).await,
+            admit_in(&rig, 2).await,
+            admit_in(&rig, 3).await,
+        ];
+        all.sort();
+
+        let first = rig
+            .router
+            .calls_shown(CallFilter::default(), page_of(2, None))
+            .await
+            .unwrap();
+        down(&rig, 3);
+        let second = rig
+            .router
+            .calls_shown(
+                CallFilter::default(),
+                page_of(2, first.shown().next.clone()),
+            )
+            .await
+            .unwrap();
+        up(&rig, 3);
+        let restarted = rig
+            .router
+            .calls_shown(CallFilter::default(), page_of(10, None))
+            .await
+            .unwrap();
+
+        assert!(first.unanswered().is_empty());
+        assert_eq!(ids(&first), all[..2].to_vec());
+        assert_eq!(second.unanswered(), [ShardIndex::new(3)]);
+        assert!(
+            ids(&second).iter().all(|id| all.contains(id)) && ids(&second).len() <= 2,
+            "{second:?}"
+        );
+        assert!(restarted.unanswered().is_empty());
+        assert_eq!(ids(&restarted), all);
+    }
+}

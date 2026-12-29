@@ -9,8 +9,8 @@ use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
 use crate::Result;
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CallsShown, CancelRequest,
+    CancelResult, Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
     ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
     Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
     Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
@@ -193,6 +193,11 @@ pub trait Backend: Send + Sync + 'static {
     /// unknown or has expired, as [`Self::call`] answers.
     async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>>;
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>>;
+    /// [`Self::calls`] for a display: a shard that did not answer is named in the answer instead of failing it. A
+    /// Backend of one shard answers as `calls` does. A listing that is acted on never reads this.
+    async fn calls_shown(&self, f: CallFilter, page: Page) -> Result<CallsShown> {
+        self.calls(f, page).await.map(CallsShown::Complete)
+    }
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>>;
     /// The results of a Broadcast's branches as they stand, readable while the call runs: before the decision the
     /// branches that are terminal, each with its outcome and, for an `OK`, its response, in the order of the
