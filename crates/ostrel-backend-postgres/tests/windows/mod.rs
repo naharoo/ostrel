@@ -98,7 +98,11 @@ async fn a_claim_that_passes_the_sibling_branch_of_a_broadcast_for_the_call_row_
         match next(&mut events).await? {
             Event::ContractsChanged { .. } => break,
             event @ Event::Enqueued { .. } => woken.push(event),
-            _other => {}
+            Event::MembershipChanged { .. }
+            | Event::CallChanged { .. }
+            | Event::CancelAttempt { .. }
+            | Event::StreamActivity { .. }
+            | Event::Delivery(_) => {}
         }
     }
     let once_woken = rig
@@ -178,7 +182,10 @@ async fn an_invocation_whose_dispatch_waited_for_its_call_is_queued_after_the_on
     rig.until_waiting_in(&watcher, "dispatch_call", &mut waiting)
         .await?;
 
-    let queued_meanwhile = rig.backend.dispatch(&meanwhile, real_time_spec(&rig).await?).await?;
+    let queued_meanwhile = rig
+        .backend
+        .dispatch(&meanwhile, real_time_spec(&rig).await?)
+        .await?;
     gate.client.batch_execute("ROLLBACK").await?;
     let queued_late = done(waiting).await??;
 
@@ -226,8 +233,11 @@ async fn a_claim_row_a_resend_in_flight_is_inside_the_window_of_survives_a_sweep
     gate.client
         .batch_execute(&claim_lock_statement(&rig, "claim-1"))
         .await?;
-    rig.clock
-        .advance(CLAIM_REPLAY_WINDOW - Duration::from_secs(1))?;
+    rig.clock.advance(
+        CLAIM_REPLAY_WINDOW
+            .checked_sub(Duration::from_secs(1))
+            .ok_or("a window longer than a second")?,
+    )?;
     let mut resend: JoinHandle<Result<_, BackendError>> = {
         let backend = Arc::clone(&rig.backend);
         let request = claiming(&registered, "claim-1", 1)?;
@@ -266,8 +276,11 @@ async fn a_claim_row_is_swept_exactly_when_the_replay_window_and_the_longest_tra
         .claim_invocations(claiming(&registered, "claim-1", 1)?)
         .await?;
 
-    rig.clock
-        .advance(CLAIM_REPLAY_WINDOW + GRACE - Duration::from_micros(1))?;
+    rig.clock.advance(
+        (CLAIM_REPLAY_WINDOW + GRACE)
+            .checked_sub(Duration::from_micros(1))
+            .ok_or("a window longer than a microsecond")?,
+    )?;
     rig.backend.sweep(SweepKind::Calls, 10).await?;
     let one_microsecond_short = claim_rows(&rig).await?;
     rig.clock.advance(Duration::from_micros(1))?;
@@ -319,7 +332,13 @@ async fn listed_after_overlapping_appends(oldest_after_y_ms: i64) -> Result<Vec<
     let x_ms = y_ms + 5;
     let since_us = (y_ms + oldest_after_y_ms + 60_000) * 1000;
     seeded(&rig, 10, x_ms, &audit_event("later-started", since_us)).await?;
-    seeded(&rig, 11, y_ms, &audit_event("earlier-started", since_us - 1)).await?;
+    seeded(
+        &rig,
+        11,
+        y_ms,
+        &audit_event("earlier-started", since_us - 1),
+    )
+    .await?;
     let listed = rig
         .backend
         .audit(
@@ -339,7 +358,10 @@ async fn listed_after_overlapping_appends(oldest_after_y_ms: i64) -> Result<Vec<
 #[tokio::test]
 async fn an_audit_listing_whose_oldest_millisecond_is_that_of_the_earlier_started_append_still_lists_the_later_started_one()
 -> Result<(), BoxError> {
-    assert_eq!(listed_after_overlapping_appends(0).await?, ["later-started"]);
+    assert_eq!(
+        listed_after_overlapping_appends(0).await?,
+        ["later-started"]
+    );
     Ok(())
 }
 
@@ -356,6 +378,9 @@ async fn an_audit_listing_whose_oldest_millisecond_is_before_the_earlier_started
 #[tokio::test]
 async fn an_audit_listing_whose_oldest_millisecond_is_after_the_earlier_started_append_lists_the_later_started_one()
 -> Result<(), BoxError> {
-    assert_eq!(listed_after_overlapping_appends(1).await?, ["later-started"]);
+    assert_eq!(
+        listed_after_overlapping_appends(1).await?,
+        ["later-started"]
+    );
     Ok(())
 }
