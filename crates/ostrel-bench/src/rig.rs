@@ -195,6 +195,13 @@ pub(crate) trait Rig {
         Ok(None)
     }
 
+    /// What the Postgres has counted of each function of the Backend so far, for a rig that started the server.
+    async fn postgres_functions(
+        &self,
+    ) -> Result<Option<ostrel_bench::postgres_functions::FunctionsReading>, BenchError> {
+        Ok(None)
+    }
+
     /// What the container of the Postgres may use by its cgroup, for a rig that started it.
     async fn postgres_limits(&self) -> Result<Option<String>, BenchError> {
         Ok(None)
@@ -681,6 +688,23 @@ impl Rig for LocalRig {
         match &self.node {
             Node::Postgres(cluster) => Ok(Some(
                 ostrel_bench::postgres_reading::read(&cluster.stack).await?,
+            )),
+            Node::Cluster(_) | Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// What the Postgres has counted of each function of the Backend so far, for a rig on Postgres.
+    async fn postgres_functions(
+        &self,
+    ) -> Result<Option<ostrel_bench::postgres_functions::FunctionsReading>, BenchError> {
+        match &self.node {
+            Node::Postgres(cluster) => Ok(Some(
+                ostrel_bench::postgres_functions::FunctionsReading::parse(
+                    &cluster
+                        .stack
+                        .sql(ostrel_bench::postgres_functions::FUNCTIONS_SQL)
+                        .await?,
+                )?,
             )),
             Node::Cluster(_) | Node::Dev(_) => Ok(None),
         }

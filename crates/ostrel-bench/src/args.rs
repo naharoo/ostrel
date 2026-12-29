@@ -62,11 +62,6 @@ pub enum ArgsError {
     UnknownPostgresSetting(#[from] crate::postgres::UnknownSetting),
     #[error("`{flag}` belongs to a run on Postgres: give `--backend postgres` or `--backend all`")]
     PostgresFlagWithoutPostgres { flag: &'static str },
-    #[error(
-        "`decomposition` is not run on Postgres: {}",
-        crate::postgres::DECOMPOSITION
-    )]
-    DecompositionOnPostgres,
     #[error(transparent)]
     Remote(#[from] crate::remote::RemoteRefusal),
 }
@@ -223,7 +218,6 @@ impl Options {
         }
         crate::selection::check(&options.only)?;
         options.backends = with_postgres_rig(options.backends, route, synchronous_commit)?;
-        refuse_on_postgres(&options)?;
         refuse_shards_beside_no_redis(&options, &shard_flags)?;
         if remote.is_some() && !matches!(options.backends, Backends::Postgres(_)) {
             options.backends = Backends::Redis;
@@ -256,17 +250,6 @@ fn with_postgres_rig(
         (None, None) => return Ok(backends),
     };
     Err(ArgsError::PostgresFlagWithoutPostgres { flag })
-}
-
-/// The benchmark Postgres is not asked, refused where a run names it.
-fn refuse_on_postgres(options: &Options) -> Result<(), ArgsError> {
-    if !matches!(options.backends, Backends::Postgres(_)) {
-        return Ok(());
-    }
-    if options.only.iter().any(|name| name == "decomposition") {
-        return Err(ArgsError::DecompositionOnPostgres);
-    }
-    Ok(())
 }
 
 /// Which flags of the shards the command line gave.

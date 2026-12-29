@@ -54,7 +54,7 @@ fn a_counter_that_went_back_says_the_statistics_were_reset() {
 
     assert_eq!(
         after.since(&before).unwrap_err(),
-        FunctionsError::WentBack("claim_invocations".to_owned())
+        FunctionsError::WentBack("admit".to_owned())
     );
 }
 
