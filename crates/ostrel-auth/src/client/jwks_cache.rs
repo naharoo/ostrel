@@ -213,7 +213,7 @@ impl JwksCache {
     /// How many times the keys held changed since the cache was made: a fetch that brings the same keys is no
     /// change. What was verified under an earlier generation was verified under keys that may be gone.
     pub fn generation(&self) -> u64 {
-        0
+        self.lock().generation
     }
 
     pub fn refresh_interval(&self) -> Duration {
@@ -255,6 +255,9 @@ impl JwksCache {
             {
                 let mut state = lock(&shared);
                 if let Ok(keys) = &outcome {
+                    if state.keys.as_deref() != Some(&**keys) {
+                        state.generation += 1;
+                    }
                     state.keys = Some(Arc::clone(keys));
                     state.fetched_at = Some(now);
                 }
