@@ -32,7 +32,7 @@ Listener ports are fully configurable ([§7.4](07-configuration.md)); these are 
 ## 6.3 Probes
 
 - `GET /livez` → 200 while the process event loop is responsive. Never depends on the backend.
-- `GET /readyz` → 200 only when ALL hold: backend reachable (a `now()` call succeeded within the last 5 s [SD]); contracts loaded at least once; signing keys loaded; config valid; node not draining. Otherwise 503 with a JSON body listing failing checks.
+- `GET /readyz` → 200 only when ALL hold: backend reachable (a `now()` call succeeded within the last 5 s [SD]; with several shards, the home shard answered within that time, and a down shard other than the home shard does not fail readiness, [§22.6](22-clustering-reapers.md)); contracts loaded at least once; signing keys loaded; config valid; node not draining. Otherwise 503 with a JSON body listing failing checks.
 - `GET /metrics` → Prometheus/OpenMetrics text.
 
 ## 6.4 Startup sequence

@@ -87,7 +87,7 @@ Acceptance:
 Not in M12: Redis Cluster-style variants, Aurora, multi-region, a PgBouncer deployment on AWS, the `decomposition` benchmark on Postgres, a primary-failover scenario, an agent applying infrastructure, the release itself, any performance gate.
 
 ## M13 — Backend efficiency
-Scope ([ADR 1400](../adr/1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md), the plan in [`docs/milestones/M13.md`](../milestones/M13.md)), with no delivery, safety or security guarantee weakened:
+Scope ([ADR 1400](../adr/1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md), the plan in [`docs/milestones/M13.md`](../milestones/M13.md)), with no delivery, safety or security guarantee weakened, except the one the maintainer is asked to accept in [ADR 1514](../adr/1514-a-contract-deletion-is-decided-by-the-home-shard-before-the-use-of-its-ops-is-looked-at.md): a call admitted between a contract deletion's use check and its delete can outlive the contract:
 - the claim's count of a group's running attempts made only when a group limit needs it, on Redis and the in-memory Backend;
 - the shared library of the Redis scripts evaluated once rather than on every script, by Redis Functions or by trimmed scripts;
 - the waiter pass renewing many waiters in one `wait` request, which also returns each call's state;
@@ -112,14 +112,14 @@ Scope ([ADR 1500](../adr/1500-the-roadmap-continues-past-m13-with-m14-sharding-t
 - group limits and exact quotas enforced by a reservation against one designated shard, never exceeded and, after a crash, briefly too strict;
 - time per shard: no transition compares times read from two shards (R4 amended);
 - the machinery below the `Backend` port and shared by the Redis adapter, which takes a list of shard endpoints, and by a sharded in-memory test vehicle with fault and divergent-clock seams;
-- a down shard scopes unavailability to its slots; backend metrics gain a `shard` label, the control plane lists shards, and a node is unready only when every shard is unreachable;
+- a down shard scopes unavailability to its slots; backend metrics gain a `shard` label, the control plane lists shards, and a node is ready while its home shard answers (unready exactly when it does not; [ADR 1522](../adr/1522-a-node-is-ready-while-its-home-shard-answers-and-shows-each-shards-health.md));
 - a shard sweep of 1, 2 and 4 shards on the local rig, and the AWS run postponed from M13, maintainer-run.
 
 Acceptance:
 1. The conformance catalogue passes unmodified on the sharded adapters.
 2. The three gates are real gates: 5 000 unary calls/s per node at some measured shard count, no regression at 20 000 held connections, and p99 added latency within 5 ms, each recorded with its condition (the local four-shard run gives ratios only). A missed gate fails the milestone unless the maintainer waives it, as with M10's clauses.
 3. The per-shard time invariant and "a limit is never exceeded" are pinned by conformance tests.
-4. A shard that is down scopes unavailability to its slots and never makes a node unready; all shards unreachable does.
+4. A shard that is down scopes unavailability to its slots; a node is unready exactly when its home shard does not answer, and a down shard other than the home shard never makes it unready.
 5. The spec (including §19.1 rule 1 and §26.3, which M14 amends), glossary and skills are true.
 6. The AWS record of M13 and M14 together exists once the maintainer has run it.
 

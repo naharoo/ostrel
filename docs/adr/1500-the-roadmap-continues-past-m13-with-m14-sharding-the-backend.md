@@ -1,6 +1,6 @@
 # 1500. The roadmap continues past M13 with M14, sharding the Backend
 
-- Status: Accepted. Amends [0040](0040-delivery-workflow.md) and [1400](1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md): `docs/milestones/` lives until M14 and M15 are delivered; M13-5 moves into M14
+- Status: Accepted. Amends [0040](0040-delivery-workflow.md) and [1400](1400-the-roadmap-continues-past-m12-with-m13-backend-efficiency.md): `docs/milestones/` lives until M14 and M15 are delivered; M13-5 moves into M14. Amended by [1522](1522-a-node-is-ready-while-its-home-shard-answers-and-shows-each-shards-health.md): the readiness rule
 - Date: 2026-12-27
 
 ## Context
@@ -21,7 +21,7 @@ The roadmap continues with **M14, "Sharding the Backend"**, decided by the maint
 - **One Redis adapter**, generalised to a list of shard endpoints; one endpoint is exactly today's behaviour. The existing conformance catalogue, unmodified, must pass on the sharded adapters.
 - **Two rules of the spec are amended, explicitly:** §19.1 rule 1 ("one atomic state transition per method") and §26.3 (exact quotas enforced atomically inside `admit`). Each step stays atomic on its shard; a limited `admit` or claim composes a reservation and a call-shard step, idempotent and safe to retry. "Never exceeded" is unweakened; "may briefly under-admit after a crash" is the recorded trade.
 - **Time is per shard (R4 amended):** every comparison happens on the shard that holds the state compared, and no transition compares times read from two shards; the conformance suite pins it with divergent shard clocks.
-- **A shard down is a scoped unavailability**, as a Redis outage is today (safe to retry, pessimistic); there is no Ostrel-driven failover in M14. Metrics gain a `shard` label, the control plane lists shards, and a node is unready only when every shard is unreachable.
+- **A shard down is a scoped unavailability**, as a Redis outage is today (safe to retry, pessimistic); there is no Ostrel-driven failover in M14. Metrics gain a `shard` label, the control plane lists shards, and a node is unready only when every shard is unreachable (amended: see the note at the end).
 - **Measurement** pins the node at 2 CPUs, each shard at 2 vCPU and 3 GiB, and sweeps 1, 2 and 4 shards against the local M13 record. Gates: 5 000 unary calls/s per node at some measured N, no regression at 20 000 held connections, and the p99 added latency measured against 5 ms. The scaling curve is reported, not gated.
 - **M13-5, the AWS run, is postponed into M14's closing package** at the maintainer's direction: one run on the released image measures M13 and M14 together; the maintainer releases and applies, an agent never does. M14's baseline is the local M13 record, not an AWS figure.
 - **M15, the native Backend, is planned now and gated on a prototype** by [ADR 1600](1600-the-roadmap-continues-past-m14-with-m15-the-native-backend.md). Rule R2 and [0009](0009-clustering-and-backend.md) are amended by M15, not M14: M14's shards are external engine instances.
@@ -42,3 +42,7 @@ Sharding removes the Backend's one-thread ceiling and nothing else. Cheaper scri
 - **Restructuring without a sharded adapter.** Rejected: it would leave the target unmeasured; the sharded adapter is the proof the restructuring is right.
 - **Sharded Postgres.** Out of M14: the Postgres adapter is round-trip-bound, not engine-thread-bound ([optimisation-2026-12](../benchmarks/optimisation-2026-12.md)).
 - **A thinner Backend port.** Already rejected by M13's amendment.
+
+## Amendment 2026-12-29
+
+The readiness rule above is superseded by [ADR 1522](1522-a-node-is-ready-while-its-home-shard-answers-and-shows-each-shards-health.md): a node is ready while its home shard answers and unready exactly when it does not, because the node heartbeat, the contracts and the members live on the home shard. A down shard other than the home shard still never makes a node unready. The text above stays as the plan was approved; the maintainer is asked to accept the change.
