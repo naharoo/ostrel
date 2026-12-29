@@ -71,6 +71,8 @@ pub enum ArgsError {
     Remote(#[from] crate::remote::RemoteRefusal),
     #[error("{0}")]
     PoolSize(String),
+    #[error("{0}")]
+    LocalWeight(String),
 }
 
 /// The Backends the benchmarks run on.
@@ -126,6 +128,9 @@ pub struct Options {
     pub shard_vcpus: Option<u32>,
     /// The command connections each node opens to Redis, from `OSTREL_BENCH_REDIS_POOL_SIZE`; unset leaves the nodes' own.
     pub redis_pool_size: Option<u32>,
+    /// The `housekeeping.local_group_weight` of the nodes, from `OSTREL_BENCH_LOCAL_GROUP_WEIGHT`; a weight far above the
+    /// groups drawn makes every dispatch to a group the admitting node holds a registration with the combined step.
+    pub local_group_weight: Option<u32>,
 }
 
 impl Options {
@@ -165,6 +170,10 @@ impl Options {
                 env(crate::pool_size::POOL_SIZE_VARIABLE).as_deref(),
             )
             .map_err(ArgsError::PoolSize)?,
+            local_group_weight: crate::local_weight::local_weight(
+                env(crate::local_weight::LOCAL_WEIGHT_VARIABLE).as_deref(),
+            )
+            .map_err(ArgsError::LocalWeight)?,
         };
         let args: Vec<String> = args.into_iter().collect();
         if args.first().is_some_and(|first| first == "remote") {

@@ -11,8 +11,12 @@ pub const LOCAL_WEIGHT_VARIABLE: &str = "OSTREL_BENCH_LOCAL_GROUP_WEIGHT";
 ///
 /// A value that is not a number.
 pub fn local_weight(asked: Option<&str>) -> Result<Option<u32>, String> {
-    let _ = asked;
-    Ok(None)
+    let Some(asked) = asked else {
+        return Ok(None);
+    };
+    asked.parse::<u32>().map(Some).map_err(|_not_a_number| {
+        format!("{LOCAL_WEIGHT_VARIABLE} is `{asked}`, which is not a number")
+    })
 }
 
 #[cfg(test)]

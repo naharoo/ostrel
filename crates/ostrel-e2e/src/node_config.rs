@@ -197,6 +197,8 @@ pub struct Extra {
     pub backend_latency: Option<Duration>,
     /// How many command connections each node opens to Redis; unset leaves the node's default.
     pub redis_pool_size: Option<u32>,
+    /// The `housekeeping.local_group_weight` of each node; unset leaves the node's default, which draws no group by locality.
+    pub local_group_weight: Option<u32>,
     /// The Sentinels the nodes find their Redis primary through; unset leaves them on the one server they are given.
     pub redis_sentinels: Option<RedisSentinels>,
     /// The URLs of the shards after the first, which is the one the launch is given: with any, `backend.redis` lists
@@ -373,7 +375,11 @@ housekeeping:
             keepalive = millis(invoke_keepalive_interval),
             backend_lines = backend_lines(&self.extra),
             listener_lines = listener_lines(&self.extra),
-            housekeeping_extra = housekeeping_extra(wait_recheck_interval, stop_grace),
+            housekeeping_extra = housekeeping_extra(
+                wait_recheck_interval,
+                stop_grace,
+                self.extra.local_group_weight
+            ),
             client_lines = self.extra.options.client_lines(SIGNING_KEYS_VAR),
             role_lines = self.extra.options.role_lines(),
             authz_lines = self.extra.options.authz_lines(),
@@ -488,6 +494,7 @@ fn listener_lines(extra: &Extra) -> String {
 fn housekeeping_extra(
     wait_recheck_interval: Option<Duration>,
     stop_grace: Option<Duration>,
+    local_group_weight: Option<u32>,
 ) -> String {
     let mut lines = String::new();
     if let Some(interval) = wait_recheck_interval {
@@ -495,6 +502,9 @@ fn housekeeping_extra(
     }
     if let Some(grace) = stop_grace {
         lines.extend(["  stop_grace: ", &millis(grace), "\n"]);
+    }
+    if let Some(weight) = local_group_weight {
+        lines.extend(["  local_group_weight: ", &weight.to_string(), "\n"]);
     }
     lines
 }

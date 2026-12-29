@@ -34,6 +34,7 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             shards: 1,
             shard_vcpus: None,
             redis_pool_size: None,
+            local_group_weight: None,
         }
     );
 }
@@ -136,6 +137,7 @@ fn every_flag_sets_its_option() {
             shards: 1,
             shard_vcpus: None,
             redis_pool_size: None,
+            local_group_weight: None,
         }
     );
 }
@@ -483,6 +485,27 @@ fn the_pool_size_of_the_nodes_comes_from_the_environment_and_is_unset_without_it
         parse_with_pool(Some("0")).unwrap_err(),
         ArgsError::PoolSize(
             "OSTREL_BENCH_REDIS_POOL_SIZE is `0`: a pool needs at least one connection".to_owned()
+        )
+    );
+}
+
+#[test]
+fn the_local_group_weight_of_the_nodes_comes_from_the_environment_and_is_unset_without_it() {
+    let parse = |asked: Option<&'static str>| {
+        Options::parse_with_env(
+            Vec::<String>::new(),
+            Path::new("/target/release"),
+            &|name| {
+                (name == "OSTREL_BENCH_LOCAL_GROUP_WEIGHT").then(|| asked.map(str::to_owned))?
+            },
+        )
+    };
+    assert_eq!(parse(None).unwrap().local_group_weight, None);
+    assert_eq!(parse(Some("1000")).unwrap().local_group_weight, Some(1000));
+    assert_eq!(
+        parse(Some("x")).unwrap_err(),
+        ArgsError::LocalWeight(
+            "OSTREL_BENCH_LOCAL_GROUP_WEIGHT is `x`, which is not a number".to_owned()
         )
     );
 }
