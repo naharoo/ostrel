@@ -1,6 +1,6 @@
 # 1316. Locks are taken in one written order, and a claim never waits for a call row
 
-- Status: Accepted
+- Status: Accepted. Amended by [1328](1328-the-windows-between-a-read-and-the-write-after-it-are-closed-by-the-time-of-the-write-a-sweep-margin-a-wider-floor-and-a-wake-from-the-claim-that-held-the-row.md)
 - Date: 2026-12-24
 
 ## Context

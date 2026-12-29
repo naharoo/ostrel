@@ -934,7 +934,7 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [1313](1313-contracts-are-kept-in-a-sequence-row-a-contract-row-and-a-revision-table-and-expiry-entries-in-one-table.md) | Contract and expiry storage | Accepted |
 | [1314](1314-membership-is-a-registration-table-with-an-op-table-and-op-locks-that-make-a-deletion-atomic-with-its-use.md) | Membership, op locks, sampler, counts | Accepted |
 | [1315](1315-time-is-one-sql-function-whose-body-the-build-chooses-and-a-test-clock-sets-it-through-a-transaction-local-setting.md) | Backend time in functions | Accepted |
-| [1316](1316-locks-are-taken-in-one-written-order-and-a-claim-never-waits-for-a-call-row.md) | Lock order of the Postgres Backend | Accepted |
+| [1316](1316-locks-are-taken-in-one-written-order-and-a-claim-never-waits-for-a-call-row.md) | Lock order of the Postgres Backend | Accepted. Amended by [1328](1328-the-windows-between-a-read-and-the-write-after-it-are-closed-by-the-time-of-the-write-a-sweep-margin-a-wider-floor-and-a-wake-from-the-claim-that-held-the-row.md) |
 | [1317](1317-the-call-path-is-kept-in-ten-tables-and-each-read-of-a-queue-or-a-listing-has-the-index-it-needs.md) | Call path storage and indexes | Accepted |
 | [1318](1318-a-call-ends-in-one-function-on-the-call-row-and-each-answer-is-a-stream-of-moved-rows.md) | Call completion in one function per method | Accepted |
 | [1319](1319-the-postgres-conformance-run-is-split-from-ready-in-ci-and-played-in-six-shards.md) | Postgres conformance in CI shards | Accepted |

@@ -211,14 +211,16 @@ fn claim_lock_statement(rig: &Rig, claim_id: &str) -> String {
     )
 }
 
-/// What a command timeout of five seconds leaves a claim row beyond the replay window: twice the timeout, the
-/// longest a transaction that read its time at its start can still be at work.
-const GRACE: Duration = Duration::from_secs(10);
+/// The command timeout the rigs of the claim-row windows run on.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+/// What a sweep keeps a claim row for past the replay window: twice the command timeout, the longest a
+/// transaction that read its time at its start can still be at work.
+const CLAIM_ROW_MARGIN: Duration = COMMAND_TIMEOUT.saturating_mul(2);
 
 #[tokio::test]
 async fn a_claim_row_a_resend_in_flight_is_inside_the_window_of_survives_a_sweep_whose_clock_is_later()
 -> Result<(), BoxError> {
-    let rig = rig(Duration::from_secs(5)).await?;
+    let rig = rig(COMMAND_TIMEOUT).await?;
     let mut registered = region("default")?;
     registered.lease_ttl = Duration::from_secs(600);
     rig.backend.register(registered.clone()).await?;
@@ -268,7 +270,7 @@ async fn a_claim_row_a_resend_in_flight_is_inside_the_window_of_survives_a_sweep
 #[tokio::test]
 async fn a_claim_row_is_swept_exactly_when_the_replay_window_and_the_longest_transaction_in_flight_have_passed()
 -> Result<(), BoxError> {
-    let rig = rig(Duration::from_secs(5)).await?;
+    let rig = rig(COMMAND_TIMEOUT).await?;
     let registered = region("default")?;
     rig.backend.register(registered.clone()).await?;
     queued(&rig, 1).await?;
@@ -277,7 +279,7 @@ async fn a_claim_row_is_swept_exactly_when_the_replay_window_and_the_longest_tra
         .await?;
 
     rig.clock.advance(
-        (CLAIM_REPLAY_WINDOW + GRACE)
+        (CLAIM_REPLAY_WINDOW + CLAIM_ROW_MARGIN)
             .checked_sub(Duration::from_micros(1))
             .ok_or("a window longer than a microsecond")?,
     )?;

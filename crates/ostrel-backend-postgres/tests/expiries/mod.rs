@@ -25,8 +25,11 @@ const PAST_THE_DISPATCH_GRACE: Duration = Duration::from_secs(6);
 const PAST_THE_RESULT_RETENTION: Duration = Duration::from_secs(86_401);
 const ONE_SECOND_BEFORE_THE_RESULT_EXPIRES: Duration = Duration::from_secs(86_399);
 const REPLAY_WINDOW: Duration = Duration::from_secs(60);
-/// The replay window and, past it, twice the command timeout of five seconds the rigs run on.
-const END_OF_THE_CLAIM_ROWS: Duration = Duration::from_secs(REPLAY_WINDOW.as_secs() + 10);
+/// The command timeout the rigs of the claim-row sweeps run on.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+/// The replay window and, past it, twice the command timeout: what a sweep keeps a claim row for.
+const END_OF_THE_CLAIM_ROWS: Duration =
+    REPLAY_WINDOW.saturating_add(COMMAND_TIMEOUT.saturating_mul(2));
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 
 fn claim_id(text: &str) -> Result<ClaimId, BoxError> {
@@ -492,7 +495,7 @@ async fn three_claims(rig: &Rig) -> Result<(), BoxError> {
 
 #[tokio::test]
 async fn a_sweep_of_calls_deletes_the_claim_rows_past_the_replay_window_and_counts_calls_only() {
-    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    let rig = rig(COMMAND_TIMEOUT).await.unwrap();
     three_claims(&rig).await.unwrap();
     rig.clock
         .advance(END_OF_THE_CLAIM_ROWS.checked_sub(ONE_MICROSECOND).unwrap())
@@ -895,7 +898,7 @@ async fn a_sweep_of_quotas_passes_a_slot_another_transaction_holds_and_takes_it_
 #[tokio::test]
 async fn a_sweep_of_calls_passes_the_claim_rows_another_transaction_holds_and_deletes_them_once_released()
  {
-    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    let rig = rig(COMMAND_TIMEOUT).await.unwrap();
     three_claims(&rig).await.unwrap();
     rig.clock.advance(END_OF_THE_CLAIM_ROWS).unwrap();
     let gate = rig.gate().await.unwrap();
