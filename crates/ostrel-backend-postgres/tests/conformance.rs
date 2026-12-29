@@ -29,6 +29,7 @@ mod streams;
 mod support;
 mod sweeps;
 mod variants;
+mod windows;
 
 use std::sync::Arc;
 
