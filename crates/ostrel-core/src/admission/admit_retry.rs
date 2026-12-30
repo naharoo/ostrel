@@ -14,6 +14,7 @@ use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
 use ostrel_values::Ts;
 
+use crate::armed_waits::{ADMISSION_BACKOFF_LABEL, announced};
 use crate::node_clock::instant_after;
 use crate::quotas::local::LocalAdmitError;
 use crate::retry_decision::{BackoffDraw, RetryQuery, RetryRule, retry_at};
@@ -337,7 +338,7 @@ where
             }
             None => return Err(AdmitFailure::Ambiguous),
         };
-        clock.sleep_until(wake_at).await;
+        announced(&ADMISSION_BACKOFF_LABEL, clock.sleep_until(wake_at)).await;
     }
     if every_try_proved_not_executed && last_refused_for_a_deletion {
         Err(AdmitFailure::ContractBeingDeleted)
