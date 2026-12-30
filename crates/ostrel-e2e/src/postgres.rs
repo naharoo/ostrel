@@ -144,7 +144,7 @@ const STANDBY_READY: &str = "database system is ready to accept read-only connec
 /// What the primary's container runs: the image's entrypoint, as a child of a shell that outlives it.
 fn primary_script(replication: Replication) -> String {
     let synchronous = if replication == Replication::Synchronous {
-        " -c synchronous_standby_names=*"
+        " -c 'synchronous_standby_names=*'"
     } else {
         ""
     };
@@ -413,8 +413,9 @@ impl PostgresStack {
         Ok(())
     }
 
-    /// Kills the primary's server with `SIGKILL`, as a host that is lost, and answers once it refuses sessions.
-    /// The container stays and holds its address, so that nothing else takes it while a node still points there.
+    /// Kills the primary's server with `SIGKILL`, as a server that crashed: the kernel closes its sockets, so the
+    /// nodes see the loss at once (a host that vanished would leave them waiting out `command_timeout`). Answers
+    /// once it refuses sessions. The container stays and holds its address, so that nothing else takes it while a node still points there.
     ///
     /// # Errors
     ///

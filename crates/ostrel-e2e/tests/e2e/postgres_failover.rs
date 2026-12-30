@@ -7,17 +7,31 @@
 
 use std::time::Duration;
 
+use std::error::Error;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
 use ostrel_e2e::cluster::{ClusterOptions, Deployment, Migration};
 use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::postgres::{PostgresCluster, PostgresStack, Replication};
-use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::raw_client::{RawError, call_header};
+use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_gateway_proto::identifiers::CallId;
-use ostrel_gateway_proto::ostrel::gateway::v1::{CallState, CallStatus, GetCallRequest};
-use ostrel_sdk::{Attachment, Executed, OutcomeCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{
+    CallState, CallStatus, GetCallRequest, invoke_server_frame,
+};
+use ostrel_sdk::{Attachment, Completion, OutcomeCode};
+use prost::Message as _;
+use tonic::Code;
 
+use crate::admission::header_frame;
 use crate::postgres_backend::serving_contracts;
-use crate::support::{LONG_CALL, Test, accepted, failed, invoice_of, issue_call, options};
+use crate::support::{
+    LONG_CALL, Test, accepted, invoice_of, issue_call, on_a_manual_clock, options,
+    with_tokens_out_of_reach_of_the_clock,
+};
 
 const GROUP: &str = "warehouse";
 const CALLER_NODE: usize = 0;
@@ -37,52 +51,106 @@ fn quiet_nodes() -> ClusterOptions {
 
 async fn on_a_primary_and_a_standby(
     replication: Replication,
-) -> Result<PostgresCluster, Box<dyn std::error::Error>> {
+) -> Result<PostgresCluster, Box<dyn Error>> {
     let stack = PostgresStack::start_with_standby(replication).await?;
-    let section = stack.section();
-    let cluster = PostgresCluster::start_on(&stack, section, quiet_nodes(), Migration::Run).await?;
+    started_on(&stack, quiet_nodes()).await
+}
+
+/// Nodes with one command connection each, so that the connection the failover left dead is the one a node's
+/// first command finds and that command alone is refused.
+async fn started_on(
+    stack: &std::sync::Arc<PostgresStack>,
+    nodes: ClusterOptions,
+) -> Result<PostgresCluster, Box<dyn Error>> {
+    let section = ostrel_e2e::node_config::PostgresSection {
+        pool_size: Some(1),
+        ..stack.section()
+    };
+    let cluster = PostgresCluster::start_on(stack, section, nodes, Migration::Run).await?;
     serving_contracts(&cluster).await?;
     Ok(cluster)
 }
 
-/// The call as `node` reads it, once a read of it was answered at all: a node whose connections the lost primary
-/// broke answers `INTERNAL` to the reads that find them broken, and nothing of the call.
-async fn read_when_answered(
+/// What the first answer of a probe is, once no more than one probe was refused: a node whose one command
+/// connection the failover left dead refuses the first command that uses it and none after. A second refusal, or
+/// no answer within the failure bound, fails with every refusal seen.
+async fn after_at_most_one_refusal<T, Probe, Probing>(
+    what: &str,
+    mut probe: Probe,
+) -> Result<T, Box<dyn Error>>
+where
+    Probe: FnMut() -> Probing,
+    Probing: Future<Output = Result<T, String>>,
+{
+    let mut refusals = Vec::new();
+    let looking = async {
+        loop {
+            match probe().await {
+                Ok(answer) => return Ok(answer),
+                Err(refusal) => refusals.push(refusal),
+            }
+            if refusals.len() > 1 {
+                return Err(format!("{what} was refused more than once"));
+            }
+        }
+    };
+    let ended = tokio::time::timeout(GRACE * 3, looking).await;
+    match ended {
+        Ok(Ok(answer)) => Ok(answer),
+        Ok(Err(refused)) => Err(format!("{refused}: {refusals:?}").into()),
+        Err(_elapsed) => Err(format!("{what} had no answer within the bound: {refusals:?}").into()),
+    }
+}
+
+/// How `node` answers a read of the call: the status it holds, or the status that refuses the read as unknown.
+/// `INTERNAL` is the refusal of a dead connection and answers nothing of the call.
+async fn read_after_the_failover(
     cluster: &Deployment,
     node: usize,
     call_id: CallId,
-) -> Result<CallStatus, Box<dyn std::error::Error>> {
-    let read = until("the node reading the call", GRACE * 3, || async {
-        cluster
+) -> Result<Result<CallStatus, tonic::Status>, Box<dyn Error>> {
+    after_at_most_one_refusal("a read of the call", || async {
+        let raw = cluster
             .raw_client(node)
             .await
-            .ok()?
+            .map_err(|error| format!("node {node} could not be reached: {error}"))?;
+        let read = raw
             .get_call(GetCallRequest {
                 call_id: call_id.to_string(),
                 include_result: true,
                 on_behalf_of: String::new(),
             })
-            .await
-            .ok()
+            .await;
+        match read {
+            Ok(status) => Ok(Ok(status)),
+            Err(RawError::Status(status)) if status.code() != Code::Internal => Ok(Err(status)),
+            Err(other) => Err(format!("node {node} answered the read as {other:?}")),
+        }
     })
-    .await?;
-    Ok(read)
+    .await
 }
 
-/// A call made after the failover is answered: the nodes, never restarted, reconnected through their URL.
+/// The call as `node` holds it.
+async fn held_by_the_node(
+    cluster: &Deployment,
+    node: usize,
+    call_id: CallId,
+) -> Result<CallStatus, Box<dyn Error>> {
+    read_after_the_failover(cluster, node, call_id)
+        .await?
+        .map_err(|status| format!("node {node} does not know the call: {status:?}").into())
+}
+
+/// The one call made after the failover is answered: the nodes, never restarted, reconnected through their URL.
 async fn a_call_after_the_failover_is_answered(caller: &ostrel_sdk::Client, tag: &str) -> Test {
     let order = Behaviour::Answer.order_id(tag);
-    let answered = until("a call after the failover answered", GRACE * 3, || {
-        Box::pin(async {
-            let call = issue_call(&order, LONG_CALL).ok()?;
-            let completion = bounded("the call ending", GRACE, caller.call(call))
-                .await
-                .ok()?;
-            invoice_of(completion).ok()
-        })
-    })
+    let completion = bounded(
+        "the call after the failover ending",
+        GRACE * 3,
+        caller.call(issue_call(&order, LONG_CALL)?),
+    )
     .await?;
-    assert_eq!(answered, invoice_number(&order));
+    assert_eq!(invoice_of(completion)?, invoice_number(&order));
     Ok(())
 }
 
@@ -99,7 +167,7 @@ struct HeldCall {
 async fn a_call_held_in_its_handler(
     cluster: &Deployment,
     tag: &str,
-) -> Result<HeldCall, Box<dyn std::error::Error>> {
+) -> Result<HeldCall, Box<dyn Error>> {
     let responder = cluster.responder(RESPONDER_NODE, GROUP, 2)?;
     let caller = cluster.client(CALLER_NODE).await?;
     responder.until_ready(GRACE).await?;
@@ -137,25 +205,24 @@ async fn a_call_whose_writes_the_standby_received_is_answered_after_the_promotio
     cluster.stack.promote_the_standby().await?;
 
     for node in 0..cluster.nodes.len() {
-        let read = read_when_answered(&cluster, node, call_id).await?;
+        let read = held_by_the_node(&cluster, node, call_id).await?;
         assert_eq!(
             (read.state(), read.outcome),
             (CallState::Running, None),
             "node {node} reads the call the promoted standby holds"
         );
     }
+    let attached = match bounded("the attachment", GRACE, caller.attach(call_id, None)).await? {
+        Ok(attached) => attached,
+        Err(failure) => return Err(format!("the attachment was refused: {failure:?}").into()),
+    };
     responder.release("held").await?;
-    let completion = until("the call attached to and ended", GRACE * 3, || async {
-        match caller.attach(call_id, None).await.ok()? {
-            Attachment::Ended(completion) => Some(completion),
-            Attachment::Running(attached) => {
-                bounded("the attached call ending", GRACE, attached.result())
-                    .await
-                    .ok()
-            }
+    let completion = match attached {
+        Attachment::Ended(completion) => completion,
+        Attachment::Running(running) => {
+            bounded("the attached call ending", GRACE * 3, running.result()).await?
         }
-    })
-    .await?;
+    };
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
     responder.exactly(&format!("started {order}"), 1).await?;
     a_call_after_the_failover_is_answered(&caller, "o-after-the-promotion").await
@@ -179,7 +246,7 @@ async fn a_call_whose_result_the_standby_never_received_is_the_running_call_the_
     cluster.stack.cut_the_standby_off().await?;
     responder.release("held").await?;
     let told = bounded("the caller told the result", GRACE * 3, handle.result()).await?;
-    let on_the_primary = read_when_answered(&cluster, CALLER_NODE, call_id).await?;
+    let on_the_primary = held_by_the_node(&cluster, CALLER_NODE, call_id).await?;
 
     cluster.stack.lose_the_primary().await?;
     cluster.stack.promote_the_standby().await?;
@@ -187,7 +254,7 @@ async fn a_call_whose_result_the_standby_never_received_is_the_running_call_the_
     assert_eq!(invoice_of(told)?, invoice_number(&order));
     assert_eq!(on_the_primary.state(), CallState::Completed);
     for node in 0..cluster.nodes.len() {
-        let read = read_when_answered(&cluster, node, call_id).await?;
+        let read = held_by_the_node(&cluster, node, call_id).await?;
         assert_eq!(
             (read.state(), read.outcome, read.payload),
             (CallState::Running, None, Vec::new()),
@@ -197,8 +264,45 @@ async fn a_call_whose_result_the_standby_never_received_is_the_running_call_the_
     a_call_after_the_failover_is_answered(&caller, "o-after-the-partial-promotion").await
 }
 
+/// The final frame of a call made over a raw stream, whose outcome carries the id the caller attaches by.
+async fn ended_outcome_of(
+    cluster: &Deployment,
+    order: &str,
+    within: Duration,
+) -> Result<ostrel_gateway_proto::ostrel::gateway::v1::Outcome, Box<dyn Error>> {
+    let raw = cluster.raw_client(CALLER_NODE).await?;
+    let mut call = raw.invoke();
+    let request = billing::IssueRequest {
+        order_id: order.to_owned(),
+    };
+    call.send(header_frame(call_header(
+        Invoices::ISSUE,
+        request.encode_to_vec(),
+    )))
+    .await?;
+    let frames = call
+        .collect_until(within, |frame| {
+            matches!(frame.frame, Some(invoke_server_frame::Frame::Final(_)))
+        })
+        .await?;
+    frames
+        .into_iter()
+        .filter_map(|frame| frame.frame)
+        .find_map(|frame| match frame {
+            invoke_server_frame::Frame::Final(done) => done.outcome,
+            invoke_server_frame::Frame::Accepted(_)
+            | invoke_server_frame::Frame::Item(_)
+            | invoke_server_frame::Frame::Credits(_)
+            | invoke_server_frame::Frame::Progress(_)
+            | invoke_server_frame::Frame::Branch(_)
+            | invoke_server_frame::Frame::Moved(_)
+            | invoke_server_frame::Frame::Keepalive(_) => None,
+        })
+        .ok_or_else(|| "the call ended with no final frame".into())
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn an_admission_unconfirmed_when_the_primary_was_lost_ends_internal_backend_ambiguous_and_is_not_on_the_standby_promoted_after()
+async fn an_admission_unconfirmed_when_the_primary_was_lost_ends_internal_backend_ambiguous_and_its_id_is_unknown_to_the_standby_promoted_after()
 -> Test {
     let cluster = on_a_primary_and_a_standby(Replication::Synchronous).await?;
     let responder = cluster.responder(RESPONDER_NODE, GROUP, 2)?;
@@ -206,45 +310,116 @@ async fn an_admission_unconfirmed_when_the_primary_was_lost_ends_internal_backen
     responder.until_ready(GRACE).await?;
     cluster.stack.cut_the_standby_off().await?;
     let order = Behaviour::Answer.order_id("o-in-flight");
-    let schema = &cluster.section.schema;
-    let calls_table = format!("{schema}.calls");
-    let count_of_calls = format!("SELECT count(*) FROM {calls_table}");
+    let calls_table = format!("{}.calls", cluster.section.schema);
 
-    let calling = bounded(
-        "the call ending",
-        GRACE * 6,
-        caller.call(issue_call(&order, LONG_CALL)?),
-    );
+    let calling = ended_outcome_of(&cluster, &order, GRACE * 6);
     let failing_over = async {
         cluster
             .stack
             .until_a_write_to_a_relation_waits_for_the_standby(&calls_table, GRACE * 3)
             .await?;
         cluster.stack.lose_the_primary().await?;
-        Ok::<(), Box<dyn std::error::Error>>(())
+        Ok::<(), Box<dyn Error>>(())
     };
-    let (completion, failed_over) = tokio::join!(calling, failing_over);
+    let (outcome, failed_over) = tokio::join!(calling, failing_over);
     failed_over?;
-    let failure = failed(completion?)?;
+    let outcome = outcome?;
     cluster.stack.promote_the_standby().await?;
 
     assert_eq!(
         (
-            failure.code(),
-            failure.executed(),
-            failure.detail_code().to_owned()
+            outcome.code(),
+            outcome.executed(),
+            outcome.detail_code.as_str()
         ),
         (
-            OutcomeCode::Internal,
-            Executed::Unknown,
-            "BACKEND_AMBIGUOUS".to_owned()
+            ostrel_gateway_proto::ostrel::gateway::v1::OutcomeCode::Internal,
+            ostrel_gateway_proto::ostrel::gateway::v1::Executed::Unknown,
+            "BACKEND_AMBIGUOUS"
         )
     );
-    let calls = cluster.stack.standby_sql(&count_of_calls).await?;
-    assert_eq!(
-        calls.trim(),
-        "0",
-        "the unconfirmed admission is not on the promoted standby"
-    );
+    let call_id: CallId = outcome.call_id.parse()?;
+    for node in 0..cluster.nodes.len() {
+        let read = read_after_the_failover(&cluster, node, call_id).await?;
+        let Err(status) = read else {
+            return Err(format!("node {node} reads the vanished call: {read:?}").into());
+        };
+        assert_eq!(status.code(), Code::NotFound, "node {node}: {status:?}");
+
+        let client = cluster.client(node).await?;
+        let attached = after_at_most_one_refusal("an attach to the call", || async {
+            match client.attach(call_id, None).await {
+                Ok(Attachment::Ended(Completion::Failed(failure)))
+                    if failure.code() != OutcomeCode::Internal =>
+                {
+                    Ok(failure)
+                }
+                other => Err(format!("node {node} answered the attach as {other:?}")),
+            }
+        })
+        .await?;
+        assert_eq!(
+            (attached.code(), attached.reject_reason()),
+            (OutcomeCode::Rejected, ostrel_sdk::RejectReason::NotFound),
+            "node {node}"
+        );
+    }
     a_call_after_the_failover_is_answered(&caller, "o-after-the-ambiguous-admission").await
+}
+
+/// The ordering the real-clock scenario cannot make: the admission the loss caught is held where it waits for its
+/// retry, on a clock that stands still between advances, the standby is promoted, and only then the clock moves.
+/// The retry, which carries the call's id, is admitted once, on the promoted standby.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admission_the_loss_caught_is_retried_on_the_promoted_standby_and_admitted_once_when_the_promotion_comes_before_the_clock_moves()
+-> Test {
+    let stack = PostgresStack::start_with_standby(Replication::Synchronous).await?;
+    let cluster = started_on(
+        &stack,
+        with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(2)),
+    )
+    .await?;
+    let responder = cluster.responder_on_the_manual_clock(RESPONDER_NODE, GROUP, 2)?;
+    let caller = cluster.client_on_the_manual_clock(CALLER_NODE).await?;
+    responder.until_ready(GRACE).await?;
+    cluster.stack.cut_the_standby_off().await?;
+    let order = Behaviour::Answer.order_id("o-retried-after-promotion");
+    let calls_table = format!("{}.calls", cluster.section.schema);
+
+    let calling = bounded(
+        "the call ending",
+        GRACE * 6,
+        caller.call(issue_call(&order, LONG_CALL)?),
+    );
+    let ended = AtomicBool::new(false);
+    let failing_over_then_moving_the_clock = async {
+        cluster
+            .stack
+            .until_a_write_to_a_relation_waits_for_the_standby(&calls_table, GRACE * 3)
+            .await?;
+        cluster.stack.lose_the_primary().await?;
+        cluster.stack.promote_the_standby().await?;
+        while !ended.load(Ordering::SeqCst) {
+            cluster
+                .advance_clock(ostrel_core::admission::admit_retry::BACKOFF_CAP)
+                .await?;
+        }
+        Ok::<(), Box<dyn Error>>(())
+    };
+    let calling = async {
+        let completion = calling.await;
+        ended.store(true, Ordering::SeqCst);
+        completion
+    };
+    let (completion, moved) = tokio::join!(calling, failing_over_then_moving_the_clock);
+    moved?;
+
+    assert_eq!(invoice_of(completion?)?, invoice_number(&order));
+    let held = cluster
+        .stack
+        .standby_sql(&format!("SELECT count(*) FROM {calls_table}"))
+        .await?;
+    assert_eq!(held.trim(), "1", "the call is on the promoted standby once");
+    responder.exactly(&format!("started {order}"), 1).await?;
+    Ok(())
 }

@@ -137,7 +137,7 @@ fn a_synchronous_primary_waits_for_any_standby_and_stays_alive_when_the_server_i
     let script = primary_script(Replication::Synchronous);
 
     assert!(
-        script.contains("-c synchronous_standby_names=*"),
+        script.contains("-c 'synchronous_standby_names=*'"),
         "{script}"
     );
     assert!(script.ends_with("; exec tail -f /dev/null"), "{script}");
