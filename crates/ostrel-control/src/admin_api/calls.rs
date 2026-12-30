@@ -59,10 +59,14 @@ struct AppErrorBody {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct CallsPage {
     items: Vec<CallSummaryBody>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next: Option<String>,
+    /// Only on a read that allowed a partial list: the shards whose calls are missing from `items`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    incomplete_shards: Option<Vec<u16>>,
 }
 
 pub(super) fn state_name(state: CallState) -> &'static str {
@@ -164,8 +168,16 @@ impl From<CallSummary> for CallSummaryBody {
     }
 }
 
-fn parse(uri: &Uri) -> Result<(CallFilter, Page), QueryError> {
-    let query = Query::parse(uri, &["op", "state", "tenant", "client_id", "since"])?;
+fn parse(uri: &Uri) -> Result<(CallFilter, Page, bool), QueryError> {
+    let query = Query::parse(
+        uri,
+        &["op", "state", "tenant", "client_id", "since", "partial"],
+    )?;
+    let partial = match query.filter("partial")? {
+        None => false,
+        Some("allow") => true,
+        Some(_other) => return Err(QueryError::InvalidPartial),
+    };
     let filter = CallFilter {
         op: query
             .filter("op")?
@@ -179,18 +191,38 @@ fn parse(uri: &Uri) -> Result<(CallFilter, Page), QueryError> {
         state: query.filter("state")?.map(state_filter).transpose()?,
         since: query.since()?,
     };
-    Ok((filter, query.page()?))
+    Ok((filter, query.page()?, partial))
 }
 
 pub(super) async fn calls(state: &AdminApiState, uri: &Uri) -> Response {
-    let query = match parse(uri) {
+    let (filter, page, partial) = match parse(uri) {
         Ok(query) => query,
         Err(error) => return response::query_problem(&error).into_response(),
     };
-    match state.reads.calls.read(query).await {
+    if partial {
+        return match state.reads.calls_shown.read((filter, page)).await {
+            Ok(shown) => Json(CallsPage {
+                incomplete_shards: Some(
+                    shown.unanswered().iter().map(|shard| shard.get()).collect(),
+                ),
+                items: shown
+                    .shown()
+                    .items
+                    .iter()
+                    .cloned()
+                    .map(CallSummaryBody::from)
+                    .collect(),
+                next: shown.shown().next.as_ref().map(Cursor::to_string),
+            })
+            .into_response(),
+            Err(error) => response::read_problem(&error).into_response(),
+        };
+    }
+    match state.reads.calls.read((filter, page)).await {
         Ok(page) => Json(CallsPage {
             items: page.items.into_iter().map(CallSummaryBody::from).collect(),
             next: page.next.as_ref().map(Cursor::to_string),
+            incomplete_shards: None,
         })
         .into_response(),
         Err(error) => response::read_problem(&error).into_response(),
