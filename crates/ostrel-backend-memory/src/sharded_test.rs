@@ -7,7 +7,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AttemptResult, CallFilter, CallSelector, CallSummary, CancelRequest, CancelResult,
-    Channel, ClaimId, Claimed, Completion, Deregistration, DispatchedClaim, Event, EventStream,
+    Channel, ClaimContinuation, ClaimId, Claimed, Completion, Deregistration, DispatchedClaim, Event, EventStream,
     ExpiryId, ExpiryKind, ExpirySubject, LeaseState, LocalClaim, NewCall, Next, NodeInfo,
     NotClaimed, Page, Paged, QueueGroup, RegFilter, RegRenewal, Registration, SamplerLease,
     Transition, WaitAnswer, WaitEntry,
@@ -1426,6 +1426,124 @@ mod continuation_and_sweep {
 
         assert_eq!(calls_of(&stopped), Vec::<CallId>::new());
         assert_eq!(calls_of(&continued), vec![on_stopped]);
+    }
+
+    fn invalid_detail(error: BackendError) -> String {
+        let BackendError::Invalid { detail } = error else {
+            panic!("expected a refusal as invalid, got {error:?}");
+        };
+        detail
+    }
+
+    fn tagged_with(continuation: &Option<ClaimContinuation>) -> Option<String> {
+        let (shard, _inner) = continuation.as_ref()?.as_str().split_once(':')?;
+        Some(shard.to_owned())
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_stops_hands_out_a_continuation_tagged_with_the_shard_it_stopped_on() {
+        let rig = rig(4);
+        let registration = workers();
+        rig.router.register(registration.clone()).await.unwrap();
+        let bound = usize::try_from(CLAIM_PASS_BOUND).unwrap();
+        for _ in 0..=bound {
+            queue_junk_in(&rig, 2).await;
+        }
+
+        let stopped = rig
+            .router
+            .claim_invocations(claim_request(&registration, "claim-a", 5))
+            .await
+            .unwrap();
+
+        assert_eq!(tagged_with(&stopped.continuation), Some("2".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn claims_that_carry_each_continuation_on_reach_an_invocation_behind_many_times_the_bound() {
+        let rig = rig(4);
+        let registration = workers();
+        rig.router.register(registration.clone()).await.unwrap();
+        let bound = usize::try_from(CLAIM_PASS_BOUND).unwrap();
+        for _ in 0..(2 * bound + bound / 3) {
+            queue_junk_in(&rig, 2).await;
+        }
+        let takeable = queue_takeable_in(&rig, 2).await;
+
+        let mut answers = Vec::new();
+        let mut continuation = None;
+        for number in 0..3 {
+            let mut request = claim_request(&registration, &format!("claim-{number}"), 5);
+            request.continuation = continuation.take();
+            let claimed = rig.router.claim_invocations(request).await.unwrap();
+            continuation = claimed.continuation.clone();
+            answers.push((calls_of(&claimed), tagged_with(&claimed.continuation)));
+        }
+
+        assert_eq!(
+            answers,
+            vec![
+                (Vec::<CallId>::new(), Some("2".to_owned())),
+                (Vec::<CallId>::new(), Some("2".to_owned())),
+                (vec![takeable], None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claim_sent_again_gets_the_same_answer_with_the_same_tagged_continuation_and_takes_nothing_more() {
+        let rig = rig(4);
+        let registration = workers();
+        rig.router.register(registration.clone()).await.unwrap();
+        let bound = usize::try_from(CLAIM_PASS_BOUND).unwrap();
+        for _ in 0..=bound {
+            queue_junk_in(&rig, 2).await;
+        }
+        let takeable = queue_takeable_in(&rig, 2).await;
+        let first = claim_request(&registration, "claim-a", 5);
+        let stopped = rig.router.claim_invocations(first.clone()).await.unwrap();
+        let mut second = claim_request(&registration, "claim-b", 5);
+        second.continuation = stopped.continuation.clone();
+
+        let stopped_again = rig.router.claim_invocations(first).await.unwrap();
+        let continued = rig.router.claim_invocations(second.clone()).await.unwrap();
+        let continued_again = rig.router.claim_invocations(second).await.unwrap();
+
+        assert_eq!(stopped_again, stopped);
+        assert_eq!(calls_of(&continued), vec![takeable]);
+        assert_eq!(continued_again, continued);
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_carries_a_continuation_no_shard_tagged_is_refused() {
+        let rig = rig(4);
+        let registration = workers();
+        rig.router.register(registration.clone()).await.unwrap();
+        let mut request = claim_request(&registration, "claim-a", 5);
+        request.continuation = Some(ClaimContinuation::try_from("no-shard-in-front").unwrap());
+
+        let refused = rig.router.claim_invocations(request).await.unwrap_err();
+
+        assert_eq!(
+            invalid_detail(refused),
+            "the claim continuation is not one a claim gave"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_carries_a_continuation_tagged_with_a_shard_there_is_not_is_refused() {
+        let rig = rig(4);
+        let registration = workers();
+        rig.router.register(registration.clone()).await.unwrap();
+        let mut request = claim_request(&registration, "claim-a", 5);
+        request.continuation = Some(ClaimContinuation::try_from("9:inner").unwrap());
+
+        let refused = rig.router.claim_invocations(request).await.unwrap_err();
+
+        assert_eq!(
+            invalid_detail(refused),
+            "the claim continuation names a shard there is not: backend internal error"
+        );
     }
 
     async fn expired_on(rig: &Rig, shard: u16, session: &str, number: u64) {
