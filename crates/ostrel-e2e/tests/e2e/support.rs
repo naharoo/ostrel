@@ -265,6 +265,33 @@ pub(crate) async fn until_call_watched(
     node: usize,
     call_id: CallId,
 ) -> Result<(), Box<dyn Error>> {
+    until_call_watched_by(cluster, node, call_id, 1).await
+}
+
+/// The id of the one call the Backend holds a record of, for a scenario whose SDK caller never shows it.
+pub(crate) async fn the_only_call(cluster: &Cluster) -> Result<CallId, Box<dyn Error>> {
+    let mut ids: Vec<CallId> = cluster
+        .redis
+        .call_record_keys()
+        .await?
+        .iter()
+        .filter_map(|key| key.rsplit_once("call:"))
+        .filter_map(|(_, id)| id.parse().ok())
+        .collect();
+    ids.dedup();
+    match ids.as_slice() {
+        [only] => Ok(*only),
+        other => Err(format!("the Backend holds {other:?} as calls, not one").into()),
+    }
+}
+
+/// [`until_call_watched`] for a call that `parties` wait on at `node`, each with a watch of its own.
+pub(crate) async fn until_call_watched_by(
+    cluster: &Cluster,
+    node: usize,
+    call_id: CallId,
+    parties: usize,
+) -> Result<(), Box<dyn Error>> {
     cluster
         .until_exactly_instances_live(
             node,
@@ -272,7 +299,7 @@ pub(crate) async fn until_call_watched(
                 ostrel_core::armed_waits::CALL_WATCH_LABEL,
                 &call_id,
             ),
-            1,
+            parties,
         )
         .await?;
     Ok(())

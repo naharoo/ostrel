@@ -31,7 +31,7 @@ use crate::support::{
     LONG_CALL, LONGEST_CALL, Test, accepted, accepted_call_id, attach_header_frame,
     cluster_claiming_only_when_asked, cluster_serving_contracts, cluster_with, create_call,
     final_of, invoice_of, issue_call, issue_header_frame, on_a_manual_clock, outcome_of, recorded,
-    summed, triple, with_tokens_out_of_reach_of_the_clock,
+    summed, triple, until_call_watched, with_tokens_out_of_reach_of_the_clock,
 };
 use ostrel_e2e::retry_wait::Wait;
 
@@ -517,6 +517,7 @@ async fn a_call_dispatched_locally_to_a_responder_that_is_killed_is_redelivered_
     let session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
     let mut standby = cluster.responder(0, "warehouse", 1)?;
     standby.until_ready(GRACE).await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     let killed = cluster.kill_responder(&mut lost, None, &session).await?;
     let call = call_id.to_string();
     cluster

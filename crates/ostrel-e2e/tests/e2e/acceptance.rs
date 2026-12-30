@@ -17,7 +17,7 @@ use prost_types::FileDescriptorSet;
 use crate::support::{
     BILLING_PACKAGE, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_with,
     dispatches_of, failed, invoice_of, issue_call, move_call, on_a_manual_clock, options, recorded,
-    triple, until_the_responder_served,
+    triple, until_call_watched, until_the_responder_served,
 };
 
 const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
@@ -106,6 +106,7 @@ async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     let Timing {
         lease_ttl,
         reaper_interval,

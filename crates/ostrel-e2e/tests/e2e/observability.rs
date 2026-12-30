@@ -30,7 +30,7 @@ use crate::session::{
 use crate::support::{
     LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, accepted_call_id, cancel_frame,
     cluster_serving_shipping_with, cluster_with, dispatch_call, final_of, issue_call,
-    on_a_manual_clock, options, summed,
+    on_a_manual_clock, options, summed, until_call_watched,
 };
 
 const TRACE_ID: &str = "0af7651916cd43dd8448eb211c80319c";
@@ -414,6 +414,7 @@ async fn the_counters_of_a_known_workload_add_up_to_its_calls_across_the_nodes_a
     responder
         .event("the handler starting", &format!("started {lost}"), GRACE)
         .await?;
+    until_call_watched(&cluster, 2, hanging.call_id()).await?;
     let session = cluster
         .session_serving(Invoices::ISSUE, "warehouse")
         .await?;

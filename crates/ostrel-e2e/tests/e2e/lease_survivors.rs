@@ -13,7 +13,7 @@ use ostrel_sdk::Completion;
 
 use crate::support::{
     LONGEST_CALL, Test, accepted, cluster_with, create_call, on_a_manual_clock, outcome_of,
-    recorded, triple, with_tokens_out_of_reach_of_the_clock,
+    recorded, triple, until_call_watched, with_tokens_out_of_reach_of_the_clock,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -32,6 +32,7 @@ async fn a_running_attempt_whose_responder_lives_keeps_its_lease_across_the_leas
         .await?;
     let call = call_id.to_string();
 
+    until_call_watched(&cluster, 0, call_id).await?;
     cluster
         .advance_clock_past_the_lease_keeping(Orders::CREATE, 1, &[], &[Surviving::new(&call, 1)])
         .await?;

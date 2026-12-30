@@ -19,7 +19,7 @@ use ostrel_sdk::{Executed, OutcomeCode};
 use crate::support::{
     LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_with,
     failed, invoice_of, issue_call, on_a_manual_clock, options, outcome_of, recorded, summed,
-    triple,
+    triple, until_call_watched,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -99,6 +99,7 @@ async fn three_nodes_reaping_one_lost_responder_make_one_transition_between_them
     cluster
         .kill_responder(&mut responder, None, &session)
         .await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     cluster
         .advance_clock(LEASE_TTL + Duration::from_secs(1))
         .await?;
@@ -190,6 +191,7 @@ async fn a_reaper_claim_whose_answer_was_lost_is_repeated_and_ends_the_call_with
     cluster
         .kill_responder(&mut responder, None, &session)
         .await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     cluster
         .advance_clock(LEASE_TTL + Duration::from_secs(1))
         .await?;

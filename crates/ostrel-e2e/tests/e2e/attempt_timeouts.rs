@@ -28,8 +28,8 @@ use ostrel_gateway_proto::ostrel::gateway::v1::{CancelRequest, GetCallRequest, c
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with,
     create_call, create_header_frame, dispatches_of, final_of, outcome_of, recorded, retry_policy,
-    retrying, triple, until_the_retry_reapers_sleep, until_the_wake_left_the_calls_alone,
-    with_tokens_out_of_reach_of_the_clock,
+    retrying, triple, until_call_watched, until_the_retry_reapers_sleep,
+    until_the_wake_left_the_calls_alone, with_tokens_out_of_reach_of_the_clock,
 };
 
 /// How long an attempt of these clusters may run.
@@ -131,6 +131,7 @@ async fn an_attempt_that_outlives_its_timeout_is_retried_after_the_backoff_and_t
     stalled
         .event("the first attempt starting", &started, GRACE)
         .await?;
+    until_call_watched(&cluster, 0, call_id).await?;
 
     cluster
         .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::CREATE, 1)
@@ -188,6 +189,7 @@ async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_
     responder
         .event("the first attempt starting", &started, GRACE)
         .await?;
+    until_call_watched(&cluster, 0, call_id).await?;
 
     cluster
         .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::CREATE, 1)
@@ -237,6 +239,7 @@ async fn a_caller_is_not_answered_the_timeout_of_a_stopping_attempt_and_a_cancel
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
+    until_call_watched(&cluster, 0, call_id).await?;
 
     cluster.advance_clock(PAST_THE_ATTEMPT_TIMEOUT).await?;
     responder
@@ -316,6 +319,7 @@ async fn a_stopping_attempt_whose_responder_is_killed_ends_only_itself_and_the_c
     } else {
         (&mut second, &second_session, &mut first)
     };
+    until_call_watched(&cluster, 0, call_id).await?;
     cluster
         .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::CREATE, 2)
         .await?;
