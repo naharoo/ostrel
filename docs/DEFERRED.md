@@ -4,13 +4,9 @@ What is left out on purpose lives in [GitHub issues labelled `deferred`](https:/
 
 This file stays as the stable address the ADRs and older documents cite. The register's rows moved to the issues below, under the headings they had.
 
-## Proving a published package, not only an installed one
-
-The published test kits are run, not only loaded: [#111](https://github.com/naharoo/ostrel/issues/111).
-
 ## The released image as a node
 
-`ostrel serve` on the image the registry serves: [#112](https://github.com/naharoo/ostrel/issues/112). A consumer on a host that is not Linux: [#113](https://github.com/naharoo/ostrel/issues/113).
+A consumer on a host that is not Linux: [#113](https://github.com/naharoo/ostrel/issues/113).
 
 ## The Java build resolves Maven Central with no mirror
 

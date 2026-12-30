@@ -534,6 +534,10 @@ jobs:
         run: scripts/release/check-released.sh consumers
         env:
           OSTREL_MAVEN_POLLS: "90"
+      # What the consumers do not install: a node started through each test kit as the registries serve it, from the
+      # released image, with a client of the kit connected to it.
+      - name: Start a node through each published test kit
+        run: scripts/release/check-released.sh kits
 
   # Each test kit's example tests, with every node started from the image the registry serves for this tag: the image
   # is pulled first, so that the registry answers for the reference, and must carry the commit of the tag, so that
