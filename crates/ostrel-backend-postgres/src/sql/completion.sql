@@ -11,7 +11,9 @@
 -- the row held. The writers of an attempt row are `start_attempt`, `supersede_live_attempts`, `stop_one`,
 -- `end_attempt_and_call` and the batch, all but the batch under the call row; `purge_call` deletes the expiry
 -- entries of its attempts before the attempts, which cannot meet a batch because a call that expires has no live
--- attempt and the batch locks live ones only.
+-- attempt and the batch locks live ones only. `complete_attempt` reads its attempt unlocked and decides only on
+-- `accepted`, `ended_at` and `stop_since`, which a renewal never writes (it writes `session_id`, `node_id` and
+-- `lease_expires_at`), so the rule does not reach it.
 
 CREATE OR REPLACE FUNCTION {schema}.attempt_subject(p_call_id text, p_branch text, p_attempt integer) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$
