@@ -256,6 +256,28 @@ pub(crate) async fn accepted(client: &Client, call: Call) -> Result<CallHandle, 
     }
 }
 
+/// Answers once the watch of `call_id` held for the one caller that waits on it is open on `node`. A watch the
+/// Backend has not subscribed by the time the node's manual clock passes its bound polls instead, and a poll on a
+/// clock nobody moves again never comes: a scenario that moves the clock and then reads the end of a call waits
+/// for the watch of that call first.
+pub(crate) async fn until_call_watched(
+    cluster: &Cluster,
+    node: usize,
+    call_id: CallId,
+) -> Result<(), Box<dyn Error>> {
+    cluster
+        .until_exactly_instances_live(
+            node,
+            &ostrel_core::armed_waits::instance_label(
+                ostrel_core::armed_waits::CALL_WATCH_LABEL,
+                &call_id,
+            ),
+            1,
+        )
+        .await?;
+    Ok(())
+}
+
 /// The dispatches `node` has asked its Backend for so far, which a scenario reads before it starts the responder
 /// whose registration wakes the calls waiting for it, to read after the wake that the wake asked for none.
 pub(crate) async fn dispatches_of(cluster: &Cluster, node: usize) -> Result<f64, Box<dyn Error>> {
