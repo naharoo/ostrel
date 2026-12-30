@@ -19,6 +19,7 @@ use super::routes::{
     subscribe_shards,
 };
 use super::tagged::{tag, untag};
+use super::unanswered::traced_to;
 use crate::types::quota_terms;
 use crate::types::{
     Admission, AnchoredClaim, AppendResult, AttemptProgress, AttemptResult, AttemptState,
@@ -79,11 +80,12 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             limit: page.limit,
         };
         let mut answers = Vec::with_capacity(self.shards.len());
-        for shard in self.shards.iter() {
+        for (index, shard) in self.map.shards().zip(self.shards.iter()) {
             answers.push(
                 shard
                     .calls(f.clone(), page.clone())
                     .await
+                    .map_err(|error| traced_to(index, error))
                     .map(|paged| Fetched {
                         items: paged.items,
                         more: paged.next.is_some(),
@@ -515,8 +517,13 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
 
     async fn cluster_counts(&self) -> Result<ClusterCounts> {
         let mut per_shard = Vec::with_capacity(self.shards.len());
-        for shard in self.shards.iter() {
-            per_shard.push(shard.cluster_counts().await?);
+        for (index, shard) in self.map.shards().zip(self.shards.iter()) {
+            per_shard.push(
+                shard
+                    .cluster_counts()
+                    .await
+                    .map_err(|error| traced_to(index, error))?,
+            );
         }
         let merged = merge_counts(per_shard);
         if self.only_shard() {

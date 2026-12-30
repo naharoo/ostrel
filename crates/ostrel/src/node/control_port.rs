@@ -6,8 +6,8 @@ use std::time::SystemTime;
 use axum::Router;
 use ostrel_auth::client::{ClientAuth, ClientSummary};
 use ostrel_auth::control::ControlAuth;
-use ostrel_backend::Backend;
 use ostrel_backend::types::{Made, Moved};
+use ostrel_backend::{Backend, ShardUnanswered};
 use ostrel_config::{AuthConfig, CanonicalConfig, ListenerConfig};
 use ostrel_control::ClientSource;
 use ostrel_control::admin_api::{
@@ -79,13 +79,21 @@ fn read_failure(error: &BackendError, what: &str) -> ReadError {
             ReadError::Invalid(format!("the Backend refused to read {what}"))
         }
         BackendError::NotExecuted { .. } | BackendError::Ambiguous { .. } => {
-            ReadError::Unavailable("the Backend did not answer".to_owned())
+            ReadError::Unavailable(did_not_answer(error))
         }
         BackendError::Conflict { .. } | BackendError::Internal { .. } => {
             tracing::error!(read = what, error = %with_sources(error), "an Admin API read failed");
             ReadError::Internal(format!("{what} could not be read"))
         }
     }
+}
+
+/// What did not answer: the shard a sharded Backend traced the failure to, or else the Backend.
+fn did_not_answer(error: &BackendError) -> String {
+    ShardUnanswered::of(error).map_or_else(
+        || "the Backend did not answer".to_owned(),
+        |shard| format!("shard {shard} did not answer"),
+    )
 }
 
 /// The text of an error and of every error under it, which is where a Backend failure keeps its cause.
