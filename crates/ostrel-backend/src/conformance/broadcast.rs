@@ -2115,7 +2115,9 @@ pub async fn f181_an_incomplete_broadcast_completes_its_dedup_record_when_its_la
     let backend = fixture.backend();
     let fleet = start_call(&fixture, keyed(), &["eu", "us"], CollectRule::All).await?;
     fleet.claim_all(backend, &["eu", "us"]).await?;
-    fixture.clock().set(fleet.call.deadline())?;
+    fixture
+        .clock()
+        .set(fleet.call.test_time_at(fleet.call.deadline()))?;
     backend.resolve(deadline_of(fleet.call_id())).await?;
     assert_eq!(
         keyed_record_state(backend).await?,

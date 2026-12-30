@@ -1037,7 +1037,7 @@ pub async fn f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_sl
         .complete(
             &running.attempt(),
             app_error(true),
-            Next::RetryAt(later(conformance_start(), Duration::from_secs(2))),
+            Next::RetryAt(later(call.admitted_at(), Duration::from_secs(2))),
         )
         .await?;
     assert_holds(backend, &call, "a call in BACKOFF after an attempt").await?;
@@ -1063,7 +1063,7 @@ pub async fn f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_sl
         .resolve(super::retrying::of_call(
             super::retrying::fail(OutcomeCode::NoResponders, ""),
             call.call_id,
-            Next::RetryAt(later(conformance_start(), Duration::from_secs(2))),
+            Next::RetryAt(later(call.admitted_at(), Duration::from_secs(2))),
         ))
         .await?;
     assert_holds(backend, &call, "a call in BACKOFF before any attempt").await?;
