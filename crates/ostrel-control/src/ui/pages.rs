@@ -271,6 +271,8 @@ pub(super) struct OverviewPage<'a> {
     pub(super) shell: Shell,
     pub(super) counts: J,
     pub(super) calls: J,
+    /// Which shards did not answer the calls listing, as a phrase, or empty.
+    pub(super) calls_incomplete: String,
     pub(super) nodes: J,
     /// Why each read failed, or empty where it answered.
     pub(super) counts_unread: String,
@@ -311,6 +313,8 @@ pub(super) struct CallsPage<'a> {
     pub(super) cluster: &'a str,
     pub(super) shell: Shell,
     pub(super) data: J,
+    /// Which shards did not answer the listing, as a phrase, or empty.
+    pub(super) incomplete: String,
     pub(super) filter: FilterForm,
     pub(super) ops: Vec<String>,
     pub(super) pager: Pager,

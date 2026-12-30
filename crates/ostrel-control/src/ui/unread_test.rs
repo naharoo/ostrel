@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::http::StatusCode;
 use ostrel_core::audit::Paged;
-use ostrel_core::call_listing::CallSummary;
+use ostrel_core::call_listing::{CallSummary, CallsShown};
 use ostrel_core::live_counts::LiveCounts;
 use ostrel_core::membership_listing::NodesAt;
 
@@ -52,12 +52,12 @@ async fn rig() -> Rig {
     let (counts, ops, calls, nodes) = (Down::new(), Down::new(), Down::new(), Down::new());
     let counts_read = base.counts.clone();
     let ops_read = base.ops.clone();
-    let calls_read = base.calls.clone();
+    let calls_read = base.calls_shown.clone();
     let nodes_read = base.nodes.clone();
     let reads = AdminReads {
         counts: gate(&counts, COUNTS_WHY, counts_read),
         ops: gate(&ops, OPS_WHY, ops_read),
-        calls: gate(&calls, CALLS_WHY, calls_read),
+        calls_shown: gate(&calls, CALLS_WHY, calls_read),
         nodes: gate(&nodes, NODES_WHY, nodes_read),
         ..base
     };
@@ -275,7 +275,7 @@ async fn nothing_needs_attention_only_when_every_read_succeeded() {
         })
         .0,
         ops: scripted_read(|| Ok(paged(Vec::<OpView>::new()))).0,
-        calls: scripted_read(|| Ok(paged(Vec::<CallSummary>::new()))).0,
+        calls_shown: scripted_read(|| Ok(CallsShown::Complete(paged(Vec::<CallSummary>::new())))).0,
         nodes: scripted_read(|| {
             Ok(NodesAt {
                 at: ostrel_values::Ts::try_from(1_800_000_000_000_000).unwrap(),

@@ -216,6 +216,20 @@ fn pager_of(request: &Request, answer: &J, path: &str) -> Pager {
     Pager::of(&query_pairs(request), next.as_deref(), path)
 }
 
+/// What the shards that did not answer a calls listing are called in a sentence, or empty when every shard did.
+fn unanswered(listing: &J) -> String {
+    let shards: Vec<String> = listing
+        .numbers("incompleteShards")
+        .iter()
+        .map(i64::to_string)
+        .collect();
+    match shards.as_slice() {
+        [] => String::new(),
+        [one] => format!("shard {one} did not answer"),
+        [rest @ .., last] => format!("shards {} and {last} did not answer", rest.join(", ")),
+    }
+}
+
 /// The path segment after `prefix`, decoded.
 fn segment(request: &Request, prefix: &str) -> Option<String> {
     let rest = request.uri().path().strip_prefix(prefix)?;
@@ -233,13 +247,18 @@ pub(super) async fn overview(state: UiState, request: Request) -> Response {
     let via = state.via(&request);
     let chrome = state.chrome(&signed, &via).await;
     let calls = state
-        .get(&signed, &via, "/api/v1/calls?state=NON_TERMINAL&limit=8")
+        .get(
+            &signed,
+            &via,
+            "/api/v1/calls?state=NON_TERMINAL&limit=8&partial=allow",
+        )
         .await;
     let nodes = state.get(&signed, &via, "/api/v1/nodes?limit=100").await;
     let shards = state.get(&signed, &via, "/api/v1/shards").await;
     let (calls_unread, nodes_unread, shards_unread) =
         (unread(&calls), unread(&nodes), unread(&shards));
     let (calls, nodes, shards) = (calls.j(), nodes.j(), shards.j());
+    let calls_incomplete = unanswered(&calls);
     let groups = groups_of(&chrome.counts);
     let mut attention = Vec::new();
     for (subject, why) in [
@@ -330,6 +349,7 @@ pub(super) async fn overview(state: UiState, request: Request) -> Response {
         counts_unread: chrome.counts_unread,
         calls,
         calls_unread,
+        calls_incomplete,
         nodes,
         nodes_unread,
         attention,
@@ -364,6 +384,7 @@ pub(super) async fn calls(state: UiState, request: Request) -> Response {
         &["op", "state", "tenant", "client_id"],
         PAGE_LIMIT,
     );
+    api.push_str("&partial=allow");
     if let Some(since) = named
         .iter()
         .find(|(name, _)| name == "since")
@@ -385,6 +406,7 @@ pub(super) async fn calls(state: UiState, request: Request) -> Response {
     };
     let live = !matches!(filter.state.as_str(), "COMPLETED");
     let data = answer.j();
+    let incomplete = unanswered(&data);
     let live_href = {
         let query = query_pairs(&request);
         let kept: Vec<String> = query
@@ -412,6 +434,7 @@ pub(super) async fn calls(state: UiState, request: Request) -> Response {
             .map(|op| op.s("op"))
             .collect(),
         data,
+        incomplete,
         filter,
         live,
         live_href,

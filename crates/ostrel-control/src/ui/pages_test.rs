@@ -250,9 +250,10 @@ async fn a_calls_page_lists_each_call_with_its_state_and_a_link_to_it() {
 
 #[tokio::test]
 async fn the_filters_of_the_calls_page_reach_the_read() {
-    let (calls, queries) = scripted_read(|| Ok(paged(Vec::<CallSummary>::new())));
+    let (calls, queries) =
+        scripted_read(|| Ok(CallsShown::Complete(paged(Vec::<CallSummary>::new()))));
     let reads = AdminReads {
-        calls,
+        calls_shown: calls,
         ..everything()
     };
     let h = harness_over(reads, unreachable_writes()).await;
@@ -281,14 +282,14 @@ async fn a_calls_page_with_a_next_cursor_offers_next_and_previous_returns_throug
  {
     let summary = calls_test::summary(CALL, CallState::Completed, None);
     let (calls, queries) = scripted_read(move || {
-        Ok(Paged {
+        Ok(CallsShown::Complete(Paged {
             items: vec![summary.clone()],
             next: Some(Cursor::try_from("c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01").unwrap()),
-        })
+        }))
     });
     let h = harness_over(
         AdminReads {
-            calls,
+            calls_shown: calls,
             ..everything()
         },
         unreachable_writes(),
@@ -899,8 +900,8 @@ async fn the_config_and_audit_pages_are_an_admins_and_say_so_to_everyone_else_wi
 #[tokio::test]
 async fn a_read_that_fails_is_shown_in_place_with_what_failed_and_the_status_of_the_problem() {
     let reads = AdminReads {
-        calls: scripted_read(|| {
-            Err::<Paged<CallSummary>, _>(ReadError::Unavailable(
+        calls_shown: scripted_read(|| {
+            Err::<CallsShown, _>(ReadError::Unavailable(
                 "the Backend did not answer".to_owned(),
             ))
         })
@@ -1074,8 +1075,8 @@ async fn the_call_panel_gives_the_pattern_the_user_the_idempotency_key_the_trace
 #[tokio::test]
 async fn a_finished_call_in_the_list_says_how_many_attempts_it_took_and_whether_it_executed() {
     let reads = AdminReads {
-        calls: scripted_read(|| {
-            Ok(paged(vec![calls_test::summary(
+        calls_shown: scripted_read(|| {
+            Ok(CallsShown::Complete(paged(vec![calls_test::summary(
                 CALL,
                 CallState::Completed,
                 Some(ostrel_gateway_proto::ostrel::gateway::v1::Outcome {
@@ -1084,7 +1085,7 @@ async fn a_finished_call_in_the_list_says_how_many_attempts_it_took_and_whether_
                     attempts: 2,
                     ..Default::default()
                 }),
-            )]))
+            )])))
         })
         .0,
         ..everything()
