@@ -24,10 +24,6 @@ A consumer on a host that is not Linux: [#113](https://github.com/naharoo/ostrel
 
 A reset that really replaces the nodes, run against real nodes: [#117](https://github.com/naharoo/ostrel/issues/117). The four in-process benchmarks under the `bench-runner` ACL on a real Valkey: [#118](https://github.com/naharoo/ostrel/issues/118).
 
-## A node container a failed run leaves behind
-
-[#119](https://github.com/naharoo/ostrel/issues/119).
-
 ## The contract options as a buf module
 
 [#120](https://github.com/naharoo/ostrel/issues/120).
@@ -38,11 +34,7 @@ A reset that really replaces the nodes, run against real nodes: [#117](https://g
 
 The bench record: a PgBouncer deployment on AWS: [#123](https://github.com/naharoo/ostrel/issues/123).
 
-The rest: A Postgres primary-failover end-to-end scenario: [#127](https://github.com/naharoo/ostrel/issues/127). The notification inbox is written three times: [#134](https://github.com/naharoo/ostrel/issues/134).
-
-## More than one Backend engine thread
-
-[#121](https://github.com/naharoo/ostrel/issues/121).
+The rest: A Postgres primary-failover end-to-end scenario: [#127](https://github.com/naharoo/ostrel/issues/127).
 
 ## What the closing of the adapter's windows leaves out
 
@@ -52,8 +44,8 @@ The Postgres adapter's window of one transaction that the closing of four of the
 
 [M14](milestones/M14.md) measured and built the sharded Backend without these, one issue each.
 
-The sweep's findings: the node's CPU per call, which keeps 5 000 unary calls/s out of reach on 2 CPUs ([#144](https://github.com/naharoo/ostrel/issues/144)). The p99 added latency of a lone call, whose rise with the shards has no identified cause ([#145](https://github.com/naharoo/ostrel/issues/145)). What held the rate at N=2 and N=4 ([#146](https://github.com/naharoo/ostrel/issues/146)). Whether the one-shard path regressed against the M13 record ([#148](https://github.com/naharoo/ostrel/issues/148)). The harness's label of the 256-in-flight line ([#147](https://github.com/naharoo/ostrel/issues/147)).
+The sweep's findings: the p99 added latency of a lone call, whose rise with the shards has no identified cause ([#145](https://github.com/naharoo/ostrel/issues/145)). What held the rate at N=2 and N=4 ([#146](https://github.com/naharoo/ostrel/issues/146)).
 
-The Backend: eleven keyed-call catalogue tests on the shards-apart run, and a per-shard clock offset in the node, [ADR 1515](adr/1515-the-catalogue-runs-on-shards-whose-clocks-are-apart-with-the-keyed-calls-listed-as-deferred.md) ([#150](https://github.com/naharoo/ostrel/issues/150)). Router tests of a claim continuation and of the sweep rotation ([#151](https://github.com/naharoo/ostrel/issues/151)). Resharding ([#154](https://github.com/naharoo/ostrel/issues/154)). Per-shard options and Sentinel per shard ([#156](https://github.com/naharoo/ostrel/issues/156)).
+The Backend: eleven keyed-call catalogue tests on the shards-apart run, and a per-shard clock offset in the node, [ADR 1515](adr/1515-the-catalogue-runs-on-shards-whose-clocks-are-apart-with-the-keyed-calls-listed-as-deferred.md) ([#150](https://github.com/naharoo/ostrel/issues/150)).
 
-The node and its tests: per-shard series for the calls of a node ([#152](https://github.com/naharoo/ostrel/issues/152)). A node-level end-to-end of N Redis shards ([#153](https://github.com/naharoo/ostrel/issues/153)). A core dispatch test with one shard down ([#157](https://github.com/naharoo/ostrel/issues/157)). The e2e scenarios that advance the clock before a watch is live ([#158](https://github.com/naharoo/ostrel/issues/158)).
+The node and its tests: the e2e scenarios that advance the clock before a watch is live ([#158](https://github.com/naharoo/ostrel/issues/158)).
