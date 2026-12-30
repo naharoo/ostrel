@@ -1135,9 +1135,20 @@ async fn main() -> ExitCode {
     tokio::task::LocalSet::new().run_until(serve()).await
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "a driver that cannot start has no protocol to say it on, so the runner reads standard error"
+)]
+fn refuse(reason: &str) {
+    eprintln!("{reason}");
+}
+
 async fn serve() -> ExitCode {
     let warnings = DeprecationWarnings::default();
-    if tracing::subscriber::set_global_default(warnings.clone()).is_err() {
+    if let Err(error) = tracing::subscriber::set_global_default(warnings.clone()) {
+        refuse(&format!(
+            "the driver could not count the deprecation warnings: {error}"
+        ));
         return ExitCode::FAILURE;
     }
     let driver = Arc::new(Driver {

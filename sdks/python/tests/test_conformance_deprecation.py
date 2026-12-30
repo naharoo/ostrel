@@ -16,15 +16,15 @@ LOG = logging.getLogger("ostrel.responder")
 @pytest.fixture
 def warnings() -> Iterator[DeprecationWarnings]:
     handler = DeprecationWarnings()
-    root = logging.getLogger()
-    previous = root.level
-    root.setLevel(logging.DEBUG)
-    root.addHandler(handler)
+    sdk = logging.getLogger("ostrel")
+    previous = sdk.level
+    sdk.setLevel(logging.DEBUG)
+    sdk.addHandler(handler)
     try:
         yield handler
     finally:
-        root.removeHandler(handler)
-        root.setLevel(previous)
+        sdk.removeHandler(handler)
+        sdk.setLevel(previous)
 
 
 def test_a_warning_that_says_deprecated_is_counted(warnings: DeprecationWarnings) -> None:

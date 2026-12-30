@@ -7,7 +7,10 @@ import logging
 
 
 class DeprecationWarnings(logging.Handler):
-    """Counts the records at warning level or above whose message says `deprecated`."""
+    """Counts the warnings of the SDK's own logger (`ostrel`) that say `deprecated`.
+
+    Attached to that logger and no other, so the warning of a library is not counted.
+    """
 
     def __init__(self) -> None:
         super().__init__(level=logging.WARNING)

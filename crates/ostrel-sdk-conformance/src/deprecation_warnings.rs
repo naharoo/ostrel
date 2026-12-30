@@ -8,7 +8,8 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 
-/// A subscriber that keeps nothing but the number of events at `WARN` or above whose message says `deprecated`.
+/// A subscriber that keeps nothing but the number of events of the SDK at `WARN` or above whose message says
+/// `deprecated`: an event of another crate, such as a transport, is no business of the SDK's.
 #[derive(Debug, Clone, Default)]
 pub struct DeprecationWarnings {
     count: Arc<AtomicU64>,
@@ -21,6 +22,8 @@ impl DeprecationWarnings {
         self.count.load(Ordering::SeqCst)
     }
 }
+
+const SDK_TARGET: &str = "ostrel_sdk";
 
 struct SaysDeprecated(bool);
 
@@ -46,6 +49,9 @@ impl Subscriber for DeprecationWarnings {
     fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
 
     fn event(&self, event: &Event<'_>) {
+        if !event.metadata().target().starts_with(SDK_TARGET) {
+            return;
+        }
         let mut says = SaysDeprecated(false);
         event.record(&mut says);
         if says.0 {

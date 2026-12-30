@@ -87,10 +87,10 @@ class Driver:
         self._streams = Streams()
         self._responders = Responders()
         self._deprecation = DeprecationWarnings()
-        logging.getLogger().addHandler(self._deprecation)
+        logging.getLogger("ostrel").addHandler(self._deprecation)
 
     async def close(self) -> None:
-        logging.getLogger().removeHandler(self._deprecation)
+        logging.getLogger("ostrel").removeHandler(self._deprecation)
         await self._responders.close()
         if self._assertion is not None:
             self._assertion.unlink(missing_ok=True)
