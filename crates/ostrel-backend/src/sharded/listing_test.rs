@@ -95,6 +95,14 @@ mod answers {
         }
     }
 
+    fn items_of(answered: &Answered<u32>) -> Vec<Vec<u32>> {
+        answered
+            .fetched
+            .iter()
+            .map(|lane| lane.items.clone())
+            .collect()
+    }
+
     fn home() -> ShardIndex {
         ShardIndex::new(0)
     }
@@ -107,8 +115,8 @@ mod answers {
         )
         .unwrap();
 
-        assert_eq!(all.fetched.len(), 2);
-        assert_eq!(all.unanswered.len(), 0);
+        assert_eq!(items_of(&all), vec![vec![1], vec![2]]);
+        assert_eq!(all.unanswered, Vec::<ShardIndex>::new());
     }
 
     #[test]
@@ -124,7 +132,7 @@ mod answers {
         )
         .unwrap();
 
-        assert_eq!(some.fetched.len(), 2);
+        assert_eq!(items_of(&some), vec![vec![1], vec![3]]);
         assert_eq!(
             some.unanswered,
             vec![ShardIndex::new(1), ShardIndex::new(3)]
@@ -135,14 +143,22 @@ mod answers {
     fn a_failure_that_is_not_a_shard_out_of_reach_fails_the_listing() {
         let refused = answered(vec![Ok(fetched(&[1], false)), Err(internal())], home());
 
-        assert!(matches!(refused, Err(BackendError::Internal { .. })));
+        assert!(
+            matches!(&refused, Err(BackendError::Internal { source }) if source.to_string() == "corrupt"),
+            "{:?}",
+            refused.err()
+        );
     }
 
     #[test]
     fn the_home_shard_out_of_reach_fails_the_listing_as_it_always_did() {
         let refused = answered(vec![Err(not_executed()), Ok(fetched(&[2], false))], home());
 
-        assert!(matches!(refused, Err(BackendError::NotExecuted { .. })));
+        assert!(
+            matches!(&refused, Err(BackendError::NotExecuted { source }) if source.to_string() == "no connection"),
+            "{:?}",
+            refused.err()
+        );
     }
 
     #[test]
@@ -156,6 +172,83 @@ mod answers {
             home(),
         );
 
-        assert!(matches!(refused, Err(BackendError::Internal { .. })));
+        assert!(
+            matches!(&refused, Err(BackendError::Internal { source }) if source.to_string() == "corrupt"),
+            "{:?}",
+            refused.err()
+        );
+    }
+}
+
+mod resume {
+    use super::*;
+
+    const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01";
+
+    fn cursor(text: &str) -> Cursor {
+        Cursor::try_from(text).unwrap()
+    }
+
+    #[test]
+    fn a_first_page_resumes_from_nowhere_and_misses_nothing() {
+        let resumed = resumed(None, 4).unwrap();
+
+        assert_eq!(resumed.after, None);
+        assert_eq!(resumed.skipped, Vec::<ShardIndex>::new());
+    }
+
+    #[test]
+    fn a_plain_call_id_resumes_after_it_and_misses_nothing() {
+        let resumed = resumed(Some(cursor(CALL)), 4).unwrap();
+
+        assert_eq!(resumed.after, Some(cursor(CALL)));
+        assert_eq!(resumed.skipped, Vec::<ShardIndex>::new());
+    }
+
+    #[test]
+    fn the_cursor_written_for_skipped_shards_reads_back_as_the_call_and_the_shards() {
+        let written = cursor_of(CALL, &[ShardIndex::new(1), ShardIndex::new(3)]).unwrap();
+
+        let resumed = resumed(Some(written.clone()), 4).unwrap();
+
+        assert_eq!(written.as_str(), format!("{CALL}+1,3"));
+        assert_eq!(resumed.after, Some(cursor(CALL)));
+        assert_eq!(
+            resumed.skipped,
+            vec![ShardIndex::new(1), ShardIndex::new(3)]
+        );
+    }
+
+    #[test]
+    fn no_skipped_shard_writes_the_plain_call_id() {
+        assert_eq!(cursor_of(CALL, &[]).unwrap(), cursor(CALL));
+    }
+
+    #[test]
+    fn a_shard_the_deployment_does_not_have_is_invalid() {
+        let refused = resumed(Some(cursor(&format!("{CALL}+4"))), 4);
+
+        assert!(
+            matches!(&refused, Err(BackendError::Invalid { detail }) if detail.contains("does not name shards")),
+            "{:?}",
+            refused.err()
+        );
+    }
+
+    #[test]
+    fn a_shard_list_that_is_not_numbers_or_is_empty_is_invalid() {
+        for text in [
+            format!("{CALL}+x"),
+            format!("{CALL}+"),
+            format!("{CALL}+1,,2"),
+            "+1".to_owned(),
+        ] {
+            let refused = resumed(Some(cursor(&text)), 4);
+
+            assert!(
+                matches!(refused, Err(BackendError::Invalid { .. })),
+                "{text}"
+            );
+        }
     }
 }

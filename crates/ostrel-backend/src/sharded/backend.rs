@@ -13,7 +13,7 @@ use super::claim_start::start_shard;
 use super::counts::merge_counts;
 use super::events::MergedEvents;
 use super::layout_agreement::agreed_layout;
-use super::listing::{Answered, Fetched, answered, merge};
+use super::listing::{Answered, Fetched, answered, cursor_of, merge, resumed};
 use super::routes::{
     all_placed, notify_shard, place, positions_by_shard, slot_of_key, slot_of_selector,
     subscribe_shards,
@@ -73,6 +73,11 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         if self.only_shard() {
             return self.home()?.calls(f, page).await.map(CallsShown::Complete);
         }
+        let resumed = resumed(page.after, self.shards.len())?;
+        let page = Page {
+            after: resumed.after,
+            limit: page.limit,
+        };
         let mut answers = Vec::with_capacity(self.shards.len());
         for shard in self.shards.iter() {
             answers.push(
@@ -95,26 +100,28 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         };
         let limit = usize::try_from(page.limit.get()).unwrap_or(usize::MAX);
         let merged = merge(answered.fetched, limit, |call: &CallSummary| call.call_id);
+        let mut missed = if skip_unreachable {
+            resumed.skipped
+        } else {
+            Vec::new()
+        };
+        missed.extend(answered.unanswered);
+        missed.sort();
+        missed.dedup();
         let next = match merged.items.last() {
-            Some(last) if merged.more => Some(
-                crate::types::Cursor::try_from(last.call_id.to_string()).map_err(|error| {
-                    BackendError::Internal {
-                        source: error.into(),
-                    }
-                })?,
-            ),
+            Some(last) if merged.more => Some(cursor_of(&last.call_id.to_string(), &missed)?),
             _ => None,
         };
         let shown = Paged {
             items: merged.items,
             next,
         };
-        Ok(if answered.unanswered.is_empty() {
+        Ok(if missed.is_empty() {
             CallsShown::Complete(shown)
         } else {
             CallsShown::Partial {
                 shown,
-                unanswered: answered.unanswered,
+                unanswered: missed,
             }
         })
     }

@@ -362,7 +362,8 @@ mod calls_shown {
     }
 
     #[tokio::test]
-    async fn paging_across_a_shard_going_down_and_coming_back_names_it_only_while_it_is_down() {
+    async fn paging_across_a_shard_going_down_names_it_from_that_page_on_and_a_restart_forgets_it()
+    {
         let rig = gated();
         let mut all = vec![
             admit_in(&rig, 0).await,
