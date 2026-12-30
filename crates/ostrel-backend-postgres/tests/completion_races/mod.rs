@@ -911,6 +911,66 @@ async fn a_completion_and_the_loss_of_its_attempt_decide_the_attempt_once_whiche
 }
 
 #[tokio::test]
+async fn a_loss_resolution_that_waits_for_the_attempt_row_of_a_renewal_acts_on_the_lease_the_renewal_leaves()
+-> Result<(), BoxError> {
+    for renewed in [true, false] {
+        let rig = rig(Duration::from_secs(60)).await?;
+        let scene = running(&rig).await?;
+        rig.clock.advance(Duration::from_secs(31))?;
+        let gate = rig.gate().await?;
+        gate.client
+            .batch_execute(&format!(
+                "SELECT 1 FROM \"{schema}\".attempts WHERE call_id = '{call_id}' AND ended_at IS NULL FOR UPDATE;{renewal}",
+                schema = rig.schema,
+                call_id = scene.call_id,
+                renewal = if renewed {
+                    format!(
+                        "UPDATE \"{}\".attempts SET lease_expires_at = lease_expires_at + 60000000 WHERE call_id = '{}'",
+                        rig.schema, scene.call_id
+                    )
+                } else {
+                    String::new()
+                }
+            ))
+            .await?;
+        let watcher = rig.watcher().await?;
+        let mut resolution = resolving(
+            &rig,
+            Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Attempt(scene.attempt.clone()),
+                next: Next::Final,
+            },
+        );
+        rig.until_waiting_in(&watcher, "resolve_call", &mut resolution)
+            .await?;
+
+        gate.client.batch_execute("COMMIT").await?;
+        let resolved = done(resolution).await??;
+
+        if renewed {
+            assert_eq!(
+                resolved,
+                Transition::Stale,
+                "the lease the renewal left reaches past now"
+            );
+            assert_eq!(
+                state_and_outcome(&rig, &scene.call_id).await?,
+                (CallState::Running, None),
+                "the renewed attempt lives"
+            );
+        } else {
+            assert!(matches!(resolved, Transition::Applied(_)), "{resolved:?}");
+            assert_eq!(
+                state_and_outcome(&rig, &scene.call_id).await?,
+                (CallState::Completed, Some(OutcomeCode::ResponderLost))
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_completion_and_the_end_of_the_grace_of_its_stopping_attempt_decide_the_attempt_once_whichever_takes_the_row_first()
 -> Result<(), BoxError> {
     for completion_first in [true, false] {
