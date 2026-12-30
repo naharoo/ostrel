@@ -52,6 +52,8 @@ pub enum ArgsError {
     NoConnectionsToOpen,
     #[error("`--responders` is zero: a call needs a Responder to serve it")]
     NoResponders,
+    #[error("`--group-limit` is zero: no attempt of the op could run in a group")]
+    NoGroupLimit,
     #[error(transparent)]
     RunningAttempts(#[from] crate::claim_cost::CountError),
     #[error(transparent)]
@@ -117,6 +119,9 @@ pub struct Options {
     pub shards: u16,
     /// The vCPUs each shard server may use when the run does not leave them at the size of the baseline's Redis.
     pub shard_vcpus: Option<u32>,
+    /// The `group_max_in_flight` the node gives every op, so that its claims take the group lock; unset leaves the ops
+    /// without a group limit.
+    pub group_limit: Option<u32>,
 }
 
 impl Options {
@@ -152,6 +157,7 @@ impl Options {
             remote: None,
             shards: 1,
             shard_vcpus: None,
+            group_limit: None,
         };
         let args: Vec<String> = args.into_iter().collect();
         if args.first().is_some_and(|first| first == "remote") {
@@ -200,6 +206,7 @@ impl Options {
                 "--running-attempts" => {
                     options.running_attempts = crate::claim_cost::counts_of(&value)?;
                 }
+                "--group-limit" => options.group_limit = Some(group_limit(&value)?),
                 "--profile" => options.profile = Some(value.into()),
                 "--shards" => {
                     options.shards = shards(&value)?;
@@ -382,6 +389,17 @@ fn responders(value: &str) -> Result<usize, ArgsError> {
         Ok(responders) => Ok(responders),
         Err(_not_a_number) => Err(ArgsError::NotANumber {
             flag: "--responders",
+            value: value.to_owned(),
+        }),
+    }
+}
+
+fn group_limit(value: &str) -> Result<u32, ArgsError> {
+    match value.parse::<u32>() {
+        Ok(0) => Err(ArgsError::NoGroupLimit),
+        Ok(limit) => Ok(limit),
+        Err(_not_a_number) => Err(ArgsError::NotANumber {
+            flag: "--group-limit",
             value: value.to_owned(),
         }),
     }

@@ -437,6 +437,11 @@ impl LocalRig {
                             .into(),
                     );
                 }
+                if options.group_limit.is_some() {
+                    return Err(
+                        "a node on the memory Backend takes no group limit of its own".into(),
+                    );
+                }
                 let dev = DevNode::start_profiled(
                     &options.node_binary,
                     settings.op_timeout,
@@ -567,6 +572,7 @@ fn cluster_options_of(options: &Options, backend: Backend, settings: &Settings) 
         options: ConfigOptions {
             retry: settings.retry,
             op_timeout: settings.op_timeout,
+            group_max_in_flight: options.group_limit,
             ..ConfigOptions::default()
         },
         profile_output: settings.profile.clone(),
