@@ -22,7 +22,7 @@ use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 #[path = "../../src/container_name.rs"]
 mod container_name;
 #[path = "../../src/container_start.rs"]
-mod container_start;
+pub(crate) mod container_start;
 #[path = "../../src/published_port.rs"]
 mod published_port;
 
@@ -68,12 +68,14 @@ impl Server {
     /// container would put every test of a run back in the queue between its containers, behind the tests that
     /// have not started one yet.
     pub(crate) async fn start_many(self, count: u16) -> Result<Vec<RunningServer>, BoxError> {
-        let _starting = container_start::permit().await?;
-        let mut running = Vec::new();
-        for _ in 0..count {
-            running.push(self.start_with_slot().await?);
-        }
-        Ok(running)
+        container_start::started_in_one_slot(
+            &std::env::temp_dir(),
+            container_start::SLOTS,
+            container_start::QUEUE,
+            count,
+            || self.start_with_slot(),
+        )
+        .await
     }
 
     async fn start_with_slot(self) -> Result<RunningServer, BoxError> {
