@@ -408,11 +408,13 @@ async fn a_deletion_of_more_ops_than_its_closures_are_bounded_for_names_the_limi
 
     let refused = rig.router.delete_contract(&orders(), seq(1), &many).await;
 
-    let detail = match refused {
-        Err(BackendError::Invalid { detail }) => detail,
-        other => panic!("{other:?}"),
-    };
-    assert!(detail.contains("33") && detail.contains("32"), "{detail}");
+    assert_eq!(
+        refused,
+        Ok(ContractDeletion::TooManyOps {
+            ops: 33,
+            budget: 32
+        })
+    );
 }
 
 fn shard_that_answers_more_follow(rig: &Gated, shard: u16, looks: u32) {
@@ -427,7 +429,7 @@ fn shard_that_answers_more_follow(rig: &Gated, shard: u16, looks: u32) {
 async fn a_look_for_calls_that_needs_a_third_page_refuses_the_deletion_as_not_executed_and_leaves_the_op_open()
  {
     let rig = a_pushed_contract().await;
-    shard_that_answers_more_follow(&rig, APART, 3);
+    shard_that_answers_more_follow(&rig, APART, 2);
 
     let refused = rig
         .router

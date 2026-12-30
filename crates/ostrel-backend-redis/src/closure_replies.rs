@@ -65,3 +65,7 @@ pub(crate) fn live_call_look(mut reply: Fields) -> Result<LiveCallLook> {
     reply.finish()?;
     Ok(look)
 }
+
+#[cfg(test)]
+#[path = "closure_replies_test.rs"]
+mod closure_replies_test;

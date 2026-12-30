@@ -4874,6 +4874,60 @@ async fn the_look_for_a_live_call_of_an_op_runs_the_same_commands_whatever_ended
     );
 }
 
+/// The calls of the op looked for that ended leave the index of the calls in flight, so the look costs what the
+/// calls still in flight cost.
+#[tokio::test]
+async fn the_look_for_a_live_call_of_an_op_runs_the_same_commands_whatever_ended_calls_of_that_op_the_shard_retains()
+ {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = roomy_registration();
+    backend.register(r.clone()).await.unwrap();
+    let looked_for = create();
+    let with_none = commands_of(&redis, async {
+        assert_eq!(
+            backend
+                .look_for_live_call(&looked_for, None, page_of(A_PAGE))
+                .await
+                .unwrap(),
+            LiveCallLook::Clear
+        );
+    })
+    .await;
+
+    for (index, attempt) in run_unlimited(&redis, &backend, &r, RUNNING_ATTEMPTS, "ended")
+        .await
+        .into_iter()
+        .enumerate()
+    {
+        backend
+            .complete(
+                &attempt,
+                AttemptResult::Ok {
+                    result: Bytes::from(format!("done {index}")),
+                },
+                Next::Final,
+            )
+            .await
+            .unwrap();
+    }
+    let with_many = commands_of(&redis, async {
+        assert_eq!(
+            backend
+                .look_for_live_call(&looked_for, None, page_of(A_PAGE))
+                .await
+                .unwrap(),
+            LiveCallLook::Clear
+        );
+    })
+    .await;
+
+    assert_eq!(
+        with_many, with_none,
+        "the look ran other commands with sixty ended calls of the same op retained than with none"
+    );
+}
+
 #[tokio::test]
 async fn the_look_for_a_live_call_finds_a_call_of_the_op_that_has_not_ended_and_none_of_another_op()
 {

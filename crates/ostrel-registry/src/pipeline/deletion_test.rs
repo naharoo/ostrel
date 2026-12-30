@@ -165,6 +165,24 @@ async fn a_second_change_by_another_node_is_a_conflict_and_the_contract_stays() 
 }
 
 #[tokio::test]
+async fn a_deletion_of_more_ops_than_the_backend_bounds_is_refused_naming_both_counts_and_the_contract_stays()
+{
+    let (backend, revisions) = holding_orders();
+    backend.bound_deletions_to(1);
+
+    let refused = delete(&backend, &revisions).await;
+
+    let Err(error @ DeleteError::TooManyOps { ops: 2, budget: 1 }) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(
+        error.to_string(),
+        "a deletion of 2 ops is more than the 1 that its closures are bounded for"
+    );
+    assert_eq!(backend.stored_revisions(&package()).len(), 1);
+}
+
+#[tokio::test]
 async fn a_backend_that_did_not_take_the_deletion_fails_it_and_the_contract_stays() {
     let (backend, revisions) = holding_orders();
     backend.refuse_next_delete_contract();
