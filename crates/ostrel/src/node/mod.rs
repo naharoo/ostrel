@@ -21,6 +21,9 @@ mod node_started;
 #[cfg(test)]
 #[path = "notifications_wiring_test.rs"]
 mod notifications_wiring_test;
+#[cfg(test)]
+#[path = "sharded_dispatch_test.rs"]
+mod sharded_dispatch_test;
 pub mod ops_port;
 mod payload_seal;
 pub mod readiness;
