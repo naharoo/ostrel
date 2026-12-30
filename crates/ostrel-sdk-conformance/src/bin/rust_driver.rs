@@ -25,6 +25,7 @@ use ostrel_sdk::{
     Cancelled, Ctx, DeclaredReply, Handled, Handler, HandlerFuture, Handlers, IncomingError,
     RawIncoming, RawSender, Ready,
 };
+use ostrel_sdk_conformance::deprecation_warnings::DeprecationWarnings;
 use ostrel_sdk_conformance::manual_clock::ManualClock;
 use ostrel_sdk_conformance::vocabulary::unknown_argument;
 use serde_json::{Value, json};
@@ -45,6 +46,7 @@ struct Driver {
     responses: AsyncMutex<HashMap<String, ResponseWait>>,
     shared: Arc<Observed>,
     serving: AsyncMutex<HashMap<String, Serving>>,
+    warnings: DeprecationWarnings,
 }
 
 struct Serving {
@@ -643,6 +645,7 @@ impl Driver {
             "serve" | "ready" | "shutdown" | "release" | "reports" | "served" => {
                 self.responding(name, command).await
             }
+            "warned" => Ok(json!({"deprecated": self.warnings.count()})),
             other => Err(failure("unknown_command", other)),
         }
     }
@@ -1133,6 +1136,10 @@ async fn main() -> ExitCode {
 }
 
 async fn serve() -> ExitCode {
+    let warnings = DeprecationWarnings::default();
+    if tracing::subscriber::set_global_default(warnings.clone()).is_err() {
+        return ExitCode::FAILURE;
+    }
     let driver = Arc::new(Driver {
         clock: ManualClock::new(),
         draw: Arc::new(AtomicU64::new(0.0_f64.to_bits())),
@@ -1145,6 +1152,7 @@ async fn serve() -> ExitCode {
         responses: AsyncMutex::default(),
         shared: Arc::default(),
         serving: AsyncMutex::default(),
+        warnings,
     });
     let (lines, mut written) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {

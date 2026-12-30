@@ -194,6 +194,7 @@ fn every_command_of_the_table_is_documented() {
         "start",
         "serve",
         "reports",
+        "warned",
         "open_stream",
     ] {
         assert!(

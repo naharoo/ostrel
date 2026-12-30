@@ -65,6 +65,7 @@ pub fn arguments_of(name: &str) -> Option<Vec<&'static str>> {
         "ready" | "shutdown" | "served" => vec!["serve"],
         "release" => vec!["gate"],
         "reports" => vec!["count"],
+        "warned" => vec![],
         _ => return None,
     })
 }
