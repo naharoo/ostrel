@@ -15,9 +15,10 @@ use std::time::Duration;
 /// How many containers start at once.
 const SLOTS: u16 = 3;
 
-/// How long a start waits for a slot. The holders of the slots are themselves bounded, so this ends a wait that
-/// nothing can end.
-const QUEUE: Duration = Duration::from_secs(600);
+/// How long a start waits for a slot. A whole run's tests queue behind three slots, so the wait is as long as the
+/// queue (hundreds of tests, tens of seconds each): this only ends a wait that nothing can end, since the holders
+/// of the slots are themselves bounded by the readiness bound of their container.
+const QUEUE: Duration = Duration::from_hours(6);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
