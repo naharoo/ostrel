@@ -1,6 +1,5 @@
 //! A node over several real Redis servers, each its own shard: what the composition root does with a shard that
-//! stops, which a refused connection of a single server never shows. The shard a call lives in is chosen by the
-//! order id the call's key is made of, so a scenario knows which server holds it.
+//! stops, which a refused connection of a single server never shows.
 
 use std::error::Error;
 
@@ -16,7 +15,6 @@ use std::time::Duration;
 use crate::support::{Test, options, with_contracts};
 
 const SHARDS: u16 = 3;
-const HOME: u16 = 0;
 const A_MICROSECOND: Duration = Duration::from_micros(1);
 
 /// Where the shards of a cluster of [`SHARDS`] servers hold their slots.
@@ -46,9 +44,14 @@ fn on_a_manual_clock() -> ClusterOptions {
     }
 }
 
+/// The shard that holds what belongs to no call, as the slot map of [`SHARDS`] servers says.
+fn home() -> Result<u16, Box<dyn Error>> {
+    Ok(slot_map()?.home_shard().get())
+}
+
 fn server(cluster: &Cluster, shard: u16) -> Result<&Redis, Box<dyn Error>> {
     match shard {
-        HOME => Ok(&cluster.redis),
+        0 => Ok(&cluster.redis),
         other => cluster
             .more_shards
             .get(usize::from(other) - 1)
@@ -152,7 +155,8 @@ async fn a_node_is_unready_once_its_home_shard_is_stopped_whatever_the_other_sha
     let asleep = cluster.until_asleep(0, BACKEND_PROBE_LABEL).await?;
     assert_eq!(cluster.node(0).ready_status().await, Ok(Some(200)));
 
-    server(&cluster, HOME)?.kill().await?;
+    let home = home()?;
+    server(&cluster, home)?.kill().await?;
     cluster
         .move_clock(BACKEND_FRESHNESS + A_MICROSECOND)
         .await?;
@@ -160,10 +164,17 @@ async fn a_node_is_unready_once_its_home_shard_is_stopped_whatever_the_other_sha
         .until_asleep_after(0, BACKEND_PROBE_LABEL, asleep)
         .await?;
 
-    assert_eq!(cluster.node(0).ready_status().await, Ok(Some(503)));
+    let refused =
+        crate::http_support::Request::get(&format!("{}/readyz", cluster.node(0).ops_url()))
+            .send()
+            .await?;
+    assert_eq!(
+        (refused.status, refused.body.as_slice()),
+        (503, br#"{"failing":["backend_reachable"]}"#.as_slice())
+    );
     assert_eq!(
         listing(&cluster).await?,
-        expected_listing(&cluster, &[HOME])?
+        expected_listing(&cluster, &[home])?
     );
     Ok(())
 }
