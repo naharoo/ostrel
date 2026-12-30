@@ -1117,6 +1117,34 @@ mod cancel_write {
 mod delete_contract_write {
     use super::*;
 
+    #[test]
+    fn a_deletion_the_backend_refuses_as_invalid_keeps_its_reason_for_the_caller() {
+        let refused = BackendError::Invalid {
+            detail: "a deletion of 33 ops is more than the 32 that its closures are bounded for"
+                .to_owned(),
+        };
+
+        assert_eq!(
+            deletion_failure(&refused),
+            WriteError::Invalid(
+                "a deletion of 33 ops is more than the 32 that its closures are bounded for"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn any_other_failure_of_a_deletion_is_told_as_every_write_failure_is() {
+        let conflict = BackendError::Conflict {
+            detail: "a rival".to_owned(),
+        };
+
+        assert_eq!(
+            deletion_failure(&conflict),
+            write_failure(&conflict, "the deletion")
+        );
+    }
+
     #[tokio::test]
     async fn a_package_the_node_does_not_hold_is_not_found() {
         let config = ClusterConfig::from_yaml(CONFIG).expect("the fixture's config parses");

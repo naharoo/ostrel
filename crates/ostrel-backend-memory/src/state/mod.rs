@@ -14,6 +14,7 @@ mod claim_anchors;
 mod claim_continuation;
 mod claim_replays;
 mod completion;
+mod contract_deletion;
 mod contracts;
 mod dedup;
 mod deks;

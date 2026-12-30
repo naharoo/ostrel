@@ -413,3 +413,70 @@ async fn a_deletion_of_more_ops_than_its_closures_are_bounded_for_names_the_limi
     };
     assert!(detail.contains("33") && detail.contains("32"), "{detail}");
 }
+
+/// Four shards on one clock, whose router reads one call at a time in its look for the calls of an op.
+async fn shards_that_look_at_one_call_at_a_time() -> Arc<Gated> {
+    let clock = Arc::new(ManualClock::new(ts(1_000)));
+    let map = SlotMap::new(ShardCount::new(4).unwrap());
+    let shards = (0..4)
+        .map(|_| FaultyBackend::new(MemoryBackend::new(Arc::<ManualClock>::clone(&clock))))
+        .collect();
+    let rig = Arc::new(Gated {
+        router: ShardedBackend::new(map, shards)
+            .unwrap()
+            .with_look_page(std::num::NonZeroU32::MIN),
+        clock,
+        map,
+    });
+    pushed_on(rig).await
+}
+
+/// `count` calls of the op on a shard apart from the home, whose retention then passes: each is a member of the
+/// shard's calls in flight that holds no call any more.
+async fn calls_that_were_lost_on_a_shard(rig: &Gated, count: usize) {
+    for _ in 0..count {
+        rig.router
+            .admit(rig.call_in(APART, Vec::new()))
+            .await
+            .unwrap();
+    }
+    rig.clock.advance(Duration::from_hours(24 * 365)).unwrap();
+}
+
+#[tokio::test]
+async fn a_look_for_calls_that_needs_a_third_page_refuses_the_deletion_as_not_executed_and_leaves_the_op_open()
+ {
+    let rig = shards_that_look_at_one_call_at_a_time().await;
+    calls_that_were_lost_on_a_shard(&rig, 3).await;
+
+    let refused = rig
+        .router
+        .delete_contract(&orders(), seq(1), &the_ops())
+        .await;
+
+    assert!(
+        matches!(&refused, Err(error) if error.proves_not_executed() && error.is_retryable()),
+        "{refused:?}"
+    );
+    let open = rig.router.admit(rig.call_in(APART, Vec::new())).await;
+    assert!(matches!(open, Ok(_)), "{open:?}");
+}
+
+#[tokio::test]
+async fn a_look_for_calls_that_is_done_in_two_pages_goes_on_to_the_deletion() {
+    let rig = shards_that_look_at_one_call_at_a_time().await;
+    calls_that_were_lost_on_a_shard(&rig, 2).await;
+
+    let deleted = rig
+        .router
+        .delete_contract(&orders(), seq(1), &the_ops())
+        .await;
+
+    assert!(
+        matches!(
+            deleted,
+            Ok(ContractDeletion::Decided(PutRevision::Written { .. }))
+        ),
+        "{deleted:?}"
+    );
+}
