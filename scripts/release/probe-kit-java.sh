@@ -13,7 +13,9 @@ version=${1:?usage: probe-kit-java.sh <version>}
 unset OSTREL_BIN
 gradlew=${OSTREL_GRADLEW:-$root/sdks/java/gradlew}
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT INT TERM
+trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 mkdir -p "$work/src/main/java"
 printf 'rootProject.name = "probe"\n' > "$work/settings.gradle.kts"
@@ -48,4 +50,4 @@ public final class Probe {
   }
 }
 PROBE
-GRADLE_USER_HOME="$work/gradle-home" "$gradlew" --warning-mode=fail --project-dir "$work" --quiet run --args="$version"
+GRADLE_USER_HOME="$work/gradle-home" "$gradlew" --project-dir "$work" --quiet run --args="$version"

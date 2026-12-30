@@ -9,7 +9,9 @@ version=${1:?usage: probe-kit-python.sh <version>}
 : "${OSTREL_IMAGE:?OSTREL_IMAGE names the image the node is started from}"
 unset OSTREL_BIN
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT INT TERM
+trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 python3 -m venv "$work/venv"
 "$work/venv/bin/python" -m pip install --quiet --disable-pip-version-check "ostrel[testkit]==$version"

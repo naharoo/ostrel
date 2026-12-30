@@ -8,7 +8,9 @@ version=${1:?usage: probe-kit-ts.sh <version>}
 : "${OSTREL_IMAGE:?OSTREL_IMAGE names the image the node is started from}"
 unset OSTREL_BIN
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT INT TERM
+trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 cd "$work"
 printf '{"name":"probe","private":true,"type":"module"}\n' > package.json
