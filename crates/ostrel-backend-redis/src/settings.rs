@@ -101,10 +101,17 @@ pub enum SettingsError {
         "backend.redis.shards[{second}] names the same server as backend.redis.shards[{first}]"
     )]
     DuplicateShard { first: usize, second: usize },
+    /// A fault of a value the shard inherits from the section, so the key it names is the section's.
     #[error("backend.redis.shards[{index}]")]
     Shard {
         index: usize,
         #[source]
+        source: Box<SettingsError>,
+    },
+    /// A fault of a value the shard sets, whose message names the key of the shard and carries its causes.
+    #[error("{}", in_shard(.source, *.index))]
+    ShardOwn {
+        index: usize,
         source: Box<SettingsError>,
     },
     #[error(
@@ -122,6 +129,53 @@ pub enum SettingsError {
         #[source]
         source: RedisError,
     },
+}
+
+/// The message of `fault` and of its causes with every `backend.redis.` key placed under shard `index`.
+fn in_shard(fault: &SettingsError, index: usize) -> String {
+    let mut message = fault.to_string();
+    let mut cause = std::error::Error::source(fault);
+    while let Some(next) = cause {
+        message = format!("{message}: {next}");
+        cause = next.source();
+    }
+    message.replace("backend.redis.", &format!("backend.redis.shards[{index}]."))
+}
+
+impl SettingsError {
+    /// Whether the fault is of a value the endpoint sets itself rather than inherits from the section.
+    fn is_set_by(&self, endpoint: &RedisEndpoint) -> bool {
+        match self {
+            Self::Url(_)
+            | Self::InvalidUrl { .. }
+            | Self::InsecureUrlFragment
+            | Self::TlsOverUnixSocket => true,
+            Self::ZeroPoolSize => endpoint.pool_size.is_some(),
+            Self::SentinelPassword(_) | Self::Sentinel { .. } => endpoint.sentinel.is_some(),
+            Self::TlsSettingsWithoutTls
+            | Self::CaFileWithInsecureSkipVerify
+            | Self::CaFile(_)
+            | Self::CaFileInvalid(_)
+            | Self::CaFileWithoutCertificates
+            | Self::CaFileUntrustworthy(_)
+            | Self::ClientCertFile(_)
+            | Self::ClientCertInvalid(_)
+            | Self::ClientCertWithoutCertificates
+            | Self::ClientKey(_)
+            | Self::ClientKeyInvalid
+            | Self::ClientKeyMismatch(_) => endpoint.tls.is_some(),
+            Self::KeyPrefix(_)
+            | Self::ZeroPubsubConnections
+            | Self::ZeroCommandTimeout
+            | Self::NoShards
+            | Self::DuplicateShard { .. }
+            | Self::Shard { .. }
+            | Self::ShardOwn { .. }
+            | Self::SeveralShards { .. }
+            | Self::SentinelSectionMissing
+            | Self::SentinelSectionUnused => false,
+        }
+    }
 }
 
 impl RedisSettings {
@@ -191,9 +245,11 @@ impl RedisSettings {
         let mut shards: Vec<Self> = Vec::with_capacity(endpoints.len());
         for (index, endpoint) in endpoints.iter().enumerate() {
             let settings = Self::for_endpoint(config, endpoint, secrets).map_err(|source| {
-                SettingsError::Shard {
-                    index,
-                    source: Box::new(source),
+                let source = Box::new(source);
+                if source.is_set_by(endpoint) {
+                    SettingsError::ShardOwn { index, source }
+                } else {
+                    SettingsError::Shard { index, source }
                 }
             })?;
             let keyspace = settings.keyspace();

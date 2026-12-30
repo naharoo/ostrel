@@ -238,7 +238,7 @@ fn a_shard_whose_url_cannot_be_read_is_named_by_its_place() {
     let secrets = FakeSecrets::default().with_env("SHARD_0", "redis://redis-a");
     assert_eq!(
         shards_from_config(&sharded_config(2), &secrets).unwrap_err(),
-        SettingsError::Shard {
+        SettingsError::ShardOwn {
             index: 1,
             source: Box::new(SettingsError::Url(SecretResolutionError::EnvVarNotSet {
                 var: "SHARD_1".to_owned()
@@ -251,7 +251,7 @@ fn a_shard_whose_url_cannot_be_read_is_named_by_its_place() {
 fn a_shard_whose_url_is_invalid_is_named_by_its_place() {
     let secrets = shard_urls(&["redis://redis-a", "http://redis-b"]);
     let error = shards_from_config(&sharded_config(2), &secrets).unwrap_err();
-    let SettingsError::Shard { index: 1, source } = &error else {
+    let SettingsError::ShardOwn { index: 1, source } = &error else {
         panic!("expected shard 1 to be named, got {error:?}");
     };
     assert!(matches!(**source, SettingsError::InvalidUrl { .. }));
@@ -400,7 +400,7 @@ fn a_shards_zero_pool_size_is_refused_naming_the_shard() {
     let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
     assert_eq!(
         shards_from_config(&config, &secrets).unwrap_err(),
-        SettingsError::Shard {
+        SettingsError::ShardOwn {
             index: 1,
             source: Box::new(SettingsError::ZeroPoolSize)
         }
@@ -534,7 +534,7 @@ fn a_sentinel_password_of_a_shard_is_read_from_that_shard_only() {
     };
     let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
     let error = shards_from_config(&config, &secrets).unwrap_err();
-    let SettingsError::Shard { index: 0, source } = &error else {
+    let SettingsError::ShardOwn { index: 0, source } = &error else {
         panic!("expected shard 0 to be named, got {error:?}");
     };
     assert!(matches!(**source, SettingsError::SentinelPassword(_)));
