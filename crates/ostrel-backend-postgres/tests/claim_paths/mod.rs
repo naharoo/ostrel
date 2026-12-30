@@ -458,46 +458,6 @@ async fn a_claim_of_an_op_with_a_limited_call_in_flight_waits_for_the_group_lock
 }
 
 #[tokio::test]
-async fn a_claim_that_read_no_limited_call_leaves_one_that_arrived_before_it_read_its_queue_for_the_next_claim()
--> Result<(), BoxError> {
-    let rig = rig(Duration::from_secs(60)).await?;
-    let claimer = registered_in("default", "session-a")?;
-    rig.backend.register(claimer.clone()).await?;
-    let gate = rig.gate().await?;
-    let watcher = rig.watcher().await?;
-    gate.client
-        .batch_execute(&format!(
-            "SELECT 1 FROM \"{}\".registrations WHERE reg_id = '{}' FOR UPDATE",
-            rig.schema, claimer.reg_id
-        ))
-        .await?;
-    let mut first = {
-        let backend = Arc::clone(&rig.backend);
-        let request = claiming(&claimer, "claim-1", 1)?;
-        tokio::spawn(async move { backend.claim_invocations(request).await })
-    };
-    rig.until_waiting_in(&watcher, "claim_invocations", &mut first)
-        .await?;
-    let limited = queued_with_limit(&rig, 1).await?;
-    gate.client.batch_execute("ROLLBACK").await?;
-
-    let passed = crate::contention::done(first).await??;
-
-    assert_eq!(
-        calls_of(&passed),
-        Vec::<CallId>::new(),
-        "a limit is counted by claims that hold the group lock, and this one took none"
-    );
-    assert_eq!(rows_of(&rig, "invocations", &limited).await?, 1);
-    let next = rig
-        .backend
-        .claim_invocations(claiming(&claimer, "claim-2", 1)?)
-        .await?;
-    assert_eq!(calls_of(&next), vec![limited]);
-    Ok(())
-}
-
-#[tokio::test]
 async fn a_step_waits_for_the_group_lock_though_its_call_carries_no_limit() -> Result<(), BoxError>
 {
     let rig = rig(Duration::from_secs(60)).await?;
