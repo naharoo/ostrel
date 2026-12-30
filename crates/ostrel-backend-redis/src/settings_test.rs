@@ -291,6 +291,59 @@ fn several_endpoints_that_inherit_one_sentinel_are_one_keyspace_and_refused() {
 }
 
 #[test]
+fn shards_that_follow_one_master_name_on_different_sentinels_are_distinct_shards() {
+    let mut config = sharded_config(2);
+    config.endpoints = config
+        .endpoints
+        .into_iter()
+        .zip(["cluster-a-sentinel:26379", "cluster-b-sentinel:26379"])
+        .map(|(endpoint, node)| RedisEndpoint {
+            mode: Some(RedisMode::Sentinel),
+            sentinel: Some(SentinelConfig {
+                master_name: "mymaster".to_owned(),
+                nodes: vec![node.parse().unwrap()],
+                password: None,
+            }),
+            ..endpoint
+        })
+        .collect();
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
+    let shards = shards_from_config(&config, &secrets).unwrap();
+    assert_eq!(shards.len(), 2);
+}
+
+#[test]
+fn shards_that_follow_one_master_name_on_the_same_sentinels_in_any_order_are_one_keyspace() {
+    let sentinel = |nodes: [&str; 2]| SentinelConfig {
+        master_name: "mymaster".to_owned(),
+        nodes: nodes.map(|node| node.parse().unwrap()).to_vec(),
+        password: None,
+    };
+    let mut config = sharded_config(2);
+    config.endpoints = config
+        .endpoints
+        .into_iter()
+        .zip([
+            sentinel(["sentinel-0:26379", "sentinel-1:26379"]),
+            sentinel(["Sentinel-1:26379", "sentinel-0:26379"]),
+        ])
+        .map(|(endpoint, sentinel)| RedisEndpoint {
+            mode: Some(RedisMode::Sentinel),
+            sentinel: Some(sentinel),
+            ..endpoint
+        })
+        .collect();
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
+    assert_eq!(
+        shards_from_config(&config, &secrets).unwrap_err(),
+        SettingsError::DuplicateShard {
+            first: 0,
+            second: 1
+        }
+    );
+}
+
+#[test]
 fn each_shard_follows_the_master_of_its_own_sentinel() {
     let mut config = sharded_config(2);
     config.endpoints = config
