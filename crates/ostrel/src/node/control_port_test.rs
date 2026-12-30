@@ -713,6 +713,8 @@ impl Logs {
 }
 
 mod read_failure {
+    use ostrel_backend::{ShardIndex, ShardUnanswered};
+
     use super::*;
 
     fn source() -> Box<dyn std::error::Error + Send + Sync> {
@@ -740,6 +742,23 @@ mod read_failure {
             assert_eq!(
                 read_failure(&error, "the calls"),
                 ReadError::Unavailable("the Backend did not answer".to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn a_shard_that_did_not_answer_is_named_instead_of_the_backend() {
+        for error in [
+            BackendError::NotExecuted {
+                source: ShardUnanswered::new(ShardIndex::new(1), source()).into(),
+            },
+            BackendError::Ambiguous {
+                source: ShardUnanswered::new(ShardIndex::new(1), source()).into(),
+            },
+        ] {
+            assert_eq!(
+                read_failure(&error, "the counts"),
+                ReadError::Unavailable("shard 1 did not answer".to_owned())
             );
         }
     }

@@ -3,7 +3,7 @@
 
 use axum::http::StatusCode;
 use ostrel_core::audit::Paged;
-use ostrel_core::call_listing::CancelMark;
+use ostrel_core::call_listing::{CallsShown, CancelMark};
 use ostrel_values::Ts;
 use serde_json::json;
 
@@ -67,7 +67,12 @@ fn hostile_reads() -> AdminReads {
     };
     AdminReads {
         call: scripted_read(move || Ok(Some(record.clone()))).0,
-        calls: scripted_read(move || Ok(super::pages_test::paged(vec![summary.clone()]))).0,
+        calls_shown: scripted_read(move || {
+            Ok(CallsShown::Complete(super::pages_test::paged(vec![
+                summary.clone(),
+            ])))
+        })
+        .0,
         registrations: scripted_read(move || {
             Ok(super::pages_test::paged(vec![registration.clone()]))
         })
@@ -121,7 +126,7 @@ async fn what_others_wrote_is_escaped_on_every_page_that_shows_it() {
 #[tokio::test]
 async fn the_text_of_a_problem_and_the_name_of_a_person_with_no_role_are_escaped() {
     let reads = AdminReads {
-        calls: scripted_read(|| Err(ReadError::Internal(HOSTILE.to_owned()))).0,
+        calls_shown: scripted_read(|| Err(ReadError::Internal(HOSTILE.to_owned()))).0,
         ..everything()
     };
     let (_h, problem) = page_as(reads, viewer(), "/ui/calls").await;

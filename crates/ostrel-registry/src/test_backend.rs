@@ -14,16 +14,17 @@ use bytes::Bytes;
 use futures_core::Stream;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallState, CallStatus, CallSummary, CancelRequest,
-    CancelResult, Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
-    ContractChange, ContractChanges, ContractDeletion, Cursor, DedupRecord, Deregistration,
-    DispatchSpec, DispatchedClaim, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
-    LeaseState, LocalClaim, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter,
-    RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, SamplerLease, Seq, SessionId, StateFilter, StoredResult, StreamItem, StreamRef,
-    StreamState, SweepKind, Transition, WaitAnswer, WaitEntry, WrappedDek,
+    CallFilter, CallRecord, CallSelector, CallState, CallStatus, CallSummary, CallsShown,
+    CancelRequest, CancelResult, Capabilities, Channel, ClaimId, ClaimRequest, Claimed,
+    ClusterCounts, Completion, ContractChange, ContractChanges, ContractDeletion, Cursor,
+    DedupRecord, Deregistration, DispatchSpec, DispatchedClaim, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall, Next, NodeInfo, Page, Paged,
+    PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Revision,
+    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StateFilter,
+    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WaitAnswer, WaitEntry,
+    WrappedDek,
 };
-use ostrel_backend::{Backend, BackendError, Result};
+use ostrel_backend::{Backend, BackendError, Result, ShardIndex};
 use ostrel_gateway_proto::canonical_descriptor_set::canonicalize;
 use ostrel_gateway_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, GroupName, OpId, RegId,
@@ -91,6 +92,7 @@ struct FakeState {
     /// How many of the next `delete_contract` calls find the contract deleted by another node just before.
     deletions_by_another_node: u32,
     calls_queries: Vec<(CallFilter, Page)>,
+    failing_calls: u32,
     registrations_queries: Vec<(RegFilter, Page)>,
     contracts_calls: u32,
     revision_reads: u32,
@@ -275,6 +277,11 @@ impl FakeBackend {
     /// The next `count` reads of a revision fail as a Backend outage would.
     pub(crate) fn fail_revision_reads(&self, count: u32) {
         self.state.lock().unwrap().failing_revision_reads = count;
+    }
+
+    /// The next `count` listings of calls fail as `NotExecuted`, as a shard out of reach does.
+    pub(crate) fn fail_calls(&self, count: u32) {
+        self.state.lock().unwrap().failing_calls = count;
     }
 
     /// The next `count` reads of `contracts` fail as a Backend outage would.
@@ -749,8 +756,26 @@ impl Backend for FakeBackend {
         refused("call_status")
     }
 
+    /// A display listing that skipped a shard and shows nothing of the calls it holds: a reader that takes it for
+    /// the listing it must act on misses every call the fake holds.
+    async fn calls_shown(&self, _f: CallFilter, _page: Page) -> Result<CallsShown> {
+        Ok(CallsShown::Partial {
+            shown: Paged {
+                items: Vec::new(),
+                next: None,
+            },
+            unanswered: vec![ShardIndex::new(1)],
+        })
+    }
+
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
         let mut state = self.state.lock().unwrap();
+        if state.failing_calls > 0 {
+            state.failing_calls -= 1;
+            return Err(BackendError::NotExecuted {
+                source: "a shard did not answer".into(),
+            });
+        }
         state.calls_queries.push((f.clone(), page.clone()));
         let op = f.op.expect("the registry lists calls of one op");
         let items: Vec<CallSummary> = state

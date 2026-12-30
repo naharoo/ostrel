@@ -18,6 +18,7 @@ struct ShardBody {
     first_slot: u16,
     last_slot: u16,
     health: &'static str,
+    home: bool,
 }
 
 #[derive(Serialize)]
@@ -33,6 +34,7 @@ impl From<ShardInfo> for ShardBody {
             first_slot,
             last_slot,
             reachable,
+            home,
         } = info;
         Self {
             shard,
@@ -44,6 +46,7 @@ impl From<ShardInfo> for ShardBody {
             } else {
                 "unreachable"
             },
+            home,
         }
     }
 }

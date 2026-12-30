@@ -55,7 +55,7 @@ pub use expiry::{Expired, ExpiredError, ExpiryKind, ExpirySubject, ExpirySubject
 pub use forwarded_token::ForwardedToken;
 pub use group_limits::{GroupLimits, GroupLimitsError};
 pub use inbox::Inbox;
-pub use listing::{AUDIT_FUTURE_BOUND, AUDIT_SCAN_BUDGET, AuditFilter, Page, Paged};
+pub use listing::{AUDIT_FUTURE_BOUND, AUDIT_SCAN_BUDGET, AuditFilter, CallsShown, Page, Paged};
 pub use membership::{
     Deregistration, GroupInfo, LeaseState, RegFilter, RegRenewal, Registration, RegistrationInfo,
 };

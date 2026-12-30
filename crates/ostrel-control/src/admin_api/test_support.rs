@@ -284,11 +284,30 @@ pub(crate) fn scripted_read<Q: Clone + Send + 'static, T: Send + 'static>(
     (read, queries)
 }
 
+/// `inner`, except that while `down` is set it fails with the unavailable problem `why`.
+pub(crate) fn failing_while<Q: Send + 'static, T: Send + 'static>(
+    down: Arc<std::sync::atomic::AtomicBool>,
+    why: &str,
+    inner: Read<Q, T>,
+) -> Read<Q, T> {
+    let why = why.to_owned();
+    Read::new(move |query: Q| {
+        if down.load(std::sync::atomic::Ordering::SeqCst) {
+            let error = ReadError::Unavailable(why.clone());
+            Box::pin(async move { Err(error) })
+        } else {
+            let inner = inner.clone();
+            Box::pin(async move { inner.read(query).await })
+        }
+    })
+}
+
 /// Every read of the Admin API, none of which the test using it may reach; a test replaces the ones it scripts.
 pub(crate) fn unreachable_reads() -> AdminReads {
     AdminReads {
         audit: unreachable_read(),
         calls: unreachable_read(),
+        calls_shown: unreachable_read(),
         call: unreachable_read(),
         payload: unreachable_read(),
         config: unreachable_read(),

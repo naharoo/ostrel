@@ -71,6 +71,15 @@ impl J {
             })
     }
 
+    /// The member that is a list of whole numbers.
+    pub(super) fn numbers(&self, key: &str) -> Vec<i64> {
+        self.member(key)
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |items| {
+                items.iter().filter_map(Value::as_i64).collect()
+            })
+    }
+
     /// The names of the members of an object, in order.
     pub(super) fn keys(&self, key: &str) -> Vec<String> {
         self.member(key)

@@ -389,3 +389,131 @@ async fn a_token_that_grants_no_role_is_refused_the_calls_and_nothing_is_read() 
 
     assert_eq!(queries.received(), Vec::new());
 }
+
+mod partial {
+    use ostrel_core::call_listing::{CallsShown, ShardIndex};
+
+    use super::*;
+
+    fn app_of(
+        whole: impl Fn() -> Result<Paged<CallSummary>, ReadError> + Send + Sync + 'static,
+        shown: impl Fn() -> Result<CallsShown, ReadError> + Send + Sync + 'static,
+    ) -> (Router, Queries<CallsQuery>, Queries<CallsQuery>) {
+        let (calls, whole_queries) = scripted_read(whole);
+        let (calls_shown, shown_queries) = scripted_read(shown);
+        let (check, _) = scripted_check(|| unreachable!("no check is asked"));
+        let (push, _) = scripted_push(|| unreachable!("no push is asked"));
+        let router = router(AdminApiState {
+            source: test_support::source(1_000, &[]),
+            failures: AuthFailures::default(),
+            auth: Arc::new(control_auth()),
+            check,
+            push,
+            now: Arc::new(now),
+            audit: Arc::new(AuditLog::log_only(Arc::new(|| {
+                Some(Ts::try_from(1_800_000_000_000_000).unwrap())
+            }))),
+            writes: unreachable_writes(),
+            reads: AdminReads {
+                calls,
+                calls_shown,
+                ..unreachable_reads()
+            },
+        });
+        (router, whole_queries, shown_queries)
+    }
+
+    fn one() -> Paged<CallSummary> {
+        Paged {
+            items: vec![summary(CALL, CallState::Running, None)],
+            next: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_that_does_not_ask_for_a_partial_list_reads_the_whole_one_and_has_no_such_member()
+     {
+        let (app, whole, shown) = app_of(|| Ok(one()), || unreachable!("no display read"));
+
+        let (status, body) = get(app, "/api/v1/calls").await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.get("incompleteShards").is_none(), "{body}");
+        assert_eq!(whole.received().len(), 1);
+        assert_eq!(shown.received().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_read_that_does_not_ask_for_a_partial_list_fails_as_it_always_did_while_a_shard_is_down()
+     {
+        let (app, _whole, _shown) = app_of(
+            || Err(ReadError::Unavailable("shard 1 did not answer".to_owned())),
+            || unreachable!("no display read"),
+        );
+
+        let (status, body) = get(app, "/api/v1/calls").await;
+
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_read_that_allows_a_partial_list_names_the_shards_that_did_not_answer() {
+        let (app, whole, shown) = app_of(
+            || unreachable!("the whole read is not asked"),
+            || {
+                Ok(CallsShown::Partial {
+                    shown: one(),
+                    unanswered: vec![ShardIndex::new(1), ShardIndex::new(3)],
+                })
+            },
+        );
+
+        let (status, body) = get(app, "/api/v1/calls?partial=allow").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["incompleteShards"], json!([1, 3]));
+        assert_eq!(body["items"].as_array().unwrap().len(), 1);
+        assert_eq!(body["items"][0]["callId"], CALL);
+        assert_eq!(body["items"][0]["state"], "RUNNING");
+        assert_eq!(whole.received().len(), 0);
+        assert_eq!(shown.received().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_read_that_allows_a_partial_list_says_so_when_every_shard_answered() {
+        let (app, _whole, _shown) = app_of(|| unreachable!(), || Ok(CallsShown::Complete(one())));
+
+        let (status, body) = get(app, "/api/v1/calls?partial=allow").await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["incompleteShards"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_read_that_allows_a_partial_list_still_fails_when_the_backend_does() {
+        let (app, _whole, _shown) = app_of(
+            || unreachable!(),
+            || {
+                Err(ReadError::Unavailable(
+                    "the home shard did not answer".to_owned(),
+                ))
+            },
+        );
+
+        let (status, body) = get(app, "/api/v1/calls?partial=allow").await;
+
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["detail"], "the home shard did not answer");
+    }
+
+    #[tokio::test]
+    async fn a_partial_parameter_that_is_not_allow_is_refused_and_nothing_is_read() {
+        let (app, whole, shown) = app_of(|| unreachable!(), || unreachable!());
+
+        let (status, body) = get(app, "/api/v1/calls?partial=yes").await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["detail"], "the `partial` must be `allow`");
+        assert!(whole.received().is_empty() && shown.received().is_empty());
+    }
+}

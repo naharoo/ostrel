@@ -6,8 +6,8 @@ use std::time::SystemTime;
 use axum::Router;
 use ostrel_auth::client::{ClientAuth, ClientSummary};
 use ostrel_auth::control::ControlAuth;
-use ostrel_backend::Backend;
 use ostrel_backend::types::{Made, Moved};
+use ostrel_backend::{Backend, ShardUnanswered};
 use ostrel_config::{AuthConfig, CanonicalConfig, ListenerConfig};
 use ostrel_control::ClientSource;
 use ostrel_control::admin_api::{
@@ -19,7 +19,7 @@ use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
 };
 use ostrel_core::auth_failures::AuthFailures;
-use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
+use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, CallsShown, DedupRecord};
 use ostrel_core::cancellation::{CancelReason, CancelResult};
 use ostrel_core::contract_diff::{DiffError, RevisionDiff, diff_revisions};
 use ostrel_core::contract_listing::{
@@ -79,13 +79,21 @@ fn read_failure(error: &BackendError, what: &str) -> ReadError {
             ReadError::Invalid(format!("the Backend refused to read {what}"))
         }
         BackendError::NotExecuted { .. } | BackendError::Ambiguous { .. } => {
-            ReadError::Unavailable("the Backend did not answer".to_owned())
+            ReadError::Unavailable(did_not_answer(error))
         }
         BackendError::Conflict { .. } | BackendError::Internal { .. } => {
             tracing::error!(read = what, error = %with_sources(error), "an Admin API read failed");
             ReadError::Internal(format!("{what} could not be read"))
         }
     }
+}
+
+/// What did not answer: the shard a sharded Backend traced the failure to, or else the Backend.
+fn did_not_answer(error: &BackendError) -> String {
+    ShardUnanswered::of(error).map_or_else(
+        || "the Backend did not answer".to_owned(),
+        |shard| format!("shard {shard} did not answer"),
+    )
 }
 
 /// The text of an error and of every error under it, which is where a Backend failure keeps its cause.
@@ -140,6 +148,21 @@ fn calls_read(
         Box::pin(async move {
             backend
                 .calls(filter, page)
+                .await
+                .map_err(|error| listing_failure(&error, "the calls"))
+        })
+    }
+}
+
+/// The calls read of this node for a display: the call summaries its Backend lists, and the shards that did not
+/// answer.
+fn calls_shown_read(
+    backend: &'static dyn Backend,
+) -> impl Fn((CallFilter, Page)) -> ReadFuture<CallsShown> + Send + Sync + 'static {
+    move |(filter, page)| {
+        Box::pin(async move {
+            backend
+                .calls_shown(filter, page)
                 .await
                 .map_err(|error| listing_failure(&error, "the calls"))
         })
@@ -642,6 +665,7 @@ pub fn admin_api(
     let reads = AdminReads {
         audit: Read::new(audit_read(Arc::clone(&audit))),
         calls: Read::new(calls_read(parts.backend)),
+        calls_shown: Read::new(calls_shown_read(parts.backend)),
         call: Read::new(call_read(parts.backend)),
         payload: Read::new(payload_read(parts.backend, parts.latest, seal)),
         config: Read::new(config_read(canonical_config)),

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ostrel_auth::client::ClientSummary;
 use ostrel_config::{CanonicalConfig, ListenerConfig};
 use ostrel_core::audit::{AuditFilter, AuditRecord, Page, Paged};
-use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
+use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, CallsShown, DedupRecord};
 use ostrel_core::contract_diff::RevisionDiff;
 use ostrel_core::contract_listing::{ContractView, RevisionMeta, RevisionNumber};
 use ostrel_core::inspection::{Clearance, Inspected, InspectionRefused, PayloadPart};
@@ -76,6 +76,8 @@ pub struct AdminReads {
     pub audit: Read<(AuditFilter, Page), Paged<AuditRecord>>,
     /// The summaries of the calls the filter matches, by call id.
     pub calls: Read<(CallFilter, Page), Paged<CallSummary>>,
+    /// The same listing for a display: a shard that did not answer is named in the answer and its calls are missing.
+    pub calls_shown: Read<(CallFilter, Page), CallsShown>,
     /// The record of one call, if the Backend holds it.
     pub call: Read<CallId, Option<CallRecord>>,
     /// One payload of a call as JSON, or why it is not shown, for an asker with the given clearance: a part, or

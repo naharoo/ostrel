@@ -15,8 +15,8 @@ use ostrel_values::{DekId, NodeId, Ts};
 use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDelivery, PassOf};
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CallsShown, CancelRequest,
+    CancelResult, Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
     ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
     Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LiveCallLook,
     LocalClaim, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
@@ -312,6 +312,11 @@ impl<B: Backend> Backend for FaultyBackend<B> {
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
         self.deliver(|| self.inner.calls(f.clone(), page.clone()))
+            .await
+    }
+
+    async fn calls_shown(&self, f: CallFilter, page: Page) -> Result<CallsShown> {
+        self.deliver(|| self.inner.calls_shown(f.clone(), page.clone()))
             .await
     }
 

@@ -32,6 +32,8 @@ pub(super) enum QueryError {
         "the `state` must be one of ADMITTED, WAITING, QUEUED, RUNNING, BACKOFF, COMPLETED or NON_TERMINAL"
     )]
     InvalidState,
+    #[error("the `partial` must be `allow`")]
+    InvalidPartial,
     #[error("the `part` must be `request` or `result`")]
     InvalidPart,
     #[error("the `branch` names a branch of a result: it goes with `part=result`")]
