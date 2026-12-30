@@ -14,7 +14,7 @@ use super::super::mod_test::{
     Fixture, dispatchable, dispatcher, first, fixture_with_clocks, group, housekeeping,
 };
 use super::super::{DispatchableCall, Dispatched, Waiters};
-use super::SERVING_CONCURRENCY;
+use super::{Held, SERVING_CONCURRENCY};
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{asking_node, backend_clock, local_clock, logging};
 
@@ -1229,6 +1229,69 @@ async fn a_pass_serves_no_more_waiters_at_once_than_its_bound() {
         (started, early, late),
         (SERVING_CONCURRENCY, false, true),
         "the bound's worth of reads start together, and the next one starts when one of them ends"
+    );
+}
+
+/// Seeds `count` leased waiters of the fixture's op, which the node holds without the calls having been admitted.
+fn seed_leased_waiters(fixture: &Fixture, waiters: &Waiters, count: usize) {
+    let log_context = dispatchable(fixture).log_context();
+    let mut places = waiters.places();
+    for _ in 0..count {
+        places.held.insert(
+            CallId::generate(),
+            Held {
+                op: fixture.admitted.op.clone(),
+                until: wait_until(fixture),
+                leased: true,
+                log_context: log_context.clone(),
+            },
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_pass_has_at_most_twice_the_serving_bound_of_backend_calls_in_flight_one_bound_per_lane() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    let leased = SERVING_CONCURRENCY * WAIT_BATCH_BOUND + 1;
+    seed_leased_waiters(&fixture, &waiters, leased);
+    let reads: Vec<_> = (0..=SERVING_CONCURRENCY)
+        .map(|_| fixture.backend.hold_next_call_read())
+        .collect();
+    let renewals: Vec<_> = (0..=SERVING_CONCURRENCY)
+        .map(|_| fixture.backend.hold_next_wait())
+        .collect();
+    let dispatcher = dispatcher(&fixture, first()).holding(&waiters);
+
+    let ((), (reading, renewing, over_the_bound)) = tokio::join!(dispatcher.renew_waiters(), async {
+        let mut reading = 0;
+        let mut renewing = 0;
+        for gate in &reads[..SERVING_CONCURRENCY] {
+            if tokio::time::timeout(GATE_BOUND, gate.entered()).await.is_err() {
+                break;
+            }
+            reading += 1;
+        }
+        for gate in &renewals[..SERVING_CONCURRENCY] {
+            if tokio::time::timeout(GATE_BOUND, gate.entered()).await.is_err() {
+                break;
+            }
+            renewing += 1;
+        }
+        let over_the_bound = (
+            reads[SERVING_CONCURRENCY].entered().now_or_never().is_some(),
+            renewals[SERVING_CONCURRENCY].entered().now_or_never().is_some(),
+        );
+        for gate in reads.iter().chain(&renewals) {
+            gate.release();
+        }
+        (reading, renewing, over_the_bound)
+    });
+
+    assert_eq!(
+        (reading, renewing, over_the_bound),
+        (SERVING_CONCURRENCY, SERVING_CONCURRENCY, (false, false)),
+        "each lane has its bound's worth of calls in flight and no more, so a pass has twice the bound"
     );
 }
 
