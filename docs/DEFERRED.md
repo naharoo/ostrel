@@ -42,7 +42,7 @@ A reset that really replaces the nodes, run against real nodes: [#117](https://g
 
 The bench record: a PgBouncer deployment on AWS: [#123](https://github.com/naharoo/ostrel/issues/123).
 
-The rest: A Postgres primary-failover end-to-end scenario: [#127](https://github.com/naharoo/ostrel/issues/127). The notification inbox is written three times: [#134](https://github.com/naharoo/ostrel/issues/134).
+The rest: A Postgres primary-failover end-to-end scenario: [#127](https://github.com/naharoo/ostrel/issues/127). Prepared top-level function calls, which a pooler-safe session cannot keep: [#140](https://github.com/naharoo/ostrel/issues/140). The notification inbox is written three times: [#134](https://github.com/naharoo/ostrel/issues/134).
 
 ## More than one Backend engine thread
 
