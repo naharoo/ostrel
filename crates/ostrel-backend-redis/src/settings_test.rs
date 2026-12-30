@@ -343,7 +343,10 @@ fn shards_that_follow_one_master_name_on_the_same_sentinels_in_any_order_are_one
     );
 }
 
-fn two_sentinel_shards(first: &[&str], second: &[&str]) -> Result<Vec<RedisSettings>, SettingsError> {
+fn two_sentinel_shards(
+    first: &[&str],
+    second: &[&str],
+) -> Result<Vec<RedisSettings>, SettingsError> {
     let sentinel = |nodes: &[&str]| SentinelConfig {
         master_name: "mymaster".to_owned(),
         nodes: nodes.iter().map(|node| node.parse().unwrap()).collect(),
@@ -365,7 +368,8 @@ fn two_sentinel_shards(first: &[&str], second: &[&str]) -> Result<Vec<RedisSetti
 }
 
 #[test]
-fn shards_that_follow_one_master_name_on_sentinels_one_list_holds_within_the_other_are_one_keyspace() {
+fn shards_that_follow_one_master_name_on_sentinels_one_list_holds_within_the_other_are_one_keyspace()
+ {
     assert_eq!(
         two_sentinel_shards(
             &["s0:26379", "s1:26379", "s2:26379"],
@@ -392,8 +396,7 @@ fn shards_that_follow_one_master_name_on_sentinels_that_share_a_node_are_one_key
 
 #[test]
 fn shards_that_follow_one_master_name_on_sentinels_that_share_no_node_are_two_shards() {
-    let shards =
-        two_sentinel_shards(&["s0:26379", "s1:26379"], &["s2:26379", "s3:26379"]).unwrap();
+    let shards = two_sentinel_shards(&["s0:26379", "s1:26379"], &["s2:26379", "s3:26379"]).unwrap();
     assert_eq!(shards.len(), 2);
 }
 

@@ -54,6 +54,7 @@ impl Inbox {
     }
 
     /// The events held, oldest first, without taking them.
+    #[doc(hidden)]
     pub fn queued(&self) -> Vec<Event> {
         self.state().events.iter().cloned().collect()
     }

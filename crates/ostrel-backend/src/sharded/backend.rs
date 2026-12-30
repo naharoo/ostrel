@@ -560,10 +560,8 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                         ))
                     })?,
                 );
-                self.at(shard).map_err(|error| {
-                    refused(format!(
-                        "the claim continuation names a shard there is not: {error}"
-                    ))
+                self.at(shard).map_err(|_not_a_shard| {
+                    refused("the claim continuation names a shard there is not")
                 })?;
                 shard
             }

@@ -38,7 +38,7 @@ pub enum RedisTarget {
     /// With TLS, both the sentinels and the primary are reached over it.
     Sentinel {
         master_name: String,
-        /// The sentinels as lowercase `host:port`, sorted: which cluster the master is named in.
+        /// The sentinels as lowercase `host:port`, sorted: which deployment the master is named in.
         nodes: Vec<String>,
         client: SentinelClient,
         transport: Transport,
@@ -102,17 +102,16 @@ pub enum SettingsError {
     )]
     DuplicateShard { first: usize, second: usize },
     /// A fault of a value the shard inherits from the section, so the key it names is the section's.
-    #[error("backend.redis.shards[{index}]")]
+    #[error("backend.redis.shards[{index}]: {}", causes(.fault))]
     Shard {
         index: usize,
-        #[source]
-        source: Box<SettingsError>,
+        fault: Box<SettingsError>,
     },
     /// A fault of a value the shard sets, whose message names the key of the shard and carries its causes.
-    #[error("{}", in_shard(.source, *.index))]
+    #[error("{}", in_shard(.fault, *.index))]
     ShardOwn {
         index: usize,
-        source: Box<SettingsError>,
+        fault: Box<SettingsError>,
     },
     #[error(
         "backend.redis names {count} endpoints where one server is served; open them as shards"
@@ -131,15 +130,26 @@ pub enum SettingsError {
     },
 }
 
-/// The message of `fault` and of its causes with every `backend.redis.` key placed under shard `index`.
-fn in_shard(fault: &SettingsError, index: usize) -> String {
-    let mut message = fault.to_string();
-    let mut cause = std::error::Error::source(fault);
-    while let Some(next) = cause {
-        message = format!("{message}: {next}");
-        cause = next.source();
+/// The message of `error` followed by each of its causes.
+fn causes(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut message = error.to_string();
+    let mut next = error.source();
+    while let Some(cause) = next {
+        message = format!("{message}: {cause}");
+        next = cause.source();
     }
-    message.replace("backend.redis.", &format!("backend.redis.shards[{index}]."))
+    message
+}
+
+/// The message of `fault` with the keys it names placed under shard `index`, then its causes as they are.
+fn in_shard(fault: &SettingsError, index: usize) -> String {
+    let head = fault
+        .to_string()
+        .replace("backend.redis.", &format!("backend.redis.shards[{index}]."));
+    match std::error::Error::source(fault) {
+        Some(cause) => format!("{head}: {}", causes(cause)),
+        None => head,
+    }
 }
 
 impl SettingsError {
@@ -247,15 +257,20 @@ impl RedisSettings {
             let settings = Self::for_endpoint(config, endpoint, secrets).map_err(|source| {
                 let source = Box::new(source);
                 if source.is_set_by(endpoint) {
-                    SettingsError::ShardOwn { index, source }
+                    SettingsError::ShardOwn {
+                        index,
+                        fault: source,
+                    }
                 } else {
-                    SettingsError::Shard { index, source }
+                    SettingsError::Shard {
+                        index,
+                        fault: source,
+                    }
                 }
             })?;
-            let keyspace = settings.keyspace();
             if let Some(first) = shards
                 .iter()
-                .position(|earlier| earlier.keyspace() == keyspace)
+                .position(|earlier| earlier.reaches_keyspace_of(&settings))
             {
                 return Err(SettingsError::DuplicateShard {
                     first,
@@ -267,22 +282,32 @@ impl RedisSettings {
         Ok(shards)
     }
 
-    /// Which keyspace the settings reach: the server's host and port and the database number, whatever the
-    /// credentials, the scheme or the spelling of the URL; for Sentinel, the master name within its set of
-    /// sentinels, since two clusters may each name their master `mymaster`. Two shards of one keyspace would
-    /// share every key.
-    fn keyspace(&self) -> String {
-        match &self.target {
-            RedisTarget::Standalone(info) => {
-                format!(
-                    "{}/{}",
-                    info.addr().to_string().to_ascii_lowercase(),
-                    info.redis_settings().db()
-                )
+    /// Whether the two settings reach one keyspace, which two shards would then share every key of: the same
+    /// server host and port and database number, whatever the credentials, the scheme or the spelling of the URL;
+    /// for Sentinel, the same master name on sentinels that share a node, since a sentinel belongs to one
+    /// deployment and two deployments may each name their master `mymaster`. Two spellings of one host are not
+    /// told apart.
+    fn reaches_keyspace_of(&self, other: &Self) -> bool {
+        match (&self.target, &other.target) {
+            (RedisTarget::Standalone(mine), RedisTarget::Standalone(theirs)) => {
+                mine.addr()
+                    .to_string()
+                    .eq_ignore_ascii_case(&theirs.addr().to_string())
+                    && mine.redis_settings().db() == theirs.redis_settings().db()
             }
-            RedisTarget::Sentinel {
-                master_name, nodes, ..
-            } => format!("sentinel:{master_name}@{}", nodes.join(",")),
+            (
+                RedisTarget::Sentinel {
+                    master_name: mine,
+                    nodes: my_nodes,
+                    ..
+                },
+                RedisTarget::Sentinel {
+                    master_name: theirs,
+                    nodes: their_nodes,
+                    ..
+                },
+            ) => mine == theirs && my_nodes.iter().any(|node| their_nodes.contains(node)),
+            _ => false,
         }
     }
 

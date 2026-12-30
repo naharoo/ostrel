@@ -1550,7 +1550,7 @@ mod continuation_and_sweep {
 
         assert_eq!(
             invalid_detail(refused),
-            "the claim continuation names a shard there is not: backend internal error"
+            "the claim continuation names a shard there is not"
         );
     }
 
