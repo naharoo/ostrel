@@ -47,6 +47,17 @@ removed_after() {
         sleep 0.1
     done
     kill -s "$signal" "$pid"
+    ended=0
+    while kill -0 "$pid" 2> /dev/null; do
+        ended=$((ended + 1))
+        if [ "$ended" -ge 300 ]; then
+            kill -s KILL "$pid" 2> /dev/null || true
+            wait "$pid" 2> /dev/null || true
+            echo "FAIL: the script outlived $signal" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
     wait "$pid" || true
     grep -q '^rm -f ostrel-image-test-' "$STUB_LOG"
 }

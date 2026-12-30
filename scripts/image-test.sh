@@ -18,7 +18,7 @@ fail() { echo "image-test: $*" >&2; exit 1; }
 # `docker run` as the platform the image was built for, when one is named.
 run() { docker run ${IMAGE_PLATFORM:+--platform "$IMAGE_PLATFORM"} "$@"; }
 
-container=ostrel-image-test-$$
+container=ostrel-image-test-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 workdir=$(mktemp -d)
 cleanup() {
     trap '' EXIT INT TERM HUP
