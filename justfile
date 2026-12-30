@@ -315,6 +315,7 @@ release-scripts:
     scripts/release/check-published-test.sh
     scripts/release/check-released-test.sh
     scripts/image-test-cleanup-test.sh
+    scripts/image-test-test.sh
     scripts/release/install-crates-test.sh
     python3 -I -m unittest discover -s scripts/release -p 'test_*.py'
     python3 -I -m unittest discover -s scripts/consumers -p 'test_*.py'

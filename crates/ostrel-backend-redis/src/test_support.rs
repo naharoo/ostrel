@@ -43,6 +43,9 @@ impl TestRedis {
 
     /// Redis started with extra `redis-server` arguments, such as `--maxmemory-policy allkeys-lru`.
     pub(crate) async fn start_with(server_args: &[&str]) -> Self {
+        let _starting = crate::container_start::permit()
+            .await
+            .expect("a slot to start the Redis container in");
         let command = std::iter::once("redis-server").chain(server_args.iter().copied());
         let container = GenericImage::new("redis", "7.0-alpine")
             .with_exposed_port(REDIS_PORT.tcp())

@@ -219,7 +219,7 @@ impl Resolving {
             Resolution::WaitExpired(call_id, _) => ("wait_expired", *call_id, None),
             Resolution::StreamEnded(call_id, end, _) => (end.kind(), *call_id, None),
         };
-        let args = ScriptArgs::new().text(kind).text(call_id);
+        let args = ScriptArgs::new().text(kind).text(call_id).traced(&call_id);
         let args = match (attempt, &self.0) {
             (Some(attempt), _) => args.text(&attempt.branch).text(attempt.attempt),
             (None, Resolution::FailBranch(_, branch, attempt, ..)) => {

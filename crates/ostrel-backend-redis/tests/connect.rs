@@ -377,6 +377,7 @@ async fn start_sentinel_over_tls(
     primary_address: &str,
 ) -> Result<ContainerAsync<GenericImage>, BoxError> {
     let image = GenericImage::new("redis", "7.0-alpine").with_exposed_port(SENTINEL_PORT.tcp());
+    let _starting = support::container_start::permit().await?;
     let container =
         support::start_awaiting_tls_files(image, "redis-sentinel /tls/sentinel.conf").await?;
     let issued = pki.issue(&certificate_for(&support::names_of(&container).await?)?)?;

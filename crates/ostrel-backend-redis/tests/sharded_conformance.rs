@@ -89,9 +89,7 @@ impl<const SHARDS: u16> BackendFactory for ShardedRedisFactory<SHARDS> {
         let count = ShardCount::new(SHARDS)?;
         let mut running = self.running.lock().await;
         if running.is_empty() {
-            for _ in 0..SHARDS {
-                running.push(self.server.start().await?);
-            }
+            running.extend(self.server.start_many(SHARDS).await?);
         }
         let key_prefix = format!("conformance-{}:", uuid::Uuid::now_v7());
         let mut clocks = Vec::new();

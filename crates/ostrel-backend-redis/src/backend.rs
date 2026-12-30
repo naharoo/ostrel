@@ -216,6 +216,7 @@ impl RedisBackend {
             began,
             waited,
             ran_from.elapsed(),
+            args.step_ids(),
         );
         outcome
     }
@@ -398,7 +399,10 @@ impl Backend for RedisBackend {
 
     async fn admit(&self, c: NewCall) -> Result<Admission> {
         let admitting = Admitting::new(&c)?;
-        admitting.outcome(self.run(ScriptName::Admit, &admitting.args()).await?)
+        admitting.outcome(
+            self.run(ScriptName::Admit, &admitting.args().traced(&c.call_id))
+                .await?,
+        )
     }
 
     async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
@@ -409,7 +413,10 @@ impl Backend for RedisBackend {
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
         let dispatching = Dispatching::new(*call, &d)?;
-        dispatching.transition(self.run(ScriptName::Dispatch, &dispatching.args()).await?)
+        dispatching.transition(
+            self.run(ScriptName::Dispatch, &dispatching.args().traced(call))
+                .await?,
+        )
     }
 
     async fn dispatch_and_claim(
@@ -419,17 +426,29 @@ impl Backend for RedisBackend {
         claim: LocalClaim,
     ) -> Result<DispatchedClaim> {
         let step = DispatchClaiming::new(*call, &d, &claim)?;
-        step.outcome(self.run(ScriptName::DispatchAndClaim, &step.args()).await?)
+        step.outcome(
+            self.run(
+                ScriptName::DispatchAndClaim,
+                &step.args().traced(call).traced(&claim.claim_id),
+            )
+            .await?,
+        )
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         let claiming = Claiming::new(&c)?;
-        claiming.claimed(self.run(ScriptName::Claim, &claiming.args()).await?)
+        claiming.claimed(
+            self.run(ScriptName::Claim, &claiming.args().traced(&c.claim_id))
+                .await?,
+        )
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
         let completing = Completing::new(a, &r, &next)?;
-        completing.completion(self.run(ScriptName::Complete, &completing.args()).await?)
+        completing.completion(
+            self.run(ScriptName::Complete, &completing.args().traced(&a.call_id))
+                .await?,
+        )
     }
 
     async fn resolve(&self, r: Resolve) -> Result<Transition> {
@@ -449,7 +468,7 @@ impl Backend for RedisBackend {
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
         stored_call(
-            self.run(ScriptName::Call, &ScriptArgs::new().text(id))
+            self.run(ScriptName::Call, &ScriptArgs::new().text(id).traced(id))
                 .await?,
         )
     }
@@ -457,8 +476,11 @@ impl Backend for RedisBackend {
     async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
         let read = stored_status(
             id,
-            self.run(ScriptName::CallStatus, &ScriptArgs::new().text(id))
-                .await?,
+            self.run(
+                ScriptName::CallStatus,
+                &ScriptArgs::new().text(id).traced(id),
+            )
+            .await?,
         )?;
         match read {
             StatusRead::Absent => Ok(None),
@@ -477,7 +499,7 @@ impl Backend for RedisBackend {
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
         stored_result(
             id,
-            self.run(ScriptName::Result, &ScriptArgs::new().text(id))
+            self.run(ScriptName::Result, &ScriptArgs::new().text(id).traced(id))
                 .await?,
         )
     }
@@ -539,13 +561,16 @@ impl Backend for RedisBackend {
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
         let claim = ExpiryClaim::new(kind, batch, claim_ttl, &claim_id)?;
-        claim.claimed(self.run(ScriptName::ClaimExpired, &claim.args()).await?)
+        claim.claimed(
+            self.run(ScriptName::ClaimExpired, &claim.args().traced(&claim_id))
+                .await?,
+        )
     }
 
     async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
         let release = ExpiryRelease::new(kind, claim_id);
         released(
-            self.run(ScriptName::ReleaseExpired, &release.args())
+            self.run(ScriptName::ReleaseExpired, &release.args().traced(claim_id))
                 .await?,
         )
     }
@@ -559,7 +584,10 @@ impl Backend for RedisBackend {
         let Some(ack) = ExpiryAck::new(kind, claim_id, ids) else {
             return Ok(());
         };
-        acknowledged(self.run(ScriptName::AckExpired, &ack.args()).await?)
+        acknowledged(
+            self.run(ScriptName::AckExpired, &ack.args().traced(claim_id))
+                .await?,
+        )
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
