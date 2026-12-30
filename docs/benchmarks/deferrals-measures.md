@@ -58,7 +58,7 @@ The tip against the `after` column of #141: +4.0 %, +0.4 % and -1.2 % at the med
 
 ## #141 under contention: many claimers without a group limit, and a group limit on every op
 
-Taken on 2026-12-30 on the same box and by the same method as above, with `--responders 8` (eight Responders, each with a Session of its own, so eight claimers) added: `just bench --backend postgres --only unary --responders 8`, run for each commit through the rig with that commit checked out on the rig only. `claim-cost` is not asked for, it does not run on Postgres. The limited column adds `--group-limit 1000000` (a flag the benchmark gained for this: it gives every op of the node a `group_max_in_flight` no run reaches, so every claim takes the probe and the lock and nothing is throttled). Figures are `median [min-max]` of five runs, p50 ms, with the rate in calls/s below.
+Taken on 2026-12-30 on the same box and by the same method as above, with `--responders 8` (eight Responders, each with a Session of its own, so eight claimers) added: `just bench --backend postgres --only unary --responders 8`, run for each commit through the rig with that commit checked out on the rig only. `claim-cost` is not asked for, it does not run on Postgres. The last column adds `--group-limit 1000000` (a flag the benchmark gained for this: it gives every op of the node a `group_max_in_flight` no run reaches, so nothing is throttled). The probe of #141 ran on every claim in both tip columns, so those two columns differ by exactly the group lock and the room count that a limit brings, not by the probe. Figures are `median [min-max]` of five runs, p50 ms, with the rate in calls/s below.
 
 | Row | Before `a326e51b2` | After `cb5823c71` | Tip `d2c44a23f`, no limit | Tip `d2c44a23f`, `--group-limit` |
 |---|---|---|---|---|
@@ -73,8 +73,29 @@ Blocks hit per window (medians): before 827 081 / 958 981 / 1 116 306, after 1 5
 
 Readings under the standard (10 %, ranges not overlapping):
 
-- **Row 2, many claimers, no limit, before against after: a regression, not the hoped gain.** After is 1.5 % slower at 1 in flight (no difference shown), 21.5 % slower at 64 and 29.7 % slower at 256, the ranges apart at both; the rate falls 26 % and 21 %. The change meant to stop claimers serializing on the advisory lock did not speed this workload, and it is slower on it. The cause was not investigated; the blocks hit rise 1.6 times at 64 in flight, which fits the added probe read of the partial index, and is a hypothesis. The `after` figures are of the commit of the change alone, without what came after it.
-- **Row 1, the worst case (limit on every op), tip with against without:** no difference shown at 1 in flight (+0.4 %), and the limited run is **faster**, 22.8 % at 64 and 12.4 % at 256, the ranges apart. A node that pays the probe and the lock on every claim cannot be faster for paying them, so something else differs between the two runs, and it was not found. One candidate, not tested: with a limit set, a call takes another path through dispatch or the Responders' credit accounting. Until it is explained the row shows that the probe and the lock cost no more than the noise of a 1-in-flight run, and nothing more about 64 and 256.
-- The tip against `after`: much faster at every width (10.1 against 17.2 ms at 1 in flight); the commits between them, among them the prepared statements of #140, are not separated by these runs.
+- **Lock dropped (before against after, no limit):** 1.5 % slower at 1 in flight (no difference shown), 21.5 % slower at 64 and 29.7 % slower at 256, the ranges apart; the rate falls 26 % and 21 %. Only `290702500`, the change's own test commit, sits between the two columns, so this is the change. Blocks hit per window grow by a factor of 3.13 at 64 in flight (958 981 to 2 998 045), 4.2 per call at the measured rates.
+- **Lock restored (tip with against without a limit):** no difference shown at 1 in flight (+0.4 %), 22.8 % faster at 64 and 12.4 % faster at 256, the ranges apart. These two columns differ by the lock and the room count alone.
+- **Tip against after:** much faster at every width (10.1 against 17.2 ms at 1 in flight); the commits between them, among them the prepared statements of #140, are not separated by these runs.
 
-What the rows cannot see: the limit is never reached, so no claim is ever refused or waits for room, which is what the lock is for; the claimers all serve the one op of `Invoices/Issue` in one group, so contention for the lock is among claims of one group. Eight claimers on a node held to 2 vCPUs are limited by the node and the server CPU as much as by the lock. The before and after columns differ in code by the change and by what the commits between them changed.
+Both comparisons agree, and one hypothesis fits both: the group lock speeds this contended workload up. Claimers that hold it one at a time claim in turn; claimers without it all scan the same head, and the losers of `FOR UPDATE SKIP LOCKED` pass over the rows the winner took and keep scanning, which is work the lock removes. No profile was taken, so this stays a hypothesis. The empty partial index of the probe is near free, so the probe does not explain the blocks.
+
+What the rows cannot see: the limit is never reached, so no claim is refused or waits for room, which is what the lock is for; the claimers all serve the one op of `Invoices/Issue` in one group. Eight claimers on a node held to 2 vCPUs are limited by the node and the server CPU as much as by the lock.
+
+## The rollback of #141 and its confirmation
+
+By the maintainer's ruling the probe is not an optimization and is rolled back: `claim_invocations` and `dispatch_and_claim` take the group lock unconditionally again, the probe, `v_limited`, `group_limit_of` and the partial index `calls_limited_by_op` (nothing else read it) are removed, and the tests of the rolled-back behaviour are flipped or removed. Layout 4 is unreleased, so there is no bump.
+
+Confirmation, taken the same day, alone on the rig, five runs, `just bench --backend postgres --only unary --responders 8`, `c835c3a00` (the lock only where a limit can be in play) against `b3e41192a` (the rollback):
+
+| Row | `c835c3a00` | `b3e41192a` rolled back |
+|---|---|---|
+| 1 in flight p50 ms | 10.255 [10.134-10.335] | 9.755 [9.634-9.790] |
+| rate /s | 94.5 [94.1-95.9] | 100.1 [99.9-101.3] |
+| 64 in flight p50 ms | 489.755 [482.369-492.718] | 314.278 [299.632-319.197] |
+| rate /s | 132.5 [130.6-134.1] | 190.9 [189.3-202.9] |
+| 256 in flight p50 ms | 1479.752 [1426.148-1498.087] | 1087.089 [1030.960-1104.120] |
+| rate /s | 163.7 [163.3-170.1] | 220.7 [218.1-229.6] |
+
+Blocks hit per window (medians): 1 253 160 / 2 304 601 / 2 181 025 against 745 140 / 959 062 / 966 296.
+
+The rollback is 4.9 % faster at 1 in flight (no difference shown under the 10 % standard, though the ranges are apart), 35.8 % faster at 64 and 26.5 % faster at 256, the ranges apart: it recovers the regression, and more than the earlier limited column did, whose figures are another run of the box. The unconditional lock is restored and #141 is closed as built, measured and rolled back.

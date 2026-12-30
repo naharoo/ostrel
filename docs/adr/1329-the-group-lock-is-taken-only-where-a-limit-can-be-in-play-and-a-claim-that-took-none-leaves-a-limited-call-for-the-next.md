@@ -1,6 +1,6 @@
 # 1329. The group lock is taken only where a limit can be in play, and a claim that took none leaves a limited call for the next
 
-- Status: Accepted. Amends [1316](1316-locks-are-taken-in-one-written-order-and-a-claim-never-waits-for-a-call-row.md) and [1420](1420-the-postgres-members-read-counts-leased-attempts-and-a-call-that-is-gone-counts-until-its-lease-lapses.md)
+- Status: Accepted, then rolled back before release: the group lock is taken for every claim and step again (see Consequences). It amended [1316](1316-locks-are-taken-in-one-written-order-and-a-claim-never-waits-for-a-call-row.md) and [1420](1420-the-postgres-members-read-counts-leased-attempts-and-a-call-that-is-gone-counts-until-its-lease-lapses.md)
 - Date: 2026-12-30
 
 ## Context
@@ -17,6 +17,8 @@ A claim and a step of `dispatch_and_claim` took the group advisory lock of every
 ## Consequences
 
 An op without a group limit no longer serialises its claimers on the group lock. A claim that passes a limited call that arrived in the gap between its probe and its read is not woken for it: the poll fallback delivers it, one poll interval later, on a race the length of one statement. A deployment that gives every call a limit pays the probe beside the lock it paid before.
+
+**Measured and rolled back.** On the rig, with eight claimers and no group limit, the claim without the lock was 21.5 % (64 in flight) and 29.7 % (256) slower than the claim with it, the ranges apart, and restoring the lock made it 22.8 % and 12.4 % faster; the rollback itself measured 35.8 % and 26.5 % faster than the change at 64 and 256 in flight. The likely cause, not profiled: claimers that hold the lock claim in turn, and without it the losers of `FOR UPDATE SKIP LOCKED` rescan the head the winner took. The maintainer ruled the probe not an optimization: the unconditional lock of 1420 is back, the probe and the partial index `calls_limited_by_op` are removed (layout 4 was unreleased, so no bump), and 1316 and 1420 stand as they were. The evidence is `docs/benchmarks/deferrals-measures.md`.
 
 ## Alternatives considered
 
