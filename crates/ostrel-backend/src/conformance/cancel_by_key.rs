@@ -6,21 +6,23 @@ use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::Dispatch;
-use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
-use ostrel_values::NodeId;
+use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_values::{NodeId, Ts};
 
 use super::dedup::{KEY, SCOPE, TERMS, concurrently, idempotent, in_flight, keyed_with, record};
 use super::event_stream::{assert_injector_discards, assert_silent, heartbeat};
 use super::events::next_event;
-use super::retrying::{attempt_moved, call_moved, cancel_request, made_again, made_new};
+use super::retrying::{
+    attempt_moved, call_of_moved, cancel_request, made_again_admitted_at, made_new,
+};
 use super::samples::{
     branches_to, claim_request, dispatch_to, earlier, group, later, op, registration, session,
 };
 use super::scenarios::{call_outcome, ok_result, queue, record_of, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    AttemptPhase, AttemptState, CallSelector, CallState, CancelMark, CancelRequest, CancelResult,
-    Channel, CollectRule, DispatchSpec, Event, Made, Next, Target, Transition,
+    AttemptPhase, AttemptState, CallMove, CallSelector, CallState, CancelMark, CancelRequest,
+    CancelResult, Channel, CollectRule, DispatchSpec, Event, Made, Next, Target, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -38,15 +40,21 @@ fn by_key(scope: &str, key: &str) -> CallSelector {
     }
 }
 
+/// A move of a call of [`create`] that the shard of its key admitted at `admitted_at`.
+fn call_moved(
+    admitted_at: Ts,
+    left: CallState,
+    entered: CallState,
+    outcome: Option<Outcome>,
+) -> CallMove {
+    call_of_moved(create(), admitted_at, left, entered, outcome)
+}
+
 fn sample_key() -> CallSelector {
     by_key(SCOPE, KEY)
 }
 
-fn cancelled(
-    call_id: CallId,
-    executed: Executed,
-    attempts: u32,
-) -> ostrel_gateway_proto::ostrel::gateway::v1::Outcome {
+fn cancelled(call_id: CallId, executed: Executed, attempts: u32) -> Outcome {
     call_outcome(call_id, OutcomeCode::Cancelled, executed, attempts)
 }
 
@@ -69,18 +77,24 @@ async fn a_running_call_stops_as_by_its_id<F: BackendFactory>(
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let running = run(&fixture, idempotent(conformance_start(), "request-a")).await?;
+    let call = idempotent(conformance_start(), "request-a");
+    let running = run(&fixture, call.clone()).await?;
     let mut node_events = backend
         .subscribe(&[Channel::Node(running.responder.node_id)])
         .await?;
-    let cancelled_at = fixture.clock().advance(Duration::from_secs(1))?;
+    let cancelled_at = call.shard_time_at(fixture.clock().advance(Duration::from_secs(1))?);
 
     assert_eq!(
         backend.cancel(sample_key(), cancel_request()).await?,
         CancelResult::Stopping {
             call_id: running.call_id(),
             moved: made_new(
-                call_moved(CallState::Running, CallState::Running, None),
+                call_moved(
+                    call.admitted_at(),
+                    CallState::Running,
+                    CallState::Running,
+                    None
+                ),
                 vec![attempt_moved(
                     &running.attempt(),
                     AttemptPhase::Running,
@@ -117,7 +131,8 @@ async fn a_running_call_stops_as_by_its_id<F: BackendFactory>(
         backend.cancel(sample_key(), cancel_request()).await?,
         CancelResult::Stopping {
             call_id: running.call_id(),
-            moved: made_again(
+            moved: made_again_admitted_at(
+                call.admitted_at(),
                 CallState::Running,
                 None,
                 vec![attempt_moved(
@@ -169,6 +184,7 @@ async fn an_unclaimed_call_finishes_and_releases_its_record<F: BackendFactory>(
             outcome: outcome.clone(),
             moved: made_new(
                 call_moved(
+                    call.admitted_at(),
                     CallState::Queued,
                     CallState::Completed,
                     Some(outcome.clone())
@@ -267,22 +283,30 @@ async fn a_completed_record_names_a_finished_call_until_it_expires<F: BackendFac
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let running = run(&fixture, idempotent(conformance_start(), "request-a")).await?;
+    let call = idempotent(conformance_start(), "request-a");
+    let running = run(&fixture, call.clone()).await?;
     fixture.clock().advance(Duration::from_secs(2))?;
     backend
         .complete(&running.attempt(), ok_result("ok"), Next::Final)
         .await?;
     let ok = call_outcome(running.call_id(), OutcomeCode::Ok, Executed::Yes, 1);
     let completed = record_of(backend, &running.call_id()).await?;
-    let expires_at = later(conformance_start(), TERMS.window);
+    let expires_at = later(call.admitted_at(), TERMS.window);
 
-    fixture.clock().set(earlier(expires_at, ONE_MICROSECOND))?;
+    fixture
+        .clock()
+        .set(call.test_time_at(earlier(expires_at, ONE_MICROSECOND)))?;
     assert_eq!(
         backend.cancel(sample_key(), cancel_request()).await?,
         CancelResult::Finished {
             call_id: running.call_id(),
             outcome: ok.clone(),
-            moved: made_again(CallState::Completed, Some(ok), Vec::new()),
+            moved: made_again_admitted_at(
+                call.admitted_at(),
+                CallState::Completed,
+                Some(ok),
+                Vec::new()
+            ),
         },
         "a cancel by key of a completed record reports the finished call, a replay"
     );
@@ -292,7 +316,7 @@ async fn a_completed_record_names_a_finished_call_until_it_expires<F: BackendFac
         "and changes nothing"
     );
 
-    fixture.clock().set(expires_at)?;
+    fixture.clock().set(call.test_time_at(expires_at))?;
     assert_eq!(
         backend.cancel(sample_key(), cancel_request()).await?,
         CancelResult::NotFound,
@@ -512,7 +536,8 @@ async fn a_running_call_cancelled_twice_publishes_once<F: BackendFactory>(
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let running = run(&fixture, idempotent(conformance_start(), "request-a")).await?;
+    let call = idempotent(conformance_start(), "request-a");
+    let running = run(&fixture, call.clone()).await?;
     let mut node_events = backend
         .subscribe(&[Channel::Node(running.responder.node_id)])
         .await?;
@@ -525,7 +550,8 @@ async fn a_running_call_cancelled_twice_publishes_once<F: BackendFactory>(
         backend.cancel(sample_key(), cancel_request()).await?,
         CancelResult::Stopping {
             call_id: running.call_id(),
-            moved: made_again(
+            moved: made_again_admitted_at(
+                call.admitted_at(),
                 CallState::Running,
                 None,
                 vec![attempt_moved(
@@ -613,7 +639,8 @@ async fn an_unclaimed_call_cancelled_twice_is_cancelled_once<F: BackendFactory>(
         CancelResult::Finished {
             call_id: call.call_id,
             outcome: cancelled(call.call_id, Executed::No, 1),
-            moved: made_again(
+            moved: made_again_admitted_at(
+                call.admitted_at(),
                 CallState::Completed,
                 Some(cancelled(call.call_id, Executed::No, 1)),
                 Vec::new()

@@ -40,6 +40,6 @@ The Postgres adapter's window of one transaction that the closing of four of the
 
 The sweep's findings: the p99 added latency of a lone call, whose rise with the shards has no identified cause ([#145](https://github.com/naharoo/ostrel/issues/145)). What held the rate at N=2 and N=4 is recorded as hypotheses in [`deferrals-research.md`](benchmarks/deferrals-research.md); reading the seat-refusal metric against them is [#166](https://github.com/naharoo/ostrel/issues/166).
 
-The Backend: eleven keyed-call catalogue tests on the shards-apart run, and a per-shard clock offset in the node, [ADR 1515](adr/1515-the-catalogue-runs-on-shards-whose-clocks-are-apart-with-the-keyed-calls-listed-as-deferred.md) ([#150](https://github.com/naharoo/ostrel/issues/150)).
+The Backend: a per-shard clock offset in the node, so that its timers compare the times of a call with the time of the call's shard ([ADR 1577](adr/1577-a-test-of-the-catalogue-sets-the-clock-of-the-shard-that-holds-its-call-and-the-node-keeps-the-clock-of-the-home-shard-until-m15.md), [#150](https://github.com/naharoo/ostrel/issues/150)); the eleven keyed-call catalogue tests of the shards-apart run are closed.
 
 The node and its tests: the e2e scenarios that advance the clock before a watch is live ([#158](https://github.com/naharoo/ostrel/issues/158)).
