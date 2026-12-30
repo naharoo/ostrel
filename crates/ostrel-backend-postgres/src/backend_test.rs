@@ -393,6 +393,29 @@ impl LeftBehind {
     }
 }
 
+/// Whether `statement` is `{prefix}name($1, $2, ...)`: a call of a function with only placeholders as arguments,
+/// not a read of a table or a view of the schema.
+fn is_function_call(statement: &str, prefix: &str) -> bool {
+    let Some(call) = statement.strip_prefix(prefix) else {
+        return false;
+    };
+    let Some((name, arguments)) = call.strip_suffix(')').and_then(|call| call.split_once('('))
+    else {
+        return false;
+    };
+    let is_name = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    let are_placeholders = arguments.is_empty()
+        || arguments.split(", ").all(|argument| {
+            argument.strip_prefix('$').is_some_and(|number| {
+                !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+            })
+        });
+    is_name && are_placeholders
+}
+
 /// The state `session` holds. The prepared statements of the functions are the one thing a pooler is allowed to
 /// carry (`PgBouncer` 1.21 and later tracks them): one statement for each function call of `schema`, and every
 /// other prepared statement is reported.
@@ -422,7 +445,7 @@ async fn left_behind(session: &tokio_postgres::Client, schema: &SchemaName) -> L
     let unexpected_prepared = prepared
         .into_iter()
         .filter(|statement| {
-            !statement.starts_with(&function_call) || !seen.insert(statement.clone())
+            !is_function_call(statement, &function_call) || !seen.insert(statement.clone())
         })
         .collect();
     LeftBehind {
@@ -519,6 +542,27 @@ async fn a_function_prepared_twice_in_a_session_is_reported_as_left_behind() {
 
     assert_eq!(once, LeftBehind::nothing(), "a function prepared once");
     assert_eq!(twice.unexpected_prepared, [statement]);
+}
+
+#[tokio::test]
+async fn a_table_read_prepared_in_the_schema_is_reported_as_left_behind() {
+    let server = TestServer::start("15-alpine").await.unwrap();
+    let backend = PostgresBackend::connect(settings(&server)).await.unwrap();
+    backend
+        .migrate(ostrel_backend::LAYOUT_VERSION)
+        .await
+        .unwrap();
+    let session = backend.pool.connection().await.unwrap();
+    let statement = format!("SELECT * FROM {}.meta", backend.schema.quoted());
+
+    let _prepared = session.prepare(&statement).await.unwrap();
+
+    assert_eq!(
+        left_behind(&session, &backend.schema)
+            .await
+            .unexpected_prepared,
+        [statement]
+    );
 }
 
 #[tokio::test]
