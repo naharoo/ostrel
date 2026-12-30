@@ -67,10 +67,10 @@ fn check_connections(redis: &RedisConfig, report: &mut Report) {
     if endpoints.iter().any(|endpoint| endpoint.pool_size.is_none()) {
         report.positive("backend.redis.pool_size", redis.pool_size);
     }
-    if endpoints.iter().any(|endpoint| endpoint.sentinel.is_none()) {
-        if let Some(sentinel) = &redis.sentinel {
-            check_sentinel("backend.redis", sentinel, report);
-        }
+    if let Some(sentinel) = &redis.sentinel
+        && endpoints.iter().any(|endpoint| endpoint.sentinel.is_none())
+    {
+        check_sentinel("backend.redis", sentinel, report);
     }
     if endpoints.iter().any(|endpoint| endpoint.tls.is_none()) {
         check_tls("backend.redis", &redis.tls, Condition::RedisTlsDisabled, report);

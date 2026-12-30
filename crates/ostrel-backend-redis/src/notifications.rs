@@ -1,15 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_core::Stream;
 use ostrel_backend::types::{
-    CallState, Channel, Delivery, Event, EventStream, INBOX_CAPACITY, QueueGroup, Seq,
+    CallState, Channel, Delivery, Event, EventStream, Inbox, QueueGroup, Seq,
     StreamDirection, StreamRef,
 };
 use ostrel_backend::{BackendError, Result};
@@ -696,25 +696,17 @@ fn parsed<T: std::str::FromStr>(
 struct Subscription {
     /// By the names Redis knows them under: the cluster's key prefix is already applied.
     channels: Mutex<Vec<String>>,
-    inbox: Mutex<Inbox>,
+    inbox: Inbox,
     /// Set when the stream is dropped, from which the subscription receives and holds nothing, though its
     /// channels are unsubscribed on Redis a moment later.
     closed: AtomicBool,
-}
-
-#[derive(Debug, Default)]
-struct Inbox {
-    events: VecDeque<Event>,
-    waker: Option<Waker>,
-    /// Set when the inbox dropped its oldest event, and cleared once the holder was told.
-    overflowed: bool,
 }
 
 impl Subscription {
     fn new(channels: Vec<String>) -> Arc<Self> {
         Arc::new(Self {
             channels: Mutex::new(channels),
-            inbox: Mutex::new(Inbox::default()),
+            inbox: Inbox::default(),
             closed: AtomicBool::new(false),
         })
     }
@@ -733,22 +725,8 @@ impl Subscription {
         self.channels().iter().any(|name| name == channel)
     }
 
-    /// An inbox holds only events and a waker, which a panic cannot leave inconsistent, so a poisoned inbox is
-    /// used as it is.
-    fn inbox(&self) -> MutexGuard<'_, Inbox> {
-        self.inbox.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn deliver(&self, event: &Event) {
-        let mut inbox = self.inbox();
-        if inbox.events.len() == INBOX_CAPACITY {
-            inbox.events.pop_front();
-            inbox.overflowed = true;
-        }
-        inbox.events.push_back(event.clone());
-        if let Some(waker) = inbox.waker.take() {
-            waker.wake();
-        }
+        self.inbox.deliver(event);
     }
 }
 
@@ -771,15 +749,7 @@ impl Stream for Subscriber {
     type Item = Event;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Event>> {
-        let mut inbox = self.subscription.inbox();
-        if let Some(event) = inbox.events.pop_front() {
-            return Poll::Ready(Some(event));
-        }
-        if std::mem::take(&mut inbox.overflowed) {
-            return Poll::Ready(Some(Event::Delivery(Delivery::Resumed)));
-        }
-        inbox.waker = Some(cx.waker().clone());
-        Poll::Pending
+        self.subscription.inbox.poll_next(cx)
     }
 }
 

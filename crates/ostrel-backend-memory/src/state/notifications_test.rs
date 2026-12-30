@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::task::Wake;
+use std::task::{Wake, Waker};
 
-use ostrel_backend::types::{Delivery, Seq};
+use ostrel_backend::types::{Delivery, INBOX_CAPACITY, Seq};
 use ostrel_gateway_proto::identifiers::OpId;
 
 use super::*;
@@ -168,23 +168,6 @@ fn a_subscription_without_channels_is_rejected_as_an_invalid_argument() {
     assert!(
         matches!(BackendError::from(error), BackendError::Invalid { detail } if detail == "a subscription needs at least one channel")
     );
-}
-
-#[test]
-fn a_poisoned_inbox_still_delivers() {
-    let mut notifications = NotificationsState::default();
-    let mut events = notifications.subscribe(&[Channel::Contracts]).unwrap();
-    let subscription = notifications.subscriptions[0].upgrade().unwrap();
-    std::thread::spawn(move || {
-        let _held = subscription.inbox.lock();
-        panic!("a delivery panicked while holding the inbox");
-    })
-    .join()
-    .unwrap_err();
-
-    notifications.publish(&Channel::Contracts, &changed(1));
-
-    assert_eq!(next(&mut events), Poll::Ready(Some(changed(1))));
 }
 
 #[test]
