@@ -16,13 +16,9 @@ A consumer on a host that is not Linux: [#113](https://github.com/naharoo/ostrel
 
 [#114](https://github.com/naharoo/ostrel/issues/114).
 
-## Deleting `docs/milestones/` when the roadmap is delivered
+## What waits for one AWS run
 
-[#116](https://github.com/naharoo/ostrel/issues/116).
-
-## The reset and the in-process benchmarks on the deployed environment (M11a)
-
-A reset that really replaces the nodes, run against real nodes: [#117](https://github.com/naharoo/ostrel/issues/117). The four in-process benchmarks under the `bench-runner` ACL on a real Valkey: [#118](https://github.com/naharoo/ostrel/issues/118).
+One benchmark run on the deployed environment, at the first tag after this delivery: the reset against real nodes, the four in-process benchmarks under the `bench-runner` ACL on a real Valkey, and the PgBouncer deployment on AWS for the Postgres bench record ([#163](https://github.com/naharoo/ostrel/issues/163)).
 
 ## The contract options as a buf module
 
@@ -32,9 +28,7 @@ A reset that really replaces the nodes, run against real nodes: [#117](https://g
 
 [M12](milestones/M12.md) measured and tested the Postgres Backend without these, one issue each.
 
-The bench record: a PgBouncer deployment on AWS: [#123](https://github.com/naharoo/ostrel/issues/123).
-
-The rest: A Postgres primary-failover end-to-end scenario: [#127](https://github.com/naharoo/ostrel/issues/127).
+A Postgres primary-failover end-to-end scenario: [#127](https://github.com/naharoo/ostrel/issues/127).
 
 ## What the closing of the adapter's windows leaves out
 
@@ -44,7 +38,7 @@ The Postgres adapter's window of one transaction that the closing of four of the
 
 [M14](milestones/M14.md) measured and built the sharded Backend without these, one issue each.
 
-The sweep's findings: the p99 added latency of a lone call, whose rise with the shards has no identified cause ([#145](https://github.com/naharoo/ostrel/issues/145)). What held the rate at N=2 and N=4 ([#146](https://github.com/naharoo/ostrel/issues/146)).
+The sweep's findings: the p99 added latency of a lone call, whose rise with the shards has no identified cause ([#145](https://github.com/naharoo/ostrel/issues/145)). What held the rate at N=2 and N=4 is recorded as hypotheses in [`deferrals-research.md`](benchmarks/deferrals-research.md); reading the seat-refusal metric against them is [#166](https://github.com/naharoo/ostrel/issues/166).
 
 The Backend: eleven keyed-call catalogue tests on the shards-apart run, and a per-shard clock offset in the node, [ADR 1515](adr/1515-the-catalogue-runs-on-shards-whose-clocks-are-apart-with-the-keyed-calls-listed-as-deferred.md) ([#150](https://github.com/naharoo/ostrel/issues/150)).
 
