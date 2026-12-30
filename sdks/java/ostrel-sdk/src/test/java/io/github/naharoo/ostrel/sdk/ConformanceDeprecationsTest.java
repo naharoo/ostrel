@@ -40,4 +40,11 @@ class ConformanceDeprecationsTest {
     handler.publish(record(Level.WARNING, null));
     assertEquals(0, handler.count());
   }
+
+  @Test
+  void aWarningOfAnotherLoggerThatSaysDeprecatedIsNotCounted() {
+    ConformanceDeprecations handler = ConformanceDeprecations.installed();
+    java.util.logging.Logger.getLogger("io.grpc.netty").warning("a setting is deprecated");
+    assertEquals(0, handler.count());
+  }
 }

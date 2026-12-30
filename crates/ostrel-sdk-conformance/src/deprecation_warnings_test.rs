@@ -60,3 +60,19 @@ fn nothing_logged_is_zero() {
 fn a_field_other_than_the_message_does_not_count() {
     assert_eq!(counted(|| tracing::warn!(reason = "deprecated", "kept")), 0);
 }
+
+#[test]
+fn a_warning_of_another_crate_that_says_deprecated_is_not_counted() {
+    assert_eq!(
+        counted(|| tracing::warn!(target: "h2::proto", "a setting is deprecated")),
+        0
+    );
+}
+
+#[test]
+fn a_warning_of_the_sdk_is_counted_whatever_its_module() {
+    assert_eq!(
+        counted(|| tracing::warn!(target: "ostrel_sdk::responder::session", "deprecated")),
+        1
+    );
+}

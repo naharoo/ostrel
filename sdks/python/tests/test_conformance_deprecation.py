@@ -69,3 +69,11 @@ def test_the_message_is_read_after_its_arguments_are_filled_in(
     LOG.warning("release %s", "deprecated")
 
     assert warnings.count == 1
+
+
+def test_a_warning_of_another_logger_that_says_deprecated_is_not_counted(
+    warnings: DeprecationWarnings,
+) -> None:
+    logging.getLogger("grpc").warning("a setting is deprecated")
+
+    assert warnings.count == 0
