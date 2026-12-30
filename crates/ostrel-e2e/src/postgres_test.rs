@@ -154,7 +154,10 @@ fn a_standby_copies_the_primary_it_is_given_and_says_where_to_stream_from() {
 
 #[test]
 fn the_nodes_url_lists_every_host_in_order_and_asks_for_the_one_that_accepts_writes() {
-    let url = multi_host_url(&[("127.0.0.1".to_owned(), 5001), ("127.0.0.1".to_owned(), 5002)]);
+    let url = multi_host_url(&[
+        ("127.0.0.1".to_owned(), 5001),
+        ("127.0.0.1".to_owned(), 5002),
+    ]);
 
     assert_eq!(
         url,

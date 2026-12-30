@@ -60,7 +60,7 @@ fn polling(nodes: usize) -> ClusterOptions {
     }
 }
 
-async fn serving_contracts(cluster: &Deployment) -> Test {
+pub(crate) async fn serving_contracts(cluster: &Deployment) -> Test {
     for (package, descriptor_set) in [
         (example_contract::PACKAGE, example_contract::DESCRIPTOR_SET),
         (BILLING_PACKAGE, billing_contract::DESCRIPTOR_SET),
