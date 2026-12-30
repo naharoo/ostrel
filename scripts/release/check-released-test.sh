@@ -63,6 +63,13 @@ for language in rust python ts java; do
 echo "consume-$language \$1 OSTREL_IMAGE=\${OSTREL_IMAGE-unset} OSTREL_BIN=\${OSTREL_BIN-unset}" >> "$state/calls"
 STUB
 done
+for language in python ts java; do
+    cat > "$repo/scripts/release/probe-kit-$language.sh" <<STUB
+#!/usr/bin/env sh
+echo "probe-kit-$language \$1 OSTREL_IMAGE=\${OSTREL_IMAGE-unset} OSTREL_BIN=\${OSTREL_BIN-unset}" >> "$state/calls"
+[ ! -f "$state/probe-fails" ] || { echo "probe-kit-$language: the node did not answer" >&2; exit 1; }
+STUB
+done
 chmod +x "$stubs/docker" "$stubs/just"
 
 # run <name> <status> <calls> <arguments of the script>; the environment is what the caller exports.
@@ -144,6 +151,41 @@ rm -f "$state/serve-fails"
 
 run 'serve takes no further argument' 2 '' serve extra
 said 'serve takes no further argument' 'usage: check-released.sh'
+
+run 'the published kits start a node from the pulled image of the tag, one language after the other' 0 "$pull
+$inspect
+probe-kit-python 7.8.9 OSTREL_IMAGE=$image OSTREL_BIN=unset
+probe-kit-ts 7.8.9 OSTREL_IMAGE=$image OSTREL_BIN=unset
+probe-kit-java 7.8.9 OSTREL_IMAGE=$image OSTREL_BIN=unset" kits
+
+export OSTREL_BIN=/usr/local/bin/ostrel
+run 'a binary of the machine never replaces the image under a published kit' 0 "$pull
+$inspect
+probe-kit-python 7.8.9 OSTREL_IMAGE=$image OSTREL_BIN=unset
+probe-kit-ts 7.8.9 OSTREL_IMAGE=$image OSTREL_BIN=unset
+probe-kit-java 7.8.9 OSTREL_IMAGE=$image OSTREL_BIN=unset" kits
+unset OSTREL_BIN
+
+printf 'manifest unknown: manifest unknown\n' > "$state/refusal"
+run 'kits on an image the registry does not hold start no node' 1 "$pull" kits
+said 'kits on an image the registry does not hold' "the registry did not give the image $image"
+rm -f "$state/refusal"
+
+printf '2222222222222222222222222222222222222222\n' > "$state/label"
+run 'kits on an image of another commit start no node' 1 "$pull
+$inspect" kits
+said 'kits on an image of another commit' "carries the revision '2222222222222222222222222222222222222222', not $revision"
+printf '%s\n' "$revision" > "$state/label"
+
+: > "$state/probe-fails"
+run 'a kit that starts no node ends the check at its language' 1 "$pull
+$inspect
+probe-kit-python 7.8.9 OSTREL_IMAGE=$image OSTREL_BIN=unset" kits
+said 'a kit that starts no node' 'probe-kit-python: the node did not answer'
+rm -f "$state/probe-fails"
+
+run 'kits takes no further argument' 2 '' kits extra
+said 'kits takes no further argument' 'usage: check-released.sh kits'
 
 export OSTREL_IMAGE=registry.example/nowhere:1
 printf 'denied\n' > "$state/refusal"
