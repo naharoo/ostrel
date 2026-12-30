@@ -791,3 +791,11 @@ fn a_name_without_a_route_is_refused_with_the_error_the_rig_reports() {
         crate::remote_route::RemoteRoute::Unary
     );
 }
+
+#[test]
+fn a_group_limit_is_refused_remotely_with_its_message() {
+    assert_eq!(
+        refused_text(&["--group-limit", "100"]),
+        "`--group-limit` is not run remotely: it changes the configuration of a node for one run, and the remote rig starts no node"
+    );
+}

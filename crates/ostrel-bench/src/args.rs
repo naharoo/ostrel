@@ -54,6 +54,10 @@ pub enum ArgsError {
     NoResponders,
     #[error("`--group-limit` is zero: no attempt of the op could run in a group")]
     NoGroupLimit,
+    #[error(
+        "`--group-limit` is not honoured by `{benchmark}`: it calls the Backend in process, against no node to give the limit to"
+    )]
+    GroupLimitInProcess { benchmark: String },
     #[error(transparent)]
     RunningAttempts(#[from] crate::claim_cost::CountError),
     #[error(transparent)]
@@ -226,6 +230,7 @@ impl Options {
         crate::selection::check(&options.only)?;
         options.backends = with_postgres_rig(options.backends, route, synchronous_commit)?;
         refuse_shards_beside_no_redis(&options, &shard_flags)?;
+        refuse_group_limit_beside_in_process(&options)?;
         if remote.is_some() && !matches!(options.backends, Backends::Postgres(_)) {
             options.backends = Backends::Redis;
         }
@@ -281,6 +286,21 @@ fn refuse_shards_beside_no_redis(options: &Options, given: &ShardFlags) -> Resul
         });
     }
     Ok(())
+}
+
+fn refuse_group_limit_beside_in_process(options: &Options) -> Result<(), ArgsError> {
+    if options.group_limit.is_none() {
+        return Ok(());
+    }
+    match crate::selection::to_run(&options.only)
+        .into_iter()
+        .find(|name| crate::selection::runs_in_process(name))
+    {
+        Some(name) => Err(ArgsError::GroupLimitInProcess {
+            benchmark: name.to_owned(),
+        }),
+        None => Ok(()),
+    }
 }
 
 fn shards(value: &str) -> Result<u16, ArgsError> {
