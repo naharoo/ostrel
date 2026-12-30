@@ -42,6 +42,7 @@ public final class ConformanceDriver {
   private final PrintStream out;
   private final ConformanceClock clock = new ConformanceClock();
   private final ConformanceResponders responders = new ConformanceResponders();
+  private final ConformanceDeprecations deprecations = ConformanceDeprecations.installed();
   private final Map<String, RunningCall> handles = new ConcurrentHashMap<>();
   private final Map<String, StreamingCall> streams = new ConcurrentHashMap<>();
   private final Map<String, BroadcastCall> broadcasts = new ConcurrentHashMap<>();
@@ -184,6 +185,7 @@ public final class ConformanceDriver {
       case "ready" -> responders.ready(command);
       case "shutdown" -> responders.shutdown(command);
       case "served" -> responders.served(command);
+      case "warned" -> Map.of("deprecated", deprecations.count());
       case "release" -> responders.release(text(command, "gate"));
       case "reports" -> responders.reports(number(command, "count").orElse(1L).intValue());
       case "call" -> call(command);
