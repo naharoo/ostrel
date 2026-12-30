@@ -473,6 +473,8 @@ mod login_test;
 #[cfg(test)]
 mod pages_test;
 #[cfg(test)]
+mod partial_calls_test;
+#[cfg(test)]
 mod review_test;
 #[cfg(test)]
 mod routes_test;
