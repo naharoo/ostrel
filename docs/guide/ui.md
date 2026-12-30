@@ -7,7 +7,7 @@ Every node serves two ways to look at a cluster besides the Admin API and `ostre
 | Page | What it is for |
 |---|---|
 | Overview | Calls in flight, queue depth, free credits and registrations, what needs attention, and the nodes. A read that fails is shown as unread, with the reason, never as zero or as an empty list; every other panel keeps its data and the page recovers at its next poll. An unreachable shard is named under Needs attention. |
-| Calls, and one call | Filter and page the calls; a call's state, attempts, outcome and payloads. A Broadcast call shows one branch per group with its own outcome; a streaming call shows each channel's last sequence and grant. |
+| Calls, and one call | Filter and page the calls (while a shard of a sharded Backend does not answer the list shows the calls of the others and says "This list is incomplete: shard 1 did not answer."; cancelling matching calls needs every shard and says so); a call's state, attempts, outcome and payloads. A Broadcast call shows one branch per group with its own outcome; a streaming call shows each channel's last sequence and grant. |
 | Ops, and one op | Every op with whether calls may use it; an op's effective policy, with the layer each value comes from (builtin, cluster, service, op, group override), its groups and its registrations. |
 | Registrations | Who serves what, per group and per Responder, and a way to remove a registration. |
 | Contracts | The latest revision of each contract, its revisions, a diff of two, the `.proto` rendered from the stored descriptor, and a check of a descriptor set that changes nothing. |
