@@ -71,11 +71,10 @@ async fn sharded_redis(
     metrics: Option<&Arc<Metrics>>,
 ) -> Result<(Box<dyn Backend>, Arc<dyn ShardReport>), BackendOpenError> {
     let settings = RedisSettings::shards_from_config(config, secrets)?;
-    if let Some(warning) = settings
-        .first()
-        .and_then(|first| first.transport().warning())
-    {
-        tracing::warn!("{warning}");
+    for (shard, settings) in settings.iter().enumerate() {
+        if let Some(warning) = settings.transport().warning() {
+            tracing::warn!(shard, "{warning}");
+        }
     }
     let endpoints: Vec<String> = settings.iter().map(RedisSettings::endpoint).collect();
     let mut shards = Vec::with_capacity(settings.len());

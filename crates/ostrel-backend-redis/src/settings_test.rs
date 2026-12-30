@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use ostrel_config::{
-    BackendClientCertConfig, BackendTlsConfig, ConfigDuration, RedisMode, SecretRef, SentinelConfig,
+    BackendClientCertConfig, BackendTlsConfig, ConfigDuration, RedisEndpoint, RedisMode, SecretRef,
+    SentinelConfig,
 };
 use redis::{ConnectionAddr, ErrorKind, ProtocolVersion};
 
@@ -18,7 +19,7 @@ fn from_config(
 
 fn standalone_config() -> RedisConfig {
     RedisConfig {
-        endpoints: vec![SecretRef::Env("REDIS_URL".to_owned())],
+        endpoints: vec![RedisEndpoint::new(SecretRef::Env("REDIS_URL".to_owned()))],
         mode: RedisMode::Standalone,
         sentinel: None,
         tls: BackendTlsConfig::default(),
@@ -81,7 +82,7 @@ fn standalone_info(settings: &RedisSettings) -> &ConnectionInfo {
 fn sharded_config(count: usize) -> RedisConfig {
     RedisConfig {
         endpoints: (0..count)
-            .map(|n| SecretRef::Env(format!("SHARD_{n}")))
+            .map(|n| RedisEndpoint::new(SecretRef::Env(format!("SHARD_{n}"))))
             .collect(),
         ..standalone_config()
     }
@@ -256,17 +257,159 @@ fn a_shard_whose_url_is_invalid_is_named_by_its_place() {
     assert!(matches!(**source, SettingsError::InvalidUrl { .. }));
 }
 
+fn sentinel_of(master: &str) -> SentinelConfig {
+    SentinelConfig {
+        master_name: master.to_owned(),
+        nodes: vec![format!("{master}-sentinel:26379").parse().unwrap()],
+        password: None,
+    }
+}
+
+fn following(endpoint: RedisEndpoint, master: &str) -> RedisEndpoint {
+    RedisEndpoint {
+        mode: Some(RedisMode::Sentinel),
+        sentinel: Some(sentinel_of(master)),
+        ..endpoint
+    }
+}
+
 #[test]
-fn several_endpoints_beside_sentinel_are_refused() {
+fn several_endpoints_that_inherit_one_sentinel_are_one_keyspace_and_refused() {
     let config = RedisConfig {
         endpoints: sharded_config(2).endpoints,
         ..sentinel_config()
     };
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"])
+        .with_env("SENTINEL_PASSWORD", "sentinel-secret");
+    assert_eq!(
+        shards_from_config(&config, &secrets).unwrap_err(),
+        SettingsError::DuplicateShard {
+            first: 0,
+            second: 1
+        }
+    );
+}
+
+#[test]
+fn each_shard_follows_the_master_of_its_own_sentinel() {
+    let mut config = sharded_config(2);
+    config.endpoints = config
+        .endpoints
+        .into_iter()
+        .zip(["master-0", "master-1"])
+        .map(|(endpoint, master)| following(endpoint, master))
+        .collect();
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
+    let shards = shards_from_config(&config, &secrets).unwrap();
+    assert_eq!(
+        shards
+            .iter()
+            .map(RedisSettings::endpoint)
+            .collect::<Vec<_>>(),
+        ["sentinel:master-0", "sentinel:master-1"]
+    );
+}
+
+#[test]
+fn a_sentinel_shard_beside_a_standalone_one_reaches_only_its_own_master() {
+    let mut config = sharded_config(2);
+    config.endpoints[1] = following(config.endpoints[1].clone(), "master-1");
+    let secrets = shard_urls(&["redis://redis-a:6380", "redis://redis-b"]);
+    let shards = shards_from_config(&config, &secrets).unwrap();
+    assert!(matches!(shards[0].target, RedisTarget::Standalone(_)));
+    assert!(matches!(shards[1].target, RedisTarget::Sentinel { .. }));
+    assert_eq!(shards[0].endpoint(), "redis-a:6380");
+    assert_eq!(shards[1].endpoint(), "sentinel:master-1");
+}
+
+#[test]
+fn a_shards_pool_size_reaches_only_that_shard() {
+    let mut config = RedisConfig {
+        pool_size: 4,
+        ..sharded_config(3)
+    };
+    config.endpoints[1].pool_size = Some(9);
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b", "redis://redis-c"]);
+    let shards = shards_from_config(&config, &secrets).unwrap();
+    assert_eq!(
+        shards
+            .iter()
+            .map(|shard| shard.pool_size.get())
+            .collect::<Vec<_>>(),
+        [4, 9, 4]
+    );
+}
+
+#[test]
+fn a_shards_zero_pool_size_is_refused_naming_the_shard() {
+    let mut config = sharded_config(2);
+    config.endpoints[1].pool_size = Some(0);
     let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
     assert_eq!(
         shards_from_config(&config, &secrets).unwrap_err(),
-        SettingsError::ShardsWithSentinel
+        SettingsError::Shard {
+            index: 1,
+            source: Box::new(SettingsError::ZeroPoolSize)
+        }
     );
+}
+
+#[test]
+fn a_shards_tls_secures_only_that_shard() {
+    let mut config = sharded_config(2);
+    config.endpoints[1].tls = Some(BackendTlsConfig {
+        enabled: true,
+        insecure_skip_verify: true,
+        ..BackendTlsConfig::default()
+    });
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
+    let shards = shards_from_config(&config, &secrets).unwrap();
+    assert_eq!(shards[0].transport(), Transport::Plaintext);
+    assert_eq!(shards[1].transport(), Transport::Tls(ServerCheck::Skip));
+}
+
+#[test]
+fn a_shard_without_tls_of_its_own_takes_the_tls_of_the_section() {
+    let mut config = tls_enabled(sharded_config(2));
+    config.endpoints[1].tls = Some(BackendTlsConfig::default());
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
+    let shards = shards_from_config(&config, &secrets).unwrap();
+    assert_eq!(shards[0].transport(), Transport::Tls(ServerCheck::Verify));
+    assert_eq!(shards[1].transport(), Transport::Plaintext);
+}
+
+#[test]
+fn the_command_timeout_and_key_prefix_are_the_sections_on_every_shard() {
+    let mut config = RedisConfig {
+        command_timeout: ConfigDuration::from_secs(3),
+        key_prefix: KeyPrefix::new("shared:").unwrap(),
+        ..sharded_config(2)
+    };
+    config.endpoints[0].pool_size = Some(2);
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
+    let shards = shards_from_config(&config, &secrets).unwrap();
+    for shard in &shards {
+        assert_eq!(shard.command_timeout, Duration::from_secs(3));
+        assert_eq!(shard.key_prefix, KeyPrefix::new("shared:").unwrap());
+    }
+}
+
+#[test]
+fn a_sentinel_password_of_a_shard_is_read_from_that_shard_only() {
+    let mut config = sharded_config(2);
+    let mut sentinel = sentinel_of("master-0");
+    sentinel.password = Some(SecretRef::Env("SENTINEL_PASSWORD_0".to_owned()));
+    config.endpoints[0] = RedisEndpoint {
+        mode: Some(RedisMode::Sentinel),
+        sentinel: Some(sentinel),
+        ..config.endpoints[0].clone()
+    };
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
+    let error = shards_from_config(&config, &secrets).unwrap_err();
+    let SettingsError::Shard { index: 0, source } = &error else {
+        panic!("expected shard 0 to be named, got {error:?}");
+    };
+    assert!(matches!(**source, SettingsError::SentinelPassword(_)));
 }
 
 #[test]

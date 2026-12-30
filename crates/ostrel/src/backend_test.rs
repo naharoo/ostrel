@@ -7,7 +7,8 @@ use std::time::Duration;
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_postgres::{CertificateProblem, ConnectError as PostgresConnectError};
 use ostrel_config::{
-    BackendConfig, BackendKind, ClusterConfig, PostgresConfig, SecretRef, SecretSource,
+    BackendConfig, BackendKind, ClusterConfig, PostgresConfig, RedisEndpoint, SecretRef,
+    SecretSource,
 };
 use ostrel_values::Ts;
 
@@ -821,7 +822,7 @@ fn a_postgres_whose_schema_is_not_an_identifier_is_refused() {
 fn sharded_redis(count: usize) -> RedisConfig {
     RedisConfig {
         endpoints: (0..count)
-            .map(|n| SecretRef::Env(format!("OSTREL_REDIS_SHARD_{n}")))
+            .map(|n| RedisEndpoint::new(SecretRef::Env(format!("OSTREL_REDIS_SHARD_{n}"))))
             .collect(),
         ..redis_config()
     }

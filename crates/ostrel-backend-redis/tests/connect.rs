@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, LayoutCheckError, check_layout};
 use ostrel_backend_redis::{CertificateProblem, ConnectError, RedisBackend, RedisSettings};
 use ostrel_config::{
-    BackendClientCertConfig, BackendTlsConfig, ConfigDuration, KeyPrefix, RedisConfig, RedisMode,
-    SecretRef, SecretSource, SentinelConfig,
+    BackendClientCertConfig, BackendTlsConfig, ConfigDuration, KeyPrefix, RedisConfig,
+    RedisEndpoint, RedisMode, SecretRef, SecretSource, SentinelConfig,
 };
 use rcgen::date_time_ymd;
 use support::{Issued, Pki, Server, certificate_for};
@@ -26,7 +26,9 @@ const MASTER_NAME: &str = "ostrel-primary";
 
 fn config() -> RedisConfig {
     RedisConfig {
-        endpoints: vec![SecretRef::Env("OSTREL_REDIS_URL".to_owned())],
+        endpoints: vec![RedisEndpoint::new(SecretRef::Env(
+            "OSTREL_REDIS_URL".to_owned(),
+        ))],
         mode: RedisMode::Standalone,
         sentinel: None,
         tls: BackendTlsConfig::default(),

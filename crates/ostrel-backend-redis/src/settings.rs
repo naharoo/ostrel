@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::Retention;
 use ostrel_config::{
-    HostPort, RedisConfig, RedisMode, SecretRef, SecretResolutionError, SecretSource,
+    HostPort, RedisConfig, RedisEndpoint, RedisMode, SecretResolutionError, SecretSource,
     SentinelConfig,
 };
 use redis::io::tcp::{TcpSettings, socket2::TcpKeepalive};
@@ -106,10 +106,6 @@ pub enum SettingsError {
         source: Box<SettingsError>,
     },
     #[error(
-        "backend.redis.mode sentinel names one primary and cannot serve several backend.redis.shards"
-    )]
-    ShardsWithSentinel,
-    #[error(
         "backend.redis names {count} endpoints where one server is served; open them as shards"
     )]
     SeveralShards { count: usize },
@@ -176,8 +172,10 @@ impl RedisSettings {
         }
     }
 
-    /// The settings of each shard of the `backend.redis` config section, in the order of its endpoints; the other
-    /// options are shared. One endpoint gives what [`RedisSettings::from_config`] gives.
+    /// The settings of each shard of the `backend.redis` config section, in the order of its endpoints. A shard
+    /// connects with its own address, mode, Sentinel, TLS and pool size where it sets them; the key prefix, the
+    /// command timeout and the pub/sub connections are the section's on every shard. One endpoint gives what
+    /// [`RedisSettings::from_config`] gives.
     pub fn shards_from_config(
         config: &RedisConfig,
         secrets: &SecretSource<'_>,
@@ -186,9 +184,6 @@ impl RedisSettings {
         match endpoints {
             [] => return Err(SettingsError::NoShards),
             [_] => return Self::from_config(config, secrets).map(|settings| vec![settings]),
-            _ if config.mode == RedisMode::Sentinel => {
-                return Err(SettingsError::ShardsWithSentinel);
-            }
             _ => {}
         }
         let mut shards: Vec<Self> = Vec::with_capacity(endpoints.len());
@@ -231,13 +226,14 @@ impl RedisSettings {
 
     fn for_endpoint(
         config: &RedisConfig,
-        endpoint: &SecretRef,
+        endpoint: &RedisEndpoint,
         secrets: &SecretSource<'_>,
     ) -> Result<Self, SettingsError> {
-        let tls = RedisTls::from_config(&config.tls, secrets)?;
-        let url = endpoint.resolve(secrets).map_err(SettingsError::Url)?;
+        let options = config.options_of(endpoint);
+        let tls = RedisTls::from_config(options.tls, secrets)?;
+        let url = endpoint.url.resolve(secrets).map_err(SettingsError::Url)?;
         let url = String::from_utf8_lossy(url.expose());
-        let target = match (config.mode, &config.sentinel) {
+        let target = match (options.mode, options.sentinel) {
             (RedisMode::Standalone, None) => RedisTarget::standalone_over(&url, tls.as_ref())?,
             (RedisMode::Sentinel, Some(sentinel)) => {
                 sentinel_target(sentinel, &url, secrets, tls.as_ref())?
@@ -250,7 +246,7 @@ impl RedisSettings {
         Ok(Self::new(
             target,
             config.key_prefix.clone(),
-            NonZeroU32::new(config.pool_size).ok_or(SettingsError::ZeroPoolSize)?,
+            NonZeroU32::new(options.pool_size).ok_or(SettingsError::ZeroPoolSize)?,
             config.command_timeout.into(),
         )?
         .with_pubsub_connections(pubsub_connections))
