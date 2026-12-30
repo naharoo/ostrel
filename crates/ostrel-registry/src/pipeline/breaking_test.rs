@@ -39,7 +39,7 @@ async fn an_op_with_a_live_registration_is_in_use() {
 async fn an_op_is_never_found_not_in_use_when_the_listing_of_its_calls_fails() {
     let backend = FakeBackend::new();
     backend.add_call(&op(CANCEL), CallState::Running);
-    backend.fail_calls();
+    backend.fail_calls(1);
 
     let refused = ops_in_use(&backend, &[op(CANCEL)]).await;
 

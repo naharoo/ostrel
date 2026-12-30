@@ -108,7 +108,7 @@ mod answers {
         .unwrap();
 
         assert_eq!(all.fetched.len(), 2);
-        assert!(all.unanswered.is_empty());
+        assert_eq!(all.unanswered.len(), 0);
     }
 
     #[test]

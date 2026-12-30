@@ -179,7 +179,7 @@ mod calls_shown {
 
         assert!(matches!(shown, CallsShown::Complete(_)), "{shown:?}");
         assert_eq!(shown.shown().items.len(), 2);
-        assert!(shown.unanswered().is_empty());
+        assert_eq!(shown.unanswered().len(), 0);
     }
 
     #[tokio::test]
@@ -267,14 +267,14 @@ mod calls_shown {
             .await
             .unwrap();
 
-        assert!(first.unanswered().is_empty());
+        assert_eq!(first.unanswered().len(), 0);
         assert_eq!(ids(&first), all[..2].to_vec());
         assert_eq!(second.unanswered(), [ShardIndex::new(3)]);
         assert!(
             ids(&second).iter().all(|id| all.contains(id)) && ids(&second).len() <= 2,
             "{second:?}"
         );
-        assert!(restarted.unanswered().is_empty());
+        assert_eq!(restarted.unanswered().len(), 0);
         assert_eq!(ids(&restarted), all);
     }
 }

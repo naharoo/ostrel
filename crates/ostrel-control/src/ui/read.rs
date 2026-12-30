@@ -239,35 +239,10 @@ fn segment(request: &Request, prefix: &str) -> Option<String> {
 
 const PAGE_LIMIT: u32 = 50;
 
-pub(super) async fn overview(state: UiState, request: Request) -> Response {
-    let signed = match state.require(&request, ControlRole::Viewer, "Overview") {
-        Ok(signed) => signed,
-        Err(response) => return response,
-    };
-    let via = state.via(&request);
-    let chrome = state.chrome(&signed, &via).await;
-    let calls = state
-        .get(
-            &signed,
-            &via,
-            "/api/v1/calls?state=NON_TERMINAL&limit=8&partial=allow",
-        )
-        .await;
-    let nodes = state.get(&signed, &via, "/api/v1/nodes?limit=100").await;
-    let shards = state.get(&signed, &via, "/api/v1/shards").await;
-    let (calls_unread, nodes_unread, shards_unread) =
-        (unread(&calls), unread(&nodes), unread(&shards));
-    let (calls, nodes, shards) = (calls.j(), nodes.j(), shards.j());
-    let calls_incomplete = unanswered(&calls);
-    let groups = groups_of(&chrome.counts);
+/// The entries of Needs attention for the reads that failed and for each shard that did not answer.
+fn unread_attention(unread: [(&str, &String); 5], shards: &J) -> Vec<Attention> {
     let mut attention = Vec::new();
-    for (subject, why) in [
-        ("Counts", &chrome.counts_unread),
-        ("Ops", &chrome.ops_unread),
-        ("Calls", &calls_unread),
-        ("Nodes", &nodes_unread),
-        ("Shards", &shards_unread),
-    ] {
+    for (subject, why) in unread {
         if !why.is_empty() {
             attention.push(Attention {
                 tone: "bad",
@@ -295,6 +270,40 @@ pub(super) async fn overview(state: UiState, request: Request) -> Response {
             ),
         });
     }
+    attention
+}
+
+pub(super) async fn overview(state: UiState, request: Request) -> Response {
+    let signed = match state.require(&request, ControlRole::Viewer, "Overview") {
+        Ok(signed) => signed,
+        Err(response) => return response,
+    };
+    let via = state.via(&request);
+    let chrome = state.chrome(&signed, &via).await;
+    let calls = state
+        .get(
+            &signed,
+            &via,
+            "/api/v1/calls?state=NON_TERMINAL&limit=8&partial=allow",
+        )
+        .await;
+    let nodes = state.get(&signed, &via, "/api/v1/nodes?limit=100").await;
+    let shards = state.get(&signed, &via, "/api/v1/shards").await;
+    let (calls_unread, nodes_unread, shards_unread) =
+        (unread(&calls), unread(&nodes), unread(&shards));
+    let (calls, nodes, shards) = (calls.j(), nodes.j(), shards.j());
+    let calls_incomplete = unanswered(&calls);
+    let groups = groups_of(&chrome.counts);
+    let mut attention = unread_attention(
+        [
+            ("Counts", &chrome.counts_unread),
+            ("Ops", &chrome.ops_unread),
+            ("Calls", &calls_unread),
+            ("Nodes", &nodes_unread),
+            ("Shards", &shards_unread),
+        ],
+        &shards,
+    );
     for group in groups.iter().filter(|g| g.free == 0 && g.registrations > 0) {
         attention.push(Attention {
             tone: "bad",

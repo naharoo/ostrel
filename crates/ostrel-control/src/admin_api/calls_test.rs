@@ -440,7 +440,7 @@ mod partial {
         assert_eq!(status, StatusCode::OK);
         assert!(body.get("incompleteShards").is_none(), "{body}");
         assert_eq!(whole.received().len(), 1);
-        assert!(shown.received().is_empty());
+        assert_eq!(shown.received().len(), 0);
     }
 
     #[tokio::test]
@@ -473,7 +473,7 @@ mod partial {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["incompleteShards"], json!([1, 3]));
         assert_eq!(body["items"].as_array().unwrap().len(), 1);
-        assert!(whole.received().is_empty());
+        assert_eq!(whole.received().len(), 0);
         assert_eq!(shown.received().len(), 1);
     }
 

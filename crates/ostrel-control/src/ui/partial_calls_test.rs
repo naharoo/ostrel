@@ -39,7 +39,10 @@ async fn the_calls_page_shows_the_calls_found_and_says_the_list_is_incomplete() 
         page.body
     );
     assert!(page.body.contains("callout-warn"), "{}", page.body);
-    assert!(page.body.contains(&CALL[..10]), "the calls found are shown");
+    assert!(
+        page.body.contains(CALL.split_at(10).0),
+        "the calls found are shown"
+    );
 }
 
 #[tokio::test]

@@ -13,7 +13,7 @@ use ostrel_core::membership_listing::NodesAt;
 use super::pages_test::{everything, paged};
 use super::test_support::*;
 use crate::admin_api::test_support::{failing_while, scripted_read, unreachable_writes};
-use crate::admin_api::{AdminReads, OpView, Read, ReadError};
+use crate::admin_api::{AdminReads, OpView, Read};
 
 /// A switch a test flips to make a read fail and answer again.
 #[derive(Clone)]
@@ -26,10 +26,6 @@ impl Down {
 
     fn set(&self, down: bool) {
         self.0.store(down, Ordering::SeqCst);
-    }
-
-    fn is_set(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
     }
 }
 

@@ -49,8 +49,8 @@ fn row<'a>(panel: &'a str, endpoint: &str) -> &'a str {
         .split_once(endpoint)
         .unwrap_or_else(|| panic!("{endpoint}: {panel}"));
     let start = before.rfind("<tr>").unwrap();
-    let end = panel[start..].find("</tr>").unwrap();
-    &panel[start..start + end]
+    let (_, from_row) = panel.split_at(start);
+    from_row.split_once("</tr>").unwrap().0
 }
 
 #[tokio::test]
