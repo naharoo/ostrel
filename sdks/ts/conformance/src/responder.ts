@@ -4,7 +4,6 @@ import {
   type Cancelled,
   type Ctx,
   type Identity,
-  type Log,
 } from '@naharoo/ostrel-sdk';
 import {
   rawHandlers,
@@ -18,19 +17,10 @@ import {
 } from '@naharoo/ostrel-sdk/raw';
 
 import { CONTENT_HASH, DESCRIPTOR_SET } from './contract.js';
+import { DeprecationWarnings } from './deprecation.js';
 import type { Json } from './driver.js';
 
 const SECRET = 'the secret the handler knew';
-
-/**
- * Everything the responder has to say, on standard error, where the runner reads it and repeats it in the message
- * of a step that waited in vain. Standard output carries the protocol and nothing else.
- */
-const toStandardError: Log = {
-  write(level, message) {
-    process.stderr.write(`${level}: ${message}\n`);
-  },
-};
 
 const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text);
@@ -333,14 +323,20 @@ interface Running {
 /** The responders a driver started, which the commands `serve`, `ready`, `shutdown`, `served`, `release` and `reports` drive. */
 export class Responders {
   readonly #observed = new Observed();
+  readonly #log = new DeprecationWarnings();
   readonly #running = new Map<string, Running>();
+
+  /** How many warnings the SDK logged that say the node serves its release as deprecated. */
+  deprecationWarnings(): number {
+    return this.#log.count;
+  }
 
   serve(client: RawClient, name: string, registrations: readonly Registration[]): void {
     const [first, ...others] = registrations;
     if (first === undefined) {
       throw new Error('a responder serves at least one registration');
     }
-    let serve = client.serve(this.#handlers(first.ops)).logTo(toStandardError);
+    let serve = client.serve(this.#handlers(first.ops)).logTo(this.#log);
     serve = settings(serve, first);
     for (const other of others) {
       serve = settings(serve.andServe(this.#handlers(other.ops)), other);
