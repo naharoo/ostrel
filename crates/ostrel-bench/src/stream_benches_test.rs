@@ -26,7 +26,7 @@ fn a_stream_on_redis_that_was_not_counted_says_only_that() {
 }
 
 #[test]
-fn the_round_trips_of_a_row_are_spread_over_channels_that_each_end_inside_the_call_deadline() {
+fn the_round_trips_of_a_row_are_split_over_channels_that_each_carry_at_least_one_trip_and_at_most_the_most_a_channel_takes() {
     let per_channel = super::trips_per_channel();
 
     assert_eq!(per_channel.iter().sum::<usize>(), super::BEHIND_SAMPLES);
