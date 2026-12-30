@@ -447,3 +447,110 @@ async fn a_credit_given_back_once_the_credits_stopped_is_not_told() {
 
     assert!(!given_back(&credits));
 }
+
+fn refused(no_seat: u64, no_room: u64, no_credit: u64) -> SeatRefusals {
+    SeatRefusals {
+        no_seat,
+        no_room,
+        no_credit,
+    }
+}
+
+#[tokio::test]
+async fn a_reservation_that_found_a_seat_counts_no_refusal() {
+    let seats = LocalSeats::new();
+    let (sender, _deliveries) = mpsc::channel(4);
+    let _enrolment = seats.enrol(terms(RegId::generate(), "s-1", "eu", &[CREATE]), sender);
+
+    let seat = seats.reserve(&op(CREATE), &group("eu"));
+
+    assert!(seat.is_some());
+    assert_eq!(seats.refusals(), refused(0, 0, 0));
+}
+
+#[tokio::test]
+async fn a_refusal_for_want_of_a_seat_of_the_op_and_group_is_counted_as_no_seat() {
+    let seats = LocalSeats::new();
+    assert_eq!(picked(&seats, CREATE, "eu"), None, "nothing is enrolled");
+    let (sender, _deliveries) = mpsc::channel(4);
+    let _enrolment = seats.enrol(terms(RegId::generate(), "s-1", "eu", &[CREATE]), sender);
+    assert_eq!(picked(&seats, CANCEL, "eu"), None, "another op");
+    assert_eq!(picked(&seats, CREATE, "us"), None, "another group");
+
+    assert_eq!(seats.refusals(), refused(3, 0, 0));
+}
+
+#[tokio::test]
+async fn a_refusal_where_every_seat_is_full_or_closed_is_counted_as_no_room() {
+    let seats = LocalSeats::new();
+    let [full, closed, _] = three_ids_in_order();
+    let (full_sender, _full_deliveries) = mpsc::channel(1);
+    let (closed_sender, closed_deliveries) = mpsc::channel(4);
+    let _full = seats.enrol(terms(full, "s-1", "eu", &[CREATE]), full_sender);
+    let _closed = seats.enrol(terms(closed, "s-1", "eu", &[CREATE]), closed_sender);
+    drop(closed_deliveries);
+    let held = seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("the full seat has room for one");
+
+    assert_eq!(picked(&seats, CREATE, "eu"), None);
+
+    assert_eq!(seats.refusals(), refused(0, 1, 0));
+    drop(held);
+}
+
+#[tokio::test]
+async fn a_refusal_where_a_seat_has_room_and_its_registration_no_credit_is_counted_as_no_credit() {
+    let seats = LocalSeats::new();
+    let (sender, _deliveries) = mpsc::channel(4);
+    let _spent = seats.enrol(
+        terms_granted(RegId::generate(), &UnpromisedCredits::granted(0)),
+        sender,
+    );
+
+    assert_eq!(picked(&seats, CREATE, "eu"), None);
+
+    assert_eq!(seats.refusals(), refused(0, 0, 1));
+}
+
+#[tokio::test]
+async fn a_refusal_is_one_reason_and_the_credit_wins_over_a_full_seat_beside_it() {
+    let seats = LocalSeats::new();
+    let [full, spent, _] = three_ids_in_order();
+    let (full_sender, _full_deliveries) = mpsc::channel(1);
+    let (spent_sender, _spent_deliveries) = mpsc::channel(4);
+    let _full = seats.enrol(terms(full, "s-1", "eu", &[CREATE]), full_sender);
+    let _spent = seats.enrol(
+        terms_granted(spent, &UnpromisedCredits::granted(0)),
+        spent_sender,
+    );
+    let held = seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("the full seat has room for one");
+    drop(held);
+    let _filled = seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("the room is back");
+
+    assert_eq!(picked(&seats, CREATE, "eu"), None);
+
+    assert_eq!(seats.refusals(), refused(0, 0, 1));
+}
+
+#[tokio::test]
+async fn refusals_add_up_across_reservations() {
+    let seats = LocalSeats::new();
+    for _ in 0..4 {
+        assert_eq!(picked(&seats, CREATE, "eu"), None);
+    }
+    let (sender, _deliveries) = mpsc::channel(4);
+    let _spent = seats.enrol(
+        terms_granted(RegId::generate(), &UnpromisedCredits::granted(0)),
+        sender,
+    );
+    for _ in 0..2 {
+        assert_eq!(picked(&seats, CREATE, "eu"), None);
+    }
+
+    assert_eq!(seats.refusals(), refused(4, 0, 2));
+}
