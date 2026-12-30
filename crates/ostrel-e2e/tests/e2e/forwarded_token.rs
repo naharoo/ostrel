@@ -86,7 +86,10 @@ async fn forwarded_and_ended_by(
 /// The mutation that fails both: the step that ends a call leaves the token field in its record.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_forwarded_token_is_gone_from_the_backend_once_the_call_completes() -> Test {
-    let code = forwarded_and_ended_by(|attempt| pass_result(attempt, "v-1")).await?;
+    let code = Box::pin(forwarded_and_ended_by(|attempt| {
+        pass_result(attempt, "v-1")
+    }))
+    .await?;
 
     assert_eq!(code, WireCode::Ok);
     Ok(())
@@ -94,7 +97,7 @@ async fn a_forwarded_token_is_gone_from_the_backend_once_the_call_completes() ->
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_forwarded_token_is_gone_from_the_backend_once_the_call_fails() -> Test {
-    let code = forwarded_and_ended_by(failure_result).await?;
+    let code = Box::pin(forwarded_and_ended_by(failure_result)).await?;
 
     assert_ne!(code, WireCode::Ok, "the call ended in failure");
     Ok(())
