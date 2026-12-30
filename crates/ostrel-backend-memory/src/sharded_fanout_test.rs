@@ -236,6 +236,132 @@ mod calls_shown {
     }
 
     #[tokio::test]
+    async fn a_shard_that_was_down_for_an_earlier_page_is_still_named_after_it_is_back() {
+        let rig = gated();
+        for _ in 0..3 {
+            admit_in(&rig, 0).await;
+            admit_in(&rig, 2).await;
+        }
+        admit_in(&rig, 1).await;
+        down(&rig, 1);
+
+        let first = rig
+            .router
+            .calls_shown(CallFilter::default(), page_of(2, None))
+            .await
+            .unwrap();
+        up(&rig, 1);
+        let second = rig
+            .router
+            .calls_shown(
+                CallFilter::default(),
+                page_of(2, first.shown().next.clone()),
+            )
+            .await
+            .unwrap();
+        let restarted = rig
+            .router
+            .calls_shown(CallFilter::default(), page_of(2, None))
+            .await
+            .unwrap();
+
+        assert_eq!(first.unanswered(), [ShardIndex::new(1)]);
+        assert_eq!(
+            second.unanswered(),
+            [ShardIndex::new(1)],
+            "the calls of shard 1 that sort before this page are missing from the listing"
+        );
+        assert_eq!(restarted.unanswered().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_shards_that_did_not_answer_an_earlier_page_and_this_one_are_named_together() {
+        let rig = gated();
+        for _ in 0..3 {
+            admit_in(&rig, 0).await;
+            admit_in(&rig, 2).await;
+        }
+        admit_in(&rig, 1).await;
+        admit_in(&rig, 3).await;
+        down(&rig, 1);
+        let first = rig
+            .router
+            .calls_shown(CallFilter::default(), page_of(2, None))
+            .await
+            .unwrap();
+        up(&rig, 1);
+        down(&rig, 3);
+
+        let second = rig
+            .router
+            .calls_shown(
+                CallFilter::default(),
+                page_of(2, first.shown().next.clone()),
+            )
+            .await
+            .unwrap();
+        up(&rig, 3);
+        let third = rig
+            .router
+            .calls_shown(
+                CallFilter::default(),
+                page_of(2, second.shown().next.clone()),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            second.unanswered(),
+            [ShardIndex::new(1), ShardIndex::new(3)]
+        );
+        assert_eq!(third.unanswered(), [ShardIndex::new(1), ShardIndex::new(3)]);
+    }
+
+    #[tokio::test]
+    async fn a_cursor_that_names_a_shard_the_deployment_does_not_have_is_refused() {
+        let rig = gated();
+        admit_in(&rig, 0).await;
+
+        let refused = rig
+            .router
+            .calls_shown(
+                CallFilter::default(),
+                page_of(
+                    2,
+                    Some(Cursor::try_from("c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01+9").unwrap()),
+                ),
+            )
+            .await;
+
+        assert!(
+            matches!(refused, Err(BackendError::Invalid { .. })),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cursor_whose_shard_list_is_not_numbers_is_refused() {
+        let rig = gated();
+        admit_in(&rig, 0).await;
+
+        let refused = rig
+            .router
+            .calls_shown(
+                CallFilter::default(),
+                page_of(
+                    2,
+                    Some(Cursor::try_from("c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01+x").unwrap()),
+                ),
+            )
+            .await;
+
+        assert!(
+            matches!(refused, Err(BackendError::Invalid { .. })),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn paging_across_a_shard_going_down_and_coming_back_names_it_only_while_it_is_down() {
         let rig = gated();
         let mut all = vec![
