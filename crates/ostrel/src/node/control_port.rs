@@ -450,7 +450,10 @@ fn write_failure(error: &BackendError, what: &str) -> WriteError {
 fn deletion_failure(error: &BackendError) -> WriteError {
     match error {
         BackendError::Invalid { detail } => WriteError::Invalid(detail.clone()),
-        other => write_failure(other, "the deletion"),
+        BackendError::NotExecuted { .. }
+        | BackendError::Ambiguous { .. }
+        | BackendError::Conflict { .. }
+        | BackendError::Internal { .. } => write_failure(error, "the deletion"),
     }
 }
 
