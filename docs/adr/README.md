@@ -966,7 +966,7 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [1504](1504-the-times-of-a-call-are-stamped-by-the-shard-that-stores-it-from-a-duration.md) | The times of a call are stamped by the shard that stores it, from a duration | Accepted |
 | [1505](1505-a-sharded-backend-routes-each-operation-by-the-slot-of-its-call-or-fans-out-or-asks-the-home-shard.md) | A sharded Backend routes each operation by the slot of its call, fans it out, or asks the home shard | Accepted |
 | [1506](1506-a-claim-visits-the-shards-in-rotation-from-a-start-shard-of-its-claim-id-and-hands-out-tagged-ids.md) | A claim visits the shards in rotation from a start shard of its claim id and hands out tagged ids | Accepted |
-| [1507](1507-limits-and-quotas-are-counted-per-shard-until-the-reservation-protocol.md) | Limits and quotas are counted per shard until the reservation protocol | Accepted |
+| [1507](1507-limits-and-quotas-are-counted-per-shard-until-the-reservation-protocol.md) | Limits and quotas are counted per shard until the reservation protocol | Accepted. Amended by [1577](1577-a-test-of-the-catalogue-sets-the-clock-of-the-shard-that-holds-its-call-and-the-node-keeps-the-clock-of-the-home-shard-until-m15.md) |
 | [1508](1508-a-quota-reservation-is-held-for-a-lease-and-taken-by-the-admission-it-was-made-for.md) | A quota reservation is held for a lease and taken by the admission it was made for | Accepted |
 | [1509](1509-the-shardable-backend-trait-is-what-a-shard-adds-to-a-backend.md) | The ShardableBackend trait is what a shard adds to a Backend | Accepted |
 | [1510](1510-credits-are-kept-on-one-shard-and-taken-before-a-claim-starts.md) | Credits are kept on one shard and taken before a claim starts | Accepted |

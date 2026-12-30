@@ -1,6 +1,6 @@
 # 1577. A test of the catalogue sets the clock of the shard that holds its call, and the node keeps the clock of the home shard until M15
 
-- Status: Accepted
+- Status: Accepted. Amends [1515](1515-the-catalogue-runs-on-shards-whose-clocks-are-apart-with-the-keyed-calls-listed-as-deferred.md)
 - Date: 2026-12-31
 
 ## Context
@@ -16,7 +16,9 @@ ADR 1515 gives the time rule: a time is stamped on the shard that stores it, or 
 - `shard_time_at(test_time)`: the time the call's shard reads when the clock the tests move reads `test_time`; for a time the test read from the clock and compares with a time the shard stamped (the end of a completion, the moment of a cancel);
 - `test_time_at(shard_time)`: the time to which the clock the tests move is set so that the call's shard reads `shard_time`; for every time a test derives from the call's own times (its deadline, the end of its record's window, a retry time) and wants the shard to read.
 
-Both are the identity for a call whose shard reads the clock the tests move, so a factory whose shards read one clock behaves as before, and no other test changes. The eleven tests, and the helpers they share (`timed_out_for_retry`, the moves a call reports), take every expected time from `admitted_at()` of the call and every clock they set from `test_time_at`. What the tests assert about behaviour is unchanged. A time sent to the Backend is, as before, derived from a time the shard of the call returned; a time read from the clock the tests move is never compared with one the shard stamped without going through the two functions.
+Both are the identity for a call whose shard reads the clock the tests move, so on a factory whose shards read one clock every test behaves as before. On the shards-apart run the conversion reaches further than the eleven: the tests and helpers that share `timed_out_for_retry`, `Standing` and the stop helpers (f97, f162, f299, f300, f302, f303, f308) now set their clocks through it too. Before, their "at the deadline instant" cases set the clock to a time of the shard of the call, which that shard read 1 200 s later: they passed without testing the instant, and are now exact. The same held for f49 (the deadline of a stopped call, set on the clock the tests move), the unclaimed-queue expiry and deadline cases of f138 (a queue expiry sent 1 195 s in the past of the shard) and f196 (a retry and a wait time sent 1 140 s in the past of the shard, so the call was never held in the future): each is converted, and now holds the call at the time it names. f79 and f143 mix nothing: they set the clock the tests move to a time of that clock, which the shard reads shifted by its offset, and send no absolute, so they stay as they were.
+
+What the tests assert about behaviour is unchanged. The rule is: a time **sent to a shard**, or **compared with a time a shard stamped**, is derived from a time that shard returned and, when it is also set on the clock the tests move, goes through `test_time_at`. A time of the clock the tests move that is only ever set on it and read back through that clock needs no conversion.
 
 **The deferred list leaves.** The `deferred` method of the factory, the check that its entries name tests of the catalogue, and the entries are removed: nothing else uses them, and a catalogue test that cannot run on a vehicle must not be able to count as run.
 
@@ -26,6 +28,6 @@ The guardrail held: none of the eleven needed a shard to decide a transition off
 
 ## Consequences
 
-The full catalogue, with no entry deferred, is green on four shards whose clocks are 600 s apart. A new keyed-call test sets clocks through `test_time_at` and expects times through `admitted_at()`, or it fails on the shards-apart run. The per-shard clock offset in the node remains deferred, now alone under its issue.
+The full catalogue, with no entry deferred, is green on four shards whose clocks are 600 s apart. A new keyed-call test that sends a time to a shard, or compares one with a time a shard stamped, goes through `admitted_at()` and `test_time_at`; the shards-apart run shifts shards forward only, so a test that forgets passes when it asserts "at or after" without testing the instant, and the rule is kept by review as well as by the run. The per-shard clock offset in the node remains deferred, now alone under its issue.
 
-ADR 1515's list is superseded by this decision: its consequences line, "the factory that closes the eleven removes the list", is done.
+ADR 1515's list is superseded by this decision: its consequences line, "the factory that closes the eleven removes the list", is done. ADR 1507 describes a list of the same kind for tests of calls with a key under a limit; no list of that kind exists since the reservation protocol, and its text is corrected.

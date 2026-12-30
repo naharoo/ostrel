@@ -16,9 +16,9 @@ use sha2::{Digest as _, Sha256};
 
 use super::conformance_start;
 use crate::types::{
-    BranchTarget, ClaimId, ClaimRequest, Cursor, DispatchSpec, Expired, ExpiryKind, ExpirySubject,
-    LocalClaim, NewCall, Next, NodeInfo, Page, Registration, ReportId, ReportedProgress,
-    RevisionNumber, RevisionWrite, Seq, SessionId, SpanId, Target,
+    Admission, BranchTarget, ClaimId, ClaimRequest, Cursor, DispatchSpec, Expired, ExpiryKind,
+    ExpirySubject, LocalClaim, NewCall, Next, NodeInfo, Page, Registration, ReportId,
+    ReportedProgress, RevisionNumber, RevisionWrite, Seq, SessionId, SpanId, Target,
 };
 
 /// The lease every sample registration asks for.
@@ -158,7 +158,7 @@ pub(crate) fn new_call(op: &OpId, admitted_at: Ts) -> NewCall {
     intended_admissions()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(call_id, Admission::made_for(admitted_at));
+        .insert(call_id, IntendedAdmission::made_for(admitted_at));
     NewCall {
         call_id,
         op: op.clone(),
@@ -378,12 +378,12 @@ mod samples_test;
 /// The time a sample call was made for, which its test sets the test clock to before it admits the call, and the
 /// time its admission answered, which is the shard's own and equals the first on a shard that reads the test clock.
 #[derive(Clone, Copy)]
-struct Admission {
+struct IntendedAdmission {
     made_for: Ts,
     admitted_at: Ts,
 }
 
-impl Admission {
+impl IntendedAdmission {
     fn made_for(at: Ts) -> Self {
         Self {
             made_for: at,
@@ -397,13 +397,13 @@ impl Admission {
     }
 }
 
-/// The time each sample call is meant to be admitted at, which its test sets the clock to before it admits the
-/// call. Entries are only ever added, under the lock, for a call id `new_call` has just generated, so tests running
-/// in parallel never write or read an entry of another's call; the map is as long as the calls the process makes.
-fn intended_admissions() -> &'static std::sync::Mutex<std::collections::HashMap<CallId, Admission>>
-{
+/// What each sample call is meant to be admitted at and what its admission answered. Entries are only ever added,
+/// under the lock, for a call id `new_call` has just generated, so tests running in parallel never write or read an
+/// entry of another's call; the map is as long as the calls the process makes.
+fn intended_admissions()
+-> &'static std::sync::Mutex<std::collections::HashMap<CallId, IntendedAdmission>> {
     static INTENDED: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<CallId, Admission>>,
+        std::sync::Mutex<std::collections::HashMap<CallId, IntendedAdmission>>,
     > = std::sync::OnceLock::new();
     INTENDED.get_or_init(Default::default)
 }
@@ -420,21 +420,17 @@ pub(crate) fn admitted_at_stamp(call_id: CallId, admitted_at: Ts) {
     }
 }
 
-/// How far the shard that holds `call_id` reads ahead of the test clock, in microseconds; zero before its admission
-/// was answered.
 #[expect(
     clippy::panic,
-    reason = "a call no sample made has no shard offset, and a silent default would hide the misuse"
+    reason = "a call no sample made has no admission it was meant for, and a silent default would hide the misuse"
 )]
-fn shard_offset_micros(call_id: &CallId) -> i64 {
+fn intended_admission(call_id: &CallId) -> IntendedAdmission {
     intended_admissions()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(call_id)
-        .map_or_else(
-            || panic!("call {call_id} was not made by new_call"),
-            |known| known.shard_offset_micros(),
-        )
+        .copied()
+        .unwrap_or_else(|| panic!("call {call_id} was not made by new_call"))
 }
 
 /// What a test expects of a sample call from the time it was made for.
@@ -458,19 +454,8 @@ pub(crate) trait SampleDeadline {
 }
 
 impl SampleDeadline for NewCall {
-    #[expect(
-        clippy::panic,
-        reason = "a call no sample made has no time it was meant for, and a silent default would hide the misuse"
-    )]
     fn admitted_at(&self) -> Ts {
-        intended_admissions()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&self.call_id)
-            .map_or_else(
-                || panic!("call {} was not made by new_call", self.call_id),
-                |known| known.admitted_at,
-            )
+        intended_admission(&self.call_id).admitted_at
     }
 
     #[expect(
@@ -478,8 +463,10 @@ impl SampleDeadline for NewCall {
         reason = "a test time shifted by a shard offset stays a valid backend time"
     )]
     fn test_time_at(&self, shard_time: Ts) -> Ts {
-        Ts::try_from(shard_time.unix_micros() - shard_offset_micros(&self.call_id))
-            .expect("a test time is a valid backend time")
+        Ts::try_from(
+            shard_time.unix_micros() - intended_admission(&self.call_id).shard_offset_micros(),
+        )
+        .expect("a test time is a valid backend time")
     }
 
     #[expect(
@@ -487,8 +474,10 @@ impl SampleDeadline for NewCall {
         reason = "a test time shifted by a shard offset stays a valid backend time"
     )]
     fn shard_time_at(&self, test_time: Ts) -> Ts {
-        Ts::try_from(test_time.unix_micros() + shard_offset_micros(&self.call_id))
-            .expect("a test time is a valid backend time")
+        Ts::try_from(
+            test_time.unix_micros() + intended_admission(&self.call_id).shard_offset_micros(),
+        )
+        .expect("a test time is a valid backend time")
     }
 
     fn deadline(&self) -> Ts {
@@ -509,12 +498,7 @@ pub(crate) fn remade_in(
     mut call: NewCall,
     slot: ostrel_gateway_proto::identifiers::Slot,
 ) -> NewCall {
-    let known = intended_admissions()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&call.call_id)
-        .copied()
-        .unwrap_or_else(|| Admission::made_for(call.admitted_at()));
+    let known = intended_admission(&call.call_id);
     call.call_id = call.call_id.with_slot(slot);
     call.record.call_id = call.call_id.to_string();
     intended_admissions()
@@ -525,12 +509,8 @@ pub(crate) fn remade_in(
 }
 
 /// What `admit` answers for `call` made at `admitted_at`, the time of the step that admitted it.
-pub(crate) fn admission_of(
-    call: &NewCall,
-    made: crate::types::Made,
-    admitted_at: Ts,
-) -> crate::types::Admission {
-    crate::types::Admission::Admitted {
+pub(crate) fn admission_of(call: &NewCall, made: crate::types::Made, admitted_at: Ts) -> Admission {
+    Admission::Admitted {
         call_id: call.call_id,
         made,
         admitted_at,

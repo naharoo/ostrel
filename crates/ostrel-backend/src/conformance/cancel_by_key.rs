@@ -7,13 +7,13 @@ use std::time::Duration;
 use ostrel_gateway_proto::identifiers::{CallId, OpId};
 use ostrel_gateway_proto::ostrel::Dispatch;
 use ostrel_gateway_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
-use ostrel_values::{NodeId, Ts};
+use ostrel_values::NodeId;
 
 use super::dedup::{KEY, SCOPE, TERMS, concurrently, idempotent, in_flight, keyed_with, record};
 use super::event_stream::{assert_injector_discards, assert_silent, heartbeat};
 use super::events::next_event;
 use super::retrying::{
-    attempt_moved, call_of_moved, cancel_request, made_again_admitted_at, made_new,
+    attempt_moved, call_moved_admitted_at, cancel_request, made_again_admitted_at, made_new,
 };
 use super::samples::{
     branches_to, claim_request, dispatch_to, earlier, group, later, op, registration, session,
@@ -21,8 +21,8 @@ use super::samples::{
 use super::scenarios::{call_outcome, ok_result, queue, record_of, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    AttemptPhase, AttemptState, CallMove, CallSelector, CallState, CancelMark, CancelRequest,
-    CancelResult, Channel, CollectRule, DispatchSpec, Event, Made, Next, Target, Transition,
+    AttemptPhase, AttemptState, CallSelector, CallState, CancelMark, CancelRequest, CancelResult,
+    Channel, CollectRule, DispatchSpec, Event, Made, Next, Target, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -38,16 +38,6 @@ fn by_key(scope: &str, key: &str) -> CallSelector {
         scope: scope.to_owned(),
         key: key.to_owned(),
     }
-}
-
-/// A move of a call of [`create`] that the shard of its key admitted at `admitted_at`.
-fn call_moved(
-    admitted_at: Ts,
-    left: CallState,
-    entered: CallState,
-    outcome: Option<Outcome>,
-) -> CallMove {
-    call_of_moved(create(), admitted_at, left, entered, outcome)
 }
 
 fn sample_key() -> CallSelector {
@@ -89,7 +79,7 @@ async fn a_running_call_stops_as_by_its_id<F: BackendFactory>(
         CancelResult::Stopping {
             call_id: running.call_id(),
             moved: made_new(
-                call_moved(
+                call_moved_admitted_at(
                     call.admitted_at(),
                     CallState::Running,
                     CallState::Running,
@@ -183,7 +173,7 @@ async fn an_unclaimed_call_finishes_and_releases_its_record<F: BackendFactory>(
             call_id: call.call_id,
             outcome: outcome.clone(),
             moved: made_new(
-                call_moved(
+                call_moved_admitted_at(
                     call.admitted_at(),
                     CallState::Queued,
                     CallState::Completed,

@@ -583,7 +583,6 @@ async fn end<F: BackendFactory>(
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = idempotent(conformance_start(), "request-a");
-    let unclaimed_expiry = later(conformance_start(), Duration::from_secs(5));
     match ending {
         Ending::Result(result) => {
             let running = run(&fixture, call.clone()).await?;
@@ -606,10 +605,11 @@ async fn end<F: BackendFactory>(
         }
         Ending::QueueExpired(code) => {
             backend.admit(call.clone()).await?;
+            let unclaimed_expiry = later(call.admitted_at(), Duration::from_secs(5));
             backend
                 .dispatch(&call.call_id, dispatch_to(&group(GROUP), unclaimed_expiry))
                 .await?;
-            fixture.clock().set(unclaimed_expiry)?;
+            fixture.clock().set(call.test_time_at(unclaimed_expiry))?;
             backend
                 .resolve(Resolve {
                     reason: ResolveReason::QueueExpired {
@@ -635,7 +635,7 @@ async fn end<F: BackendFactory>(
         }
         Ending::Deadline => {
             backend.admit(call.clone()).await?;
-            fixture.clock().set(call.deadline())?;
+            fixture.clock().set(call.test_time_at(call.deadline()))?;
             backend
                 .resolve(Resolve {
                     reason: ResolveReason::Deadline,
@@ -750,7 +750,7 @@ async fn stopped_call<F: BackendFactory>(
     let running = run(&fixture, call.clone()).await?;
     match how {
         Stop::Deadline => {
-            fixture.clock().set(call.deadline())?;
+            fixture.clock().set(call.test_time_at(call.deadline()))?;
             backend
                 .resolve(Resolve {
                     reason: ResolveReason::Deadline,
@@ -843,7 +843,7 @@ pub async fn f49_the_deadline_of_a_running_call_keeps_the_dedup_record_in_flight
     let backend = fixture.backend();
     fixture
         .clock()
-        .set(later(call.deadline(), Duration::from_secs(60)))?;
+        .set(call.test_time_at(later(call.deadline(), Duration::from_secs(60))))?;
     backend
         .resolve(Resolve {
             reason: ResolveReason::AttemptLost,
@@ -1353,16 +1353,17 @@ async fn a_duplicate_of_a_held_call<F: BackendFactory>(
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = idempotent(conformance_start(), "request-a");
-    let until = later(conformance_start(), Duration::from_secs(60));
     match held {
         Held::Backoff => {
             let running = run(&fixture, call.clone()).await?;
+            let until = later(call.admitted_at(), Duration::from_secs(60));
             backend
                 .complete(&running.attempt(), app_error(true), Next::RetryAt(until))
                 .await?;
         }
         Held::Waiting => {
             backend.admit(call.clone()).await?;
+            let until = later(call.admitted_at(), Duration::from_secs(60));
             backend.wait_one(&call.call_id, until, None).await?;
         }
     }
