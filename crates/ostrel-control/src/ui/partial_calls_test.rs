@@ -128,3 +128,63 @@ async fn the_overview_says_its_calls_in_progress_are_incomplete_when_a_shard_did
         overview.body
     );
 }
+
+fn found_none(shards: &[u16]) -> AdminReads {
+    let unanswered: Vec<ShardIndex> = shards.iter().copied().map(ShardIndex::new).collect();
+    AdminReads {
+        calls_shown: scripted_read(move || {
+            Ok(CallsShown::Partial {
+                shown: paged(Vec::new()),
+                unanswered: unanswered.clone(),
+            })
+        })
+        .0,
+        ..everything()
+    }
+}
+
+#[tokio::test]
+async fn an_overview_that_found_no_call_says_where_it_looked_when_a_shard_did_not_answer() {
+    let (_h, overview) = page_as(found_none(&[1]), viewer(), "/ui/").await;
+
+    assert!(
+        overview
+            .body
+            .contains("No call in progress on the shards that answered."),
+        "{}",
+        overview.body
+    );
+    assert!(
+        !overview.body.contains("No call is in progress."),
+        "{}",
+        overview.body
+    );
+}
+
+#[tokio::test]
+async fn a_calls_page_that_found_no_call_says_where_it_looked_when_a_shard_did_not_answer() {
+    let (_h, page) = page_as(found_none(&[1]), viewer(), "/ui/calls").await;
+
+    assert!(
+        page.body
+            .contains("No call on the shards that answered matches the filter."),
+        "{}",
+        page.body
+    );
+}
+
+#[tokio::test]
+async fn an_overview_that_found_no_call_with_every_shard_answering_says_no_call_is_in_progress() {
+    let reads = AdminReads {
+        calls_shown: scripted_read(|| Ok(CallsShown::Complete(paged(Vec::new())))).0,
+        ..everything()
+    };
+
+    let (_h, overview) = page_as(reads, viewer(), "/ui/").await;
+
+    assert!(
+        overview.body.contains("No call is in progress."),
+        "{}",
+        overview.body
+    );
+}
