@@ -14,7 +14,9 @@ use ostrel_backend_memory::MemoryBackend;
 use ostrel_backend_postgres::{PostgresBackend, PostgresSettings};
 use ostrel_backend_redis::{ConnectError, RedisBackend, RedisSettings, SettingsError};
 use ostrel_config::{BackendConfig, BackendKind, PostgresConfig, RedisConfig, SecretSource};
+use ostrel_core::metrics::Metrics;
 
+use crate::node::shard_metered::ShardMetered;
 use crate::node::shard_view::{ShardReport, ShardView, ShardViewError};
 
 /// Why a node cannot work with the Backend its config names.
@@ -66,6 +68,7 @@ async fn sharded_redis(
     config: &RedisConfig,
     secrets: &SecretSource<'_>,
     retention: Retention,
+    metrics: Option<&Arc<Metrics>>,
 ) -> Result<(Box<dyn Backend>, Arc<dyn ShardReport>), BackendOpenError> {
     let settings = RedisSettings::shards_from_config(config, secrets)?;
     if let Some(warning) = settings
@@ -80,7 +83,7 @@ async fn sharded_redis(
         let connected = RedisBackend::connect(settings.with_retention(retention))
             .await
             .map_err(|source| BackendOpenError::ShardUnreachable { shard, source })?;
-        shards.push(connected);
+        shards.push(ShardMetered::new(connected, shard, metrics.map(Arc::clone)));
     }
     let map = SlotMap::new(ShardCount::new(
         u16::try_from(shards.len()).unwrap_or(u16::MAX),
@@ -158,7 +161,14 @@ pub async fn open(
     config: &BackendConfig,
     secrets: &SecretSource<'_>,
 ) -> Result<OpenedBackend, BackendOpenError> {
-    open_on(config, secrets, Arc::new(SystemClock), Retention::default()).await
+    open_on(
+        config,
+        secrets,
+        Arc::new(SystemClock),
+        Retention::default(),
+        None,
+    )
+    .await
 }
 
 /// Opens the Backend the config names, with `clock` as the time the in-memory Backend reads, keeping what
@@ -168,8 +178,9 @@ pub async fn open_on(
     secrets: &SecretSource<'_>,
     clock: Arc<dyn Clock>,
     retention: Retention,
+    metrics: Option<&Arc<Metrics>>,
 ) -> Result<OpenedBackend, BackendOpenError> {
-    open_for(Purpose::Serve, config, secrets, clock, retention).await
+    open_for(Purpose::Serve, config, secrets, clock, retention, metrics).await
 }
 
 async fn open_for(
@@ -178,6 +189,7 @@ async fn open_for(
     secrets: &SecretSource<'_>,
     clock: Arc<dyn Clock>,
     retention: Retention,
+    metrics: Option<&Arc<Metrics>>,
 ) -> Result<OpenedBackend, BackendOpenError> {
     let mut shards = None;
     let backend: Box<dyn Backend> = match config.kind {
@@ -194,7 +206,7 @@ async fn open_for(
                     kind: BackendKind::Redis,
                 })?;
             if shard_count_of(redis) > 1 {
-                let (router, view) = sharded_redis(redis, secrets, retention).await?;
+                let (router, view) = sharded_redis(redis, secrets, retention, metrics).await?;
                 shards = Some(view);
                 router
             } else {
@@ -302,6 +314,7 @@ pub async fn open_for_migration(
             secrets,
             Arc::new(SystemClock),
             Retention::default(),
+            None,
         )
     })
     .await

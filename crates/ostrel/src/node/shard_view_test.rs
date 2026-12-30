@@ -10,6 +10,7 @@ use ostrel_values::{NodeId, Ts};
 
 use super::*;
 use crate::node::readiness::{Readiness, ReadinessCheck};
+use crate::node::shard_metered::ShardMetered;
 
 type Shard = FaultyBackend<MemoryBackend>;
 
@@ -150,22 +151,41 @@ async fn no_shard_answering_is_no_answer() {
 }
 
 #[tokio::test]
-async fn the_requests_of_a_probe_are_counted_under_the_shard_that_answered_them() {
-    let (view, router) = view_of(2);
+async fn the_requests_of_a_probe_are_counted_once_under_the_shard_that_answered_them() {
     let (metrics, node) = metrics();
-    down(&router, 1);
+    let shards = (0..2)
+        .map(|index| {
+            ShardMetered::new(
+                FaultyBackend::new(MemoryBackend::new(Arc::new(SystemClock))),
+                index,
+                Some(Arc::clone(&metrics)),
+            )
+        })
+        .collect();
+    let router = ShardedBackend::new(SlotMap::new(ShardCount::new(2).unwrap()), shards).unwrap();
+    let view = ShardView::new(
+        router.clone(),
+        vec!["redis-0:6379".to_owned(), "redis-1:6379".to_owned()],
+    )
+    .unwrap();
+    router
+        .shard(ShardIndex::new(1))
+        .unwrap()
+        .inner()
+        .faults()
+        .make_unavailable(1);
 
     view.probe(&metrics).await;
 
     let text = metrics.render();
     for shard in ["0", "1"] {
         let wanted = format!(
-            "ostrel_backend_requests_seconds_count{{node=\"{node}\",shard=\"{shard}\",method=\"now\"}} 1"
+            "ostrel_backend_requests_seconds_count{{node=\"{node}\",shard=\"{shard}\",method=\"now\"}} 1\n"
         );
         assert!(text.contains(&wanted), "{shard}: {text}");
     }
     assert!(text.contains(&format!(
-        "ostrel_backend_errors_total{{node=\"{node}\",shard=\"1\",method=\"now\",kind=\"not_executed\"}} 1"
+        "ostrel_backend_errors_total{{node=\"{node}\",shard=\"1\",method=\"now\",kind=\"not_executed\"}} 1\n"
     )));
 }
 

@@ -4,7 +4,6 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Instant;
 
 use ostrel_backend::{BackendError, ShardIndex, ShardableBackend, ShardedBackend};
 use ostrel_core::membership_listing::ShardInfo;
@@ -64,18 +63,9 @@ impl<B: ShardableBackend> ShardView<B> {
             .filter_map(|(index, reachable)| {
                 let shard = self.router.shard(ShardIndex::new(index))?;
                 Some(async move {
-                    let label = index.to_string();
-                    let started = Instant::now();
-                    let answered = shard.now().await;
-                    metrics.backend_request(
-                        &label,
-                        "now",
-                        started.elapsed(),
-                        answered.as_ref().err(),
-                    );
-                    let up = answered.is_ok();
+                    let up = shard.now().await.is_ok();
                     reachable.store(up, Ordering::SeqCst);
-                    metrics.set_backend_shard_up(&label, up);
+                    metrics.set_backend_shard_up(&index.to_string(), up);
                     (ShardIndex::new(index), up)
                 })
             });
