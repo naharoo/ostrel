@@ -41,7 +41,7 @@ use crate::support::{
     LONG_CALL, PAST_THE_AVOIDING, Test, accepted_frame, assert_frames_are_the_branches_of,
     broadcast_final_of, cancel_frame, cluster_serving_broadcast_with, cluster_serving_contracts,
     options, outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
-    until_the_retry_timers_sleep,
+    until_call_watched, until_the_retry_timers_sleep,
 };
 use crate::waiting::until_in;
 
@@ -584,6 +584,7 @@ async fn a_broadcast_at_its_deadline_with_a_branch_still_running_ends_incomplete
         )
         .await?;
 
+    until_call_watched(&cluster, 0, call.call_id).await?;
     cluster
         .advance_clock(CALL_TIMEOUT_ON_THE_CLOCK + Duration::from_secs(1))
         .await?;
@@ -710,6 +711,7 @@ async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> 
     .await?;
     until_started(&responders, &notice).await?;
     until_attempts_ended(&cluster, "RESPONDER_FAILED", 1.0).await?;
+    until_call_watched(&cluster, 0, call.call_id).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let south_before = branch_record(&cluster, call.call_id, "south").await?;
@@ -796,6 +798,7 @@ async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_b
     }
     let killed = cluster.kill_responder(&mut lost, None, &session).await?;
     let called = call.call_id.to_string();
+    until_call_watched(&cluster, 0, call.call_id).await?;
     cluster
         .advance_clock_past_the_lease(Notices::REPLICATE, 3, &[Dead::new(&killed, &called)])
         .await?;
@@ -889,6 +892,7 @@ async fn a_broadcast_no_group_registers_for_ends_no_responders_at_the_end_of_its
     let mut call = raw_notice(&cluster, Notices::ANNOUNCE, "wait-none", LONGEST_CALL).await?;
     until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
 
+    until_call_watched(&cluster, 0, call.call_id).await?;
     cluster.advance_clock(UNDER_THE_WAIT).await?;
     cluster.until_reapers_passed(ExpiryKind::Wait).await?;
     let before = recorded(&cluster, 0, call.call_id).await?.state();
@@ -1144,6 +1148,7 @@ async fn a_broadcast_that_found_no_group_and_backs_off_takes_the_group_registere
     )
     .await??;
 
+    until_call_watched(&cluster, 0, call.call_id).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let before = recorded(&cluster, 0, call.call_id).await?.state();
@@ -1191,6 +1196,7 @@ async fn a_broadcast_that_finds_no_group_again_when_it_retries_ends_no_responder
     .await?;
     until_in(&cluster, 0, call.call_id, WireState::Backoff).await?;
 
+    until_call_watched(&cluster, 0, call.call_id).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let before = recorded(&cluster, 0, call.call_id).await?.state();
@@ -1607,6 +1613,7 @@ async fn a_branch_that_retries_is_sent_once_at_its_end_and_not_for_the_attempt_t
     until_started(&responders, &notice).await?;
     let east = next_branch(&mut call.stream).await?;
     until_attempts_ended(&cluster, "RESPONDER_FAILED", 1.0).await?;
+    until_call_watched(&cluster, 0, call.call_id).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let south_before = branch_record(&cluster, call.call_id, "south").await?;

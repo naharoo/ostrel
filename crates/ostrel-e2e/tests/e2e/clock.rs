@@ -14,7 +14,7 @@ use ostrel_sdk::{Executed, OutcomeCode};
 
 use crate::support::{
     TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test, accepted, cluster_serving_contracts, cluster_with,
-    failed, invoice_of, issue_call, options, recorded, triple,
+    failed, invoice_of, issue_call, options, recorded, triple, until_call_watched,
 };
 
 const LONG_DEADLINE: Duration = Duration::from_mins(20);
@@ -70,6 +70,7 @@ async fn a_call_with_a_long_deadline_ends_deadline_exceeded_once_the_clock_is_ad
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
+    until_call_watched(&cluster, 0, call_id).await?;
     cluster.advance_clock(FIRST_MOVE).await?;
     cluster
         .until_reapers_passed(ExpiryKind::CallDeadline)
@@ -137,6 +138,7 @@ async fn a_deadline_computed_before_an_advance_expires_right_after_it_and_one_co
         .event("the handler starting", &format!("started {held}"), GRACE)
         .await?;
 
+    until_call_watched(&cluster, 0, before.call_id()).await?;
     cluster
         .advance_clock(CALL_TIMEOUT + Duration::from_secs(1))
         .await?;
@@ -254,6 +256,7 @@ async fn a_call_in_flight_survives_the_lapse_of_the_leases_of_every_node_that_se
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
+    until_call_watched(&cluster, 0, handle.call_id()).await?;
     cluster
         .advance_clock_past_a_node_lease(LEASE_TTL + Duration::from_secs(1))
         .await?;

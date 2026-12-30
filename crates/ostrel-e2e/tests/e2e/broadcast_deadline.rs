@@ -19,7 +19,7 @@ use ostrel_gateway_proto::ostrel::gateway::v1::{
 use crate::broadcast::notice_header;
 use crate::support::{
     LONGEST_CALL, Test, accepted_frame, broadcast_final_of, cluster_serving_broadcast_with,
-    options, recorded, triple,
+    options, recorded, triple, until_call_watched,
 };
 use crate::waiting::until_in;
 
@@ -63,6 +63,7 @@ async fn waiting_broadcast(
         .send(notice_header(Notices::ANNOUNCE, notice_id, DEADLINE)?)
         .await?;
     let call_id = accepted_frame(&mut stream).await?.call_id.parse()?;
+    until_call_watched(cluster, 0, call_id).await?;
     until_in(cluster, 0, call_id, WireState::Waiting).await?;
     Ok((client, stream, call_id))
 }

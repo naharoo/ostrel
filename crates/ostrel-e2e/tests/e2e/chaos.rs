@@ -680,6 +680,7 @@ mod no_second_execution {
     use crate::chaos_support::{seed_case, seeded_schedule};
     use crate::support::{
         LONGEST_CALL, Test, accepted, cluster_with, create_call, outcome_of, recorded, triple,
+        until_call_watched, until_call_watched_by,
     };
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1115,6 +1116,7 @@ mod no_second_execution {
         responder
             .event("the first call starting", &started, GRACE)
             .await?;
+        until_call_watched(&cluster, schedule.first_node, first.call_id()).await?;
         cluster.advance_clock(RUNNING_BEFORE_THE_CANCEL).await?;
         first
             .cancel(CancelReason::try_from("no longer wanted".to_owned())?)
@@ -1134,6 +1136,14 @@ mod no_second_execution {
         cluster.until_reapers_passed(ExpiryKind::StopGrace).await?;
         let attached = accepted(&duplicator, call()?).await?;
         assert_eq!(attached.call_id(), first_id);
+        let same_node = schedule.first_node == schedule.duplicate_node;
+        until_call_watched_by(
+            &cluster,
+            schedule.duplicate_node,
+            first_id,
+            if same_node { 2 } else { 1 },
+        )
+        .await?;
         let marker_order = Behaviour::Answer.order_id("grace-marker");
         let served = bounded(
             "the marker call",
