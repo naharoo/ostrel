@@ -411,11 +411,32 @@ async fn a_function_prepared_on_one_server_session_is_executed_on_another_throug
     backend.release_sampler(&sampler).await?;
     backend.cluster_counts().await?;
 
+    let server_sessions = support::ask(
+        running.admin_url(),
+        "SELECT count(*) FROM pg_stat_activity \
+         WHERE backend_type = 'client backend' AND datname = 'postgres' AND usename = 'postgres' \
+         AND pid <> pg_backend_pid()",
+    )
+    .await?;
+    assert_eq!(
+        server_sessions, "1",
+        "the node has used one server session of PgBouncer before the pinner holds it"
+    );
+
     let (pinner, connection) =
         tokio_postgres::connect(running.node_url(), tokio_postgres::NoTls).await?;
     let driver = tokio::spawn(connection);
     pinner.batch_execute("BEGIN").await?;
     pinner.simple_query("SELECT 1").await?;
+    let held = support::first_column(
+        &pinner
+            .simple_query("SELECT count(*) FROM pg_prepared_statements")
+            .await?,
+    )?;
+    assert_ne!(
+        held, "0",
+        "the server session the pinner holds is the one that holds the statements the node prepared"
+    );
 
     let again = async {
         backend.release_sampler(&sampler).await?;

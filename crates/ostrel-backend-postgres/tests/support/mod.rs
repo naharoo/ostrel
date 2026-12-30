@@ -327,7 +327,14 @@ pub(crate) async fn ask(url: &str, sql: &str) -> Result<String, BoxError> {
     let answered = client.simple_query(sql).await;
     drop(client);
     drop(driver.await);
-    for message in answered? {
+    first_column(&answered?)
+}
+
+/// The first column of the first row of the answer of a simple query, as text.
+pub(crate) fn first_column(
+    answered: &[tokio_postgres::SimpleQueryMessage],
+) -> Result<String, BoxError> {
+    for message in answered {
         if let tokio_postgres::SimpleQueryMessage::Row(row) = message {
             return Ok(row.get(0).ok_or("the answer is null")?.to_owned());
         }
