@@ -380,7 +380,12 @@ impl Script {
 
 /// The arguments of one script invocation, each sent as a binary-safe string.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub(crate) struct ScriptArgs(Vec<Vec<u8>>);
+pub(crate) struct ScriptArgs(
+    Vec<Vec<u8>>,
+    /// The call and claim ids the step is for, which the step log of a benchmark node names it by; never sent.
+    #[cfg(feature = "step-log")]
+    Vec<String>,
+);
 
 impl ScriptArgs {
     pub(crate) fn new() -> Self {
@@ -397,6 +402,26 @@ impl ScriptArgs {
     pub(crate) fn bytes(mut self, value: &[u8]) -> Self {
         self.0.push(value.to_vec());
         self
+    }
+
+    /// Names the call or claim the step is for in the step log of a benchmark node.
+    #[must_use]
+    #[cfg(feature = "step-log")]
+    pub(crate) fn traced(mut self, id: &impl fmt::Display) -> Self {
+        self.1.push(id.to_string());
+        self
+    }
+
+    /// In a build without the step log nothing is kept, and the id is not even formatted.
+    #[must_use]
+    #[cfg(not(feature = "step-log"))]
+    pub(crate) fn traced(self, _id: &impl fmt::Display) -> Self {
+        self
+    }
+
+    #[cfg(feature = "step-log")]
+    pub(crate) fn step_ids(&self) -> &[String] {
+        &self.1
     }
 
     /// A count followed by the items, so a script can read a list of any length and the arguments after it.
