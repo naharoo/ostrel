@@ -411,11 +411,15 @@ async fn a_function_prepared_on_one_server_session_is_executed_on_another_throug
     backend.release_sampler(&sampler).await?;
     backend.cluster_counts().await?;
 
+    let pooler = running
+        .pooler_address()
+        .ok_or("the variant has no pooler")?;
     let server_sessions = support::ask(
         running.admin_url(),
-        "SELECT count(*) FROM pg_stat_activity \
-         WHERE backend_type = 'client backend' AND datname = 'postgres' AND usename = 'postgres' \
-         AND pid <> pg_backend_pid()",
+        &format!(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE backend_type = 'client backend' AND client_addr = '{pooler}'"
+        ),
     )
     .await?;
     assert_eq!(

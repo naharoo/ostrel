@@ -61,6 +61,8 @@ pub(crate) struct Running {
     admin_url: String,
     /// Where the node reaches it.
     node_url: String,
+    /// The address `PgBouncer` connects to the server from, where the variant has one.
+    pooler_address: Option<String>,
     tls: Option<PostgresTls>,
     _containers: Vec<ContainerAsync<GenericImage>>,
 }
@@ -113,6 +115,7 @@ pub(crate) async fn start_with_pool_size(
         )
         .await?;
     }
+    let mut pooler_address = None;
     if matches!(
         variant,
         Variant::PgBouncer | Variant::PgBouncerWithDirectListenUrl
@@ -125,6 +128,7 @@ pub(crate) async fn start_with_pool_size(
             "postgres://postgres:{SUPERUSER_PASSWORD}@{bouncer_host}:{bouncer_port}/postgres"
         );
         until_it_accepts(&node_url, None).await?;
+        pooler_address = Some(bouncer.get_bridge_ip_address().await?.to_string());
         containers.push(bouncer);
     }
     containers.push(server);
@@ -132,6 +136,7 @@ pub(crate) async fn start_with_pool_size(
         variant,
         admin_url,
         node_url,
+        pooler_address,
         tls,
         _containers: containers,
     })
@@ -143,6 +148,11 @@ impl Running {
     /// Where an administrator reaches the server, never through a pooler.
     pub(crate) fn admin_url(&self) -> &str {
         &self.admin_url
+    }
+
+    /// The address the pooler connects to the server from.
+    pub(crate) fn pooler_address(&self) -> Option<&str> {
+        self.pooler_address.as_deref()
     }
 
     /// Where the node reaches the server: through the pooler, where the variant has one.
