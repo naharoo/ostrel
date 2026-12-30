@@ -29,7 +29,7 @@ use prometheus_client::registry::Registry;
 
 use crate::auth_failures::AuthFailures;
 use crate::cluster_gauges::ClusterSeries;
-use crate::local_seats::LocalSeats;
+use crate::local_seats::{LocalSeats, SeatRefusals};
 use crate::observation::{AttemptEnded, CallFinished, Redelivered, Retried};
 use crate::open_count::OpenCount;
 
@@ -138,8 +138,7 @@ impl prometheus_client::collector::Collector for SeatRefusalSeries {
         let refused = self
             .seats
             .get()
-            .map(|seats| seats.refusals())
-            .unwrap_or_default();
+            .map_or_else(SeatRefusals::default, |seats| seats.refusals());
         let mut family = encoder.encode_descriptor(
             "ostrel_dispatch_local_refusals",
             "Reservations of a seat of this node for a dispatch that found none, by reason",

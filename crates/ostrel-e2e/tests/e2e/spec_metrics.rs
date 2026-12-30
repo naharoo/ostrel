@@ -64,6 +64,11 @@ pub(crate) const EXPECTED: [(&str, &str, &[&str]); 34] = [
     ("ostrel_deprecated_calls_total", "counter", &["op", "node"]),
     ("ostrel_dispatch_local_total", "counter", &["op", "node"]),
     ("ostrel_dispatch_remote_total", "counter", &["op", "node"]),
+    (
+        "ostrel_dispatch_local_refusals_total",
+        "counter",
+        &["reason", "node"],
+    ),
     ("ostrel_connections", "gauge", &["listener", "node"]),
     ("ostrel_sessions", "gauge", &["node"]),
     (
@@ -95,11 +100,6 @@ pub(crate) const EXPECTED: [(&str, &str, &[&str]); 34] = [
     ),
     (
         "ostrel_admission_refusals_total",
-        "counter",
-        &["reason", "node"],
-    ),
-    (
-        "ostrel_dispatch_local_refusals_total",
         "counter",
         &["reason", "node"],
     ),
