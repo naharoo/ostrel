@@ -9,6 +9,7 @@ mod call_record;
 mod call_status;
 mod cancellation;
 mod claim;
+mod closure_replies;
 mod completion;
 mod connection;
 #[cfg(test)]

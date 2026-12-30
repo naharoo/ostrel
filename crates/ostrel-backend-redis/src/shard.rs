@@ -19,6 +19,7 @@ use redis::Value;
 use crate::admission::Admitting;
 use crate::backend::RedisBackend;
 use crate::claim::Claiming;
+use crate::closure_replies;
 use crate::dedup::hex;
 use crate::dispatch_claim::DispatchClaiming;
 use crate::expiry::ExpiryClaim;
@@ -26,7 +27,7 @@ use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
 use crate::ttl::ttl;
 
-fn unusable(what: &str) -> BackendError {
+pub(crate) fn unusable(what: &str) -> BackendError {
     BackendError::Invalid {
         detail: format!(
             "the {what} is unusable: it ends beyond the times the Backend holds exactly"
@@ -236,17 +237,7 @@ impl ShardableBackend for RedisBackend {
             ScriptArgs::new().text(owner.as_str()).text(lease.micros()),
             ScriptArgs::text,
         );
-        let mut reply = self.step(ScriptName::CloseOps, args).await?;
-        let tag = reply.text()?;
-        reply.finish()?;
-        match tag.as_str() {
-            "closed" => Ok(OpsClosing::Closed),
-            "occupied" => Ok(OpsClosing::Occupied),
-            "lease_unusable" => Err(unusable("lease of the closure")),
-            _ => Err(BackendError::Invalid {
-                detail: format!("close_ops answered {tag:?}"),
-            }),
-        }
+        closure_replies::ops_closing(self.step(ScriptName::CloseOps, args).await?)
     }
 
     async fn ops_closed_for(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<bool> {
@@ -255,32 +246,14 @@ impl ShardableBackend for RedisBackend {
             .fold(ScriptArgs::new().text(owner.as_str()), |args, op| {
                 args.text(op)
             });
-        let mut reply = self.step(ScriptName::OpsClosedFor, args).await?;
-        let tag = reply.text()?;
-        reply.finish()?;
-        match tag.as_str() {
-            "closed" => Ok(true),
-            "open" => Ok(false),
-            _ => Err(BackendError::Invalid {
-                detail: format!("ops_closed_for answered {tag:?}"),
-            }),
-        }
+        closure_replies::ops_closed(self.step(ScriptName::OpsClosedFor, args).await?)
     }
 
     async fn reclaim_ops(&self, package: &ContractPackage, ops: &BTreeSet<OpId>) -> Result<bool> {
         let args = ops
             .iter()
             .fold(ScriptArgs::new().text(package), ScriptArgs::text);
-        let mut reply = self.step(ScriptName::ReclaimOps, args).await?;
-        let tag = reply.text()?;
-        reply.finish()?;
-        match tag.as_str() {
-            "stands" => Ok(true),
-            "gone" => Ok(false),
-            _ => Err(BackendError::Invalid {
-                detail: format!("reclaim_ops answered {tag:?}"),
-            }),
-        }
+        closure_replies::contract_stands(self.step(ScriptName::ReclaimOps, args).await?)
     }
 
     async fn look_for_live_call(
@@ -293,27 +266,7 @@ impl ShardableBackend for RedisBackend {
             .text(op)
             .text(after.map_or_else(String::new, ToString::to_string))
             .text(limit);
-        let mut reply = self.step(ScriptName::LookForLiveCall, args).await?;
-        let tag = reply.text()?;
-        let look = match tag.as_str() {
-            "found" => LiveCallLook::Found,
-            "clear" => LiveCallLook::Clear,
-            "more" => {
-                let last = reply.text()?;
-                LiveCallLook::More {
-                    after: last.parse().map_err(|_unparsed| BackendError::Invalid {
-                        detail: format!("look_for_live_call named the call {last:?}"),
-                    })?,
-                }
-            }
-            _ => {
-                return Err(BackendError::Invalid {
-                    detail: format!("look_for_live_call answered {tag:?}"),
-                });
-            }
-        };
-        reply.finish()?;
-        Ok(look)
+        closure_replies::live_call_look(self.step(ScriptName::LookForLiveCall, args).await?)
     }
 
     async fn clear_lapsed_op_closures(&self, ops: &BTreeSet<OpId>) -> Result<()> {
