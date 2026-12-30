@@ -37,7 +37,7 @@ pub fn arguments_of(name: &str) -> Option<Vec<&'static str>> {
         "connect" => vec!["assertion", "client_id"],
         "advance" => vec!["ms"],
         "asleep" => vec!["wait", "count", "began"],
-        "waits" => vec![],
+        "waits" | "warned" => vec![],
         "jitter" => vec!["draw"],
         "call" => call_and(&[]),
         "start" | "start_broadcast" => call_and(&["handle"]),
@@ -65,7 +65,6 @@ pub fn arguments_of(name: &str) -> Option<Vec<&'static str>> {
         "ready" | "shutdown" | "served" => vec!["serve"],
         "release" => vec!["gate"],
         "reports" => vec!["count"],
-        "warned" => vec![],
         _ => return None,
     })
 }
