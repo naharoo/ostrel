@@ -59,7 +59,9 @@ chmod 0644 "$workdir/ostrel.yaml"
 
 container=$(run -d --read-only -p 127.0.0.1::9090 -e OSTREL_SIGNING_KEYS="$keys" \
     -v "$workdir/ostrel.yaml:/etc/ostrel/ostrel.yaml:ro" "$image")
-ops=$(docker port "$container" 9090/tcp | head -n 1 | sed 's/.*://')
+published=$(docker port "$container" 9090/tcp) || fail "docker port could not read the published ops port of $container"
+ops=$(printf '%s\n' "$published" | head -n 1 | sed 's/.*://')
+[ -n "$ops" ] || fail "docker port names no port for the ops port of $container"
 
 polls=0
 until [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$ops/readyz" || true)" = "200" ]; do
