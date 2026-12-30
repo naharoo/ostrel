@@ -1,6 +1,6 @@
 # 1420. The Postgres members read counts leased attempts, and an attempt whose call is gone counts until its lease lapses
 
-- Status: Accepted. Amends [0107](0107-group-concurrency-is-a-set-of-running-attempts-counted-at-the-claim.md) for the read of `members`
+- Status: Accepted. Amends [0107](0107-group-concurrency-is-a-set-of-running-attempts-counted-at-the-claim.md) for the read of `members`. Amended by [1329](1329-the-group-lock-is-taken-only-where-a-limit-can-be-in-play-and-a-claim-that-took-none-leaves-a-limited-call-for-the-next.md)
 - Date: 2026-12-27
 
 ## Context

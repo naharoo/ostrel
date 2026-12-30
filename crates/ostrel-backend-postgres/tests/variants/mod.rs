@@ -394,6 +394,71 @@ pooler_session_tests! {
     the_one_server_session_of_pgbouncer_with_a_direct_listen_url_keeps_nothing_the_backend_set: PgBouncerWithDirectListenUrl,
 }
 
+/// A function prepared on one server session of `PgBouncer` is executed on another: a second client holds the
+/// only session the node has used in an open transaction, so the node's next call of the functions it prepared
+/// there can only run on a session that never saw their Parse. It is answered because `PgBouncer` (1.21 and later,
+/// `MAX_PREPARED_STATEMENTS` above zero) prepares the statement on the session it hands the call to.
+#[tokio::test]
+async fn a_function_prepared_on_one_server_session_is_executed_on_another_through_pgbouncer()
+-> Result<(), BoxError> {
+    const TWO_SERVER_SESSIONS: u32 = 2;
+    let running =
+        support::start_with_pool_size(Variant::PgBouncer, NEWEST, TWO_SERVER_SESSIONS).await?;
+    let schema = format!("moved_{}", uuid::Uuid::now_v7().simple());
+    let backend = PostgresBackend::connect(running.settings(&schema)?).await?;
+    backend.migrate(LAYOUT_VERSION).await?;
+    let sampler = NodeId::generate();
+    backend.release_sampler(&sampler).await?;
+    backend.cluster_counts().await?;
+
+    let pooler = running
+        .pooler_address()
+        .ok_or("the variant has no pooler")?;
+    let server_sessions = support::ask(
+        running.admin_url(),
+        &format!(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE backend_type = 'client backend' AND client_addr = '{pooler}'"
+        ),
+    )
+    .await?;
+    assert_eq!(
+        server_sessions, "1",
+        "the node has used one server session of PgBouncer before the pinner holds it"
+    );
+
+    let (pinner, connection) =
+        tokio_postgres::connect(running.node_url(), tokio_postgres::NoTls).await?;
+    let driver = tokio::spawn(connection);
+    pinner.batch_execute("BEGIN").await?;
+    pinner.simple_query("SELECT 1").await?;
+    let held = support::first_column(
+        &pinner
+            .simple_query("SELECT count(*) FROM pg_prepared_statements")
+            .await?,
+    )?;
+    assert_ne!(
+        held, "0",
+        "the server session the pinner holds is the one that holds the statements the node prepared"
+    );
+
+    let again = async {
+        backend.release_sampler(&sampler).await?;
+        backend.cluster_counts().await?;
+        Ok::<(), ostrel_backend::BackendError>(())
+    }
+    .await;
+    pinner.batch_execute("ROLLBACK").await?;
+    drop(pinner);
+    drop(driver.await);
+
+    assert!(
+        again.is_ok(),
+        "the functions prepared on the first server session, called while it is held: {again:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_test_clock_setting_ends_with_the_transaction_that_set_it() {
     let running = support::start(Variant::PgBouncer, NEWEST).await.unwrap();

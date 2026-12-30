@@ -358,21 +358,26 @@ pub struct Window {
     pub commands: CommandStats,
 }
 
+/// The calls, the time they took, the rate, and how long a call was in the system on average, which is the calls in
+/// flight over the rate.
+pub fn headline(calls: u64, wall: Duration, in_flight: usize) -> Result<String, WindowError> {
+    micros_of_window(calls, wall)?;
+    if in_flight == 0 {
+        return Err(WindowError::NoneInFlight);
+    }
+    let rate = ratio(calls, 1) / wall.as_secs_f64();
+    Ok(format!(
+        "{calls} calls in {:.3} s with {in_flight} in flight: {rate:.1} calls/s, {:.3} ms in the system per call on average (calls in flight over the rate)",
+        wall.as_secs_f64(),
+        usize_as_f64(in_flight) / rate * 1_000.0,
+    ))
+}
+
 impl Window {
     /// The calls, the time they took, the rate, and how long a call was in the system on average, which is the
     /// calls in flight over the rate.
     pub fn headline(&self, in_flight: usize) -> Result<String, WindowError> {
-        micros_of_window(self.calls, self.wall)?;
-        if in_flight == 0 {
-            return Err(WindowError::NoneInFlight);
-        }
-        let rate = ratio(self.calls, 1) / self.wall.as_secs_f64();
-        Ok(format!(
-            "{} calls in {:.3} s with {in_flight} in flight: {rate:.1} calls/s, {:.3} ms in the system per call on average (calls in flight over the rate)",
-            self.calls,
-            self.wall.as_secs_f64(),
-            usize_as_f64(in_flight) / rate * 1_000.0,
-        ))
+        headline(self.calls, self.wall, in_flight)
     }
 
     /// The window told per call, one line for the node, one for Redis, one for each command Redis ran with the

@@ -15,6 +15,7 @@ pub mod members_share;
 pub mod method_costs;
 pub mod per_call;
 pub mod postgres;
+pub mod postgres_functions;
 pub mod postgres_reading;
 pub mod prefix_unlink;
 pub mod profile;

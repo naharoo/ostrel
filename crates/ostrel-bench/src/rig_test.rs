@@ -6,7 +6,7 @@ use ostrel_bench::args::Options;
 use ostrel_bench::postgres::{PostgresRig, Route};
 
 use super::{
-    Backend, REDIS_LIMITS, Settings, cluster_options_of, engine_line_of, in_process_note,
+    Backend, LocalRig, REDIS_LIMITS, Settings, cluster_options_of, engine_line_of, in_process_note,
     poll_note, shard_limits, start_in_process_redis,
 };
 
@@ -250,4 +250,51 @@ fn a_shard_is_the_size_of_the_baseline_redis_unless_the_run_says_its_vcpus() {
     let constrained = shard_limits(Some(1));
     assert_eq!(constrained.cpus, 1);
     assert_eq!(constrained.memory_bytes, REDIS_LIMITS.memory_bytes);
+}
+
+#[test]
+fn a_group_limit_asked_for_is_the_limit_of_every_op_of_the_cluster() {
+    let limited = cluster_options_of(
+        &options(&[
+            "--backend",
+            "postgres",
+            "--only",
+            "unary",
+            "--group-limit",
+            "100000",
+        ]),
+        backend_of("postgres"),
+        &Settings::default(),
+    );
+    let unlimited = cluster_options_of(
+        &options(&["--backend", "postgres"]),
+        backend_of("postgres"),
+        &Settings::default(),
+    );
+
+    assert_eq!(limited.extra.options.group_max_in_flight, Some(100_000));
+    assert_eq!(unlimited.extra.options.group_max_in_flight, None);
+}
+
+#[tokio::test]
+async fn a_group_limit_is_refused_by_a_node_on_the_memory_backend() {
+    let started = LocalRig::start(
+        Backend::Memory,
+        &options(&[
+            "--backend",
+            "memory",
+            "--only",
+            "unary",
+            "--group-limit",
+            "5",
+        ]),
+        Settings::default(),
+        &[],
+    )
+    .await;
+
+    assert_eq!(
+        started.err().map(|error| error.to_string()),
+        Some("a node on the memory Backend takes no group limit of its own".to_owned())
+    );
 }

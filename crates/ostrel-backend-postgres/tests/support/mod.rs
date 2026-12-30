@@ -39,7 +39,7 @@ const CA_FILE: &str = "/etc/ostrel/postgres-ca.pem";
 const READY_WITHIN: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// The command timeout of the settings the harness gives, far above what any step of a test takes.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How the node reaches the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +61,8 @@ pub(crate) struct Running {
     admin_url: String,
     /// Where the node reaches it.
     node_url: String,
+    /// The address `PgBouncer` connects to the server from, where the variant has one.
+    pooler_address: Option<String>,
     tls: Option<PostgresTls>,
     _containers: Vec<ContainerAsync<GenericImage>>,
 }
@@ -113,6 +115,7 @@ pub(crate) async fn start_with_pool_size(
         )
         .await?;
     }
+    let mut pooler_address = None;
     if matches!(
         variant,
         Variant::PgBouncer | Variant::PgBouncerWithDirectListenUrl
@@ -125,6 +128,7 @@ pub(crate) async fn start_with_pool_size(
             "postgres://postgres:{SUPERUSER_PASSWORD}@{bouncer_host}:{bouncer_port}/postgres"
         );
         until_it_accepts(&node_url, None).await?;
+        pooler_address = Some(bouncer.get_bridge_ip_address().await?.to_string());
         containers.push(bouncer);
     }
     containers.push(server);
@@ -132,6 +136,7 @@ pub(crate) async fn start_with_pool_size(
         variant,
         admin_url,
         node_url,
+        pooler_address,
         tls,
         _containers: containers,
     })
@@ -143,6 +148,11 @@ impl Running {
     /// Where an administrator reaches the server, never through a pooler.
     pub(crate) fn admin_url(&self) -> &str {
         &self.admin_url
+    }
+
+    /// The address the pooler connects to the server from.
+    pub(crate) fn pooler_address(&self) -> Option<&str> {
+        self.pooler_address.as_deref()
     }
 
     /// Where the node reaches the server: through the pooler, where the variant has one.
@@ -327,7 +337,14 @@ pub(crate) async fn ask(url: &str, sql: &str) -> Result<String, BoxError> {
     let answered = client.simple_query(sql).await;
     drop(client);
     drop(driver.await);
-    for message in answered? {
+    first_column(&answered?)
+}
+
+/// The first column of the first row of the answer of a simple query, as text.
+pub(crate) fn first_column(
+    answered: &[tokio_postgres::SimpleQueryMessage],
+) -> Result<String, BoxError> {
+    for message in answered {
         if let tokio_postgres::SimpleQueryMessage::Row(row) = message {
             return Ok(row.get(0).ok_or("the answer is null")?.to_owned());
         }

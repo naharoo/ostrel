@@ -153,11 +153,12 @@ BEGIN
 END
 $$;
 
--- Deletes up to p_batch of: the records that have expired, then the answers that have expired, then the records of
--- calls in flight whose call is gone. The records in flight are looked at oldest first, as many as the batch
--- left; one whose call lives goes to the back, so that a run of them never hides a gone one behind it. Answers
--- how many it deleted.
-CREATE OR REPLACE FUNCTION {schema}.sweep_dedup(p_batch bigint) RETURNS bigint
+-- Deletes up to p_batch of: the records that have expired p_margin ago, then the answers that have expired p_margin
+-- ago, then the records of calls in flight whose call is gone. The margin keeps a record and an answer for a resend
+-- whose transaction read the clock earlier than this one and waited for a lock for the length of a command. The
+-- records in flight are looked at oldest first, as many as the batch left; one whose call lives goes to the back,
+-- so that a run of them never hides a gone one behind it. Answers how many it deleted.
+CREATE OR REPLACE FUNCTION {schema}.sweep_dedup(p_batch bigint, p_margin bigint) RETURNS bigint
 LANGUAGE plpgsql AS $$
 DECLARE
     v_now bigint := {schema}.backend_now();
@@ -169,7 +170,7 @@ DECLARE
 BEGIN
     WITH due AS (
         SELECT d.name FROM {schema}.dedup_records d
-        WHERE d.expires_at IS NOT NULL AND d.expires_at <= v_now
+        WHERE d.expires_at IS NOT NULL AND d.expires_at <= v_now - p_margin
         ORDER BY d.expires_at LIMIT p_batch FOR UPDATE SKIP LOCKED
     ), deleted AS (
         DELETE FROM {schema}.dedup_records d USING due WHERE d.name = due.name RETURNING 1
@@ -177,7 +178,7 @@ BEGIN
     SELECT count(*) INTO v_records FROM deleted;
     WITH due AS (
         SELECT a.call_id FROM {schema}.admit_answers a
-        WHERE a.expires_at <= v_now
+        WHERE a.expires_at <= v_now - p_margin
         ORDER BY a.expires_at LIMIT p_batch - v_records FOR UPDATE SKIP LOCKED
     ), deleted AS (
         DELETE FROM {schema}.admit_answers a USING due WHERE a.call_id = due.call_id RETURNING 1

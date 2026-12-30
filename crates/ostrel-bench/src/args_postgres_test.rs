@@ -170,14 +170,10 @@ fn a_flag_of_the_postgres_rows_without_postgres_is_refused() {
 }
 
 #[test]
-fn decomposition_is_refused_on_postgres_when_asked_for_by_name() {
-    let refused = parse(&["--backend", "postgres", "--only", "decomposition"]).unwrap_err();
+fn decomposition_is_taken_on_postgres_when_asked_for_by_name() {
+    let options = parse(&["--backend", "postgres", "--only", "decomposition"]).unwrap();
 
-    assert_eq!(refused, ArgsError::DecompositionOnPostgres);
-    assert_eq!(
-        refused.to_string(),
-        "`decomposition` is not run on Postgres: it counts what Redis ran and used, and what it would read from Postgres is not designed"
-    );
+    assert_eq!(options.only, vec!["decomposition".to_owned()]);
 }
 
 #[test]

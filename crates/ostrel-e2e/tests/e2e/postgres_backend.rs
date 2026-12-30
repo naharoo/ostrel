@@ -16,7 +16,10 @@ use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_sdk::Stream;
 
-use crate::support::{BILLING_PACKAGE, LONG_CALL, Test, accepted, invoice_of, issue_call, options};
+use crate::support::{
+    BILLING_PACKAGE, LONG_CALL, Test, accepted, failed, invoice_of, issue_call, options,
+};
+use ostrel_sdk::{Executed, OutcomeCode};
 
 /// Far beyond what any scenario waits, so a call that ends in time was woken by a notification.
 const FAR_AWAY: Duration = Duration::from_mins(10);
@@ -428,4 +431,121 @@ async fn options_that_contradict_each_other_stop_a_cluster_on_postgres_as_they_s
         }
     );
     Ok(())
+}
+
+/// How long a node waits for the answer of one command, which a held relay never answers within.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(1);
+/// The call's own deadline, which alone ends the retries of an admission the server does not answer.
+const DEADLINE: Duration = Duration::from_secs(20);
+/// What the statement of an admission carries on the wire: the relays hold from the chunk that has it, on whichever
+/// connection the pool lends, so the server never answers the admission and the setup and every earlier command
+/// crossed.
+const ADMIT_CALL: &[u8] = b".admit(";
+/// What the bound of the wait for the end of a call adds to its deadline, which the load of the machine stretches.
+const DEADLINE_SLACK: Duration = Duration::from_secs(40);
+
+/// Nodes that reach the server through relays the scenario holds, and whose admissions may be retried a thousand
+/// times, half a second apart, so that only the call's deadline ends them.
+fn retrying_admission(nodes: usize) -> ClusterOptions {
+    let mut cluster = options(nodes);
+    cluster.extra.backend_latency = Some(Duration::from_millis(1));
+    cluster
+        .extra
+        .sections
+        .push("caps:\n  max_retry_attempts: 1000\n".to_owned());
+    cluster.extra.options.retry = Some(ostrel_e2e::config_options::RetrySpec {
+        max_attempts: 1000,
+        initial: Duration::from_millis(500),
+        multiplier: 1,
+        max: Duration::from_millis(500),
+        jitter: ostrel_gateway_proto::ostrel::Jitter::None,
+        max_redeliveries: None,
+        prefer_different_responder: None,
+    });
+    cluster
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nodes_whose_server_crashed_and_recovered_answer_calls_again() -> Test {
+    let mut cluster = PostgresCluster::start(polling(2), Route::Direct).await?;
+    serving_contracts(&cluster).await?;
+    let responder = cluster.responder(RESPONDER_NODE, GROUP, 2)?;
+    let caller = cluster.client(CALLER_NODE).await?;
+    responder.until_ready(GRACE).await?;
+    let before = Behaviour::Answer.order_id("o-before-the-crash");
+    let answered = bounded(
+        "the call before the crash ending",
+        GRACE * 3,
+        caller.call(issue_call(&before, LONG_CALL)?),
+    )
+    .await?;
+    assert_eq!(invoice_of(answered)?, invoice_number(&before));
+
+    cluster.stack.crash().await?;
+
+    let after = Behaviour::Answer.order_id("o-after-the-crash");
+    let answered = until("a call after the crash answered", GRACE * 3, || {
+        Box::pin(async {
+            let call = issue_call(&after, LONG_CALL).ok()?;
+            let completion = bounded("the call ending", GRACE, caller.call(call))
+                .await
+                .ok()?;
+            invoice_of(completion).ok()
+        })
+    })
+    .await?;
+    assert_eq!(answered, invoice_number(&after));
+    after_the_nodes_ended(&mut cluster).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_does_not_answer_until_after_the_deadline_ends_the_call_internal_backend_ambiguous()
+-> Test {
+    let stack = PostgresStack::start(Route::Direct).await?;
+    let section = PostgresSection {
+        command_timeout: Some(COMMAND_TIMEOUT),
+        ..stack.section()
+    };
+    let mut cluster =
+        PostgresCluster::start_on(&stack, section, retrying_admission(2), Migration::Run).await?;
+    serving_contracts(&cluster).await?;
+    let responder = cluster.responder(RESPONDER_NODE, GROUP, 2)?;
+    let caller = cluster.client(CALLER_NODE).await?;
+    responder.until_ready(GRACE).await?;
+    for node in &cluster.nodes {
+        node.backend_relay()
+            .ok_or("the node was asked for a latency and has no relay")?
+            .hold_from(|chunk| {
+                chunk
+                    .windows(ADMIT_CALL.len())
+                    .any(|window| window == ADMIT_CALL)
+            });
+    }
+
+    let completion = bounded(
+        "the end of the call",
+        DEADLINE + DEADLINE_SLACK,
+        caller.call(issue_call("o-postgres-ambiguous", DEADLINE)?),
+    )
+    .await;
+    for node in &cluster.nodes {
+        if let Some(relay) = node.backend_relay() {
+            relay.release();
+        }
+    }
+    let failure = failed(completion?)?;
+
+    assert_eq!(
+        (
+            failure.code(),
+            failure.executed(),
+            failure.detail_code().to_owned()
+        ),
+        (
+            OutcomeCode::Internal,
+            Executed::Unknown,
+            "BACKEND_AMBIGUOUS".to_owned()
+        )
+    );
+    after_the_nodes_ended(&mut cluster).await
 }

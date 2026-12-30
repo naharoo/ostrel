@@ -2,6 +2,7 @@ use testcontainers::bollard::models::HostConfig;
 
 use crate::postgres::{
     CONFIG_PATH, Durability, ServerSettings, server_command, server_request, usage_micros_of,
+    writer_pid_of,
 };
 use crate::redis::Limits;
 
@@ -111,4 +112,15 @@ fn a_cpu_stat_without_a_usage_line_or_with_a_usage_that_is_no_number_gives_none(
     assert_eq!(usage_micros_of("user_usec 1\nsystem_usec 2\n"), None);
     assert_eq!(usage_micros_of("usage_usec lots\n"), None);
     assert_eq!(usage_micros_of(""), None);
+}
+
+#[test]
+fn the_wal_writer_is_the_process_id_the_server_answered() {
+    assert_eq!(writer_pid_of("57\n"), Some(57));
+}
+
+#[test]
+fn a_server_that_answered_no_row_has_no_wal_writer_to_kill() {
+    assert_eq!(writer_pid_of(""), None);
+    assert_eq!(writer_pid_of("walwriter\n"), None);
 }

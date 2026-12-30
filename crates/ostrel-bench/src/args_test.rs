@@ -33,6 +33,7 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             remote: None,
             shards: 1,
             shard_vcpus: None,
+            group_limit: None,
         }
     );
 }
@@ -134,6 +135,7 @@ fn every_flag_sets_its_option() {
             remote: None,
             shards: 1,
             shard_vcpus: None,
+            group_limit: None,
         }
     );
 }
@@ -462,5 +464,77 @@ fn one_shard_is_taken_on_any_backend() {
             .unwrap()
             .shards,
         1
+    );
+}
+
+#[test]
+fn a_group_limit_is_one_the_node_gives_every_op() {
+    assert_eq!(parse(&[]).unwrap().group_limit, None);
+    assert_eq!(
+        parse(&["--only", "unary", "--group-limit", "100000"])
+            .unwrap()
+            .group_limit,
+        Some(100_000)
+    );
+}
+
+#[test]
+fn a_group_limit_that_is_not_a_number_is_refused() {
+    assert_eq!(
+        parse(&["--group-limit", "many"]),
+        Err(ArgsError::NotANumber {
+            flag: "--group-limit",
+            value: "many".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_group_limit_of_zero_is_refused_with_its_message() {
+    let error = parse(&["--group-limit", "0"]).unwrap_err();
+
+    assert_eq!(error, ArgsError::NoGroupLimit);
+    assert_eq!(
+        error.to_string(),
+        "`--group-limit` is zero: no attempt of the op could run in a group"
+    );
+}
+
+#[test]
+fn a_group_limit_beside_a_benchmark_that_calls_the_backend_in_process_is_refused() {
+    for benchmark in ["claim", "claim-cost", "herd", "waiters"] {
+        let error = parse(&["--only", benchmark, "--group-limit", "5"]).unwrap_err();
+
+        assert_eq!(
+            error,
+            ArgsError::GroupLimitInProcess {
+                benchmark: benchmark.to_owned()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "`--group-limit` is not honoured by `{benchmark}`: it calls the Backend in process, against no node to give the limit to"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_group_limit_with_no_benchmark_named_is_refused_where_the_run_includes_one_that_calls_the_backend_in_process()
+ {
+    assert!(matches!(
+        parse(&["--group-limit", "5"]),
+        Err(ArgsError::GroupLimitInProcess { .. })
+    ));
+}
+
+#[test]
+fn a_group_limit_beside_benchmarks_that_run_on_a_node_is_taken() {
+    assert_eq!(
+        parse(&["--only", "unary", "--only", "storm", "--group-limit", "5"])
+            .unwrap()
+            .group_limit,
+        Some(5)
     );
 }

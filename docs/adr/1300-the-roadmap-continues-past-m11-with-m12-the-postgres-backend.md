@@ -1,6 +1,6 @@
 # 1300. The roadmap continues past M11 with M12, the Postgres Backend
 
-- Status: Accepted. Amends [0001](0001-product-scope.md): the Backends in scope are in-memory, Redis and Postgres. Amends [1200](1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md): `docs/milestones/` lives until M12 is delivered
+- Status: Accepted. Amends [0001](0001-product-scope.md): the Backends in scope are in-memory, Redis and Postgres. Amends [1200](1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md): `docs/milestones/` lives until M12 is delivered. Amended by [1578](1578-the-postgres-backend-prepares-each-function-once-per-session-and-the-pooler-must-be-pgbouncer-1-21-or-later-with-prepared-statement-tracking.md): the adapter keeps no session state apart from one prepared statement for each function
 - Date: 2026-12-23
 
 ## Context

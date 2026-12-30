@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::CallId;
 
-use super::dedup::{SCOPE, TERMS, WINDOW, admitted, create, idempotent, in_flight, keyed_with};
+use super::dedup::{
+    SCOPE, TERMS, admitted, create, idempotent, in_flight, keyed_with, past_the_dedup_window,
+};
 use super::samples::later;
 use super::scenarios::{ok_result, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
@@ -189,7 +191,9 @@ pub async fn f424_a_sweep_deletes_no_more_than_its_batch_of_expired_and_in_fligh
             .await
             .map_err(|source| ConformanceError::Factory { source })?;
     }
-    fixture.clock().set(later(conformance_start(), WINDOW))?;
+    fixture
+        .clock()
+        .set(later(conformance_start(), past_the_dedup_window(factory)))?;
 
     let mut swept = Vec::new();
     loop {
