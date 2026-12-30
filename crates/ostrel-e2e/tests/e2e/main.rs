@@ -143,6 +143,7 @@ mod sealed_duplicate;
 mod sealed_patterns;
 mod session;
 mod session_wire;
+mod sharded_redis;
 mod shipping;
 mod silent_node;
 mod spec_metrics;
