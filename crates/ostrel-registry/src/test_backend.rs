@@ -89,6 +89,7 @@ struct FakeState {
     /// How many of the next `delete_contract` calls find the contract deleted by another node just before.
     deletions_by_another_node: u32,
     calls_queries: Vec<(CallFilter, Page)>,
+    failing_calls: bool,
     registrations_queries: Vec<(RegFilter, Page)>,
     contracts_calls: u32,
     revision_reads: u32,
@@ -268,6 +269,11 @@ impl FakeBackend {
     /// The next `count` reads of a revision fail as a Backend outage would.
     pub(crate) fn fail_revision_reads(&self, count: u32) {
         self.state.lock().unwrap().failing_revision_reads = count;
+    }
+
+    /// Every listing of calls fails as `NotExecuted`, as a shard out of reach does.
+    pub(crate) fn fail_calls(&self) {
+        self.state.lock().unwrap().failing_calls = true;
     }
 
     /// The next `count` reads of `contracts` fail as a Backend outage would.
@@ -735,6 +741,11 @@ impl Backend for FakeBackend {
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
         let mut state = self.state.lock().unwrap();
+        if state.failing_calls {
+            return Err(BackendError::NotExecuted {
+                source: "a shard did not answer".into(),
+            });
+        }
         state.calls_queries.push((f.clone(), page.clone()));
         let op = f.op.expect("the registry lists calls of one op");
         let items: Vec<CallSummary> = state
