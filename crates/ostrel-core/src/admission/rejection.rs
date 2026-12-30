@@ -345,6 +345,8 @@ pub enum AdmissionError {
     Rejected(Rejection),
     #[error("the backend is unavailable")]
     Unavailable,
+    #[error("the contract of the op is being deleted")]
+    ContractBeingDeleted,
     /// The node refused the admission before it asked the Backend anything, because recent admissions went
     /// unconfirmed.
     #[error("the node refuses admissions ahead of the backend")]
@@ -412,6 +414,16 @@ impl From<Rejection> for AdmissionError {
     }
 }
 
+fn contract_being_deleted() -> Outcome {
+    Outcome {
+        code: OutcomeCode::Unavailable.into(),
+        executed: Executed::No.into(),
+        detail: "the contract of the op is being deleted; the call was not admitted".to_owned(),
+        detail_code: "CONTRACT_BEING_DELETED".to_owned(),
+        ..Outcome::default()
+    }
+}
+
 impl AdmissionError {
     /// The outcome code under which a refused call is counted: the one the caller gets, or none where the call
     /// may exist and is counted when it ends.
@@ -420,6 +432,7 @@ impl AdmissionError {
             Self::BackendAmbiguous { .. } | Self::BackendContradicted { .. } => None,
             Self::Rejected(_)
             | Self::Unavailable
+            | Self::ContractBeingDeleted
             | Self::BackendNotConfirming
             | Self::AdmissionQueueFull
             | Self::AdmissionDeadlinePassed
@@ -453,6 +466,7 @@ impl AdmissionError {
                 detail: "the backend is unavailable".to_owned(),
                 ..Outcome::default()
             },
+            Self::ContractBeingDeleted => contract_being_deleted(),
             Self::BackendNotConfirming => Outcome {
                 code: OutcomeCode::Unavailable.into(),
                 executed: Executed::No.into(),

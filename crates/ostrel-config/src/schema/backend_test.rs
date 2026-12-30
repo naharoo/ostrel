@@ -4,6 +4,14 @@ use super::*;
 use crate::test_support::{parse_section, section_error};
 use crate::{ConfigDuration, SecretRef};
 
+fn urls(redis: &RedisConfig) -> Vec<SecretRef> {
+    redis
+        .endpoints
+        .iter()
+        .map(|endpoint| endpoint.url.clone())
+        .collect()
+}
+
 #[test]
 fn memory_backend_has_no_redis_section() {
     let backend: BackendConfig = parse_section("kind: memory\n");
@@ -32,7 +40,9 @@ fn redis_defaults_match_the_spec() {
     assert_eq!(
         redis,
         RedisConfig {
-            endpoints: vec![SecretRef::Env("OSTREL_REDIS_URL".to_owned())],
+            endpoints: vec![RedisEndpoint::new(SecretRef::Env(
+                "OSTREL_REDIS_URL".to_owned()
+            ))],
             mode: RedisMode::Standalone,
             sentinel: None,
             tls: BackendTlsConfig {
@@ -53,7 +63,7 @@ fn redis_defaults_match_the_spec() {
 fn redis_url_from_file_is_accepted() {
     let redis: RedisConfig = parse_section("url_file: /run/secrets/redis-url\n");
     assert_eq!(
-        redis.endpoints,
+        urls(&redis),
         vec![SecretRef::File(PathBuf::from("/run/secrets/redis-url"))]
     );
 }
@@ -528,7 +538,7 @@ fn redis_shards_are_read_in_order_each_by_its_own_reference() {
         "shards:\n  - url_env: SHARD_A\n  - url_file: /run/secrets/shard-b\n  - url_env: SHARD_C\n",
     );
     assert_eq!(
-        redis.endpoints,
+        urls(&redis),
         vec![
             SecretRef::Env("SHARD_A".to_owned()),
             SecretRef::File(PathBuf::from("/run/secrets/shard-b")),
@@ -574,7 +584,7 @@ fn redis_a_shard_holding_its_url_inline_is_rejected() {
 #[test]
 fn redis_an_empty_shard_list_is_read_as_empty_for_validation_to_refuse() {
     let redis: RedisConfig = parse_section("shards: []\n");
-    assert_eq!(redis.endpoints, Vec::<SecretRef>::new());
+    assert_eq!(urls(&redis), Vec::<SecretRef>::new());
 }
 
 #[test]
@@ -590,4 +600,90 @@ fn redis_shards_are_written_back_as_the_list_and_one_endpoint_as_the_plain_key()
     let written = serde_json::to_value(&plain).unwrap();
     assert_eq!(written["url_env"], "A");
     assert!(written.get("shards").is_none());
+}
+
+#[test]
+fn a_shard_may_set_the_options_that_identify_and_connect_to_it() {
+    let redis: RedisConfig = parse_section(
+        "shards:\n  - url_env: A\n  - url_env: B\n    pool_size: 4\n    tls: { enabled: true, ca_file: /etc/ca.pem }\n    mode: sentinel\n    sentinel: { master_name: m1, nodes: [\"s-0:26379\"], password_env: SP }\n",
+    );
+    let [plain, special] = redis.endpoints.as_slice() else {
+        panic!("two endpoints expected");
+    };
+    assert_eq!(plain, &RedisEndpoint::new(SecretRef::Env("A".to_owned())));
+    assert_eq!(special.url, SecretRef::Env("B".to_owned()));
+    assert_eq!(special.pool_size, Some(4));
+    assert_eq!(special.mode, Some(RedisMode::Sentinel));
+    assert_eq!(
+        special.tls,
+        Some(BackendTlsConfig {
+            enabled: true,
+            ca_file: Some(PathBuf::from("/etc/ca.pem")),
+            client_cert: None,
+            insecure_skip_verify: false,
+        })
+    );
+    let sentinel = special.sentinel.as_ref().expect("sentinel set");
+    assert_eq!(sentinel.master_name, "m1");
+    assert_eq!(sentinel.password, Some(SecretRef::Env("SP".to_owned())));
+}
+
+#[test]
+fn a_shard_without_options_has_the_options_of_the_section() {
+    let redis: RedisConfig = parse_section(
+        "pool_size: 7\ntls: { enabled: true }\nshards:\n  - url_env: A\n  - url_env: B\n    pool_size: 3\n",
+    );
+    let [first, second] = redis.endpoints.as_slice() else {
+        panic!("two endpoints expected");
+    };
+    let first = redis.options_of(first);
+    assert_eq!(
+        (first.pool_size, first.tls.enabled, first.mode),
+        (7, true, RedisMode::Standalone)
+    );
+    let second = redis.options_of(second);
+    assert_eq!((second.pool_size, second.tls.enabled), (3, true));
+}
+
+#[test]
+fn a_shard_refuses_each_option_the_cluster_shares_naming_the_key() {
+    for key in [
+        "command_timeout: 1s",
+        "key_prefix: x",
+        "pubsub_connections: 2",
+    ] {
+        let error = section_error::<RedisConfig>(&format!(
+            "shards:\n  - url_env: A\n  - url_env: B\n    {key}\n"
+        ));
+        let name = key.split(':').next().unwrap();
+        assert_eq!(
+            error.message(),
+            format!(
+                "invalid value: map, expected a valid secret reference: `{name}` is shared by every shard of backend.redis; set it once on backend.redis, not on a shard"
+            )
+        );
+    }
+}
+
+#[test]
+fn shard_options_are_written_back_and_a_single_shard_with_options_stays_a_list() {
+    let redis: RedisConfig =
+        parse_section("shards:\n  - url_env: A\n    pool_size: 4\n    tls: { enabled: true }\n");
+    let written = serde_json::to_value(&redis).unwrap();
+    assert_eq!(written["shards"][0]["url_env"], "A");
+    assert_eq!(written["shards"][0]["pool_size"], 4);
+    assert_eq!(written["shards"][0]["tls"]["enabled"], true);
+    assert!(written.get("url_env").is_none());
+    let again: RedisConfig = serde_json::from_value(written).unwrap();
+    assert_eq!(again, redis);
+}
+
+#[test]
+fn a_shard_without_options_is_written_as_only_its_reference() {
+    let redis: RedisConfig = parse_section("shards:\n  - url_env: A\n  - url_env: B\n");
+    let written = serde_json::to_value(&redis).unwrap();
+    assert_eq!(
+        written["shards"],
+        serde_json::json!([{ "url_env": "A" }, { "url_env": "B" }])
+    );
 }

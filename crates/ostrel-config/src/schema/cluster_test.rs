@@ -673,3 +673,27 @@ fn secret_references_name_each_shard_by_its_place_in_the_list() {
         ["backend.redis.shards[0].url", "backend.redis.shards[1].url"]
     );
 }
+
+#[test]
+fn secret_references_name_the_secrets_a_shard_sets_for_itself() {
+    let mut config = crate::test_support::valid_config();
+    config.backend.kind = BackendKind::Redis;
+    config.backend.redis = Some(crate::test_support::parse_section(
+        "shards:\n  - url_env: A\n  - url_env: B\n    mode: sentinel\n    sentinel: { master_name: m, nodes: [\"s:26379\"], password_env: SP }\n    tls: { enabled: true, client_cert: { cert_file: /c.pem, key_env: CK } }\n",
+    ));
+    let keys: Vec<String> = config
+        .secret_references()
+        .into_iter()
+        .map(|named| named.key)
+        .filter(|key| key.starts_with("backend.redis"))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "backend.redis.shards[0].url",
+            "backend.redis.shards[1].url",
+            "backend.redis.shards[1].sentinel.password",
+            "backend.redis.shards[1].tls.client_cert.key",
+        ]
+    );
+}

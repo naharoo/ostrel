@@ -1,7 +1,11 @@
 use super::{Condition, Report, ViolationKind};
 use ostrel_gateway_proto::identifiers::SLOT_COUNT;
+use ostrel_values::{DELETION_OPS_BUDGET, MAX_CLOSURE_LEASE, deletion_lease};
 
-use crate::{BackendConfig, BackendKind, PostgresConfig, RedisConfig, RedisMode, SecretRef};
+use crate::{
+    BackendConfig, BackendKind, BackendTlsConfig, PostgresConfig, RedisConfig, RedisEndpoint,
+    RedisMode, SentinelConfig,
+};
 
 /// The most listen connections of a Postgres deployment: the Postgres channels its notices travel on are sixteen, and
 /// a connection past the last would listen on nothing.
@@ -47,52 +51,100 @@ fn check_section(
 }
 
 fn check_redis(redis: &RedisConfig, report: &mut Report) {
-    match (redis.mode, &redis.sentinel) {
-        (RedisMode::Sentinel, None) => report.push(
-            "backend.redis.sentinel",
-            ViolationKind::Required {
-                when: Condition::RedisModeIs(RedisMode::Sentinel),
-            },
-        ),
-        (RedisMode::Standalone, Some(_)) => report.push(
-            "backend.redis.sentinel",
-            ViolationKind::NotAllowed {
-                when: Condition::RedisModeIs(RedisMode::Standalone),
-            },
-        ),
-        (RedisMode::Sentinel, Some(_)) | (RedisMode::Standalone, None) => {}
-    }
-    if let Some(sentinel) = &redis.sentinel {
-        report.non_empty("backend.redis.sentinel.master_name", &sentinel.master_name);
-        if sentinel.nodes.is_empty() {
-            report.push("backend.redis.sentinel.nodes", ViolationKind::Empty);
-        }
-    }
+    check_connections(redis, report);
     check_shards(&redis.endpoints, report);
-    if redis.mode == RedisMode::Sentinel && redis.endpoints.len() > 1 {
-        report.push(
-            "backend.redis.mode",
-            ViolationKind::NotAllowed {
-                when: Condition::RedisNamesSeveralShards,
-            },
-        );
-    }
-    report.positive("backend.redis.pool_size", redis.pool_size);
     report.positive("backend.redis.pubsub_connections", redis.pubsub_connections);
     report.positive_duration("backend.redis.command_timeout", redis.command_timeout);
-    if !redis.tls.enabled {
-        let tls_disabled = ViolationKind::NotAllowed {
-            when: Condition::RedisTlsDisabled,
+    check_deletion_lease(redis, report);
+}
+
+/// What identifies and connects to each Redis server. An option a shard sets is checked under the shard's own key,
+/// an option it inherits from the section once under the section's key, however many shards inherit it. A shard that
+/// sets its own mode, or its own sentinel against the section's mode, is named with the shard's key, since the
+/// shard's choice is what conflicts.
+fn check_connections(redis: &RedisConfig, report: &mut Report) {
+    let endpoints = redis.endpoints.as_slice();
+    if endpoints
+        .iter()
+        .any(|endpoint| endpoint.pool_size.is_none())
+    {
+        report.positive("backend.redis.pool_size", redis.pool_size);
+    }
+    if let Some(sentinel) = &redis.sentinel
+        && endpoints.iter().any(|endpoint| endpoint.sentinel.is_none())
+    {
+        check_sentinel("backend.redis", sentinel, report);
+    }
+    if endpoints.iter().any(|endpoint| endpoint.tls.is_none()) {
+        check_tls(
+            "backend.redis",
+            &redis.tls,
+            Condition::RedisTlsDisabled,
+            report,
+        );
+    }
+    let mut section_mode_faulted = false;
+    for (index, endpoint) in endpoints.iter().enumerate() {
+        let scope = format!("backend.redis.shards[{index}]");
+        if let Some(pool_size) = endpoint.pool_size {
+            report.positive(format!("{scope}.pool_size"), pool_size);
+        }
+        if let Some(sentinel) = &endpoint.sentinel {
+            check_sentinel(&scope, sentinel, report);
+        }
+        if let Some(tls) = &endpoint.tls {
+            check_tls(&scope, tls, Condition::RedisShardTlsDisabled, report);
+        }
+        let options = redis.options_of(endpoint);
+        let inherits_both = endpoint.mode.is_none() && endpoint.sentinel.is_none();
+        let (section_scope, mode_is): (bool, fn(RedisMode) -> Condition) = if inherits_both {
+            (true, Condition::RedisModeIs)
+        } else {
+            (false, Condition::RedisShardModeIs)
         };
-        if redis.tls.ca_file.is_some() {
-            report.push("backend.redis.tls.ca_file", tls_disabled.clone());
+        let kind = match (options.mode, options.sentinel) {
+            (RedisMode::Sentinel, None) => ViolationKind::Required {
+                when: mode_is(RedisMode::Sentinel),
+            },
+            (RedisMode::Standalone, Some(_)) => ViolationKind::NotAllowed {
+                when: mode_is(RedisMode::Standalone),
+            },
+            (RedisMode::Sentinel, Some(_)) | (RedisMode::Standalone, None) => continue,
+        };
+        match (section_scope, section_mode_faulted) {
+            (true, true) => {}
+            (true, false) => {
+                section_mode_faulted = true;
+                report.push("backend.redis.sentinel", kind);
+            }
+            (false, _) => report.push(format!("{scope}.sentinel"), kind),
         }
-        if redis.tls.client_cert.is_some() {
-            report.push("backend.redis.tls.client_cert", tls_disabled.clone());
-        }
-        if redis.tls.insecure_skip_verify {
-            report.push("backend.redis.tls.insecure_skip_verify", tls_disabled);
-        }
+    }
+}
+
+fn check_sentinel(scope: &str, sentinel: &SentinelConfig, report: &mut Report) {
+    report.non_empty(
+        format!("{scope}.sentinel.master_name"),
+        &sentinel.master_name,
+    );
+    if sentinel.nodes.is_empty() {
+        report.push(format!("{scope}.sentinel.nodes"), ViolationKind::Empty);
+    }
+}
+
+fn check_tls(scope: &str, tls: &BackendTlsConfig, tls_disabled: Condition, report: &mut Report) {
+    if tls.enabled {
+        return;
+    }
+    let not_allowed = ViolationKind::NotAllowed { when: tls_disabled };
+    if tls.ca_file.is_some() {
+        report.push(format!("{scope}.tls.ca_file"), not_allowed.clone());
+    }
+    if tls.client_cert.is_some() {
+        report.push(format!("{scope}.tls.client_cert"), not_allowed.clone());
+    }
+    if tls.insecure_skip_verify {
+        report.push(format!("{scope}.tls.insecure_skip_verify"), not_allowed);
     }
 }
 
@@ -171,7 +223,24 @@ fn check_postgres(postgres: &PostgresConfig, report: &mut Report) {
 mod backend_test;
 
 /// One endpoint is the plain `url`; only a list can be empty, repeat an endpoint or outnumber the slots.
-fn check_shards(endpoints: &[SecretRef], report: &mut Report) {
+fn check_deletion_lease(redis: &RedisConfig, report: &mut Report) {
+    let Ok(shards) = u16::try_from(redis.endpoints.len()) else {
+        return;
+    };
+    if shards > 1
+        && deletion_lease(redis.command_timeout.into(), shards, DELETION_OPS_BUDGET).is_none()
+    {
+        report.push(
+            "backend.redis.command_timeout",
+            ViolationKind::TooLongForContractDeletion {
+                shards,
+                limit_secs: MAX_CLOSURE_LEASE.as_secs(),
+            },
+        );
+    }
+}
+
+fn check_shards(endpoints: &[RedisEndpoint], report: &mut Report) {
     if endpoints.is_empty() {
         report.push("backend.redis.shards", ViolationKind::Empty);
     }
@@ -187,7 +256,7 @@ fn check_shards(endpoints: &[SecretRef], report: &mut Report) {
         if let Some(first) = endpoints
             .iter()
             .take(index)
-            .position(|earlier| earlier == endpoint)
+            .position(|earlier| earlier.url == endpoint.url)
         {
             report.push(
                 format!("backend.redis.shards[{index}].url"),

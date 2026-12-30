@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 use std::task::{Context, Poll};
@@ -17,16 +18,17 @@ use crate::types::{
     CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
     Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
     ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
-    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
-    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
-    Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
-    WaitAnswer, WaitEntry, WrappedDek,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LiveCallLook,
+    LocalClaim, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Transition, WaitAnswer, WaitEntry, WrappedDek,
 };
 use crate::types::{
-    AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, Confirmation,
-    CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch, GroupRoom, PlacedAdmission,
-    Placement, QuotaReservation, ReservationRequestId, Reserved, SlotHold, SlotHoldCursor,
+    AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClosureOwner,
+    Confirmation, CreditDecision, CreditTaken, Fence, GatedClaim, GatedDispatch, GroupRoom,
+    OpsClosing, PlacedAdmission, Placement, QuotaReservation, ReservationRequestId, Reserved,
+    SlotHold, SlotHoldCursor,
 };
 use crate::{Backend, BackendError, Result, ShardableBackend};
 
@@ -168,6 +170,9 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         expect_seq: Seq,
         ops: &BTreeSet<OpId>,
     ) -> Result<ContractDeletion> {
+        if let Some(hold) = self.faults.contract_deletion_hold() {
+            hold.pass().await;
+        }
         self.deliver(|| self.inner.delete_contract(package, expect_seq, ops))
             .await
     }
@@ -551,6 +556,65 @@ impl<B: ShardableBackend> ShardableBackend for FaultyBackend<B> {
     ) -> Result<()> {
         self.deliver(|| self.inner.settle_claim_anchor(claim, owner, to, retention))
             .await
+    }
+
+    async fn close_ops(
+        &self,
+        owner: &ClosureOwner,
+        ops: &BTreeSet<OpId>,
+        lease: Duration,
+    ) -> Result<OpsClosing> {
+        self.deliver(|| self.inner.close_ops(owner, ops, lease))
+            .await
+    }
+
+    async fn ops_closed_for(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<bool> {
+        self.deliver(|| self.inner.ops_closed_for(owner, ops)).await
+    }
+
+    async fn reclaim_ops(&self, package: &ContractPackage, ops: &BTreeSet<OpId>) -> Result<bool> {
+        self.deliver(|| self.inner.reclaim_ops(package, ops)).await
+    }
+
+    async fn look_for_live_call(
+        &self,
+        op: &OpId,
+        after: Option<&CallId>,
+        limit: NonZeroU32,
+    ) -> Result<LiveCallLook> {
+        if self.faults.take_unfinished_look() {
+            return Ok(LiveCallLook::More {
+                after: CallId::generate(),
+            });
+        }
+        self.deliver(|| self.inner.look_for_live_call(op, after, limit))
+            .await
+    }
+
+    async fn clear_lapsed_op_closures(&self, ops: &BTreeSet<OpId>) -> Result<()> {
+        self.deliver(|| self.inner.clear_lapsed_op_closures(ops))
+            .await
+    }
+
+    async fn delete_contract_closed(
+        &self,
+        owner: &ClosureOwner,
+        package: &ContractPackage,
+        expect_seq: Seq,
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
+        if let Some(hold) = self.faults.contract_deletion_hold() {
+            hold.pass().await;
+        }
+        self.deliver(|| {
+            self.inner
+                .delete_contract_closed(owner, package, expect_seq, ops)
+        })
+        .await
+    }
+
+    async fn reopen_ops(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<()> {
+        self.deliver(|| self.inner.reopen_ops(owner, ops)).await
     }
 
     async fn fence_admission(&self, call_id: &CallId, retention: Duration) -> Result<Fence> {

@@ -1,6 +1,6 @@
 # 1522. A node is ready while its home shard answers, and shows each shard's health
 
-- Status: Accepted
+- Status: Accepted. Amended by [1524](1524-the-node-probes-the-shards-together-each-bounded-by-its-own-command-timeout.md)
 - Date: 2026-12-28
 
 ## Context

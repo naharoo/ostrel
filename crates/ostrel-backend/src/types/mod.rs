@@ -10,11 +10,13 @@ mod dispatch_claim;
 mod expiry;
 mod forwarded_token;
 mod group_limits;
+mod inbox;
 mod listing;
 mod membership;
 mod moved;
 mod nodes;
 mod notifications;
+mod op_closure;
 mod opaque_id;
 mod quota;
 mod report_id;
@@ -52,6 +54,7 @@ pub use dispatch_claim::{DispatchedClaim, LocalClaim, NotClaimed};
 pub use expiry::{Expired, ExpiredError, ExpiryKind, ExpirySubject, ExpirySubjectKind, SweepKind};
 pub use forwarded_token::ForwardedToken;
 pub use group_limits::{GroupLimits, GroupLimitsError};
+pub use inbox::Inbox;
 pub use listing::{AUDIT_FUTURE_BOUND, AUDIT_SCAN_BUDGET, AuditFilter, Page, Paged};
 pub use membership::{
     Deregistration, GroupInfo, LeaseState, RegFilter, RegRenewal, Registration, RegistrationInfo,
@@ -59,6 +62,7 @@ pub use membership::{
 pub use moved::{AttemptMove, AttemptPhase, CallMove, LedTo, Made, Moved};
 pub use nodes::{NodeCounts, NodeInfo};
 pub use notifications::{Channel, Delivery, Event, EventStream, INBOX_CAPACITY, QueueGroup};
+pub use op_closure::{ClosureOwner, LiveCallLook, OpClosureRefusal, OpsClosing};
 pub use opaque_id::{ClaimContinuation, ClaimId, Cursor, ExpiryId, OpaqueIdError, SessionId};
 pub use ostrel_proto::ostrel::internal::v1::{
     AuditEvent, KeyProviderKind, StoredResult, WrappedDek, audit_event,

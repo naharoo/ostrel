@@ -2,10 +2,10 @@ use std::collections::BTreeSet;
 use std::future::{Future, poll_fn};
 use std::num::NonZeroU32;
 use std::pin::Pin;
-use std::task::Poll;
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
-use ostrel_backend::types::{StreamDirection, StreamRef};
+use ostrel_backend::types::{INBOX_CAPACITY, StreamDirection, StreamRef};
 use ostrel_gateway_proto::identifiers::OpId;
 
 use super::*;
@@ -80,7 +80,7 @@ async fn next_event(events: &mut EventStream) -> Event {
 fn newest_delivered(notifications: &Notifications) -> Option<Event> {
     let subscriptions = notifications.hub.subscriptions();
     let subscription = subscriptions.first()?.upgrade()?;
-    subscription.inbox().events.back().cloned()
+    subscription.inbox.queued().last().cloned()
 }
 
 #[test]
@@ -540,7 +540,7 @@ fn a_push_that_is_not_a_published_message_is_ignored() {
         ],
     });
 
-    assert!(subscription.inbox().events.is_empty());
+    assert_eq!(subscription.inbox.queued(), []);
 }
 
 #[tokio::test]
@@ -728,13 +728,13 @@ fn removing_channels_stops_delivering_them_to_every_subscription_which_keep_the_
     hub.publish("test:a", &Event::ContractsChanged { seq: Seq::from(3) });
 
     assert_eq!(
-        first.inbox().events,
+        first.inbox.queued(),
         [
             changed.clone(),
             Event::ContractsChanged { seq: Seq::from(3) }
         ]
     );
-    assert_eq!(second.inbox().events, [changed]);
+    assert_eq!(second.inbox.queued(), [changed]);
     assert_eq!(hub.channels(), BTreeSet::from(["test:a".to_owned()]));
 }
 
@@ -749,7 +749,7 @@ fn a_disconnection_is_no_published_message() {
         data: Vec::new(),
     });
 
-    assert!(subscription.inbox().events.is_empty());
+    assert_eq!(subscription.inbox.queued(), []);
 }
 
 #[test]
@@ -1165,7 +1165,7 @@ fn a_push_is_a_message_for_the_hub_or_the_drop_of_the_current_connection() {
         2,
     );
     assert_eq!(
-        subscription.inbox().events,
+        subscription.inbox.queued(),
         [Event::ContractsChanged { seq: Seq::from(1) }]
     );
     assert!(!has_drop_signal(&connection), "a message is no drop");

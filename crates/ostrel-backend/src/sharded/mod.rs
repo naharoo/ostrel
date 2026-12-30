@@ -3,6 +3,7 @@
 mod anchor;
 mod backend;
 mod claim_start;
+mod contract_deletion;
 mod counts;
 mod credits;
 mod events;
@@ -20,9 +21,11 @@ pub(crate) use routes::slot_of_key;
 mod tagged;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::num::NonZeroU32;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::{CallId, Slot};
 use ostrel_values::NodeId;
@@ -57,13 +60,23 @@ fn what_every_shard_has(shards: impl Iterator<Item = Capabilities>) -> Capabilit
 pub struct ShardedBackend<B> {
     shared: Arc<Shared<B>>,
     lock_retry: LockRetry,
+    command_timeout: Duration,
+    look_page: NonZeroU32,
 }
+
+/// The command timeout a router assumes of its shards until it is told theirs: the default of `backend.redis`.
+const ASSUMED_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How many calls of an op one page of a contract deletion's look at a shard reads.
+const DEFAULT_LOOK_PAGE: NonZeroU32 = NonZeroU32::new(256).unwrap();
 
 impl<B> Clone for ShardedBackend<B> {
     fn clone(&self) -> Self {
         Self {
             shared: Arc::clone(&self.shared),
             lock_retry: self.lock_retry.clone(),
+            command_timeout: self.command_timeout,
+            look_page: self.look_page,
         }
     }
 }
@@ -165,7 +178,26 @@ impl<B: ShardableBackend> ShardedBackend<B> {
                 hold_cursors: Mutex::new(vec![None; shard_count]),
             }),
             lock_retry: LockRetry::never(),
+            command_timeout: ASSUMED_COMMAND_TIMEOUT,
+            look_page: DEFAULT_LOOK_PAGE,
         }
+    }
+
+    /// How long each command to a shard is bounded by, which is what a contract deletion derives the lease of its
+    /// closures from.
+    #[must_use]
+    pub fn with_command_timeout(self, command_timeout: Duration) -> Self {
+        Self {
+            command_timeout,
+            ..self
+        }
+    }
+
+    /// How many calls of an op one page of a contract deletion's look at a shard reads: a look that needs more than
+    /// [`ostrel_values::SCAN_PAGES_PER_OP`] pages of an op on a shard is refused as not executed.
+    #[must_use]
+    pub fn with_look_page(self, look_page: NonZeroU32) -> Self {
+        Self { look_page, ..self }
     }
 
     /// How many sends of the claim id this router has on their way, the one that holds the turn and those waiting

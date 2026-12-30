@@ -25,7 +25,11 @@ pub mod ops_port;
 mod payload_seal;
 pub mod readiness;
 pub mod serving;
+pub mod shard_metered;
 pub mod shard_view;
+#[cfg(test)]
+#[path = "sharded_dispatch_test.rs"]
+mod sharded_dispatch_test;
 mod start;
 mod startup;
 pub mod tls;
@@ -292,7 +296,12 @@ async fn starting(
     unless_asked_to_stop!(checkpoints, StartStep::Backend);
 
     let opened = start
-        .open_backend(&config.backend, node_started::retention(&config), secrets)
+        .open_backend(
+            &config.backend,
+            node_started::retention(&config),
+            secrets,
+            &metrics,
+        )
         .await?;
     let opened_shards = opened.shards;
     let unmeasured: &'static dyn Backend = Box::leak(decorate(opened.backend));

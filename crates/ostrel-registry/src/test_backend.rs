@@ -86,6 +86,8 @@ struct FakeState {
     put_revision_calls: u32,
     next_put_revision: NextPutRevision,
     refuse_next_delete: bool,
+    /// The most ops a deletion may name before `delete_contract` answers that it names too many.
+    deletion_ops_budget: Option<usize>,
     /// How many of the next `delete_contract` calls find the contract deleted by another node just before.
     deletions_by_another_node: u32,
     calls_queries: Vec<(CallFilter, Page)>,
@@ -132,6 +134,11 @@ impl FakeBackend {
     /// Another node deletes the contract just before the next `delete_contract`, so that one finds it gone.
     pub(crate) fn delete_before_the_next_delete_contract(&self) {
         self.state.lock().unwrap().deletions_by_another_node += 1;
+    }
+
+    /// A `delete_contract` that names more than `budget` ops is refused as naming too many.
+    pub(crate) fn bound_deletions_to(&self, budget: usize) {
+        self.state.lock().unwrap().deletion_ops_budget = Some(budget);
     }
 
     /// The next `delete_contract` fails as `NotExecuted` and deletes nothing.
@@ -552,6 +559,15 @@ impl Backend for FakeBackend {
         if std::mem::take(&mut state.refuse_next_delete) {
             return Err(BackendError::NotExecuted {
                 source: "the fake Backend refuses the deletion".into(),
+            });
+        }
+        if let Some(budget) = state
+            .deletion_ops_budget
+            .filter(|budget| ops.len() > *budget)
+        {
+            return Ok(ContractDeletion::TooManyOps {
+                ops: ops.len(),
+                budget,
             });
         }
         if !state.interleaved_writes.is_empty() {

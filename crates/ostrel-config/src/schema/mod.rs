@@ -17,7 +17,8 @@ pub use auth::{
 };
 pub use backend::{
     BackendClientCertConfig, BackendConfig, BackendKind, BackendTlsConfig, PostgresConfig,
-    PostgresNotificationsConfig, RedisConfig, RedisMode, SentinelConfig,
+    PostgresNotificationsConfig, RedisConfig, RedisEndpoint, RedisMode, RedisShardOptions,
+    SentinelConfig,
 };
 pub use caps::CapsConfig;
 pub use client_auth::{

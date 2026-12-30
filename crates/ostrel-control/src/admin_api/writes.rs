@@ -23,6 +23,9 @@ pub enum WriteError {
     /// check before repeating it.
     #[error("{0}")]
     Unconfirmed(String),
+    /// The write asked for more than the Backend takes, and the caller is told what and how much.
+    #[error("{0}")]
+    Invalid(String),
     /// The write failed for a reason a caller is not told.
     #[error("{0}")]
     Internal(String),

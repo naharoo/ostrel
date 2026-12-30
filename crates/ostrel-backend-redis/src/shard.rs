@@ -1,22 +1,25 @@
 //! The steps that make a [`RedisBackend`] one shard of a sharded Backend: each is one script, so each is one atomic
 //! step of the shard, and each reads the time of the shard it runs on.
 
+use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::types::{
     AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest,
-    Claimed, Confirmation, CreditDecision, CreditTaken, DispatchSpec, Expired, ExpiryKind, Fence,
-    GatedClaim, GatedDispatch, GroupRoom, HoldState, LocalClaim, NewCall, PlacedAdmission,
-    Placement, QuotaReservation, QuotaTerms, ReservationRequestId, Reserved, SessionId, SlotHold,
-    SlotHoldCursor,
+    Claimed, ClosureOwner, Confirmation, ContractDeletion, CreditDecision, CreditTaken,
+    DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, HoldState,
+    LiveCallLook, LocalClaim, NewCall, OpsClosing, PlacedAdmission, Placement, QuotaReservation,
+    QuotaTerms, ReservationRequestId, Reserved, Seq, SessionId, SlotHold, SlotHoldCursor,
 };
 use ostrel_backend::{BackendError, Result, ShardIndex, ShardableBackend};
-use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, GroupName, OpId, RegId};
 use redis::Value;
 
 use crate::admission::Admitting;
 use crate::backend::RedisBackend;
 use crate::claim::Claiming;
+use crate::closure_replies;
 use crate::dedup::hex;
 use crate::dispatch_claim::DispatchClaiming;
 use crate::expiry::ExpiryClaim;
@@ -24,7 +27,7 @@ use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
 use crate::ttl::ttl;
 
-fn unusable(what: &str) -> BackendError {
+pub(crate) fn unusable(what: &str) -> BackendError {
     BackendError::Invalid {
         detail: format!(
             "the {what} is unusable: it ends beyond the times the Backend holds exactly"
@@ -221,6 +224,75 @@ impl ShardableBackend for RedisBackend {
             "key_free" => fields.finish().map(|()| PlacedAdmission::KeyFree),
             _ => admitting.outcome(reply).map(PlacedAdmission::Admitted),
         }
+    }
+
+    async fn close_ops(
+        &self,
+        owner: &ClosureOwner,
+        ops: &BTreeSet<OpId>,
+        lease: Duration,
+    ) -> Result<OpsClosing> {
+        let lease = ttl(lease)?;
+        let args = ops.iter().fold(
+            ScriptArgs::new().text(owner.as_str()).text(lease.micros()),
+            ScriptArgs::text,
+        );
+        closure_replies::ops_closing(self.step(ScriptName::CloseOps, args).await?)
+    }
+
+    async fn ops_closed_for(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<bool> {
+        let args = ops
+            .iter()
+            .fold(ScriptArgs::new().text(owner.as_str()), |args, op| {
+                args.text(op)
+            });
+        closure_replies::ops_closed(self.step(ScriptName::OpsClosedFor, args).await?)
+    }
+
+    async fn reclaim_ops(&self, package: &ContractPackage, ops: &BTreeSet<OpId>) -> Result<bool> {
+        let args = ops
+            .iter()
+            .fold(ScriptArgs::new().text(package), ScriptArgs::text);
+        closure_replies::contract_stands(self.step(ScriptName::ReclaimOps, args).await?)
+    }
+
+    async fn look_for_live_call(
+        &self,
+        op: &OpId,
+        after: Option<&CallId>,
+        limit: NonZeroU32,
+    ) -> Result<LiveCallLook> {
+        let args = ScriptArgs::new()
+            .text(op)
+            .text(after.map_or_else(String::new, ToString::to_string))
+            .text(limit);
+        closure_replies::live_call_look(self.step(ScriptName::LookForLiveCall, args).await?)
+    }
+
+    async fn clear_lapsed_op_closures(&self, ops: &BTreeSet<OpId>) -> Result<()> {
+        let args = ops.iter().fold(ScriptArgs::new(), ScriptArgs::text);
+        self.acknowledged(ScriptName::ClearLapsedOpClosures, args)
+            .await
+    }
+
+    async fn delete_contract_closed(
+        &self,
+        owner: &ClosureOwner,
+        package: &ContractPackage,
+        expect_seq: Seq,
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
+        self.delete_contract_under(Some(owner), package, expect_seq, ops)
+            .await
+    }
+
+    async fn reopen_ops(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<()> {
+        let args = ops
+            .iter()
+            .fold(ScriptArgs::new().text(owner.as_str()), |args, op| {
+                args.text(op)
+            });
+        self.acknowledged(ScriptName::ReopenOps, args).await
     }
 
     async fn fence_admission(&self, call_id: &CallId, retention: Duration) -> Result<Fence> {

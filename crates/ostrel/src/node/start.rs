@@ -11,6 +11,7 @@ use ostrel_auth::user_auth::UserAuth;
 use ostrel_backend::types::Retention;
 use ostrel_backend::{Clock, SystemClock};
 use ostrel_config::{BackendConfig, ClusterConfig, SecretSource, UserTokens};
+use ostrel_core::metrics::Metrics;
 use ostrel_core::sdk_support::SdkVersion;
 
 use super::StartupAbort;
@@ -109,8 +110,16 @@ impl Start<'_> {
         config: &BackendConfig,
         retention: Retention,
         secrets: &SecretSource<'_>,
+        metrics: &Arc<Metrics>,
     ) -> Result<OpenedBackend, BackendOpenError> {
-        backend::open_on(config, secrets, self.local_clock(), retention).await
+        backend::open_on(
+            config,
+            secrets,
+            self.local_clock(),
+            retention,
+            Some(metrics),
+        )
+        .await
     }
 
     /// The step an embedding has the start stop at, if it named one.

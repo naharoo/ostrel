@@ -22,7 +22,7 @@ use prost::Message as _;
 
 use crate::support::{
     HEARTBEAT_THAT_RENEWS, TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test, accepted, cluster_with, failed,
-    invoice_of, issue_call, options, outcome_of, recorded, triple,
+    invoice_of, issue_call, options, outcome_of, recorded, triple, until_call_watched,
 };
 
 /// What a caller gives a call, which the cluster's timeout allows.
@@ -74,6 +74,7 @@ async fn a_result_that_arrives_just_before_the_deadline_ends_the_call_ok_and_the
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
+    until_call_watched(&cluster, 0, handle.call_id()).await?;
 
     cluster
         .advance_clock(FIVE_SECONDS_BEFORE_THE_DEADLINE)
@@ -108,6 +109,7 @@ async fn a_result_that_arrives_after_the_deadline_is_recorded_as_the_outcome_and
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
+    until_call_watched(&cluster, 0, handle.call_id()).await?;
 
     cluster
         .advance_clock(CALL_TIMEOUT + Duration::from_secs(1))
@@ -152,6 +154,7 @@ async fn a_party_that_attached_with_a_shorter_deadline_gets_deadline_exceeded_wh
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
+    until_call_watched(&cluster, 0, handle.call_id()).await?;
     let attacher = cluster.client(2).await?;
     let Attachment::Running(joined) = attacher
         .attach(
@@ -198,6 +201,7 @@ async fn a_party_that_attached_with_a_deadline_after_the_calls_keeps_waiting_and
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
+    until_call_watched(&cluster, 0, handle.call_id()).await?;
     cluster
         .advance_clock(FIVE_SECONDS_BEFORE_THE_DEADLINE)
         .await?;
@@ -250,6 +254,7 @@ async fn a_call_whose_handler_holds_for_thirty_minutes_of_cluster_time_ends_ok_w
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
+    until_call_watched(&cluster, 0, handle.call_id()).await?;
     let mut heartbeats = through_relay.count(Rpc::Session, Direction::ToNode, "Heartbeat")?;
 
     for _step in 0..STEPS {
@@ -304,6 +309,7 @@ async fn the_deadline_reaches_the_handler_on_another_node_long_before_its_next_h
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
+    until_call_watched(&cluster, 0, handle.call_id()).await?;
 
     cluster
         .advance_clock(CALL_TIMEOUT + Duration::from_secs(1))
@@ -353,6 +359,7 @@ async fn a_deadline_that_passes_while_the_responder_has_no_session_reaches_its_h
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
+    until_call_watched(&cluster, 0, handle.call_id()).await?;
     let hellos = through_relay.count(Rpc::Session, Direction::ToNode, "Hello")?;
     through_relay.hold(Rpc::Session, Direction::ToNode);
 
@@ -443,6 +450,7 @@ async fn a_responder_whose_wall_clock_is_an_hour_behind_has_its_handler_stopped_
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
+    until_call_watched(&cluster, 0, handle.call_id()).await?;
 
     responder
         .event(

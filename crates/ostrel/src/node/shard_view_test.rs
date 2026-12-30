@@ -10,6 +10,7 @@ use ostrel_values::{NodeId, Ts};
 
 use super::*;
 use crate::node::readiness::{Readiness, ReadinessCheck};
+use crate::node::shard_metered::ShardMetered;
 
 type Shard = FaultyBackend<MemoryBackend>;
 
@@ -150,22 +151,41 @@ async fn no_shard_answering_is_no_answer() {
 }
 
 #[tokio::test]
-async fn the_requests_of_a_probe_are_counted_under_the_shard_that_answered_them() {
-    let (view, router) = view_of(2);
+async fn the_requests_of_a_probe_are_counted_once_under_the_shard_that_answered_them() {
     let (metrics, node) = metrics();
-    down(&router, 1);
+    let shards = (0..2)
+        .map(|index| {
+            ShardMetered::new(
+                FaultyBackend::new(MemoryBackend::new(Arc::new(SystemClock))),
+                index,
+                Some(Arc::clone(&metrics)),
+            )
+        })
+        .collect();
+    let router = ShardedBackend::new(SlotMap::new(ShardCount::new(2).unwrap()), shards).unwrap();
+    let view = ShardView::new(
+        router.clone(),
+        vec!["redis-0:6379".to_owned(), "redis-1:6379".to_owned()],
+    )
+    .unwrap();
+    router
+        .shard(ShardIndex::new(1))
+        .unwrap()
+        .inner()
+        .faults()
+        .make_unavailable(1);
 
     view.probe(&metrics).await;
 
     let text = metrics.render();
     for shard in ["0", "1"] {
         let wanted = format!(
-            "ostrel_backend_requests_seconds_count{{node=\"{node}\",shard=\"{shard}\",method=\"now\"}} 1"
+            "ostrel_backend_requests_seconds_count{{node=\"{node}\",shard=\"{shard}\",method=\"now\"}} 1\n"
         );
         assert!(text.contains(&wanted), "{shard}: {text}");
     }
     assert!(text.contains(&format!(
-        "ostrel_backend_errors_total{{node=\"{node}\",shard=\"1\",method=\"now\",kind=\"not_executed\"}} 1"
+        "ostrel_backend_errors_total{{node=\"{node}\",shard=\"1\",method=\"now\",kind=\"not_executed\"}} 1\n"
     )));
 }
 
@@ -239,4 +259,38 @@ async fn what_the_router_reclaimed_is_counted_once_however_often_it_is_published
     view.publish_reclaimed(&metrics);
 
     assert_eq!(counted(), "0");
+}
+
+const GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_shard_is_asked_before_any_answer_is_waited_for() {
+    let (view, router) = view_of(3);
+    let (metrics, _node) = metrics();
+    let holds: Vec<_> = (0..3)
+        .map(|shard| {
+            router
+                .shard(ShardIndex::new(shard))
+                .unwrap()
+                .faults()
+                .hold_calls()
+        })
+        .collect();
+
+    let probing = view.probe(&metrics);
+    let arrivals = async {
+        for hold in &holds {
+            hold.until_calls(1).await;
+        }
+    };
+    let arrived = tokio::select! {
+        () = arrivals => true,
+        _gave_up = tokio::time::sleep(GRACE) => false,
+        _answered = probing => false,
+    };
+    assert!(
+        arrived,
+        "the shards that reached their gate: {:?}",
+        holds.iter().map(|hold| hold.calls()).collect::<Vec<_>>()
+    );
 }

@@ -14,6 +14,7 @@ mod claim_anchors;
 mod claim_continuation;
 mod claim_replays;
 mod completion;
+mod contract_deletion;
 mod contracts;
 mod dedup;
 mod deks;
@@ -26,6 +27,7 @@ mod layout;
 mod membership;
 mod nodes;
 mod notifications;
+mod op_closures;
 mod outcomes;
 mod queues;
 mod quotas;
@@ -47,6 +49,7 @@ use audit::AuditState;
 use calls::CallsState;
 use claim_anchors::ClaimAnchorsState;
 use claim_replays::ClaimReplaysState;
+pub(crate) use contract_deletion::ClosedDeletion;
 use contracts::ContractsState;
 use dedup::DedupState;
 pub(crate) use dedup::RecordKey;
@@ -59,6 +62,7 @@ use layout::LayoutState;
 use membership::MembershipState;
 use nodes::NodesState;
 use notifications::NotificationsState;
+use op_closures::OpClosuresState;
 use queues::QueuesState;
 use quotas::QuotasState;
 use reservations::ReservationsState;
@@ -86,6 +90,7 @@ pub(crate) struct State {
     pub(crate) group_locks: GroupLocksState,
     pub(crate) claim_replays: ClaimReplaysState,
     pub(crate) claim_anchors: ClaimAnchorsState,
+    pub(crate) op_closures: OpClosuresState,
     pub(crate) expiry: ExpiryState,
     pub(crate) notifications: NotificationsState,
     pub(crate) streams: StreamsState,

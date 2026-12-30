@@ -211,3 +211,24 @@ async fn the_refusal_for_ops_in_use_is_a_problem_document_by_its_content_type() 
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(content_type.as_deref(), Some("application/problem+json"));
 }
+
+#[tokio::test]
+async fn a_deletion_the_backend_refuses_as_invalid_is_a_bad_request_that_says_why_and_is_audited_as_denied()
+ {
+    let detail = "a deletion of 33 ops is more than the 32 that its closures are bounded for";
+    let (app, _commands) = deleting(move || Err(WriteError::Invalid(detail.to_owned())));
+    let log = CapturedLog::default();
+
+    let (status, answer) = {
+        let _guard = log.guard();
+        delete_json(app, PATH, &admin_token()).await
+    };
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["type"], "urn:ostrel:control:bad-request");
+    assert_eq!(answer["detail"], detail);
+    let audited = log.text();
+    assert!(audited.contains("action=contract.deleted"), "{audited}");
+    assert!(audited.contains("outcome=denied"), "{audited}");
+    assert!(audited.contains(&format!("detail={detail}")), "{audited}");
+}

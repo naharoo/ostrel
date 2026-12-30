@@ -1,14 +1,18 @@
-use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, GroupName, OpId, RegId};
 
+use std::num::NonZeroU32;
 use std::time::Duration;
+
+use std::collections::BTreeSet;
 
 use crate::Result;
 use crate::backend::Backend;
 use crate::types::{
     AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest,
-    Claimed, Confirmation, CreditDecision, CreditTaken, DispatchSpec, Expired, ExpiryKind, Fence,
-    GatedClaim, GatedDispatch, GroupRoom, LocalClaim, NewCall, PlacedAdmission, Placement,
-    QuotaReservation, ReservationRequestId, Reserved, SessionId, SlotHold, SlotHoldCursor,
+    Claimed, ClosureOwner, Confirmation, ContractDeletion, CreditDecision, CreditTaken,
+    DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, LiveCallLook,
+    LocalClaim, NewCall, OpsClosing, PlacedAdmission, Placement, QuotaReservation,
+    ReservationRequestId, Reserved, Seq, SessionId, SlotHold, SlotHoldCursor,
 };
 
 /// A Backend that can be one shard of a sharded Backend: besides the port, it takes part in the steps that span
@@ -169,6 +173,60 @@ pub trait ShardableBackend: Backend {
         lease: Duration,
         retention: Duration,
     ) -> Result<AnchorOpening>;
+
+    /// In one step, closes `ops` to admission for `owner` until `lease` has passed on the clock of this shard: the
+    /// shard refuses `admit` and `admit_placed` of a call of any of them, as not executed with an
+    /// [`crate::types::OpClosureRefusal`], unless it is a send of a call the shard holds already or an answer it
+    /// holds for one. Closing again as the owner renews the closure; where another owner's closure of any of the ops
+    /// is within its lease nothing is changed and the answer is [`OpsClosing::Occupied`]. A closure whose lease has
+    /// passed is taken over. A `lease` the shard cannot represent is [`crate::BackendError::Invalid`].
+    async fn close_ops(
+        &self,
+        owner: &ClosureOwner,
+        ops: &BTreeSet<OpId>,
+        lease: Duration,
+    ) -> Result<OpsClosing>;
+
+    /// Whether every op of `ops` is closed to admission for `owner` now, which is so only if it has been since the
+    /// closure was made: a closure whose lease has passed, or that another owner took over, is not.
+    async fn ops_closed_for(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<bool>;
+
+    /// Whether the contract `package` stands on this shard, which is the home shard, and in that one step ends the
+    /// closures of `ops` here, whoever made them: a deletion that closed them has no closure to write under, and is
+    /// refused as not executed. `false`, and nothing ended, where the contract was deleted or never pushed. A router
+    /// asks it of an admission that found a closure whose lease passed and was not reopened, so that the admission
+    /// and the deletion of the contract are ordered by this step alone and never by the clocks of two shards.
+    async fn reclaim_ops(&self, package: &ContractPackage, ops: &BTreeSet<OpId>) -> Result<bool>;
+
+    /// One page of the look for a call of `op` that is not terminal and has not expired: it reads at most `limit`
+    /// members of the index of the calls of the op in flight, in the order of their call ids and after `after`, and
+    /// so costs what the page costs and not what the shard retains. [`LiveCallLook::More`] names where the next page
+    /// begins, as the page was full and members follow.
+    async fn look_for_live_call(
+        &self,
+        op: &OpId,
+        after: Option<&CallId>,
+        limit: NonZeroU32,
+    ) -> Result<LiveCallLook>;
+
+    /// Opens the ops of `ops` whose closure's lease has passed, whoever made them; a closure within its lease is left
+    /// as it is. Idempotent.
+    async fn clear_lapsed_op_closures(&self, ops: &BTreeSet<OpId>) -> Result<()>;
+
+    /// Deletes the contract as [`crate::Backend::delete_contract`] does, and in the same step asks that every op of
+    /// `ops` is closed for `owner` on this shard within its lease: a deletion that would be written under a closure
+    /// that lapsed, was ended by [`ShardableBackend::reclaim_ops`], or never was, is refused as not executed.
+    async fn delete_contract_closed(
+        &self,
+        owner: &ClosureOwner,
+        package: &ContractPackage,
+        expect_seq: Seq,
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion>;
+
+    /// Opens the ops of `ops` that `owner` closed; one that is closed by another owner, or is not closed, is left as
+    /// it is. Idempotent.
+    async fn reopen_ops(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<()>;
 
     /// Ends the send of `owner` on the shard that anchors `claim`: the mark says where the entries are on, or that
     /// it has none ([`ClaimAnchor::Absent`], which removes it), or that any shard may hold them

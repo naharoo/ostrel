@@ -641,13 +641,21 @@ fn a_cluster_on_postgres_that_sets_nothing_of_redis_is_accepted_and_a_cluster_on
     assert_eq!(on_redis.validate_backend(Server::Valkey), Ok(()));
 }
 
+fn urls_of(redis: &ostrel_config::RedisConfig) -> Vec<ostrel_config::SecretRef> {
+    redis
+        .endpoints
+        .iter()
+        .map(|endpoint| endpoint.url.clone())
+        .collect()
+}
+
 #[test]
 fn the_rendered_config_of_a_cluster_on_one_redis_names_the_one_url_and_no_shard_list() {
     let loaded = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
 
     let redis = loaded.backend.redis.expect("redis is configured");
     assert_eq!(
-        redis.endpoints,
+        urls_of(&redis),
         [ostrel_config::SecretRef::Env(REDIS_URL_VAR.to_owned())]
     );
 }
@@ -663,7 +671,7 @@ fn the_rendered_config_lists_one_shard_per_url_the_extra_names_after_the_first()
 
     let redis = loaded.backend.redis.expect("redis is configured");
     assert_eq!(
-        redis.endpoints,
+        urls_of(&redis),
         [
             ostrel_config::SecretRef::Env(REDIS_URL_VAR.to_owned()),
             ostrel_config::SecretRef::Env("OSTREL_E2E_REDIS_URL_1".to_owned()),

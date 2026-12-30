@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::num::NonZeroU32;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -33,8 +32,6 @@ use crate::types::{
     WrappedDek, check_wait_batch,
 };
 use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend};
-
-const CALLS_SCANNED_PER_PAGE: u32 = 256;
 
 fn refused(detail: impl Into<String>) -> BackendError {
     BackendError::Invalid {
@@ -74,40 +71,27 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             .collect()
     }
 
-    /// The ops of `ops` that have a call, on any shard, that is not terminal.
     /// Whether `package` has revisions at `expect_seq`: only then is the use of its ops what decides a deletion,
     /// as a moved sequence, a contract deleted already and an unknown one are answered by the home shard first.
-    async fn contract_stands_at(&self, package: &ContractPackage, expect_seq: Seq) -> Result<bool> {
+    pub(super) async fn contract_stands_at(
+        &self,
+        package: &ContractPackage,
+        expect_seq: Seq,
+    ) -> Result<bool> {
         let home = self.home()?;
         Ok(home.contracts(expect_seq).await?.seq == expect_seq
             && !home.revisions(package).await?.is_empty())
     }
 
-    async fn ops_with_live_calls(&self, ops: &BTreeSet<OpId>) -> Result<BTreeSet<OpId>> {
-        let mut busy = BTreeSet::new();
-        for op in ops {
-            let filter = CallFilter {
-                op: Some(op.clone()),
-                ..CallFilter::default()
-            };
-            let mut after = None;
-            loop {
-                let page = Page {
-                    after: after.take(),
-                    limit: NonZeroU32::MIN.saturating_add(CALLS_SCANNED_PER_PAGE - 1),
-                };
-                let listed = self.calls(filter.clone(), page).await?;
-                if listed.items.iter().any(|call| !call.state.is_terminal()) {
-                    busy.insert(op.clone());
-                    break;
-                }
-                match listed.next {
-                    Some(next) => after = Some(next),
-                    None => break,
-                }
-            }
+    /// The call admitted by the shard that stores it, or under the quotas other shards enforce.
+    pub(super) async fn admit_on_its_shard(&self, c: NewCall) -> Result<Admission> {
+        if !self.only_shard()
+            && !c.quotas.is_empty()
+            && let Ok(quotas) = quota_terms(&c)
+        {
+            return self.admit_under_quotas(c, quotas).await;
         }
-        Ok(busy)
+        self.of_call(&c.call_id)?.admit(c).await
     }
 
     /// The answer a shard of `order` already holds for the claim, if any does, whatever the shards before it hold
@@ -404,13 +388,13 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
         expect_seq: Seq,
         ops: &BTreeSet<OpId>,
     ) -> Result<ContractDeletion> {
-        if !self.only_shard() {
-            let busy = self.ops_with_live_calls(ops).await?;
-            if !busy.is_empty() && self.contract_stands_at(package, expect_seq).await? {
-                return Ok(ContractDeletion::InUse { ops: busy });
-            }
+        if self.only_shard()
+            || ops.is_empty()
+            || !self.contract_stands_at(package, expect_seq).await?
+        {
+            return self.home()?.delete_contract(package, expect_seq, ops).await;
         }
-        self.home()?.delete_contract(package, expect_seq, ops).await
+        self.delete_with_ops_closed(package, expect_seq, ops).await
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
@@ -538,13 +522,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                 c.call_id
             )));
         }
-        if !self.only_shard()
-            && !c.quotas.is_empty()
-            && let Ok(quotas) = quota_terms(&c)
-        {
-            return self.admit_under_quotas(c, quotas).await;
-        }
-        self.of_call(&c.call_id)?.admit(c).await
+        self.admit_past_lapsed_closure(c).await
     }
 
     async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
@@ -582,10 +560,8 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                         ))
                     })?,
                 );
-                self.at(shard).map_err(|error| {
-                    refused(format!(
-                        "the claim continuation names a shard there is not: {error}"
-                    ))
+                self.at(shard).map_err(|_not_a_shard| {
+                    refused("the claim continuation names a shard there is not")
                 })?;
                 shard
             }

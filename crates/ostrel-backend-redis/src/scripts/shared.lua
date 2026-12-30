@@ -78,6 +78,7 @@ local keys = {
   credited = function(reg_id) return key('credited:' .. reg_id) end,
   group_lock = function(op, group) return key('glock:' .. op .. ':' .. group) end,
   claim_anchor = function(claim) return key('anchor:' .. claim) end,
+  op_closure = function(op) return key('closure:' .. op) end,
 }
 
 -- The notification channels of the calls and queues a script finds in the state it reads.
@@ -1404,6 +1405,16 @@ end
 local function is_fenced(call_id, now)
   local until_ = redis.call('GET', keys.fence(call_id))
   return until_ ~= false and tonumber(until_) > now
+end
+
+-- How the admission of calls of `op` stands at `now`: `open`, `closed` while the deletion of its contract holds its
+-- closure, or `lapsed` once the lease passed and nobody reopened it, which an admission settles with the home shard.
+local function op_closure_state(op, now)
+  local until_ = redis.call('HGET', keys.op_closure(op), 'until')
+  if until_ == false then
+    return 'open'
+  end
+  return tonumber(until_) > now and 'closed' or 'lapsed'
 end
 
 -- The group room a gated step was given, as `{op .. MEMBER_SEPARATOR .. group = running elsewhere}`, from the

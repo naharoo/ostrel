@@ -7,8 +7,8 @@ use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     AttemptRecord, BranchTarget, CallFilter, CallRecord, CallState, CallSummary, CollectRule,
-    Cursor, DispatchSpec, ForwardedToken, Invocation, Moved, NewCall, Page, Paged, QueueGroup,
-    SpanId, StoredResult, Target, TtlError, check_time_range,
+    Cursor, DispatchSpec, ForwardedToken, Invocation, LiveCallLook, Moved, NewCall, Page, Paged,
+    QueueGroup, SpanId, StoredResult, Target, TtlError, check_time_range,
 };
 use ostrel_gateway_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, OutcomeCode};
@@ -292,6 +292,19 @@ impl CallsState {
             .and(items.last())
             .map(|last| cursor_after(last.call_id));
         Ok(Paged { items, next })
+    }
+
+    /// The look for a call of `op` that has not ended and has not expired. It answers in one page: a call
+    /// expires only once it has ended, so every call that has not ended is a call found.
+    pub(crate) fn look_for_live_call(&self, op: &OpId, now: Ts) -> LiveCallLook {
+        let live = self.calls.values().any(|stored| {
+            !stored.state().is_terminal() && !stored.is_expired(now) && stored.summary().op == *op
+        });
+        if live {
+            LiveCallLook::Found
+        } else {
+            LiveCallLook::Clear
+        }
     }
 
     /// The calls that have not ended and not expired, by op.

@@ -88,6 +88,10 @@ pub enum ViolationKind {
         "must be at least {least} bytes: the larger of `caps.max_request_bytes` and `caps.max_response_bytes`, the framing of a message, a sealed payload's envelope, the names of an op, the bounded fields of a call, and `metadata.max_total_bytes` with the framing of its `metadata.max_entries` entries"
     )]
     TooSmallForCaps { least: u64 },
+    #[error(
+        "is too long for a contract deletion across {shards} shards: its closures last up to 2 x (shards x (ops + 2) + 1) command timeouts, with at most 32 ops, and that must not pass {limit_secs} seconds"
+    )]
+    TooLongForContractDeletion { shards: u16, limit_secs: u64 },
     #[error("must be between 0 and 1")]
     NotARatio,
     #[error("must be lowercase")]
@@ -162,7 +166,8 @@ pub enum ViolationKind {
 pub enum Condition {
     BackendKindIs(BackendKind),
     RedisModeIs(RedisMode),
-    RedisNamesSeveralShards,
+    RedisShardModeIs(RedisMode),
+    RedisShardTlsDisabled,
     RedisTlsDisabled,
     PostgresTlsDisabled,
     PostgresNotificationsDisabled,
@@ -178,9 +183,8 @@ impl fmt::Display for Condition {
         match self {
             Self::BackendKindIs(kind) => write!(f, "`backend.kind` is {kind}"),
             Self::RedisModeIs(mode) => write!(f, "`backend.redis.mode` is {mode}"),
-            Self::RedisNamesSeveralShards => {
-                f.write_str("`backend.redis.shards` names several endpoints")
-            }
+            Self::RedisShardModeIs(mode) => write!(f, "the shard's mode is {mode}"),
+            Self::RedisShardTlsDisabled => f.write_str("the shard's `tls.enabled` is false"),
             Self::RedisTlsDisabled => f.write_str("`backend.redis.tls.enabled` is false"),
             Self::PostgresTlsDisabled => f.write_str("`backend.postgres.tls.enabled` is false"),
             Self::PostgresNotificationsDisabled => {

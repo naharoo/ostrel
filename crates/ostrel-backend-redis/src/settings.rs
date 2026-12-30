@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::Retention;
 use ostrel_config::{
-    HostPort, RedisConfig, RedisMode, SecretRef, SecretResolutionError, SecretSource,
+    HostPort, RedisConfig, RedisEndpoint, RedisMode, SecretResolutionError, SecretSource,
     SentinelConfig,
 };
 use redis::io::tcp::{TcpSettings, socket2::TcpKeepalive};
@@ -38,6 +38,8 @@ pub enum RedisTarget {
     /// With TLS, both the sentinels and the primary are reached over it.
     Sentinel {
         master_name: String,
+        /// The sentinels as lowercase `host:port`, sorted: which deployment the master is named in.
+        nodes: Vec<String>,
         client: SentinelClient,
         transport: Transport,
     },
@@ -99,16 +101,18 @@ pub enum SettingsError {
         "backend.redis.shards[{second}] names the same server as backend.redis.shards[{first}]"
     )]
     DuplicateShard { first: usize, second: usize },
-    #[error("backend.redis.shards[{index}]")]
+    /// A fault of a value the shard inherits from the section, so the key it names is the section's.
+    #[error("backend.redis.shards[{index}]: {}", causes(.fault))]
     Shard {
         index: usize,
-        #[source]
-        source: Box<SettingsError>,
+        fault: Box<SettingsError>,
     },
-    #[error(
-        "backend.redis.mode sentinel names one primary and cannot serve several backend.redis.shards"
-    )]
-    ShardsWithSentinel,
+    /// A fault of a value the shard sets, whose message names the key of the shard and carries its causes.
+    #[error("{}", in_shard(.fault, *.index))]
+    ShardOwn {
+        index: usize,
+        fault: Box<SettingsError>,
+    },
     #[error(
         "backend.redis names {count} endpoints where one server is served; open them as shards"
     )]
@@ -124,6 +128,64 @@ pub enum SettingsError {
         #[source]
         source: RedisError,
     },
+}
+
+/// The message of `error` followed by each of its causes.
+fn causes(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut message = error.to_string();
+    let mut next = error.source();
+    while let Some(cause) = next {
+        message = format!("{message}: {cause}");
+        next = cause.source();
+    }
+    message
+}
+
+/// The message of `fault` with the keys it names placed under shard `index`, then its causes as they are.
+fn in_shard(fault: &SettingsError, index: usize) -> String {
+    let head = fault
+        .to_string()
+        .replace("backend.redis.", &format!("backend.redis.shards[{index}]."));
+    match std::error::Error::source(fault) {
+        Some(cause) => format!("{head}: {}", causes(cause)),
+        None => head,
+    }
+}
+
+impl SettingsError {
+    /// Whether the fault is of a value the endpoint sets itself rather than inherits from the section.
+    fn is_set_by(&self, endpoint: &RedisEndpoint) -> bool {
+        match self {
+            Self::Url(_)
+            | Self::InvalidUrl { .. }
+            | Self::InsecureUrlFragment
+            | Self::TlsOverUnixSocket => true,
+            Self::ZeroPoolSize => endpoint.pool_size.is_some(),
+            Self::SentinelPassword(_) | Self::Sentinel { .. } => endpoint.sentinel.is_some(),
+            Self::TlsSettingsWithoutTls
+            | Self::CaFileWithInsecureSkipVerify
+            | Self::CaFile(_)
+            | Self::CaFileInvalid(_)
+            | Self::CaFileWithoutCertificates
+            | Self::CaFileUntrustworthy(_)
+            | Self::ClientCertFile(_)
+            | Self::ClientCertInvalid(_)
+            | Self::ClientCertWithoutCertificates
+            | Self::ClientKey(_)
+            | Self::ClientKeyInvalid
+            | Self::ClientKeyMismatch(_) => endpoint.tls.is_some(),
+            Self::KeyPrefix(_)
+            | Self::ZeroPubsubConnections
+            | Self::ZeroCommandTimeout
+            | Self::NoShards
+            | Self::DuplicateShard { .. }
+            | Self::Shard { .. }
+            | Self::ShardOwn { .. }
+            | Self::SeveralShards { .. }
+            | Self::SentinelSectionMissing
+            | Self::SentinelSectionUnused => false,
+        }
+    }
 }
 
 impl RedisSettings {
@@ -176,8 +238,10 @@ impl RedisSettings {
         }
     }
 
-    /// The settings of each shard of the `backend.redis` config section, in the order of its endpoints; the other
-    /// options are shared. One endpoint gives what [`RedisSettings::from_config`] gives.
+    /// The settings of each shard of the `backend.redis` config section, in the order of its endpoints. A shard
+    /// connects with its own address, mode, Sentinel, TLS and pool size where it sets them; the key prefix, the
+    /// command timeout and the pub/sub connections are the section's on every shard. One endpoint gives what
+    /// [`RedisSettings::from_config`] gives.
     pub fn shards_from_config(
         config: &RedisConfig,
         secrets: &SecretSource<'_>,
@@ -186,23 +250,27 @@ impl RedisSettings {
         match endpoints {
             [] => return Err(SettingsError::NoShards),
             [_] => return Self::from_config(config, secrets).map(|settings| vec![settings]),
-            _ if config.mode == RedisMode::Sentinel => {
-                return Err(SettingsError::ShardsWithSentinel);
-            }
             _ => {}
         }
         let mut shards: Vec<Self> = Vec::with_capacity(endpoints.len());
         for (index, endpoint) in endpoints.iter().enumerate() {
             let settings = Self::for_endpoint(config, endpoint, secrets).map_err(|source| {
-                SettingsError::Shard {
-                    index,
-                    source: Box::new(source),
+                let source = Box::new(source);
+                if source.is_set_by(endpoint) {
+                    SettingsError::ShardOwn {
+                        index,
+                        fault: source,
+                    }
+                } else {
+                    SettingsError::Shard {
+                        index,
+                        fault: source,
+                    }
                 }
             })?;
-            let keyspace = settings.keyspace();
             if let Some(first) = shards
                 .iter()
-                .position(|earlier| earlier.keyspace() == keyspace)
+                .position(|earlier| earlier.reaches_keyspace_of(&settings))
             {
                 return Err(SettingsError::DuplicateShard {
                     first,
@@ -214,30 +282,45 @@ impl RedisSettings {
         Ok(shards)
     }
 
-    /// Which keyspace the settings reach: the server's host and port and the database number, whatever the
-    /// credentials, the scheme or the spelling of the URL. Two shards of one keyspace would share every key.
-    fn keyspace(&self) -> String {
-        match &self.target {
-            RedisTarget::Standalone(info) => {
-                format!(
-                    "{}/{}",
-                    info.addr().to_string().to_ascii_lowercase(),
-                    info.redis_settings().db()
-                )
+    /// Whether the two settings reach one keyspace, which two shards would then share every key of: the same
+    /// server host and port and database number, whatever the credentials, the scheme or the spelling of the URL;
+    /// for Sentinel, the same master name on sentinels that share a node, since a sentinel belongs to one
+    /// deployment and two deployments may each name their master `mymaster`. Two spellings of one host are not
+    /// told apart.
+    fn reaches_keyspace_of(&self, other: &Self) -> bool {
+        match (&self.target, &other.target) {
+            (RedisTarget::Standalone(mine), RedisTarget::Standalone(theirs)) => {
+                mine.addr()
+                    .to_string()
+                    .eq_ignore_ascii_case(&theirs.addr().to_string())
+                    && mine.redis_settings().db() == theirs.redis_settings().db()
             }
-            RedisTarget::Sentinel { master_name, .. } => format!("sentinel:{master_name}"),
+            (
+                RedisTarget::Sentinel {
+                    master_name: mine,
+                    nodes: my_nodes,
+                    ..
+                },
+                RedisTarget::Sentinel {
+                    master_name: theirs,
+                    nodes: their_nodes,
+                    ..
+                },
+            ) => mine == theirs && my_nodes.iter().any(|node| their_nodes.contains(node)),
+            _ => false,
         }
     }
 
     fn for_endpoint(
         config: &RedisConfig,
-        endpoint: &SecretRef,
+        endpoint: &RedisEndpoint,
         secrets: &SecretSource<'_>,
     ) -> Result<Self, SettingsError> {
-        let tls = RedisTls::from_config(&config.tls, secrets)?;
-        let url = endpoint.resolve(secrets).map_err(SettingsError::Url)?;
+        let options = config.options_of(endpoint);
+        let tls = RedisTls::from_config(options.tls, secrets)?;
+        let url = endpoint.url.resolve(secrets).map_err(SettingsError::Url)?;
         let url = String::from_utf8_lossy(url.expose());
-        let target = match (config.mode, &config.sentinel) {
+        let target = match (options.mode, options.sentinel) {
             (RedisMode::Standalone, None) => RedisTarget::standalone_over(&url, tls.as_ref())?,
             (RedisMode::Sentinel, Some(sentinel)) => {
                 sentinel_target(sentinel, &url, secrets, tls.as_ref())?
@@ -250,7 +333,7 @@ impl RedisSettings {
         Ok(Self::new(
             target,
             config.key_prefix.clone(),
-            NonZeroU32::new(config.pool_size).ok_or(SettingsError::ZeroPoolSize)?,
+            NonZeroU32::new(options.pool_size).ok_or(SettingsError::ZeroPoolSize)?,
             config.command_timeout.into(),
         )?
         .with_pubsub_connections(pubsub_connections))
@@ -311,8 +394,15 @@ impl RedisTarget {
             tls.as_deref(),
         )
         .map_err(|source| SettingsError::Sentinel { source })?;
+        let mut nodes: Vec<String> = sentinels
+            .iter()
+            .map(|node| format!("{}:{}", node.host(), node.port()).to_ascii_lowercase())
+            .collect();
+        nodes.sort();
+        nodes.dedup();
         Ok(Self::Sentinel {
             master_name: master_name.to_owned(),
+            nodes,
             client,
             transport: tls.map_or(Transport::Plaintext, |tls| tls.transport()),
         })
