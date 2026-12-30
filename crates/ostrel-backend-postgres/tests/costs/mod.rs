@@ -94,7 +94,8 @@ async fn a_read_sends_two_simple_queries_and_one_sync() -> Result<(), BoxError> 
 }
 
 #[tokio::test]
-async fn a_function_is_parsed_once_per_session_however_often_it_is_called() -> Result<(), BoxError> {
+async fn a_function_is_parsed_once_per_session_however_often_it_is_called() -> Result<(), BoxError>
+{
     let node = tapped().await?;
     let sampler = NodeId::generate();
 
@@ -314,7 +315,7 @@ async fn status_and_result_reads_made_together_share_one_transaction() -> Result
 async fn the_reads_of_a_batch_are_sent_without_waiting_for_one_another_s_answers()
 -> Result<(), BoxError> {
     let node = tapped().await?;
-    node.backend.cluster_counts().await?;
+    node.backend.call_status(&CallId::generate()).await?;
     let ids: Vec<CallId> = (0..3).map(|_| CallId::generate()).collect();
 
     node.tap.hold_answers_until(3);

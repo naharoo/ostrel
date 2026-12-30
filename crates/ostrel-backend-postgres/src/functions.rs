@@ -56,10 +56,14 @@ impl PostgresBackend {
         );
         self.pool
             .framed(&self.time.opening(), unanswered, classify, async |client| {
-                client
-                    .query_typed(&statement, params)
+                let types: Vec<Type> = params.iter().map(|(_value, kind)| kind.clone()).collect();
+                let prepared = client
+                    .prepare_typed_cached(&statement, &types)
                     .await
-                    .map_err(classify)
+                    .map_err(classify)?;
+                let values: Vec<&(dyn ToSql + Sync)> =
+                    params.iter().map(|(value, _kind)| *value).collect();
+                client.query(&prepared, &values).await.map_err(classify)
             })
             .await
     }
@@ -82,11 +86,14 @@ pub(crate) async fn read_each(
         unanswered_before_any_write,
         failed_before_any_write,
         async |client| {
-            let params: Vec<[Param<'_>; 1]> =
-                keys.iter().map(|key| [(key as _, Type::TEXT)]).collect();
+            let prepared = client
+                .prepare_typed_cached(&statement, &[Type::TEXT])
+                .await
+                .map_err(failed_before_any_write)?;
+            let params: Vec<[&(dyn ToSql + Sync); 1]> = keys.iter().map(|key| [key as _]).collect();
             let reads = params
                 .iter()
-                .map(|param| -> Pipelined<'_> { Box::pin(client.query_typed(&statement, param)) })
+                .map(|param| -> Pipelined<'_> { Box::pin(client.query(&prepared, param)) })
                 .collect();
             all(reads)
                 .await

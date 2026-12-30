@@ -367,6 +367,74 @@ async fn use_the_call_path(backend: &PostgresBackend, op: &OpId) {
     backend.deregister(&registration.reg_id).await.unwrap();
 }
 
+/// What a session of the pool holds that a pooler would hand on to the next client of the server session.
+#[derive(Debug, PartialEq, Eq)]
+struct LeftBehind {
+    search_path: String,
+    statement_timeout: String,
+    /// Prepared statements that are not one function call of the deployment's schema, and the function calls
+    /// that are prepared more than once.
+    unexpected_prepared: Vec<String>,
+    advisory_locks: i64,
+    temporary_objects: i64,
+    listened_channels: Vec<String>,
+}
+
+impl LeftBehind {
+    fn nothing() -> Self {
+        Self {
+            search_path: "\"$user\", public".to_owned(),
+            statement_timeout: "0".to_owned(),
+            unexpected_prepared: Vec::new(),
+            advisory_locks: 0,
+            temporary_objects: 0,
+            listened_channels: Vec::new(),
+        }
+    }
+}
+
+/// The state `session` holds. The prepared statements of the functions are the one thing a pooler is allowed to
+/// carry (`PgBouncer` 1.21 and later tracks them): one statement for each function call of `schema`, and every
+/// other prepared statement is reported.
+async fn left_behind(session: &tokio_postgres::Client, schema: &SchemaName) -> LeftBehind {
+    let row = session
+        .query_typed(
+            "SELECT current_setting('search_path'), current_setting('statement_timeout'), \
+             (SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'), \
+             (SELECT count(*) FROM pg_class WHERE relnamespace = pg_my_temp_schema()), \
+             ARRAY(SELECT pg_listening_channels())",
+            &[],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let prepared: Vec<String> = session
+        .query_typed("SELECT statement FROM pg_prepared_statements", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get::<_, String>(0))
+        .collect();
+    let function_call = format!("SELECT * FROM {}.", schema.quoted());
+    let mut seen = BTreeSet::new();
+    let unexpected_prepared = prepared
+        .into_iter()
+        .filter(|statement| {
+            !statement.starts_with(&function_call) || !seen.insert(statement.clone())
+        })
+        .collect();
+    LeftBehind {
+        search_path: row.get(0),
+        statement_timeout: row.get(1),
+        unexpected_prepared,
+        advisory_locks: row.get(2),
+        temporary_objects: row.get(3),
+        listened_channels: row.get(4),
+    }
+}
+
 #[tokio::test]
 async fn nothing_the_backend_does_leaves_state_in_the_session_that_a_pooler_would_hand_on() {
     let server = TestServer::start("15-alpine").await.unwrap();
@@ -381,28 +449,76 @@ async fn nothing_the_backend_does_leaves_state_in_the_session_that_a_pooler_woul
     use_every_group_built(&backend).await;
 
     let session = backend.pool.connection().await.unwrap();
-    let rows = session
-        .query_typed(
-            "SELECT current_setting('search_path'), current_setting('statement_timeout'), \
-             (SELECT count(*) FROM pg_prepared_statements), \
-             (SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory')",
-            &[],
-        )
+    let held = session
+        .query_typed("SELECT count(*) FROM pg_prepared_statements", &[])
+        .await
+        .unwrap()
+        .first()
+        .unwrap()
+        .get::<_, i64>(0);
+    assert!(
+        held > 0,
+        "the functions are prepared, so that a call of one parses it once per session"
+    );
+    assert_eq!(
+        left_behind(&session, &backend.schema).await,
+        LeftBehind::nothing(),
+        "a session holds only the prepared statements of the functions, one for each function"
+    );
+}
+
+#[tokio::test]
+async fn a_session_that_holds_any_state_but_the_prepared_functions_is_reported_as_left_behind() {
+    let server = TestServer::start("15-alpine").await.unwrap();
+    let backend = PostgresBackend::connect(settings(&server)).await.unwrap();
+    let session = backend.pool.connection().await.unwrap();
+    assert_eq!(
+        left_behind(&session, &backend.schema).await,
+        LeftBehind::nothing(),
+        "the session is clean before anything is planted"
+    );
+
+    for planted in [
+        "SET statement_timeout = 5000",
+        "SET search_path = public",
+        "CREATE TEMPORARY TABLE planted (id int)",
+        "SELECT pg_advisory_lock(7)",
+        "LISTEN planted",
+        "PREPARE planted AS SELECT 1",
+    ] {
+        session.batch_execute(planted).await.unwrap();
+        assert_ne!(
+            left_behind(&session, &backend.schema).await,
+            LeftBehind::nothing(),
+            "{planted} goes unreported"
+        );
+        session.batch_execute("DISCARD ALL").await.unwrap();
+        assert_eq!(
+            left_behind(&session, &backend.schema).await,
+            LeftBehind::nothing(),
+            "{planted} is still held after DISCARD ALL"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_function_prepared_twice_in_a_session_is_reported_as_left_behind() {
+    let server = TestServer::start("15-alpine").await.unwrap();
+    let backend = PostgresBackend::connect(settings(&server)).await.unwrap();
+    backend
+        .migrate(ostrel_backend::LAYOUT_VERSION)
         .await
         .unwrap();
-    let row = rows.first().unwrap();
-    assert_eq!(row.get::<_, String>(0), "\"$user\", public", "search_path");
-    assert_eq!(
-        row.get::<_, String>(1),
-        "0",
-        "statement_timeout is back at its default: a session-level SET of the command timeout would have left 5s"
-    );
-    assert_eq!(
-        row.get::<_, i64>(2),
-        0,
-        "prepared statements of the session"
-    );
-    assert_eq!(row.get::<_, i64>(3), 0, "advisory locks of the session");
+    let session = backend.pool.connection().await.unwrap();
+    let statement = format!("SELECT * FROM {}.backend_now()", backend.schema.quoted());
+
+    let _first = session.prepare(&statement).await.unwrap();
+    let once = left_behind(&session, &backend.schema).await;
+    let _second = session.prepare(&statement).await.unwrap();
+    let twice = left_behind(&session, &backend.schema).await;
+
+    assert_eq!(once, LeftBehind::nothing(), "a function prepared once");
+    assert_eq!(twice.unexpected_prepared, [statement]);
 }
 
 #[tokio::test]
