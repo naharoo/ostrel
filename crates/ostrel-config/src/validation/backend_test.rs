@@ -648,6 +648,94 @@ fn redis_refuses_a_zero_pool_size_on_a_shard_naming_it() {
 }
 
 #[test]
+fn redis_reports_an_inherited_zero_pool_size_once_under_the_section() {
+    let config = redis_backend(redis(
+        "{ pool_size: 0, shards: [{ url_env: A }, { url_env: B }, { url_env: C, pool_size: 2 }] }",
+    ));
+    assert_eq!(
+        violations(&config),
+        violation("backend.redis.pool_size", ViolationKind::NotPositive)
+    );
+}
+
+#[test]
+fn redis_reports_an_inherited_empty_sentinel_once_under_the_section() {
+    let config = redis_backend(redis(
+        "{ mode: sentinel, sentinel: { master_name: \"\", nodes: [\"s-0:26379\"] }, \
+           shards: [{ url_env: A }, { url_env: B }] }",
+    ));
+    assert_eq!(
+        violations(&config),
+        violation("backend.redis.sentinel.master_name", ViolationKind::Empty)
+    );
+}
+
+#[test]
+fn redis_reports_inherited_tls_settings_without_tls_once_under_the_section() {
+    let config = redis_backend(redis(
+        "{ tls: { ca_file: /etc/ca.pem }, shards: [{ url_env: A }, { url_env: B }] }",
+    ));
+    assert_eq!(
+        violations(&config),
+        violation(
+            "backend.redis.tls.ca_file",
+            ViolationKind::NotAllowed {
+                when: Condition::RedisTlsDisabled
+            }
+        )
+    );
+}
+
+#[test]
+fn redis_reports_an_inherited_sentinel_mode_without_sentinels_once_under_the_section() {
+    let config = redis_backend(redis(
+        "{ mode: sentinel, shards: [{ url_env: A }, { url_env: B }] }",
+    ));
+    assert_eq!(
+        violations(&config),
+        violation(
+            "backend.redis.sentinel",
+            ViolationKind::Required {
+                when: Condition::RedisModeIs(RedisMode::Sentinel)
+            }
+        )
+    );
+}
+
+#[test]
+fn redis_reports_an_inherited_sentinel_section_under_standalone_mode_once_under_the_section() {
+    let config = redis_backend(redis(
+        "{ sentinel: { master_name: m, nodes: [\"s-0:26379\"] }, shards: [{ url_env: A }, { url_env: B }] }",
+    ));
+    assert_eq!(
+        violations(&config),
+        violation(
+            "backend.redis.sentinel",
+            ViolationKind::NotAllowed {
+                when: Condition::RedisModeIs(RedisMode::Standalone)
+            }
+        )
+    );
+}
+
+#[test]
+fn redis_refuses_a_standalone_shard_under_a_sentinel_section_naming_the_shard() {
+    let config = redis_backend(redis(
+        "{ mode: sentinel, sentinel: { master_name: m, nodes: [\"s-0:26379\"] }, \
+           shards: [{ url_env: A }, { url_env: B, mode: standalone }] }",
+    ));
+    assert_eq!(
+        violations(&config),
+        violation(
+            "backend.redis.shards[1].sentinel",
+            ViolationKind::NotAllowed {
+                when: Condition::RedisShardModeIs(RedisMode::Standalone)
+            }
+        )
+    );
+}
+
+#[test]
 fn redis_refuses_tls_settings_on_a_shard_whose_tls_is_off() {
     let config = redis_backend(redis(
         "{ tls: { enabled: true }, shards: [{ url_env: A }, { url_env: B, tls: { ca_file: /etc/ca.pem } }] }",
