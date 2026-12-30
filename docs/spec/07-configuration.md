@@ -60,7 +60,7 @@ backend:
   kind: memory | redis | postgres    # REQUIRED
   redis:
     url_env | url_file: string       # redis[s]://user:pass@host:port/db  (secret)
-    shards: [{ url_env | url_file }] # [SD] instead of the url_* key: one endpoint per shard, in the order of the shard indices (1 to 1024, no two alike, not with `mode: sentinel`); one entry is the same as the plain key (ADR 1523)
+    shards: [{ url_env | url_file, mode, sentinel, tls, pool_size }] # [SD] instead of the url_* key: one endpoint per shard, in the order of the shard indices (1 to 1024, no two alike); one entry with none of the options is the same as the plain key (ADR 1523). An entry may set the options that identify and connect to its server (`mode`, `sentinel`, `tls`, `pool_size`), each replacing the section's whole where it is set, so that shards may follow Sentinel masters of their own; `command_timeout`, `key_prefix` and `pubsub_connections` are the section's on every shard and are refused on an entry by name (ADR 1575)
     mode: standalone | sentinel      # [SD] standalone
     sentinel: { master_name: string, nodes: [host:port], password_env|password_file }
     tls: { enabled: bool, ca_file: path, client_cert: { cert_file: path, key_env|key_file }, insecure_skip_verify: false }   # [SD] client_cert; TLS when enabled or the URL is rediss:// / valkeys:// (ADR 0065)

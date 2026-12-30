@@ -1,6 +1,6 @@
 # 1523. `backend.redis` names its shards by a list of endpoints, and a list of one is the plain key
 
-- Status: Accepted
+- Status: Accepted. Amended by [1575](1575-a-shard-of-backend-redis-sets-what-identifies-and-connects-to-it-and-the-protocol-options-stay-the-clusters.md)
 - Date: 2026-12-28
 
 ## Context
