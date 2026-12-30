@@ -185,7 +185,7 @@ async fn a_call_whose_result_the_standby_never_received_is_the_running_call_the_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_admission_whose_commit_waited_for_a_standby_when_the_primary_was_lost_ends_internal_backend_ambiguous_and_is_not_on_the_promoted_standby()
+async fn an_admission_unconfirmed_when_the_primary_was_lost_ends_internal_backend_ambiguous_and_is_not_on_the_standby_promoted_after()
 -> Test {
     let cluster = on_a_primary_and_a_standby(Replication::Synchronous).await?;
     let responder = cluster.responder(RESPONDER_NODE, GROUP, 2)?;
@@ -193,6 +193,9 @@ async fn an_admission_whose_commit_waited_for_a_standby_when_the_primary_was_los
     responder.until_ready(GRACE).await?;
     cluster.stack.cut_the_standby_off().await?;
     let order = Behaviour::Answer.order_id("o-in-flight");
+    let schema = &cluster.section.schema;
+    let calls_table = format!("{schema}.calls");
+    let count_of_calls = format!("SELECT count(*) FROM {calls_table}");
 
     let calling = bounded(
         "the call ending",
@@ -202,15 +205,15 @@ async fn an_admission_whose_commit_waited_for_a_standby_when_the_primary_was_los
     let failing_over = async {
         cluster
             .stack
-            .until_a_commit_waits_for_the_standby("admit", GRACE * 3)
+            .until_a_write_to_a_relation_waits_for_the_standby(&calls_table, GRACE * 3)
             .await?;
         cluster.stack.lose_the_primary().await?;
-        cluster.stack.promote_the_standby().await?;
         Ok::<(), Box<dyn std::error::Error>>(())
     };
     let (completion, failed_over) = tokio::join!(calling, failing_over);
     failed_over?;
     let failure = failed(completion?)?;
+    cluster.stack.promote_the_standby().await?;
 
     assert_eq!(
         (
@@ -224,11 +227,7 @@ async fn an_admission_whose_commit_waited_for_a_standby_when_the_primary_was_los
             "BACKEND_AMBIGUOUS".to_owned()
         )
     );
-    let schema = &cluster.section.schema;
-    let calls = cluster
-        .stack
-        .standby_sql(&format!("SELECT count(*) FROM {schema}.calls"))
-        .await?;
+    let calls = cluster.stack.standby_sql(&count_of_calls).await?;
     assert_eq!(
         calls.trim(),
         "0",

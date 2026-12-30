@@ -387,23 +387,25 @@ impl PostgresStack {
         Ok(())
     }
 
-    /// Answers once a session of the primary is held by synchronous replication in a statement that contains
-    /// `fragment`: a commit of the primary that waits for a standby, which a write made while the standby is cut
-    /// off does.
+    /// Answers once a session of the primary has written to `relation` and waits for a standby to confirm its
+    /// commit, which a write made while no standby is connected, on a synchronous primary, does. Such a commit
+    /// still holds its locks, and shows nothing of its rows to other sessions.
     ///
     /// # Errors
     ///
     /// When no such session waits within `within`.
-    pub async fn until_a_commit_waits_for_the_standby(
+    pub async fn until_a_write_to_a_relation_waits_for_the_standby(
         &self,
-        fragment: &str,
+        relation: &str,
         within: std::time::Duration,
     ) -> Result<(), PostgresUnavailable> {
         let statement = format!(
-            "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'SyncRep' AND query LIKE '%{}%'",
-            fragment.replace('\'', "''")
+            "SELECT count(*) FROM pg_locks lock JOIN pg_stat_activity session USING (pid) \
+             WHERE session.wait_event = 'SyncRep' AND lock.locktype = 'relation' AND lock.granted \
+             AND lock.mode = 'RowExclusiveLock' AND lock.relation = '{}'::regclass",
+            relation.replace('\'', "''")
         );
-        until("a commit waiting for the standby", within, || async {
+        until("a write waiting for the standby", within, || async {
             let rows = self.sql(&statement).await.ok()?;
             (rows.trim().parse::<u64>().ok()? > 0).then_some(())
         })
