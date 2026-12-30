@@ -2945,6 +2945,36 @@ mod test_clock {
     }
 
     #[tokio::test]
+    async fn sweeping_dedup_deletes_a_record_at_the_end_of_its_window_and_not_a_microsecond_before()
+    {
+        const START: i64 = 1_000;
+        const WINDOW_MICROS: i64 = 3_600_000_000;
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, START).await;
+        let call = idempotent_sample();
+        let attempt = run_call(&redis, &backend, &call).await;
+        backend
+            .complete(
+                &attempt,
+                AttemptResult::Ok {
+                    result: Bytes::from_static(b"done"),
+                },
+                Next::Final,
+            )
+            .await
+            .unwrap();
+        let ends = START + WINDOW_MICROS;
+
+        clock.set(Ts::try_from(ends - 1).unwrap()).unwrap();
+        let before = backend.sweep(SweepKind::Dedup, 10).await.unwrap();
+        clock.set(Ts::try_from(ends).unwrap()).unwrap();
+        let at = backend.sweep(SweepKind::Dedup, 10).await.unwrap();
+        let again = backend.sweep(SweepKind::Dedup, 10).await.unwrap();
+
+        assert_eq!((before, at, again), (0, 1, 0));
+    }
+
+    #[tokio::test]
     async fn sweeping_calls_removes_the_span_id_each_attempt_was_dispatched_with() {
         let redis = TestRedis::start().await;
         let (backend, clock) = connect_at(&redis, 1_000).await;
