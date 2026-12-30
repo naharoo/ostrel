@@ -15,7 +15,7 @@ pub(crate) const KMS: &str = "ostrel_kms_requests_total";
 pub(crate) const SHARD_UP: &str = "ostrel_backend_shard_up";
 
 /// Every row of the table but the key provider's: the metric, its type and exactly its label names.
-pub(crate) const EXPECTED: [(&str, &str, &[&str]); 33] = [
+pub(crate) const EXPECTED: [(&str, &str, &[&str]); 34] = [
     (
         "ostrel_calls_total",
         "counter",
@@ -95,6 +95,11 @@ pub(crate) const EXPECTED: [(&str, &str, &[&str]); 33] = [
     ),
     (
         "ostrel_admission_refusals_total",
+        "counter",
+        &["reason", "node"],
+    ),
+    (
+        "ostrel_dispatch_local_refusals_total",
         "counter",
         &["reason", "node"],
     ),

@@ -2,6 +2,7 @@
 //! handed to without a queue and a claim race, which the Backend still decides (`dispatch_and_claim`).
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 
@@ -283,6 +284,14 @@ pub struct Enrolment {
     seats: Arc<LocalSeats>,
     reg_id: RegId,
     owner: u64,
+}
+
+impl fmt::Debug for LocalSeats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocalSeats")
+            .field("refusals", &self.refusals())
+            .finish_non_exhaustive()
+    }
 }
 
 impl LocalSeats {

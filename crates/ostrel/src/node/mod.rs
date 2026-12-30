@@ -571,6 +571,7 @@ async fn starting(
     if let (Some(client), Some(caller_auth)) = (client.as_ref(), caller_auth) {
         let waiters: &'static Waiters = Box::leak(Box::new(Waiters::new(WAITER_CAP)));
         let seats = LocalSeats::new();
+        metrics.counting_seat_refusals_of(Arc::clone(&seats));
         let claim_lease = config.responders.lease_ttl.as_duration();
         let pacing = AdmissionPacing::new(
             config.node.admission_queue_bound,
