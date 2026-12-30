@@ -1,6 +1,6 @@
 # 1516. A contract deletion closes its ops to admission on every shard before it looks for their calls
 
-- Status: Accepted. Amends [1514](1514-a-contract-deletion-is-decided-by-the-home-shard-before-the-use-of-its-ops-is-looked-at.md)
+- Status: Accepted. Amends [1514](1514-a-contract-deletion-is-decided-by-the-home-shard-before-the-use-of-its-ops-is-looked-at.md). Amended by [1572](1572-a-deletion-of-too-many-ops-is-a-typed-refusal-the-node-answers-400-and-every-other-invalid-of-a-deletion-is-a-fault-of-the-node.md), [1573](1573-the-memory-backend-looks-for-a-live-call-of-an-op-in-one-page.md)
 - Date: 2026-12-29
 
 ## Context
@@ -33,7 +33,7 @@ A call refused for a closure was not written, so it ends `UNAVAILABLE`, executed
 
 ### The lease
 
-The closures of a deletion last as long as the commands it sends before its write can take: each is bounded by `command_timeout`, up to twice it where the connection must be re-established first, and there are one closing and one check on each shard, up to two pages of one look for the calls of each op on each shard and the write. A page is one command that reads at most 256 members of the shard's index of the calls of the op in flight, in the order of their call ids; a call leaves that index when it ends, so a page costs what it reads and not what the shard retains. A member whose call is gone is dropped as it is found. The lease is `2 x command_timeout x (shards x (2 x ops + 2) + 1)`, for at most 32 ops, and a deletion of more is refused as invalid, naming the limit and the number of ops. A look that would need a third page for an op on a shard is refused at once as not executed, which is safe, and the ops stay open. `config check` refuses a `backend.redis.command_timeout` of a Redis of several shards for which the lease passes 30 minutes, the longest a router that dies leaves an op closed.
+The closures of a deletion last as long as the commands it sends before its write can take: each is bounded by `command_timeout`, up to twice it where the connection must be re-established first, and there are one closing and one check on each shard, up to two pages of one look for the calls of each op on each shard and the write. A page is one command that reads at most 256 members of the shard's index of the calls of the op in flight, in the order of their call ids; a call leaves that index when it ends, so a page costs what it reads and not what the shard retains. A member whose call is gone is dropped as it is found. The lease is `2 x command_timeout x (shards x (2 x ops + 2) + 1)`, for at most 32 ops, and a deletion of more is refused as the typed `TooManyOps`, which the node answers 400, naming the limit and the number of ops. A look that would need a third page for an op on a shard is refused at once as not executed, which is safe, and the ops stay open. `config check` refuses a `backend.redis.command_timeout` of a Redis of several shards for which the lease passes 30 minutes, the longest a router that dies leaves an op closed.
 
 A Backend of one shard deletes as before.
 
