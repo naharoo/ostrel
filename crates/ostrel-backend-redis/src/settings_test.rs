@@ -408,6 +408,81 @@ fn a_shards_zero_pool_size_is_refused_naming_the_shard() {
 }
 
 #[test]
+fn a_fault_of_a_value_the_shard_sets_names_the_key_of_the_shard() {
+    let mut config = sharded_config(3);
+    config.endpoints[1].pool_size = Some(0);
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b", "redis://redis-c"]);
+    assert_eq!(
+        shards_from_config(&config, &secrets)
+            .unwrap_err()
+            .to_string(),
+        "backend.redis.shards[1].pool_size must be at least 1"
+    );
+}
+
+#[test]
+fn a_shard_url_that_cannot_be_read_is_named_with_its_cause() {
+    let secrets = FakeSecrets::default().with_env("SHARD_0", "redis://redis-a");
+    assert_eq!(
+        shards_from_config(&sharded_config(2), &secrets)
+            .unwrap_err()
+            .to_string(),
+        "cannot read backend.redis.shards[1].url: environment variable `SHARD_1` is not set"
+    );
+}
+
+#[test]
+fn a_sentinel_password_the_shard_sets_names_the_key_of_the_shard() {
+    let mut config = sharded_config(2);
+    let mut sentinel = sentinel_of("master-0");
+    sentinel.password = Some(SecretRef::Env("SENTINEL_PASSWORD_0".to_owned()));
+    config.endpoints[0] = RedisEndpoint {
+        mode: Some(RedisMode::Sentinel),
+        sentinel: Some(sentinel),
+        ..config.endpoints[0].clone()
+    };
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
+    assert_eq!(
+        shards_from_config(&config, &secrets)
+            .unwrap_err()
+            .to_string(),
+        "cannot read backend.redis.shards[0].sentinel.password: environment variable `SENTINEL_PASSWORD_0` is not set"
+    );
+}
+
+#[test]
+fn tls_settings_the_shard_sets_without_tls_name_the_key_of_the_shard() {
+    let mut config = sharded_config(2);
+    config.endpoints[1].tls = Some(BackendTlsConfig {
+        insecure_skip_verify: true,
+        ..BackendTlsConfig::default()
+    });
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
+    assert_eq!(
+        shards_from_config(&config, &secrets)
+            .unwrap_err()
+            .to_string(),
+        "backend.redis.shards[1].tls settings need backend.redis.shards[1].tls.enabled"
+    );
+}
+
+#[test]
+fn a_fault_of_a_value_the_shard_inherits_names_the_section_and_the_shard_it_reached() {
+    let config = RedisConfig {
+        pool_size: 0,
+        ..sharded_config(2)
+    };
+    let secrets = shard_urls(&["redis://redis-a", "redis://redis-b"]);
+    assert_eq!(
+        shards_from_config(&config, &secrets).unwrap_err(),
+        SettingsError::Shard {
+            index: 0,
+            source: Box::new(SettingsError::ZeroPoolSize)
+        }
+    );
+}
+
+#[test]
 fn a_shards_tls_secures_only_that_shard() {
     let mut config = sharded_config(2);
     config.endpoints[1].tls = Some(BackendTlsConfig {
