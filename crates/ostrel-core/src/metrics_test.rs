@@ -1717,3 +1717,28 @@ async fn the_refusals_of_the_seats_a_node_counts_are_read_when_the_endpoint_is_s
     assert_eq!(value("no_room"), Some(0.0));
     assert_eq!(value("no_credit"), Some(1.0));
 }
+
+#[tokio::test]
+async fn the_seats_counted_first_stay_the_ones_the_endpoint_shows() {
+    let node = node();
+    let metrics = metrics_of(node);
+    let first = LocalSeats::new();
+    let second = LocalSeats::new();
+    metrics.counting_seat_refusals_of(Arc::clone(&first));
+    metrics.counting_seat_refusals_of(Arc::clone(&second));
+    let group: GroupName = "eu".parse().expect("a group");
+    assert!(first.reserve(&op(), &group).is_none());
+    assert!(second.reserve(&op(), &group).is_none());
+    assert!(second.reserve(&op(), &group).is_none());
+
+    let read = exposed(&metrics.render());
+
+    assert_eq!(
+        read.value(
+            "ostrel_dispatch_local_refusals_total",
+            &[("reason", "no_seat"), ("node", &node.to_string())]
+        ),
+        Some(1.0),
+        "the second seats were not counted"
+    );
+}

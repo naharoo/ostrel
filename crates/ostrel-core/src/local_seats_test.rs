@@ -554,3 +554,34 @@ async fn refusals_add_up_across_reservations() {
 
     assert_eq!(seats.refusals(), refused(4, 0, 2));
 }
+
+#[tokio::test]
+async fn a_refusal_is_counted_for_the_credit_even_where_the_first_seat_it_visits_is_the_full_one() {
+    let seats = LocalSeats::new();
+    let [full, spent, picker] = three_ids_in_order();
+    let (full_sender, _full_deliveries) = mpsc::channel(1);
+    let (spent_sender, _spent_deliveries) = mpsc::channel(4);
+    let (picker_sender, picker_deliveries) = mpsc::channel(4);
+    let _full = seats.enrol(terms(full, "s-1", "eu", &[CREATE]), full_sender);
+    let _spent = seats.enrol(
+        terms_granted(spent, &UnpromisedCredits::granted(0)),
+        spent_sender,
+    );
+    let _picker = seats.enrol(terms(picker, "s-1", "eu", &[CREATE]), picker_sender);
+    let _fills_the_first = seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("the first seat has room for one");
+    let on_the_last = seats
+        .reserve(&op(CREATE), &group("eu"))
+        .expect("the turn passes the seat without credit to the last");
+    drop(on_the_last);
+    drop(picker_deliveries);
+
+    assert_eq!(
+        picked(&seats, CREATE, "eu"),
+        None,
+        "the turn now starts at the full seat, then the seat without credit, then the closed one"
+    );
+
+    assert_eq!(seats.refusals(), refused(0, 0, 1));
+}
