@@ -400,7 +400,7 @@ fn stepping_claim(registration: &Registration, claim_id: &str) -> Result<LocalCl
 }
 
 #[tokio::test]
-async fn a_claim_of_an_op_none_of_whose_calls_carries_a_limit_takes_no_group_lock()
+async fn a_claim_waits_for_the_group_lock_though_no_call_of_its_op_carries_a_limit()
 -> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
     let claimer = registered_in("default", "session-a")?;
@@ -409,21 +409,18 @@ async fn a_claim_of_an_op_none_of_whose_calls_carries_a_limit_takes_no_group_loc
     let gate = rig.gate().await?;
     let watcher = rig.watcher().await?;
     hold_group_lock(&gate, &rig).await?;
-    let claim = {
+    let mut claim = {
         let backend = Arc::clone(&rig.backend);
         let request = claiming(&claimer, "claim-1", 1)?;
         tokio::spawn(async move { backend.claim_invocations(request).await })
     };
 
-    rig.until_waiting_or_ended(&watcher, "claim_invocations", &claim)
-        .await?;
-    let ended_without_waiting = claim.is_finished();
+    let waiting = rig
+        .until_waiting_in(&watcher, "claim_invocations", &mut claim)
+        .await;
     gate.client.batch_execute("ROLLBACK").await?;
+    waiting?;
 
-    assert!(
-        ended_without_waiting,
-        "the claim waited for the group lock though no call of the op carries a limit"
-    );
     assert_eq!(
         calls_of(&crate::contention::done(claim).await??),
         vec![unlimited]
@@ -501,7 +498,8 @@ async fn a_claim_that_read_no_limited_call_leaves_one_that_arrived_before_it_rea
 }
 
 #[tokio::test]
-async fn a_step_of_a_call_without_a_limit_takes_no_group_lock() -> Result<(), BoxError> {
+async fn a_step_waits_for_the_group_lock_though_its_call_carries_no_limit() -> Result<(), BoxError>
+{
     let rig = rig(Duration::from_secs(60)).await?;
     let stepping = registered_in("default", "session-a")?;
     rig.backend.register(stepping.clone()).await?;
@@ -509,22 +507,19 @@ async fn a_step_of_a_call_without_a_limit_takes_no_group_lock() -> Result<(), Bo
     let gate = rig.gate().await?;
     let watcher = rig.watcher().await?;
     hold_group_lock(&gate, &rig).await?;
-    let step = {
+    let mut step = {
         let backend = Arc::clone(&rig.backend);
         let spec = to_group("default", 2)?;
         let local = stepping_claim(&stepping, "step-1")?;
         tokio::spawn(async move { backend.dispatch_and_claim(&unlimited, spec, local).await })
     };
 
-    rig.until_waiting_or_ended(&watcher, "dispatch_and_claim", &step)
-        .await?;
-    let ended_without_waiting = step.is_finished();
+    let waiting = rig
+        .until_waiting_in(&watcher, "dispatch_and_claim", &mut step)
+        .await;
     gate.client.batch_execute("ROLLBACK").await?;
+    waiting?;
 
-    assert!(
-        ended_without_waiting,
-        "the step waited for the group lock though its call carries no limit"
-    );
     let stepped = crate::contention::done(step).await??;
     assert!(
         matches!(stepped, DispatchedClaim::Claimed { .. }),
