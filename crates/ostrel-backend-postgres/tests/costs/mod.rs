@@ -94,6 +94,25 @@ async fn a_read_sends_two_simple_queries_and_one_sync() -> Result<(), BoxError> 
 }
 
 #[tokio::test]
+async fn a_function_is_parsed_once_per_session_however_often_it_is_called() -> Result<(), BoxError> {
+    let node = tapped().await?;
+    let sampler = NodeId::generate();
+
+    let before = node.tap.sent();
+    node.backend.release_sampler(&sampler).await?;
+    node.backend.release_sampler(&sampler).await?;
+    node.backend.cluster_counts().await?;
+    node.backend.cluster_counts().await?;
+    let sent = node.tap.sent().since(before);
+
+    assert_eq!(
+        sent.parses, 2,
+        "one parse for each of the two functions called twice: {sent:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_notice_of_the_listen_self_test_opens_its_transaction_in_one_message()
 -> Result<(), BoxError> {
     let running = support::start(Variant::Plain, NEWEST).await?;
