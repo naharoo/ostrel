@@ -534,6 +534,10 @@ jobs:
         run: scripts/release/check-released.sh consumers
         env:
           OSTREL_MAVEN_POLLS: "90"
+      # What the consumers do not install: a node started through each test kit as the registries serve it, from the
+      # released image, with a client of the kit connected to it.
+      - name: Start a node through each published test kit
+        run: scripts/release/check-released.sh kits
 
   # Each test kit's example tests, with every node started from the image the registry serves for this tag: the image
   # is pulled first, so that the registry answers for the reference, and must carry the commit of the tag, so that
@@ -618,3 +622,18 @@ jobs:
           sudo unzip -q -o "$RUNNER_TEMP/protoc.zip" -d /usr/local 'bin/protoc' 'include/*'
           sudo chmod 0755 /usr/local/bin/protoc
       - run: scripts/release/check-released.sh examples java
+
+  # `ostrel serve` on the image the registry serves for this tag: its default command and a mounted configuration, as
+  # the user and on the read-only filesystem a cluster gives it. The test kits above replace that command with `dev`.
+  released-serve:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: scripts/release/check-released.sh serve

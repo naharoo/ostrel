@@ -335,7 +335,7 @@ impl Default for RedisKeys {
             sentinel: None,
             tls: BackendTlsConfig::default(),
             key_prefix: KeyPrefix::default(),
-            pool_size: 16,
+            pool_size: 4,
             pubsub_connections: 1,
             command_timeout: ConfigDuration::from_secs(2),
         }

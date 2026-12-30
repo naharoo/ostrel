@@ -69,6 +69,7 @@ final class ConformanceVocabulary {
     }
     rows.put("release", Set.of("gate"));
     rows.put("reports", Set.of("count"));
+    rows.put("warned", Set.of());
     return Map.copyOf(rows);
   }
 

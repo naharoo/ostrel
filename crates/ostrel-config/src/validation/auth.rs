@@ -2,6 +2,14 @@ use super::{OPERATOR_BY_PREFIX, Report, UniqueNames, Violation, ViolationKind};
 use crate::{AuthConfig, ClientAuthConfig, ControlAuthConfig, PrivateKeyJwtMethod, TokenIssuer};
 
 pub(super) fn check(auth: &AuthConfig, report: &mut Report) {
+    if auth.token_cache.capacity > MAX_TOKEN_CACHE_CAPACITY {
+        report.push(
+            "auth.token_cache.capacity",
+            ViolationKind::TooLarge {
+                limit: u64::from(MAX_TOKEN_CACHE_CAPACITY),
+            },
+        );
+    }
     if let Some(client) = &auth.client {
         check_client(client, report);
     }
@@ -12,6 +20,9 @@ pub(super) fn check(auth: &AuthConfig, report: &mut Report) {
         check_control(control, report);
     }
 }
+
+/// The most verified tokens a node keeps.
+pub const MAX_TOKEN_CACHE_CAPACITY: u32 = 1_000_000;
 
 /// The finest steady rate a node spaces: one request a microsecond, the resolution of the time it reads.
 pub const MAX_TOKEN_RATE_PER_SECOND: u32 = 1_000_000;

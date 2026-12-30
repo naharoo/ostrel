@@ -1,6 +1,6 @@
 # 1099. The released image is proven as a dev node by the example tests of the three kits, and the row that asked for the consumer harness to start its nodes from it is narrowed to the `serve` command of the released image, which no check runs
 
-- Status: Accepted
+- Status: Accepted. Amended by [1571](1571-the-post-tag-checks-run-ostrel-serve-on-the-image-the-registry-serves-and-start-a-node-through-each-test-kit-as-its-registry-serves-it.md)
 - Date: 2026-12-21
 
 ## Context

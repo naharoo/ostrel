@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -13,6 +14,7 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 
 from conformance_driver.calls import Calls
 from conformance_driver.clock import ManualClock
+from conformance_driver.deprecation import DeprecationWarnings
 from conformance_driver.raw import Command, string_of, whole_milliseconds
 from conformance_driver.serving import RESPONDER_COMMANDS, Responders
 from conformance_driver.shapes import DriverError, Shape, refusal
@@ -68,6 +70,7 @@ COMMANDS = (
     | _CALL_COMMANDS
     | _STREAM_COMMANDS
     | RESPONDER_COMMANDS
+    | {"warned"}
 )
 """Every command this driver answers; `quit` is the reader's, not the driver's."""
 
@@ -83,8 +86,11 @@ class Driver:
         self._calls = Calls(self.clock)
         self._streams = Streams()
         self._responders = Responders()
+        self._deprecation = DeprecationWarnings()
+        logging.getLogger("ostrel").addHandler(self._deprecation)
 
     async def close(self) -> None:
+        logging.getLogger("ostrel").removeHandler(self._deprecation)
         await self._responders.close()
         if self._assertion is not None:
             self._assertion.unlink(missing_ok=True)
@@ -132,6 +138,8 @@ class Driver:
             return await self._streams.run(self.ostrel(), name, command)
         if name in RESPONDER_COMMANDS:
             return await self._responders.run(self._ostrel, name, command)
+        if name == "warned":
+            return {"deprecated": self._deprecation.count}
         raise refusal("unknown_command", name)
 
     async def _settle(self, wait: str, command: Command) -> None:

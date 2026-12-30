@@ -65,6 +65,7 @@ ARGUMENTS: Final[dict[str, frozenset[str]]] = {
     "served": frozenset({"serve"}),
     "release": frozenset({"gate"}),
     "reports": frozenset({"count"}),
+    "warned": frozenset(),
 }
 
 

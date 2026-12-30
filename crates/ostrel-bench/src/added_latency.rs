@@ -7,6 +7,30 @@ use std::time::Duration;
 /// The calls in flight the unary rows are measured at.
 pub const UNARY_IN_FLIGHT: [usize; 3] = [1, 64, 256];
 
+/// The environment variable that gives the storm another number of calls in flight than the default, so that the
+/// profile of a node is a profile of one load, whichever it is.
+pub const STORM_IN_FLIGHT_VARIABLE: &str = "OSTREL_BENCH_STORM_IN_FLIGHT";
+
+/// The calls in flight of the storm: `asked`, the value of [`STORM_IN_FLIGHT_VARIABLE`], or `default` when unset.
+///
+/// # Errors
+///
+/// A value that is not a positive number.
+pub fn storm_in_flight(asked: Option<&str>, default: usize) -> Result<usize, String> {
+    let Some(asked) = asked else {
+        return Ok(default);
+    };
+    match asked.parse::<usize>() {
+        Ok(0) => Err(format!(
+            "{STORM_IN_FLIGHT_VARIABLE} is `{asked}`: at least one call must be in flight"
+        )),
+        Ok(number) => Ok(number),
+        Err(_not_a_number) => Err(format!(
+            "{STORM_IN_FLIGHT_VARIABLE} is `{asked}`, which is not a number"
+        )),
+    }
+}
+
 /// Why a call has no added latency.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AddedLatencyError {

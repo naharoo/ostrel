@@ -333,3 +333,24 @@ fn an_empty_audience_of_the_cli_login_is_refused_naming_the_key() {
             .map(|(key, kind)| (key.to_owned(), kind))
     );
 }
+
+#[test]
+fn the_verified_token_cache_holds_a_million_tokens_at_most() {
+    let at_the_ceiling = with_auth(&format!(
+        "{CLIENT_AUTH}token_cache: {{ capacity: 1000000 }}\n"
+    ));
+    let beyond = with_auth(&format!(
+        "{CLIENT_AUTH}token_cache: {{ capacity: 1000001 }}\n"
+    ));
+
+    assert_eq!(
+        (violations(&at_the_ceiling), violations(&beyond)),
+        (
+            vec![],
+            violation(
+                "auth.token_cache.capacity",
+                ViolationKind::TooLarge { limit: 1_000_000 }
+            )
+        )
+    );
+}

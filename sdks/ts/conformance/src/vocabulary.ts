@@ -57,6 +57,7 @@ export const ARGUMENTS: Readonly<Record<string, readonly string[]>> = {
   served: ['serve'],
   release: ['gate'],
   reports: ['count'],
+  warned: [],
 };
 
 /**

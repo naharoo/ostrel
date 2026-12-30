@@ -196,7 +196,7 @@ impl HeldFetch {
             self.outcome.clone(),
         );
         Arc::new(move || {
-            fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            fetches.fetch_add(1, Ordering::SeqCst);
             let (release, outcome) = (Arc::clone(&release), outcome.clone());
             Box::pin(async move {
                 release.acquire().await.unwrap().forget();
@@ -210,7 +210,7 @@ impl HeldFetch {
     }
 
     fn fetches(&self) -> usize {
-        self.fetches.load(std::sync::atomic::Ordering::SeqCst)
+        self.fetches.load(Ordering::SeqCst)
     }
 }
 
@@ -533,4 +533,22 @@ async fn a_refresh_fetches_though_keys_are_held_and_a_failed_one_keeps_them() {
     let held = cache.key_set(Some("b"), at(T0 + 3)).await.unwrap();
     assert!(held.contains_kid(Some("b")));
     assert_eq!(fetcher.fetches(), 3);
+}
+
+#[tokio::test]
+async fn the_generation_moves_when_a_fetch_brings_other_keys_and_stays_when_it_brings_the_same() {
+    let (cache, _fetcher) = cache(vec![
+        Ok(set("a")),
+        Ok(set("a")),
+        Ok(TestKey::ed25519(2).key_set("a")),
+    ]);
+    cache.warm(at(T0)).await.unwrap();
+    let first = cache.generation();
+
+    cache.refresh(at(T0)).await.unwrap();
+    let same = cache.generation();
+    cache.refresh(at(T0)).await.unwrap();
+    let rotated = cache.generation();
+
+    assert_eq!((same, rotated), (first, first + 1));
 }

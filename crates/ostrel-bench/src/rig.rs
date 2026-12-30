@@ -575,6 +575,7 @@ fn cluster_options_of(options: &Options, backend: Backend, settings: &Settings) 
             group_max_in_flight: options.group_limit,
             ..ConfigOptions::default()
         },
+        redis_pool_size: options.redis_pool_size,
         profile_output: settings.profile.clone(),
         more_listeners: if settings.http {
             vec![HTTP_LISTENER.to_owned()]

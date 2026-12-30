@@ -6,19 +6,15 @@ This file stays as the stable address the ADRs and older documents cite. The reg
 
 ## Proving a published package, not only an installed one
 
-The published test kits are run, not only loaded: [#111](https://github.com/naharoo/ostrel/issues/111).
+Built: after every tag the published test kits start a node and `ostrel serve` runs on the image the registry serves ([ADR 1571](adr/1571-the-post-tag-checks-run-ostrel-serve-on-the-image-the-registry-serves-and-start-a-node-through-each-test-kit-as-its-registry-serves-it.md)). The issues [#111](https://github.com/naharoo/ostrel/issues/111) and [#112](https://github.com/naharoo/ostrel/issues/112) close when the first tag after it has run both.
 
 ## The released image as a node
 
-`ostrel serve` on the image the registry serves: [#112](https://github.com/naharoo/ostrel/issues/112). A consumer on a host that is not Linux: [#113](https://github.com/naharoo/ostrel/issues/113).
+A consumer on a host that is not Linux: [#113](https://github.com/naharoo/ostrel/issues/113).
 
 ## The Java build resolves Maven Central with no mirror
 
 [#114](https://github.com/naharoo/ostrel/issues/114).
-
-## The deprecation warning is not observed in the conformance vocabulary
-
-[#115](https://github.com/naharoo/ostrel/issues/115).
 
 ## Deleting `docs/milestones/` when the roadmap is delivered
 

@@ -1,5 +1,5 @@
 name: a_welcome_that_marks_the_sdk_deprecated_still_registers_and_serves
-summary: "a Welcome with sdk_status DEPRECATED changes nothing the responder does"
+summary: "a Welcome with sdk_status DEPRECATED changes nothing the responder does and makes it log one deprecation warning"
 covers: [deprecated, session]
 driver_env:
   OSTREL_AUTH: client_secret
@@ -18,5 +18,6 @@ steps:
   - send: {to: ss, frame: {registered: {reg_ref: $ref, reg_id: r_01950000-0000-7000-8000-000000000001, lease_expires_at: '2030-01-01T00:00:30Z'}}}
   - expect: {from: ss, frame: {grant: {reg_id: r_01950000-0000-7000-8000-000000000001, n: 2}}}
   - command: {cmd: ready, with: {serve: sv}, result: {ready: true}}
+  - command: {cmd: warned, result: {deprecated: 1}}
   - send: {to: ss, frame: {invocation: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, op: acme.orders.v1.Orders/Create, reg_id: r_01950000-0000-7000-8000-000000000001, exchange_pattern: REQUEST_RESPONSE, deadline: '2030-01-01T00:00:30Z', time_left: 30s, attempt: 1, payload: {$utf8: "hello"}, client: {id: billing}}}}
   - expect: {from: ss, frame: {result: {ref: {call_id: c_01950000-0000-7000-8000-000000000001, attempt: 1}, payload: {$utf8: "hello"}}}}

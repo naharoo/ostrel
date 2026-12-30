@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [features]
 aws-kms = ["ostrel-crypto/aws-kms"]
-profiling = ["dep:pprof"]
+profiling = ["dep:pprof", "ostrel-backend-redis/step-log"]
 
 [dependencies]
 async-trait = { workspace = true }

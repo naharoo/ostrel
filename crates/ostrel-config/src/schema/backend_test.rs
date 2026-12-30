@@ -52,7 +52,7 @@ fn redis_defaults_match_the_spec() {
                 insecure_skip_verify: false
             },
             key_prefix: KeyPrefix::new("ostrel:").unwrap(),
-            pool_size: 16,
+            pool_size: 4,
             pubsub_connections: 1,
             command_timeout: ConfigDuration::from_secs(2),
         }

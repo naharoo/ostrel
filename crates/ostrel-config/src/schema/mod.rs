@@ -13,7 +13,7 @@ mod sections;
 
 pub use auth::{
     AuthConfig, AuthzDefaults, CelLimitsConfig, ControlAuthConfig, ControlCliLogin, ControlRoles,
-    ControlUiLogin, JwksConfig, SigningAlgorithm, TokenIssuer, UserAuthConfig,
+    ControlUiLogin, JwksConfig, SigningAlgorithm, TokenCacheConfig, TokenIssuer, UserAuthConfig,
 };
 pub use backend::{
     BackendClientCertConfig, BackendConfig, BackendKind, BackendTlsConfig, PostgresConfig,

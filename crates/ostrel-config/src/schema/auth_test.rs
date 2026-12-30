@@ -285,3 +285,14 @@ fn signing_algorithms_are_named_as_in_jws() {
         ],
     );
 }
+
+#[test]
+fn the_verified_token_cache_holds_1024_tokens_by_default_and_is_off_at_zero() {
+    let default: AuthConfig = parse_section("{}");
+    let off: AuthConfig = parse_section("token_cache:\n  capacity: 0\n");
+
+    assert_eq!(
+        (default.token_cache.capacity, off.token_cache.capacity),
+        (1024, 0)
+    );
+}

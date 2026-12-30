@@ -7,6 +7,8 @@ use ostrel_bench::connections::{
     BATCH, HELD_CALL_TIMEOUT, Held, TOKEN_LIFE, batches, classify, limits_line,
     open_files_of_limits, resident_bytes_of_status, responder_capacities, tally, token_refresh_due,
 };
+use ostrel_bench::decomposition::{CpuMicros, ThreadStat, micros_of_ticks, ticks_per_second};
+use ostrel_bench::held_load::{HELD_LOAD_VARIABLE, held_load, held_load_line};
 use ostrel_bench::refusal::Refused;
 use ostrel_contract_fixtures::billing_contract::Invoices;
 use ostrel_e2e::responder_process::ResponderProcess;
@@ -72,6 +74,22 @@ pub(crate) async fn connections(
             "redis pubsub channels with every call held: {channels} for {opened} held calls"
         ));
     }
+    if let Some(load) = held_load(std::env::var(HELD_LOAD_VARIABLE).ok().as_deref())? {
+        let before = cpu_of(pid)?;
+        crate::benches::calls_in_flight(
+            rig,
+            load.calls,
+            load.in_flight,
+            crate::benches::plain_order,
+        )
+        .await?;
+        let used = cpu_of(pid)?.since(before)?;
+        writeln!(
+            std::io::stdout(),
+            "{}",
+            held_load_line(opened, load, used.user, used.system)
+        )?;
+    }
     rig_responder.release(HELD_GATE).await?;
     for responder in &mut responders {
         responder.release(HELD_GATE).await?;
@@ -106,6 +124,12 @@ fn channels_of(reports: &[String]) -> String {
         || "unknown".to_owned(),
         |counts| counts.iter().sum::<u64>().to_string(),
     )
+}
+
+/// What the node process has used so far, in microseconds.
+fn cpu_of(pid: u32) -> Result<CpuMicros, BenchError> {
+    let stat = ThreadStat::parse(&std::fs::read_to_string(format!("/proc/{pid}/stat"))?)?;
+    Ok(micros_of_ticks(stat.ticks, ticks_per_second()?)?)
 }
 
 /// The resident memory of the node process now.

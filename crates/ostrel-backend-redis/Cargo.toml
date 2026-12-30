@@ -10,6 +10,9 @@ publish.workspace = true
 # Scripts take Backend time from the node's injected clock instead of Redis TIME: for the conformance suite only,
 # never built into a product.
 test-clock = []
+# Every script a shard runs is appended, with its shard, start and durations, to the file named by OSTREL_STEP_LOG:
+# for the benchmark builds of a node, never built into a product.
+step-log = []
 
 [dependencies]
 async-trait = { workspace = true }

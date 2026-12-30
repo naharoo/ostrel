@@ -1,6 +1,6 @@
 # 0813. A waiting party keeps a call watch of its own, and the hub keeps walking every open subscription for each message
 
-- Status: Accepted
+- Status: Accepted. Superseded by [1562](1562-the-notification-hub-keeps-the-subscriptions-of-each-channel-and-hands-a-message-only-to-them.md) where it keeps the hub walking every open subscription
 - Date: 2026-12-19
 
 ## Context

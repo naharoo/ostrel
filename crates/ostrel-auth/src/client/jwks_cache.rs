@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -48,6 +49,17 @@ pub struct JwksCache {
     fetch: FetchKeySet,
     policy: JwksRefreshPolicy,
     state: Arc<Mutex<CacheState>>,
+    #[cfg(test)]
+    reads: ReadsOfTheGeneration,
+}
+
+/// Changes the keys right after each read of the generation from the `n`th on, which holds open the race of a
+/// refresh that lands between two reads.
+#[cfg(test)]
+#[derive(Default)]
+struct ReadsOfTheGeneration {
+    made: std::sync::atomic::AtomicUsize,
+    change_from: std::sync::atomic::AtomicUsize,
 }
 
 type FetchOutcome = Result<Arc<KeySet>, JwksFetchError>;
@@ -85,6 +97,8 @@ struct CacheState {
     flight: Option<Flight>,
     /// How many tasks hold the renewal of the keys.
     refreshed_in_background: usize,
+    /// How many times the keys held changed, counted into a counter that issuers may share.
+    changes: Arc<AtomicU64>,
 }
 
 impl JwksRefreshPolicy {
@@ -122,6 +136,32 @@ impl JwksCache {
             fetch,
             policy,
             state: Arc::default(),
+            #[cfg(test)]
+            reads: ReadsOfTheGeneration::default(),
+        }
+    }
+
+    /// Counts the changes of its keys into `counter`, which the key-set caches of several issuers share, so that
+    /// one read of it tells whether the keys of any of them changed.
+    #[must_use]
+    pub fn counting_changes_into(self, counter: Arc<AtomicU64>) -> Self {
+        self.lock().changes = counter;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn change_keys_after_each_read_of_the_generation_from(&self, nth: usize) {
+        self.reads.change_from.store(nth, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    fn after_read_of_the_generation(&self) {
+        use Ordering::SeqCst;
+        let nth = self.reads.made.fetch_add(1, SeqCst) + 1;
+        let from = self.reads.change_from.load(SeqCst);
+        if from != 0 && nth >= from {
+            let state = self.lock();
+            state.changes.fetch_add(1, SeqCst);
         }
     }
 
@@ -208,6 +248,31 @@ impl JwksCache {
         }
     }
 
+    /// The shared counter of changes as it reads now: a fetch that brings the same keys is no change.
+    #[cfg(test)]
+    pub fn generation(&self) -> u64 {
+        let generation = self.lock().changes.load(Ordering::SeqCst);
+        #[cfg(test)]
+        self.after_read_of_the_generation();
+        generation
+    }
+
+    /// The generation of the keys where `keys` are the keys held now, so that what was verified with them is
+    /// known to be verified under that generation.
+    pub fn generation_if_held(&self, keys: &Arc<KeySet>) -> Option<u64> {
+        let held = {
+            let state = self.lock();
+            state
+                .keys
+                .as_ref()
+                .filter(|held| Arc::ptr_eq(held, keys))
+                .map(|_held| state.changes.load(Ordering::SeqCst))
+        };
+        #[cfg(test)]
+        self.after_read_of_the_generation();
+        held
+    }
+
     pub fn refresh_interval(&self) -> Duration {
         self.policy.refresh_interval
     }
@@ -247,7 +312,10 @@ impl JwksCache {
             {
                 let mut state = lock(&shared);
                 if let Ok(keys) = &outcome {
-                    state.keys = Some(Arc::clone(keys));
+                    if state.keys.as_deref() != Some(&**keys) {
+                        state.changes.fetch_add(1, Ordering::SeqCst);
+                        state.keys = Some(Arc::clone(keys));
+                    }
                     state.fetched_at = Some(now);
                 }
                 state.flight = None;

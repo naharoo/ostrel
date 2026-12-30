@@ -56,6 +56,8 @@ use crate::resolution::Resolving;
 use crate::sampler::{Acquiring, release_args};
 use crate::scripts::{ScriptArgs, ScriptName, Scripts};
 use crate::settings::RedisSettings;
+#[cfg(feature = "step-log")]
+use crate::settings::RedisTarget;
 use crate::stored_result::{stored_branch_results, stored_result};
 use crate::streams;
 use crate::sweeping::Sweeping;
@@ -80,6 +82,8 @@ pub struct RedisBackend {
     keys: Keys,
     time: NonDecreasing,
     retention: Retention,
+    #[cfg(feature = "step-log")]
+    shard_label: String,
 }
 
 impl RedisBackend {
@@ -123,6 +127,11 @@ impl RedisBackend {
         settings: RedisSettings,
         time: TimeSource,
     ) -> Result<Self, ConnectError> {
+        #[cfg(feature = "step-log")]
+        let shard_label = match &settings.target {
+            RedisTarget::Standalone(info) => info.addr().to_string(),
+            RedisTarget::Sentinel { master_name, .. } => master_name.clone(),
+        };
         let pool = CommandPool::open(
             settings.target,
             settings.pool_size,
@@ -146,6 +155,8 @@ impl RedisBackend {
             keys,
             time: NonDecreasing::default(),
             retention: settings.retention,
+            #[cfg(feature = "step-log")]
+            shard_label,
         })
     }
 
@@ -188,11 +199,25 @@ impl RedisBackend {
         keys: &[String],
         args: &ScriptArgs,
     ) -> Result<T> {
+        #[cfg(feature = "step-log")]
+        let (began, asked) = (crate::step_log::now(), std::time::Instant::now());
         let mut connection = self.pool.connection().await?;
-        self.scripts
+        #[cfg(feature = "step-log")]
+        let (waited, ran_from) = (asked.elapsed(), std::time::Instant::now());
+        let outcome = self
+            .scripts
             .run(&mut connection, name, keys, args)
             .await
-            .map_err(command_failed)
+            .map_err(command_failed);
+        #[cfg(feature = "step-log")]
+        crate::step_log::record(
+            &self.shard_label,
+            name.as_str(),
+            began,
+            waited,
+            ran_from.elapsed(),
+        );
+        outcome
     }
 
     /// Runs a script that names its keys itself and replies with a value its caller decodes.
