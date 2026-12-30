@@ -39,11 +39,6 @@ const END_OF_THE_ANSWER: Duration =
 /// Dedup Record for.
 const END_OF_THE_RECORD: Duration =
     Duration::from_secs(600).saturating_add(COMMAND_TIMEOUT.saturating_mul(2));
-const RESULT_RETENTION: Duration = Duration::from_secs(86_400);
-/// The time to live of a Dedup Record and of an admit answer, and, past it, twice the command timeout: what a
-/// sweep keeps them for.
-const END_OF_THE_DEDUP_ROWS: Duration =
-    RESULT_RETENTION.saturating_add(COMMAND_TIMEOUT.saturating_mul(2));
 
 fn claim_id(text: &str) -> Result<ClaimId, BoxError> {
     Ok(ClaimId::try_from(text)?)
