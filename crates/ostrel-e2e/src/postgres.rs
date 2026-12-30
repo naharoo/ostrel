@@ -156,9 +156,9 @@ fn primary_script(replication: Replication) -> String {
 fn standby_script(primary_address: &str) -> String {
     format!(
         "set -e; mkdir -p \"$PGDATA\"; chown postgres:postgres \"$PGDATA\"; chmod 700 \"$PGDATA\"; \
-         su-exec postgres pg_basebackup -h {primary_address} -U postgres -D \"$PGDATA\" -R -X stream -c fast; \
+         gosu postgres pg_basebackup -h {primary_address} -U postgres -D \"$PGDATA\" -R -X stream -c fast; \
          echo \"primary_conninfo = 'host={primary_address} port={PORT} user=postgres password={PASSWORD}'\" >> \"$PGDATA/postgresql.auto.conf\"; \
-         set +e; su-exec postgres postgres{KEEP_THE_CONTAINER}"
+         set +e; gosu postgres postgres{KEEP_THE_CONTAINER}"
     )
 }
 
