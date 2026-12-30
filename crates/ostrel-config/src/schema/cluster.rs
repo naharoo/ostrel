@@ -77,11 +77,25 @@ impl ClusterConfig {
         let mut candidates: Vec<(String, Option<&SecretRef>)> = Vec::new();
         if let Some(redis) = &self.backend.redis {
             match redis.endpoints.as_slice() {
-                [url] => candidates.push(("backend.redis.url".to_owned(), Some(url))),
+                [endpoint] if !endpoint.sets_options() => {
+                    candidates.push(("backend.redis.url".to_owned(), Some(&endpoint.url)));
+                }
                 shards => {
-                    candidates.extend(shards.iter().enumerate().map(|(index, url)| {
-                        (format!("backend.redis.shards[{index}].url"), Some(url))
-                    }));
+                    for (index, endpoint) in shards.iter().enumerate() {
+                        let shard = format!("backend.redis.shards[{index}]");
+                        candidates.push((format!("{shard}.url"), Some(&endpoint.url)));
+                        let password = endpoint
+                            .sentinel
+                            .as_ref()
+                            .and_then(|sentinel| sentinel.password.as_ref());
+                        candidates.push((format!("{shard}.sentinel.password"), password));
+                        let client_key = endpoint
+                            .tls
+                            .as_ref()
+                            .and_then(|tls| tls.client_cert.as_ref())
+                            .map(|client| &client.key);
+                        candidates.push((format!("{shard}.tls.client_cert.key"), client_key));
+                    }
                 }
             }
             let sentinel_password = redis

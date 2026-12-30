@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use ostrel_config::{
     BackendKind, ByteSize, CelExpression, ClusterConfig, ConfigDuration, DekScope, KeyProviderKind,
-    ListenerKind, LoadError, OtlpProtocol, QuotaKind, RedisMode, SecretRef, load_cluster_config,
+    ListenerKind, LoadError, OtlpProtocol, QuotaKind, RedisEndpoint, RedisMode, SecretRef,
+    load_cluster_config,
 };
 
 fn appendix_b_path() -> PathBuf {
@@ -67,7 +68,9 @@ fn appendix_b_backend_is_sentinel_redis_with_tls() {
     let redis = config.backend.redis.expect("redis section");
     assert_eq!(
         redis.endpoints,
-        vec![SecretRef::Env("OSTREL_REDIS_URL".to_owned())]
+        vec![RedisEndpoint::new(SecretRef::Env(
+            "OSTREL_REDIS_URL".to_owned()
+        ))]
     );
     assert_eq!(redis.mode, RedisMode::Sentinel);
     let sentinel = redis.sentinel.expect("sentinel section");

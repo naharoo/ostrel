@@ -26,6 +26,10 @@ pub enum SecretReferenceError {
     BothSet { secret: &'static str },
     #[error("`shards` replaces `url_env` and `url_file`; set either the one or the others")]
     ShardsBesideUrl,
+    #[error(
+        "`{key}` is shared by every shard of backend.redis; set it once on backend.redis, not on a shard"
+    )]
+    SharedOption { key: &'static str },
     #[error("one of `{secret}_env` or `{secret}_file` is required")]
     Missing { secret: &'static str },
     #[error("`{secret}_env` must name an environment variable")]

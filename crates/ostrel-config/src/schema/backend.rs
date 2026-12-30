@@ -73,7 +73,7 @@ impl PostgresNotificationsConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedisConfig {
     /// The Redis servers, one per shard in the order of the shard list; the plain `url` keys name exactly one.
-    pub endpoints: Vec<SecretRef>,
+    pub endpoints: Vec<RedisEndpoint>,
     pub mode: RedisMode,
     pub sentinel: Option<SentinelConfig>,
     pub tls: BackendTlsConfig,
@@ -81,6 +81,60 @@ pub struct RedisConfig {
     pub pool_size: u32,
     pub pubsub_connections: u32,
     pub command_timeout: ConfigDuration,
+}
+
+/// One shard of `backend.redis`: where it is, and the options that identify and connect to it where they differ from
+/// the section's. Options that carry protocol semantics (`command_timeout`, `key_prefix`, `pubsub_connections`) are the
+/// section's alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedisEndpoint {
+    pub url: SecretRef,
+    pub mode: Option<RedisMode>,
+    pub sentinel: Option<SentinelConfig>,
+    pub tls: Option<BackendTlsConfig>,
+    pub pool_size: Option<u32>,
+}
+
+impl RedisEndpoint {
+    /// An endpoint that takes every option from the section.
+    pub fn new(url: SecretRef) -> Self {
+        Self {
+            url,
+            mode: None,
+            sentinel: None,
+            tls: None,
+            pool_size: None,
+        }
+    }
+
+    pub(crate) fn sets_options(&self) -> bool {
+        self.mode.is_some()
+            || self.sentinel.is_some()
+            || self.tls.is_some()
+            || self.pool_size.is_some()
+    }
+}
+
+/// The options of one shard of `backend.redis` after its own have replaced the section's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RedisShardOptions<'a> {
+    pub mode: RedisMode,
+    pub sentinel: Option<&'a SentinelConfig>,
+    pub tls: &'a BackendTlsConfig,
+    pub pool_size: u32,
+}
+
+impl RedisConfig {
+    /// What `endpoint` connects with: its own `mode`, `sentinel`, `tls` and `pool_size` where it sets them, the
+    /// section's where it does not. A section is replaced whole, never merged key by key.
+    pub fn options_of<'a>(&'a self, endpoint: &'a RedisEndpoint) -> RedisShardOptions<'a> {
+        RedisShardOptions {
+            mode: endpoint.mode.unwrap_or(self.mode),
+            sentinel: endpoint.sentinel.as_ref().or(self.sentinel.as_ref()),
+            tls: endpoint.tls.as_ref().unwrap_or(&self.tls),
+            pool_size: endpoint.pool_size.unwrap_or(self.pool_size),
+        }
+    }
 }
 
 config_enum! {
@@ -294,14 +348,14 @@ impl TryFrom<RedisKeys> for RedisConfig {
     fn try_from(keys: RedisKeys) -> Result<Self, Self::Error> {
         let url = SecretKeys::new(keys.url, keys.url_env, keys.url_file);
         let endpoints = match keys.shards {
-            None => vec![url.required("url")?],
+            None => vec![RedisEndpoint::new(url.required("url")?)],
             Some(shards) => {
                 if url.is_set() {
                     return Err(SecretReferenceError::ShardsBesideUrl);
                 }
                 shards
                     .into_iter()
-                    .map(ShardKeys::endpoint)
+                    .map(RedisEndpoint::try_from)
                     .collect::<Result<_, _>>()?
             }
         };
@@ -324,11 +378,34 @@ struct ShardKeys {
     url: Option<IgnoredAny>,
     url_env: Option<String>,
     url_file: Option<PathBuf>,
+    mode: Option<RedisMode>,
+    sentinel: Option<SentinelConfig>,
+    tls: Option<BackendTlsConfig>,
+    pool_size: Option<u32>,
+    key_prefix: Option<IgnoredAny>,
+    pubsub_connections: Option<IgnoredAny>,
+    command_timeout: Option<IgnoredAny>,
 }
 
-impl ShardKeys {
-    fn endpoint(self) -> Result<SecretRef, SecretReferenceError> {
-        SecretKeys::new(self.url, self.url_env, self.url_file).required("url")
+impl TryFrom<ShardKeys> for RedisEndpoint {
+    type Error = SecretReferenceError;
+
+    fn try_from(keys: ShardKeys) -> Result<Self, Self::Error> {
+        let shared = [
+            ("key_prefix", keys.key_prefix.is_some()),
+            ("pubsub_connections", keys.pubsub_connections.is_some()),
+            ("command_timeout", keys.command_timeout.is_some()),
+        ];
+        if let Some((key, _)) = shared.into_iter().find(|(_, set)| *set) {
+            return Err(SecretReferenceError::SharedOption { key });
+        }
+        Ok(Self {
+            url: SecretKeys::new(keys.url, keys.url_env, keys.url_file).required("url")?,
+            mode: keys.mode,
+            sentinel: keys.sentinel,
+            tls: keys.tls,
+            pool_size: keys.pool_size,
+        })
     }
 }
 
@@ -413,7 +490,9 @@ impl Serialize for RedisConfig {
         } = self;
         let mut map = serializer.serialize_map(None)?;
         match endpoints.as_slice() {
-            [url] => serialize_secret(&mut map, "url", url)?,
+            [endpoint] if !endpoint.sets_options() => {
+                serialize_secret(&mut map, "url", &endpoint.url)?;
+            }
             shards => map.serialize_entry("shards", &ShardList(shards))?,
         }
         map.serialize_entry("mode", mode)?;
@@ -427,7 +506,7 @@ impl Serialize for RedisConfig {
     }
 }
 
-struct ShardList<'a>(&'a [SecretRef]);
+struct ShardList<'a>(&'a [RedisEndpoint]);
 
 impl Serialize for ShardList<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -435,12 +514,31 @@ impl Serialize for ShardList<'_> {
     }
 }
 
-struct Shard<'a>(&'a SecretRef);
+struct Shard<'a>(&'a RedisEndpoint);
 
 impl Serialize for Shard<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(1))?;
-        serialize_secret(&mut map, "url", self.0)?;
+        let RedisEndpoint {
+            url,
+            mode,
+            sentinel,
+            tls,
+            pool_size,
+        } = self.0;
+        let mut map = serializer.serialize_map(None)?;
+        serialize_secret(&mut map, "url", url)?;
+        if let Some(mode) = mode {
+            map.serialize_entry("mode", mode)?;
+        }
+        if let Some(sentinel) = sentinel {
+            map.serialize_entry("sentinel", sentinel)?;
+        }
+        if let Some(tls) = tls {
+            map.serialize_entry("tls", tls)?;
+        }
+        if let Some(pool_size) = pool_size {
+            map.serialize_entry("pool_size", pool_size)?;
+        }
         map.end()
     }
 }
