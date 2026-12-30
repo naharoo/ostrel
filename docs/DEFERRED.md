@@ -16,10 +16,6 @@ A consumer on a host that is not Linux: [#113](https://github.com/naharoo/ostrel
 
 [#114](https://github.com/naharoo/ostrel/issues/114).
 
-## The deprecation warning is not observed in the conformance vocabulary
-
-[#115](https://github.com/naharoo/ostrel/issues/115).
-
 ## Deleting `docs/milestones/` when the roadmap is delivered
 
 [#116](https://github.com/naharoo/ostrel/issues/116).
