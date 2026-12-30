@@ -24,12 +24,6 @@ One benchmark run on the deployed environment, at the first tag after this deliv
 
 [#120](https://github.com/naharoo/ostrel/issues/120).
 
-## What the Postgres Backend leaves out (M12)
-
-[M12](milestones/M12.md) measured and tested the Postgres Backend without these, one issue each.
-
-A Postgres primary-failover end-to-end scenario: [#127](https://github.com/naharoo/ostrel/issues/127).
-
 ## What the closing of the adapter's windows leaves out
 
 The Postgres adapter's window of one transaction that the closing of four of them left: a claimer that passes a queued sibling branch while a dispatch, completion, resolution, cancel, progress report or wait holds the call row, or while a claim that held it rolls back, is woken only by its poll, because only a committed claim sends the wake ([#160](https://github.com/naharoo/ostrel/issues/160)).
@@ -41,5 +35,3 @@ The Postgres adapter's window of one transaction that the closing of four of the
 The sweep's findings: the p99 added latency of a lone call, whose rise with the shards has no identified cause ([#145](https://github.com/naharoo/ostrel/issues/145)). What held the rate at N=2 and N=4 is recorded as hypotheses in [`deferrals-research.md`](benchmarks/deferrals-research.md); reading the seat-refusal metric against them is [#166](https://github.com/naharoo/ostrel/issues/166).
 
 The Backend: a per-shard clock offset in the node, so that its timers compare the times of a call with the time of the call's shard ([ADR 1577](adr/1577-a-test-of-the-catalogue-sets-the-clock-of-the-shard-that-holds-its-call-and-the-node-keeps-the-clock-of-the-home-shard-until-m15.md), [#150](https://github.com/naharoo/ostrel/issues/150)); the eleven keyed-call catalogue tests of the shards-apart run are closed.
-
-The node and its tests: the e2e scenarios that advance the clock before a watch is live ([#158](https://github.com/naharoo/ostrel/issues/158)).
