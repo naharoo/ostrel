@@ -11,7 +11,7 @@ use super::samples::{
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
     CallSelector, CancelRequest, Channel, ContractChange, ContractChanges, ContractDeletion, Event,
-    PutRevision, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
+    OpClosureRefusal, PutRevision, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
 };
 use crate::{Backend, BackendError};
 
@@ -815,10 +815,26 @@ pub async fn f421_a_deletion_and_a_use_that_run_together_leave_one_of_the_two_co
                 }
             }
         );
-        rival_done?;
+        let refused_while_closed = match rival_done {
+            Ok(()) => false,
+            Err(error)
+                if matches!(rival, Rival::Call)
+                    && matches!(
+                        OpClosureRefusal::of(&error),
+                        Some(OpClosureRefusal::Closed { .. })
+                    ) =>
+            {
+                true
+            }
+            Err(error) => return Err(error.into()),
+        };
 
         match deletion? {
             ContractDeletion::InUse { ops: named } => {
+                assert!(
+                    !refused_while_closed,
+                    "round {round} ({rival:?}): a call refused for the closure of its op was not written, so the deletion cannot have seen it"
+                );
                 assert_eq!(
                     named, ops,
                     "round {round} ({rival:?}): a deletion that saw the use names the op"
