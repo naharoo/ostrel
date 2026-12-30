@@ -52,10 +52,6 @@ The rest: A Postgres primary-failover end-to-end scenario: [#127](https://github
 
 The Postgres adapter's window of one transaction that the closing of four of them left: a claimer that passes a queued sibling branch while a dispatch, completion, resolution, cancel, progress report or wait holds the call row, or while a claim that held it rolls back, is woken only by its poll, because only a committed claim sends the wake ([#160](https://github.com/naharoo/ostrel/issues/160)).
 
-## What M13 leaves out
-
-[M13](milestones/M13.md) built the efficiency of the Postgres Backend without this one. Prepared top-level function calls, which a pooler-safe session cannot keep: [#140](https://github.com/naharoo/ostrel/issues/140).
-
 ## What M14 leaves out
 
 [M14](milestones/M14.md) measured and built the sharded Backend without these, one issue each.

@@ -78,7 +78,7 @@ Graceful drain of one node.
 | `backend.postgres.notifications.url_env` / `url_file` | secret | unset | A direct URL for the `LISTEN` connections alone: a pooled main URL with a direct listen URL keeps notifications on behind a transaction pooler. Setting it while `enabled: false` is refused. |
 | `backend.postgres.notifications.connections` | int | `1` | `LISTEN` connections per node, 1 to 16. Setting it while `enabled: false` is refused. |
 
-Operational requirements (not config). Redis: `maxmemory-policy noeviction`, AOF `appendfsync everysec` recommended, ACL as in `deployment.md`. A node connected to a Redis whose policy it can read refuses to start on another policy. Postgres: PostgreSQL 15 or later (a node refuses an older server, naming the version), a serving role that owns the deployment's schema and holds nothing on the database, and — behind a transaction pooler (PgBouncer 1.21+ in transaction mode with `max_prepared_statements` above zero) — notifications off or a direct listen URL; `deployment.md` has the details.
+Operational requirements (not config). Redis: `maxmemory-policy noeviction`, AOF `appendfsync everysec` recommended, ACL as in `deployment.md`. A node connected to a Redis whose policy it can read refuses to start on another policy. Postgres: PostgreSQL 15 or later (a node refuses an older server, naming the version), a serving role that owns the deployment's schema and holds nothing on the database, and — behind a transaction pooler (PgBouncer 1.21+ in transaction mode with `max_prepared_statements` above zero, which is required: the adapter prepares each function once per connection) — notifications off or a direct listen URL; `deployment.md` has the details.
 
 ## listeners
 

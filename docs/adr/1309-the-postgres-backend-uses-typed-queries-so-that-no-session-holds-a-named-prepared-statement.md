@@ -1,6 +1,6 @@
 # 1309. The Postgres Backend uses typed queries, so that no session holds a named prepared statement
 
-- Status: Accepted
+- Status: Accepted. Amended by [1578](1578-the-postgres-backend-prepares-each-function-once-per-session-and-the-pooler-must-be-pgbouncer-1-21-or-later-with-prepared-statement-tracking.md): a session holds one prepared statement for each function
 - Date: 2026-12-24
 
 ## Context
