@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::CallId;
 
@@ -29,6 +30,13 @@ pub trait BackendFactory: Sync {
     /// one that does not.
     fn publishes_notifications(&self) -> bool {
         true
+    }
+
+    /// How long past its time to live the Backends this makes keep a Dedup Record or an admit answer from a sweep.
+    /// The sweeps of dedup are read past the window and this, which must stay within the ceiling the catalogue
+    /// allows.
+    fn dedup_sweep_margin(&self) -> Duration {
+        Duration::ZERO
     }
 
     /// The catalogue tests, by their test names, this factory does not run yet: each is a known gap with a cause

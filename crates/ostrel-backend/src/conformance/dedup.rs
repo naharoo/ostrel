@@ -30,8 +30,19 @@ pub(super) const SCOPE: &str = "user:https://issuer.example|alice";
 pub(super) const KEY: &str = "order-17";
 pub(super) const WINDOW: Duration = Duration::from_secs(3600);
 /// How far past its time to live an adapter may keep a record or an answer from a sweep, so that a resend that
-/// read an earlier clock still finds it: a command timeout twice over, which the harnesses keep far below this.
-pub(super) const SWEEP_MARGIN_CEILING: Duration = Duration::from_secs(300);
+/// read an earlier clock still finds it: a command timeout twice over.
+const SWEEP_MARGIN_CEILING: Duration = Duration::from_secs(300);
+
+/// How far past the window the sweeps of dedup are read, after checking that the factory's margin is within what
+/// the catalogue allows.
+pub(super) fn past_the_dedup_window<F: BackendFactory>(factory: &F) -> Duration {
+    let margin = factory.dedup_sweep_margin();
+    assert!(
+        margin <= SWEEP_MARGIN_CEILING,
+        "the factory keeps dedup rows {margin:?} past their time to live, beyond the {SWEEP_MARGIN_CEILING:?} ceiling the sweep conformance reads past the window: lower the command timeout of the harness or raise the ceiling"
+    );
+    WINDOW + SWEEP_MARGIN_CEILING
+}
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 
 /// A cached result may not be larger than this many bytes, unless a test says otherwise.
@@ -1287,7 +1298,7 @@ pub async fn f143_dedup_record_reads_the_record_of_an_op_scope_and_key_and_sweep
 
     fixture
         .clock()
-        .set(later(conformance_start(), WINDOW + SWEEP_MARGIN_CEILING))?;
+        .set(later(conformance_start(), past_the_dedup_window(factory)))?;
     assert_eq!(
         backend.sweep(SweepKind::Dedup, 10).await?,
         2,

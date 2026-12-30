@@ -32,6 +32,7 @@ mod variants;
 mod windows;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use ostrel_backend::conformance::{BackendFactory, CONFORMANCE_RETENTION, StatusFact};
 use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, ManualClock};
@@ -72,6 +73,10 @@ impl BackendFactory for PostgresFactory {
 
     fn publishes_notifications(&self) -> bool {
         self.variant != Variant::PgBouncer
+    }
+
+    fn dedup_sweep_margin(&self) -> Duration {
+        support::COMMAND_TIMEOUT.saturating_mul(2)
     }
 
     async fn create_unmigrated(

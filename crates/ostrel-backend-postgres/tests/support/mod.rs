@@ -39,7 +39,7 @@ const CA_FILE: &str = "/etc/ostrel/postgres-ca.pem";
 const READY_WITHIN: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// The command timeout of the settings the harness gives, far above what any step of a test takes.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How the node reaches the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
