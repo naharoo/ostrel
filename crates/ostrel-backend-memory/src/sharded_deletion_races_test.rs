@@ -439,7 +439,7 @@ async fn a_look_for_calls_that_needs_a_third_page_refuses_the_deletion_as_not_ex
         "{refused:?}"
     );
     let open = rig.router.admit(rig.call_in(APART, Vec::new())).await;
-    assert!(matches!(open, Ok(_)), "{open:?}");
+    assert!(open.is_ok(), "{open:?}");
 }
 
 #[tokio::test]

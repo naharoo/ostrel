@@ -69,7 +69,7 @@ fn a_deletion_under_a_closure_that_holds_is_written() {
         answered,
         ClosedDeletion::Done(ContractDeletion::Decided(PutRevision::Written { .. }))
     ));
-    assert!(state.contracts.revisions(&orders()).is_empty());
+    assert_eq!(state.contracts.revisions(&orders()).len(), 0);
 }
 
 #[test]
