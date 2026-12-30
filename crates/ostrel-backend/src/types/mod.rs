@@ -10,6 +10,7 @@ mod dispatch_claim;
 mod expiry;
 mod forwarded_token;
 mod group_limits;
+mod inbox;
 mod listing;
 mod membership;
 mod moved;
