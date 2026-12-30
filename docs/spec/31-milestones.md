@@ -128,7 +128,7 @@ Not in M14: live resharding or a changing shard count; Redis Cluster or an Ostre
 ## M15 — The native Backend
 Scope ([ADR 1600](../adr/1600-the-roadmap-continues-past-m14-with-m15-the-native-backend.md), the plan in [`docs/milestones/M15.md`](../milestones/M15.md)), prototype-gated:
 - WP0, a one-process prototype that closes six questions (added latency across zones, throughput against M14, memory per held call, the idle cost of 64 Raft groups, the Raft library, the read-correctness mechanism) as a record and decision ADRs;
-- if the maintainer approves it: a Backend held by the nodes themselves, 64 shards of three Raft copies and a metadata group, the control plane restored from an object store after a total stop, mTLS between peers, one plain Deployment.
+- if the maintainer approves it: a Backend held by the nodes themselves, 64 shards of three Raft copies and a metadata group, the control plane (contracts, data keys, audit, cluster identity) kept in Postgres behind a port of the native Backend's crate and restored from it after a total stop, mTLS between peers, one plain Deployment.
 
 Acceptance: the six exit criteria of WP0, reviewed by the maintainer; if built, the conformance catalogue passes unmodified and the guarantees hold under injected leader changes, splits and stale leaders. R2 and ADR 0009 are amended by M15.
 
