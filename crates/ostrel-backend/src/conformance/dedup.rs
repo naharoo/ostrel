@@ -29,6 +29,9 @@ use crate::{Backend, BackendError};
 pub(super) const SCOPE: &str = "user:https://issuer.example|alice";
 pub(super) const KEY: &str = "order-17";
 pub(super) const WINDOW: Duration = Duration::from_secs(3600);
+/// How far past its time to live an adapter may keep a record or an answer from a sweep, so that a resend that
+/// read an earlier clock still finds it: a command timeout twice over, which the harnesses keep far below this.
+pub(super) const SWEEP_MARGIN_CEILING: Duration = Duration::from_secs(300);
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 
 /// A cached result may not be larger than this many bytes, unless a test says otherwise.
@@ -1282,7 +1285,9 @@ pub async fn f143_dedup_record_reads_the_record_of_an_op_scope_and_key_and_sweep
         "nothing has expired yet"
     );
 
-    fixture.clock().set(later(conformance_start(), WINDOW))?;
+    fixture
+        .clock()
+        .set(later(conformance_start(), WINDOW + SWEEP_MARGIN_CEILING))?;
     assert_eq!(
         backend.sweep(SweepKind::Dedup, 10).await?,
         2,
