@@ -258,8 +258,7 @@ async fn start_call<B: Backend>(
     names: &[&str],
     rule: CollectRule,
 ) -> Result<Fleet, ConformanceError> {
-    let queue_until = call.deadline();
-    start_call_until(fixture, call, names, rule, queue_until).await
+    start_call_from(fixture, call, names, rule, None).await
 }
 
 /// `start_call` with the invocations of the branches leaving their queues at `queue_until`.
@@ -270,8 +269,20 @@ async fn start_call_until<B: Backend>(
     rule: CollectRule,
     queue_until: Ts,
 ) -> Result<Fleet, ConformanceError> {
+    start_call_from(fixture, call, names, rule, Some(queue_until)).await
+}
+
+/// Starts the Broadcast; the queues end at `queue_until`, or at the deadline the admission answered for `call`.
+async fn start_call_from<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    call: NewCall,
+    names: &[&str],
+    rule: CollectRule,
+    queue_until: Option<Ts>,
+) -> Result<Fleet, ConformanceError> {
     let backend = fixture.backend();
     backend.admit(call.clone()).await?;
+    let queue_until = queue_until.unwrap_or_else(|| call.deadline());
     let mut responders = Vec::new();
     for name in names {
         let responder = registration(
@@ -2249,7 +2260,7 @@ pub async fn f224_a_broadcast_whose_deadline_comes_before_its_dispatch_ends_inco
         let fixture = ConformanceFixture::new(factory).await?;
         let backend = fixture.backend();
         let call = undispatched(backend, keyed).await?;
-        fixture.clock().set(call.deadline())?;
+        fixture.clock().set(call.test_time_at(call.deadline()))?;
 
         let Transition::Applied(moved) = backend.resolve(deadline_of(call.call_id)).await? else {
             return Err(ConformanceError::Setup {
