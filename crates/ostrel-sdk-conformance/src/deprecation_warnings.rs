@@ -25,6 +25,10 @@ impl DeprecationWarnings {
 
 const SDK_TARGET: &str = "ostrel_sdk";
 
+fn is_sdk(target: &str) -> bool {
+    target == SDK_TARGET || target.starts_with("ostrel_sdk::")
+}
+
 struct SaysDeprecated(bool);
 
 impl Visit for SaysDeprecated {
@@ -49,7 +53,7 @@ impl Subscriber for DeprecationWarnings {
     fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
 
     fn event(&self, event: &Event<'_>) {
-        if !event.metadata().target().starts_with(SDK_TARGET) {
+        if !is_sdk(event.metadata().target()) {
             return;
         }
         let mut says = SaysDeprecated(false);

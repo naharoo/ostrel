@@ -47,4 +47,12 @@ class ConformanceDeprecationsTest {
     java.util.logging.Logger.getLogger("io.grpc.netty").warning("a setting is deprecated");
     assertEquals(0, handler.count());
   }
+
+  @Test
+  void aWarningTheSdkLogsThroughSystemLoggerReachesTheInstalledHandler() {
+    ConformanceDeprecations handler = ConformanceDeprecations.installed();
+    System.getLogger("io.github.naharoo.ostrel.sdk.Engine")
+        .log(System.Logger.Level.WARNING, "the node serves this sdk release only as deprecated");
+    assertEquals(1, handler.count());
+  }
 }

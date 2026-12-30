@@ -80,3 +80,11 @@ fn a_warning_of_another_crate_that_says_deprecated_is_not_counted() {
 fn a_warning_of_the_sdk_is_counted_whatever_its_module() {
     assert_eq!(counted(|| tracing::warn!(target: SDK, "deprecated")), 1);
 }
+
+#[test]
+fn a_warning_of_the_driver_crate_is_not_counted() {
+    assert_eq!(
+        counted(|| tracing::warn!(target: "ostrel_sdk_conformance::runner", "deprecated")),
+        0
+    );
+}
