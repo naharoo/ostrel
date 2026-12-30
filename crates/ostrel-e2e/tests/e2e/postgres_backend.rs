@@ -437,6 +437,15 @@ async fn options_that_contradict_each_other_stop_a_cluster_on_postgres_as_they_s
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(1);
 /// The call's own deadline, which alone ends the retries of an admission the server does not answer.
 const DEADLINE: Duration = Duration::from_secs(20);
+/// Calls issued together before the relays are held: admissions that overlap take a connection of the caller's pool
+/// each, so the pool grows past what the loops of the node use at one moment.
+const WARM_UP_CALLS: [&str; 6] = [
+    "o-warm-1", "o-warm-2", "o-warm-3", "o-warm-4", "o-warm-5", "o-warm-6",
+];
+/// The connections of the caller's pool the scenario waits to see open before it holds the relays, so that the
+/// admission it is about finds one of them idle and is sent, instead of opening one through a held relay, which
+/// the pool gives up on as a connection that was never made.
+const IDLE_CONNECTIONS_WANTED: usize = 3;
 /// What the bound of the wait for the end of a call adds to its deadline, which the load of the machine stretches.
 const DEADLINE_SLACK: Duration = Duration::from_secs(40);
 
@@ -508,6 +517,28 @@ async fn a_server_that_does_not_answer_until_after_the_deadline_ends_the_call_in
     let responder = cluster.responder(RESPONDER_NODE, GROUP, 2)?;
     let caller = cluster.client(CALLER_NODE).await?;
     responder.until_ready(GRACE).await?;
+    let warm_ups = WARM_UP_CALLS
+        .iter()
+        .map(|name| issue_call(&Behaviour::Answer.order_id(name), LONG_CALL))
+        .collect::<Result<Vec<_>, _>>()?;
+    let answered = bounded(
+        "the warm-up calls ending",
+        GRACE * 3,
+        futures_util::future::join_all(warm_ups.into_iter().map(|call| caller.call(call))),
+    )
+    .await?;
+    for completion in answered {
+        invoice_of(completion)?;
+    }
+    let caller_relay = cluster.nodes[CALLER_NODE]
+        .backend_relay()
+        .ok_or("the node was asked for a latency and has no relay")?;
+    bounded(
+        "the connections of the caller's pool open",
+        GRACE,
+        caller_relay.until_relaying(IDLE_CONNECTIONS_WANTED),
+    )
+    .await?;
     for node in &cluster.nodes {
         node.backend_relay()
             .ok_or("the node was asked for a latency and has no relay")?
