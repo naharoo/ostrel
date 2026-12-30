@@ -291,7 +291,7 @@ impl ShardableBackend for RedisBackend {
     ) -> Result<LiveCallLook> {
         let args = ScriptArgs::new()
             .text(op)
-            .text(after.map(ToString::to_string).unwrap_or_default())
+            .text(after.map_or_else(String::new, ToString::to_string))
             .text(limit);
         let mut reply = self.step(ScriptName::LookForLiveCall, args).await?;
         let tag = reply.text()?;
@@ -301,7 +301,7 @@ impl ShardableBackend for RedisBackend {
             "more" => {
                 let last = reply.text()?;
                 LiveCallLook::More {
-                    after: last.parse().map_err(|_| BackendError::Invalid {
+                    after: last.parse().map_err(|_unparsed| BackendError::Invalid {
                         detail: format!("look_for_live_call named the call {last:?}"),
                     })?,
                 }
