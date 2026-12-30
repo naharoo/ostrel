@@ -1092,9 +1092,10 @@ mod no_second_execution {
     const PAST_THE_GRACE: Duration = Duration::from_mins(2);
 
     /// With a stop grace the call a caller cancelled stays stopping while its handler ignores the cancel, and its
-    /// key stays taken: a duplicate before the grace ends attaches and starts nothing, which a marker call served
-    /// after the clock moved shows; once the grace ended on the clock the key is free and the same request starts
-    /// a second execution.
+    /// key stays taken: a duplicate before the grace ends attaches to that call, is answered `CANCELLED` at once
+    /// as every party of a call whose cancel stands is, and starts nothing, which a marker call served after the
+    /// clock moved shows; once the grace ended on the clock the key is free and the same request starts a second
+    /// execution. The duplicate holds no watch the clock could outrun, as its answer needs no wait.
     async fn play_with_a_stop_grace(schedule: GraceSchedule) -> Test {
         let cluster = cluster_with(ostrel_e2e::cluster::ClusterOptions {
             timing: Timing {

@@ -281,7 +281,7 @@ pub(crate) async fn the_only_call(cluster: &Cluster) -> Result<CallId, Box<dyn E
     ids.dedup();
     match ids.as_slice() {
         [only] => Ok(*only),
-        other => Err(format!("the Backend holds {} calls, not one", other.len()).into()),
+        other => Err(format!("the Backend holds {other:?} as calls, not one").into()),
     }
 }
 
