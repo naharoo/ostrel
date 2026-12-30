@@ -5,7 +5,7 @@
 
 ## Context
 
-A caller attached on the node whose Responder completes its call learns of the `Final` through the Backend's `Call` notification, or at its next poll. The notification is a round trip the node pays to talk to itself ([M8](../milestones/M8.md), decision 4), and a Backend that drops it leaves the party to the poll interval. The rules of [§3.4](../spec/03-architecture.md) (R3) keep the notification a hint and the poll the guarantee.
+A caller attached on the node whose Responder completes its call learns of the `Final` through the Backend's `Call` notification, or at its next poll. The notification is a round trip the node pays to talk to itself ([M8](https://github.com/naharoo/ostrel/blob/6ec5b1dc6/docs/milestones/M8.md), decision 4), and a Backend that drops it leaves the party to the poll interval. The rules of [§3.4](../spec/03-architecture.md) (R3) keep the notification a hint and the poll the guarantee.
 
 ## Decision
 

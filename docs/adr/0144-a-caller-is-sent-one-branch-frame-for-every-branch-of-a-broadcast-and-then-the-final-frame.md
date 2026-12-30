@@ -24,7 +24,7 @@ A first reading sent a frame only for a branch that ended before the decision, s
 
 ## Consequences
 
-A caller sees each branch once, as it ends or at the decision, and `Final` after the last of them. A caller of a Broadcast reads one more thing from the Backend on each wake; a caller of a unicast call reads nothing more. The read names the groups the caller was already sent ([ADR 0143](0143-the-backend-reads-the-results-of-a-broadcasts-branches-as-they-stand-and-announces-the-end-of-each-branch.md)), so each response is read once; what remains is one small read per wake, which [M2-4 measures](../milestones/M2.md).
+A caller sees each branch once, as it ends or at the decision, and `Final` after the last of them. A caller of a Broadcast reads one more thing from the Backend on each wake; a caller of a unicast call reads nothing more. The read names the groups the caller was already sent ([ADR 0143](0143-the-backend-reads-the-results-of-a-broadcasts-branches-as-they-stand-and-announces-the-end-of-each-branch.md)), so each response is read once; what remains is one small read per wake, which [M2-4 measures](https://github.com/naharoo/ostrel/blob/305a5155d/docs/milestones/M2.md).
 
 ## Alternatives considered
 

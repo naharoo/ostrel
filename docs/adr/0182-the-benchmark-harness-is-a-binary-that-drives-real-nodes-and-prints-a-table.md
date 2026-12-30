@@ -13,7 +13,7 @@
 - `just bench [flags]` builds the node and Responder binaries in release mode and runs the harness. It is not part of `just ready`, `just test` or CI, and asserts no number: a missed target is recorded, not failed.
 - A run on Redis starts the container with a limit of 2 CPUs and 3 GiB of memory without swap, and prints what the container's cgroup says it may use. A run on the memory Backend starts `ostrel dev`.
 - The numbers of a run live in [`docs/benchmarks/m2.md`](../benchmarks/m2.md), each beside its target or the bound its row names, with the machine they ran on. They are indicative: the harness runs the nodes, the Responder, the caller and Redis on one machine.
-- Measurements that need a cost the node does not show from outside (the duration of a waiter pass, of a claim, of the read of a Broadcast's branches) are not built: showing them needs a metric or a hook in a production crate, which is a decision of its own. Each such row of `docs/milestones/M2.md` keeps what is left.
+- Measurements that need a cost the node does not show from outside (the duration of a waiter pass, of a claim, of the read of a Broadcast's branches) are not built: showing them needs a metric or a hook in a production crate, which is a decision of its own. Each such row of [`docs/milestones/M2.md`](https://github.com/naharoo/ostrel/blob/305a5155d/docs/milestones/M2.md) keeps what is left.
 
 ## Consequences
 

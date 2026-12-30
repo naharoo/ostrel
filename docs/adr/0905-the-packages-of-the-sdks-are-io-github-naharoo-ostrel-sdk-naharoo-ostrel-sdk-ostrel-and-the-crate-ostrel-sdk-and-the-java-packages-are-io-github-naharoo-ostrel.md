@@ -21,7 +21,7 @@
 
 ## Consequences
 
-A Java user adds `io.github.naharoo:ostrel-sdk` and imports `io.github.naharoo.ostrel.sdk`. Every content hash changes once; the repository records exactly one as a literal, that of `acme.orders.v1` in the golden stub (25 occurrences in one file, `76f11ea7…a1c612` becoming `9e7e3808…bdf4`), and computes every other at build time; nothing outside the repository holds one. The maintainer must own the npm scope `@naharoo` and claim `io.github.naharoo` in the Central Portal before the first tag ([`docs/milestones/M9.md`](../milestones/M9.md)).
+A Java user adds `io.github.naharoo:ostrel-sdk` and imports `io.github.naharoo.ostrel.sdk`. Every content hash changes once; the repository records exactly one as a literal, that of `acme.orders.v1` in the golden stub (25 occurrences in one file, `76f11ea7…a1c612` becoming `9e7e3808…bdf4`), and computes every other at build time; nothing outside the repository holds one. The maintainer must own the npm scope `@naharoo` and claim `io.github.naharoo` in the Central Portal before the first tag ([`docs/milestones/M9.md`](https://github.com/naharoo/ostrel/blob/74220eb99/docs/milestones/M9.md)).
 
 ## Alternatives considered
 

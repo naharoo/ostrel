@@ -5,7 +5,7 @@
 
 ## Context
 
-`ostrel ctl login` needs the issuer and the client id of `auth.control.cli` ([§25.4](../spec/25-auth.md)), and a person who has no token cannot ask the Admin API for them: every route of [§29.1](../spec/29-control-plane.md) asks for a bearer token. [Decision 13 of M6](../milestones/M6.md) has the CLI learn both from an unauthenticated discovery document on the control port. `auth.control.cli` names a control issuer and a client id, and a public client has no secret.
+`ostrel ctl login` needs the issuer and the client id of `auth.control.cli` ([§25.4](../spec/25-auth.md)), and a person who has no token cannot ask the Admin API for them: every route of [§29.1](../spec/29-control-plane.md) asks for a bearer token. [Decision 13 of M6](https://github.com/naharoo/ostrel/blob/ed92c607d/docs/milestones/M6.md) has the CLI learn both from an unauthenticated discovery document on the control port. `auth.control.cli` names a control issuer and a client id, and a public client has no secret.
 
 ## Decision
 

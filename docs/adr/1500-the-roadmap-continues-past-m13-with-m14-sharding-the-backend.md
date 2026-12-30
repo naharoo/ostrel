@@ -11,7 +11,7 @@ M13 lowered the Backend's cost per call and measured it on the local rig ([optim
 
 ## Decision
 
-The roadmap continues with **M14, "Sharding the Backend"**, decided by the maintainer on 2026-12-27. The plan is [`docs/milestones/M14.md`](../milestones/M14.md), which maps every decision of the session.
+The roadmap continues with **M14, "Sharding the Backend"**, decided by the maintainer on 2026-12-27. The plan is [`docs/milestones/M14.md`](https://github.com/naharoo/ostrel/blob/e281f0b04/docs/milestones/M14.md), which maps every decision of the session.
 
 - **Ostrel owns the slot map over N plain Valkey or Redis instances.** It is not Redis Cluster: the slot-ownership and routing machinery is what the native Backend of [M15](../milestones/M15.md) reuses, and the cost, Redis Cluster's own failover, is accepted. M14 is a restructuring plus a sharded adapter, measured; no sharded Postgres.
 - **The shard key** is a hash of the idempotency key when the call has one, else of the call id. A call's record, results and dedup record live on one shard, so the dedup check and the creation of the call stay one atomic step. The slot (1 024, fixed; a static shard count per deployment) is encoded in the random bits of the call id's UUIDv7, which keeps the `c_` form and the time order; `LAYOUT_VERSION` is raised with no shim, as Ostrel has no deployed users. Live resharding is out of M14.

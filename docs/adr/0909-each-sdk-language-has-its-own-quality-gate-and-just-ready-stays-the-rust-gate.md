@@ -5,7 +5,7 @@
 
 ## Context
 
-The definition of done ([`docs/milestones/README.md`](../milestones/README.md)) is shaped by Rust: `just ready` formats, lints, checks the crate dependency rule, tests, builds the docs and checks the licences. A Java, TypeScript or Python SDK needs the same bar in its own tools, and a gate that needs three more toolchains on every machine that runs `just ready` makes the Rust gate slower and fragile. Licences of every ecosystem are held to the policy of [ADR 0027](0027-licensing-and-dependency-policy.md) (permissive licences only), which this decision amends for one category.
+The definition of done ([`docs/milestones/README.md`](https://github.com/naharoo/ostrel/blob/012eb0985/docs/milestones/README.md)) is shaped by Rust: `just ready` formats, lints, checks the crate dependency rule, tests, builds the docs and checks the licences. A Java, TypeScript or Python SDK needs the same bar in its own tools, and a gate that needs three more toolchains on every machine that runs `just ready` makes the Rust gate slower and fragile. Licences of every ecosystem are held to the policy of [ADR 0027](0027-licensing-and-dependency-policy.md) (permissive licences only), which this decision amends for one category.
 
 ## Decision
 

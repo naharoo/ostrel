@@ -5,7 +5,7 @@
 
 ## Context
 
-[§19.3](../spec/19-backend-abstraction.md) gives `admit`, `dispatch` and `claim_invocations` as signatures with comments, and [§11.5](../spec/11-call-lifecycle.md) the unicast dispatch algorithm. The [conformance catalogue](../spec/f-conformance-catalogue.md) names F17, F25–F27, F31–F33, F72, F74, F76 and F80 by title only. M1 calls are AT_MOST_ONCE unicast request-response with `wait_for_responder = 0` and no retries, dedup or quotas ([M1 scope interpretation](../milestones/M1.md)). Several behaviours both adapters must share are left open: where the `Dispatch` watchdog's time comes from, what admit checks, which targets dispatch rejects, how a claim chooses among queues, what a claim for a registration the claimer does not hold returns, and how long a claim is replayable.
+[§19.3](../spec/19-backend-abstraction.md) gives `admit`, `dispatch` and `claim_invocations` as signatures with comments, and [§11.5](../spec/11-call-lifecycle.md) the unicast dispatch algorithm. The [conformance catalogue](../spec/f-conformance-catalogue.md) names F17, F25–F27, F31–F33, F72, F74, F76 and F80 by title only. M1 calls are AT_MOST_ONCE unicast request-response with `wait_for_responder = 0` and no retries, dedup or quotas ([M1 scope interpretation](https://github.com/naharoo/ostrel/blob/07f281b12/docs/milestones/M1.md)). Several behaviours both adapters must share are left open: where the `Dispatch` watchdog's time comes from, what admit checks, which targets dispatch rejects, how a claim chooses among queues, what a claim for a registration the claimer does not hold returns, and how long a claim is replayable.
 
 ## Decision
 

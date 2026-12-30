@@ -5,7 +5,7 @@
 
 ## Context
 
-[ADR 1202](1202-the-benchmark-bodies-run-on-a-crate-internal-rig-trait-and-the-remote-rig-refuses-at-the-command-line-what-it-cannot-honour.md) to [ADR 1204](1204-the-remote-rig-reads-the-version-and-connections-of-each-node-and-the-backends-info-and-fails-a-row-it-cannot-read-and-reports-a-disagreement.md) built the parts of the remote rig that stand alone. Decisions 35 to 40 of [M11](../milestones/M11.md) leave open how they are joined: how callers and Responders are spread, when the contracts are pushed, what a run waits for, where the Backend is read, which listener the connection count is read from, and which Backend url the in-process benchmarks are given.
+[ADR 1202](1202-the-benchmark-bodies-run-on-a-crate-internal-rig-trait-and-the-remote-rig-refuses-at-the-command-line-what-it-cannot-honour.md) to [ADR 1204](1204-the-remote-rig-reads-the-version-and-connections-of-each-node-and-the-backends-info-and-fails-a-row-it-cannot-read-and-reports-a-disagreement.md) built the parts of the remote rig that stand alone. Decisions 35 to 40 of [M11](https://github.com/naharoo/ostrel/blob/76bd2d6a4/docs/milestones/M11.md) leave open how they are joined: how callers and Responders are spread, when the contracts are pushed, what a run waits for, where the Backend is read, which listener the connection count is read from, and which Backend url the in-process benchmarks are given.
 
 ## Decision
 

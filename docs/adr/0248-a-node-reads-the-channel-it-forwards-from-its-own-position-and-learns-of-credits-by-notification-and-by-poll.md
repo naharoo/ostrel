@@ -5,7 +5,7 @@
 
 ## Context
 
-A stream has two nodes in the general case: the caller's and the Responder's, and the same node when one serves both ([decision 16 of M3](../milestones/M3.md): no bypass, every item goes through the Backend). Each of them writes the channel its client sends and reads the channel its client receives; each also tells its client of the credits the other side granted. [§16.4](../spec/16-streaming.md) says a sender learns of grants by `StreamActivity` and by polling `stream_state` every 200 ms [SD] while it is blocked, and forwards new credits as `granted − sent`. [ADR 0240](0240-a-stream-channel-keeps-its-accounting-with-its-call-and-an-append-is-judged-in-one-order.md) says `read` trims the entries before `from_seq`, so two readers of one channel would take entries from each other.
+A stream has two nodes in the general case: the caller's and the Responder's, and the same node when one serves both ([decision 16 of M3](https://github.com/naharoo/ostrel/blob/07f281b12/docs/milestones/M3.md): no bypass, every item goes through the Backend). Each of them writes the channel its client sends and reads the channel its client receives; each also tells its client of the credits the other side granted. [§16.4](../spec/16-streaming.md) says a sender learns of grants by `StreamActivity` and by polling `stream_state` every 200 ms [SD] while it is blocked, and forwards new credits as `granted − sent`. [ADR 0240](0240-a-stream-channel-keeps-its-accounting-with-its-call-and-an-append-is-judged-in-one-order.md) says `read` trims the entries before `from_seq`, so two readers of one channel would take entries from each other.
 
 ## Decision
 

@@ -21,7 +21,7 @@ Both Backends publish `Enqueued` on the `(op, group)` channel for every invocati
 ## Consequences
 
 - A call queued for an idle Responder reaches it in about one Backend round trip, not a poll interval ([`benchmarks/m2.md`](../benchmarks/m2.md)).
-- With many idle registrations of one group, each enqueue makes each of them claim: a thousand registrations are up to a thousand claim scripts per enqueue. This is not measured under that population; the row in `docs/milestones/M2.md` keeps it.
+- With many idle registrations of one group, each enqueue makes each of them claim: a thousand registrations are up to a thousand claim scripts per enqueue. This is not measured under that population; the row in [`docs/milestones/M2.md`](https://github.com/naharoo/ostrel/blob/305a5155d/docs/milestones/M2.md) keeps it.
 - A refused or stalled subscription costs its registration a request of up to 250 ms at each claim tick until the Backend subscribes it; it holds no registration, heartbeat, result, cancel or `Drain` of the Session, which the loop serves meanwhile. The Backend that refuses is likely failing the claim too.
 - On Redis a subscription that is "open" is not necessarily acknowledged by the server: when the pub/sub connection is not current the adapter restores the subscription later, so a notification published in between is not delivered and the registration's poll covers it.
 

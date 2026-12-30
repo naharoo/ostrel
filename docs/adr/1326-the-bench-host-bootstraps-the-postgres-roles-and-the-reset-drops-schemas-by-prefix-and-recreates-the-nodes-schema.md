@@ -5,7 +5,7 @@
 
 ## Context
 
-Decision 32 of [M12](../milestones/M12.md) asks for a least-privilege serving role on the RDS, and the remote rig's
+Decision 32 of [M12](https://github.com/naharoo/ostrel/blob/b6fb74620/docs/milestones/M12.md) asks for a least-privilege serving role on the RDS, and the remote rig's
 reset must leave the Backend empty, as the unlink does on Valkey. An apply can run no SQL: the AWS provider creates
 only the master role, the maintainer's machine cannot reach a database in a private subnet, and a Postgres provider
 would have the same problem. ElastiCache has no such gap because its users are API resources.

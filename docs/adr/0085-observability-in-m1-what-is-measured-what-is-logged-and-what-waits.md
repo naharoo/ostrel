@@ -7,7 +7,7 @@
 
 [§28](../spec/28-observability.md) specifies tracing, logs and metrics for a node that retries, deduplicates,
 streams, throttles and exports spans. M1 is a node whose calls are `AT_MOST_ONCE` unicast request-response
-with no retries, no dedup, no quotas and no streams ([M1 scope](../milestones/M1.md)), so most of the table of
+with no retries, no dedup, no quotas and no streams ([M1 scope](https://github.com/naharoo/ostrel/blob/07f281b12/docs/milestones/M1.md)), so most of the table of
 [§28.3](../spec/28-observability.md) has nothing to measure yet, and two facts of the code shaped what can be
 measured at all:
 

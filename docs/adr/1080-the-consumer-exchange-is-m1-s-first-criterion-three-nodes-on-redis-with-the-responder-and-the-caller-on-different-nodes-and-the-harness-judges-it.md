@@ -5,7 +5,7 @@
 
 ## Context
 
-[M1's first acceptance criterion](../milestones/M1.md) is a caller reaching a responder through three nodes on Redis; its test is `a_caller_on_one_node_reaches_a_responder_on_another_node_through_redis` in `crates/ostrel-e2e/tests/e2e/acceptance.rs`. No consumer of any language ever made that call from an installed package: the four install harnesses resolve, install and import, so a missing runtime dependency, an entry point that exports types and no runtime, or a stub that does not match the installed runtime reached the first user.
+[M1's first acceptance criterion](https://github.com/naharoo/ostrel/blob/07f281b12/docs/milestones/M1.md) is a caller reaching a responder through three nodes on Redis; its test is `a_caller_on_one_node_reaches_a_responder_on_another_node_through_redis` in `crates/ostrel-e2e/tests/e2e/acceptance.rs`. No consumer of any language ever made that call from an installed package: the four install harnesses resolve, install and import, so a missing runtime dependency, an entry point that exports types and no runtime, or a stub that does not match the installed runtime reached the first user.
 
 ## Decision
 

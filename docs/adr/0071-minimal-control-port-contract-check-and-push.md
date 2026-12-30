@@ -5,7 +5,7 @@
 
 ## Context
 
-[§9.5](../spec/09-registry.md) makes `ostrel contract check` and `ostrel contract push` call the Admin API, and [§29.1](../spec/29-control-plane.md) puts those two endpoints on the control port with Control auth and roles. The M1 scope includes only these two endpoints ([M1.md](../milestones/M1.md)); the rest of the control plane — the UI, the CLI, the MCP endpoint and the other Admin API endpoints — comes later.
+[§9.5](../spec/09-registry.md) makes `ostrel contract check` and `ostrel contract push` call the Admin API, and [§29.1](../spec/29-control-plane.md) puts those two endpoints on the control port with Control auth and roles. The M1 scope includes only these two endpoints ([M1.md](https://github.com/naharoo/ostrel/blob/07f281b12/docs/milestones/M1.md)); the rest of the control plane — the UI, the CLI, the MCP endpoint and the other Admin API endpoints — comes later.
 
 The control port has to answer three surfaces of the same registry: the Admin API, the audit log and the problem+json errors. That leaves open where the flat `{path, code, message}` form of a check or push's problems lives, which problem type a failure answers with, what the audit log records while the Backends store no audit events, and how the control port gets the registry's check and push without a new abstraction.
 

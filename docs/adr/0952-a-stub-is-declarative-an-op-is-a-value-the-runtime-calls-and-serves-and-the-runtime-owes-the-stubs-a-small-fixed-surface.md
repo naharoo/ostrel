@@ -5,7 +5,7 @@
 
 ## Context
 
-The Rust stub writes, per op, a call type, a handle, a decoder, a dispatcher and the key check, because a generic runtime cannot name an op's types in Rust without a macro. Java, TypeScript and Python can: their runtimes are generic over the message types, and writing the call lifecycle three more times into every contract would put protocol behaviour in generated code, where the conformance harness cannot reach it and a fix needs every contract regenerated. [Rule 1 of M9](../milestones/M9.md) makes the Rust SDK the reference for behaviour, not for the shape of its code.
+The Rust stub writes, per op, a call type, a handle, a decoder, a dispatcher and the key check, because a generic runtime cannot name an op's types in Rust without a macro. Java, TypeScript and Python can: their runtimes are generic over the message types, and writing the call lifecycle three more times into every contract would put protocol behaviour in generated code, where the conformance harness cannot reach it and a fix needs every contract regenerated. [Rule 1 of M9](https://github.com/naharoo/ostrel/blob/74220eb99/docs/milestones/M9.md) makes the Rust SDK the reference for behaviour, not for the shape of its code.
 
 ## Decision
 

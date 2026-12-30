@@ -28,7 +28,7 @@ The roadmap continues with **M13, "Backend efficiency"**, decided by the maintai
 
 No delivery, safety or security guarantee is traded for speed, and a node never keeps a call's state as its own. The targets stay as ADR 0028 states them.
 
-- [`docs/milestones/M13.md`](../milestones/M13.md) is the plan, with every decision taken in the planning session.
+- [`docs/milestones/M13.md`](https://github.com/naharoo/ostrel/blob/012eb0985/docs/milestones/M13.md) is the plan, with every decision taken in the planning session.
 - §31 carries M13's scope and acceptance.
 - **M13 is built beside M12, not after it**, an exception to the rule that a milestone starts when the one before it is delivered: the two touch different code, except the `Backend` trait's `wait` and the conformance suite. The plan's rule for that overlap is that a package changing the trait or the suite covers every adapter on `master` when it lands, and that the second of the two to change `wait` carries the change.
 - **`docs/milestones/` is deleted when the roadmap is delivered, as [0040](0040-delivery-workflow.md) says, and the roadmap now ends with M13.**
