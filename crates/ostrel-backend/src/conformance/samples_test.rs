@@ -264,6 +264,41 @@ fn a_sample_call_is_admitted_at_the_time_its_admission_answered_once_that_is_sta
 }
 
 #[test]
+fn a_shard_whose_clock_is_ahead_of_the_test_clock_is_set_by_the_time_the_test_clock_reads_for_it() {
+    let call = new_call(&op("acme.orders.v1.Orders/Create"), conformance_start());
+    let ahead = Duration::from_mins(20);
+    admitted_at_stamp(call.call_id, later(conformance_start(), ahead));
+    let shard_time = later(conformance_start(), Duration::from_hours(1));
+
+    assert_eq!(
+        call.test_time_at(shard_time),
+        later(conformance_start(), Duration::from_mins(40))
+    );
+    assert_eq!(
+        call.shard_time_at(call.test_time_at(shard_time)),
+        shard_time
+    );
+}
+
+#[test]
+fn a_shard_on_the_test_clock_leaves_every_time_as_it_is() {
+    let call = new_call(&op("acme.orders.v1.Orders/Create"), conformance_start());
+    admitted_at_stamp(call.call_id, conformance_start());
+    let at = later(conformance_start(), Duration::from_secs(5));
+
+    assert_eq!((call.test_time_at(at), call.shard_time_at(at)), (at, at));
+}
+
+#[test]
+#[should_panic(expected = "was not made by new_call")]
+fn a_call_that_no_sample_made_has_no_shard_offset() {
+    let mut call = new_call(&op("acme.orders.v1.Orders/Create"), conformance_start());
+    call.call_id = CallId::generate();
+
+    let _ = call.test_time_at(conformance_start());
+}
+
+#[test]
 fn a_call_no_sample_made_is_left_alone_by_a_stamp() {
     let unknown = CallId::generate();
 

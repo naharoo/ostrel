@@ -1256,26 +1256,12 @@ macro_rules! run_conformance {
             $factory
         }
 
-        #[::tokio::test]
-        async fn every_deferred_entry_names_a_test_of_the_catalogue() {
-            let factory = conformance_factory();
-            let catalogue: &[&str] = &[$(stringify!($test)),+];
-            for name in $crate::conformance::BackendFactory::deferred(&factory) {
-                assert!(
-                    catalogue.contains(name),
-                    "{name} is deferred but is not a test of the catalogue"
-                );
-            }
-        }
-
         mod conformance {
             $(
                 #[::tokio::test]
                 async fn $test() -> ::std::result::Result<(), $crate::conformance::ConformanceError> {
                     let factory = super::conformance_factory();
-                    if $crate::conformance::skips($crate::conformance::BackendFactory::publishes_notifications(&factory), stringify!($test))
-                        || $crate::conformance::BackendFactory::deferred(&factory).contains(&stringify!($test))
-                    {
+                    if $crate::conformance::skips($crate::conformance::BackendFactory::publishes_notifications(&factory), stringify!($test)) {
                         return ::std::result::Result::Ok(());
                     }
                     $crate::conformance::$test(&factory).await

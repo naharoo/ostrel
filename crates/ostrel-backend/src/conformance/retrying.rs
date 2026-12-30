@@ -130,6 +130,16 @@ pub(super) fn call_moved(
     call_of_moved(create(), conformance_start(), left, entered, outcome)
 }
 
+/// [`call_moved`] for a call admitted at `admitted_at`, the time the shard that holds it stamped.
+pub(super) fn call_moved_admitted_at(
+    admitted_at: Ts,
+    left: CallState,
+    entered: CallState,
+    outcome: Option<Outcome>,
+) -> CallMove {
+    call_of_moved(create(), admitted_at, left, entered, outcome)
+}
+
 /// `call` with what its transition led to.
 pub(super) fn leading_to(call: CallMove, led_to: LedTo) -> CallMove {
     CallMove { led_to, ..call }
@@ -223,9 +233,19 @@ pub(super) fn made_again(
     outcome: Option<Outcome>,
     attempts: Vec<AttemptMove>,
 ) -> Moved {
+    made_again_admitted_at(conformance_start(), state, outcome, attempts)
+}
+
+/// [`made_again`] for a call of [`create`] admitted at `admitted_at`, the time the shard that holds it stamped.
+pub(super) fn made_again_admitted_at(
+    admitted_at: Ts,
+    state: CallState,
+    outcome: Option<Outcome>,
+    attempts: Vec<AttemptMove>,
+) -> Moved {
     Moved {
         made: Made::Replay,
-        call: call_moved(state, state, outcome),
+        call: call_of_moved(create(), admitted_at, state, state, outcome),
         attempts,
     }
 }
@@ -387,9 +407,11 @@ pub(super) async fn timed_out_for_retry<B: Backend>(
     call.record.stop_grace_ms = u64::try_from(stop_grace.as_millis()).unwrap_or(u64::MAX);
     call.timeout = call_timeout;
     let running = run(fixture, call).await?;
-    let timed_out_at = later(conformance_start(), Duration::from_secs(10));
+    let timed_out_at = later(running.call.admitted_at(), Duration::from_secs(10));
     let retry_at = later(timed_out_at, retry_after);
-    fixture.clock().set(timed_out_at)?;
+    fixture
+        .clock()
+        .set(running.call.test_time_at(timed_out_at))?;
     let answer = backend
         .resolve(timed_out(
             &running.attempt(),
@@ -415,6 +437,18 @@ impl TimedOut {
 
     pub(super) fn first(&self) -> AttemptRef {
         self.running.attempt()
+    }
+
+    /// Sets the test clock to the time at which the shard that holds the call reads `shard_time`.
+    pub(super) fn set_clock_to<B: Backend>(
+        &self,
+        fixture: &ConformanceFixture<B>,
+        shard_time: Ts,
+    ) -> Result<(), ConformanceError> {
+        fixture
+            .clock()
+            .set(self.running.call.test_time_at(shard_time))?;
+        Ok(())
     }
 
     pub(super) fn second(&self) -> AttemptRef {
@@ -444,7 +478,7 @@ impl TimedOut {
         &self,
         fixture: &ConformanceFixture<B>,
     ) -> Result<(), ConformanceError> {
-        fixture.clock().set(self.retry_at)?;
+        self.set_clock_to(fixture, self.retry_at)?;
         let dispatched = fixture
             .backend()
             .dispatch(

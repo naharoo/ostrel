@@ -84,7 +84,7 @@ impl Standing {
         let backend = fixture.backend();
         let stopped = keyed_timed_out(fixture).await?;
         if let AnotherEnd::QueueExpired(code) = end {
-            fixture.clock().set(stopped.retry_at)?;
+            stopped.set_clock_to(fixture, stopped.retry_at)?;
             let expires_at = later(stopped.retry_at, QUEUE_WAIT);
             let dispatched = backend
                 .dispatch(&stopped.call_id(), dispatch_attempt(2, expires_at))
@@ -93,7 +93,7 @@ impl Standing {
                 matches!(dispatched, Transition::Applied(_)),
                 "the retry dispatches the second attempt: {dispatched:?}"
             );
-            fixture.clock().set(expires_at)?;
+            stopped.set_clock_to(fixture, expires_at)?;
             let expired = backend
                 .resolve(queue_expired(&stopped.second(), code, Next::Final))
                 .await?;
@@ -124,9 +124,7 @@ impl Standing {
                     .await?;
             }
             AnotherEnd::LeaseLost => {
-                fixture
-                    .clock()
-                    .set(later(stopped.retry_at, ATTEMPT_LEASE_TTL))?;
+                stopped.set_clock_to(fixture, later(stopped.retry_at, ATTEMPT_LEASE_TTL))?;
                 backend
                     .resolve(lost(&second.attempt_ref, Next::Final))
                     .await?;
@@ -220,7 +218,7 @@ async fn assert_both_orders_end_with<F: BackendFactory>(
             let backend = fixture.backend();
             let standing = Standing::with(&fixture, end).await?;
             let (now, when) = moment(standing.deadline(), after_the_deadline);
-            fixture.clock().set(now)?;
+            standing.stopped.set_clock_to(&fixture, now)?;
             let expected = expected(&standing);
 
             if reaper_first {
@@ -292,9 +290,9 @@ pub async fn f301_one_microsecond_before_the_call_deadline_the_end_of_the_stoppi
     for end in AnotherEnd::ALL {
         let fixture = ConformanceFixture::new(factory).await?;
         let standing = Standing::with(&fixture, end).await?;
-        fixture
-            .clock()
-            .set(earlier(standing.deadline(), ONE_MICROSECOND))?;
+        standing
+            .stopped
+            .set_clock_to(&fixture, earlier(standing.deadline(), ONE_MICROSECOND))?;
 
         assert_eq!(
             standing.first_attempt_acknowledges(&fixture).await?,
@@ -317,7 +315,7 @@ pub async fn f302_a_cancel_at_or_after_the_call_deadline_leaves_the_pending_end_
             let backend = fixture.backend();
             let standing = Standing::with(&fixture, end).await?;
             let (now, when) = moment(standing.deadline(), after_the_deadline);
-            fixture.clock().set(now)?;
+            standing.stopped.set_clock_to(&fixture, now)?;
             let expected = if end.code() == OutcomeCode::AppError {
                 standing.held.clone()
             } else {
@@ -376,9 +374,9 @@ pub async fn f303_a_result_the_stopping_attempt_produces_after_the_call_deadline
                 let fixture = ConformanceFixture::new(factory).await?;
                 let backend = fixture.backend();
                 let standing = Standing::with(&fixture, end).await?;
-                fixture
-                    .clock()
-                    .set(later(standing.deadline(), AFTER_THE_DEADLINE))?;
+                standing
+                    .stopped
+                    .set_clock_to(&fixture, later(standing.deadline(), AFTER_THE_DEADLINE))?;
                 if reaper_first {
                     backend.resolve(deadline_of(standing.call_id())).await?;
                 }
@@ -431,7 +429,9 @@ pub async fn f308_a_cancel_before_the_call_deadline_keeps_the_pending_end_of_ano
             end.what()
         );
 
-        fixture.clock().set(standing.deadline())?;
+        standing
+            .stopped
+            .set_clock_to(&fixture, standing.deadline())?;
         assert!(
             matches!(
                 backend.resolve(deadline_of(standing.call_id())).await?,
@@ -465,9 +465,9 @@ pub async fn f309_a_cancel_one_microsecond_before_the_call_deadline_leaves_the_e
         let fixture = ConformanceFixture::new(factory).await?;
         let backend = fixture.backend();
         let standing = Standing::with(&fixture, end).await?;
-        fixture
-            .clock()
-            .set(earlier(standing.deadline(), ONE_MICROSECOND))?;
+        standing
+            .stopped
+            .set_clock_to(&fixture, earlier(standing.deadline(), ONE_MICROSECOND))?;
 
         assert!(
             matches!(

@@ -978,7 +978,7 @@ pub async fn f156_a_waiting_call_keeps_its_dedup_record_in_flight_until_it_ends<
         "the record stays in flight while the call waits"
     );
 
-    fixture.clock().set(until(&call))?;
+    fixture.clock().set(call.test_time_at(until(&call)))?;
     assert!(
         matches!(
             backend.resolve(wait_expired(call.call_id)).await?,

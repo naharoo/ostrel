@@ -1,6 +1,6 @@
 # 1515. The catalogue runs on shards whose clocks are apart, with the keyed calls listed as deferred
 
-- Status: Accepted
+- Status: Accepted. Amended by [1577](1577-a-test-of-the-catalogue-sets-the-clock-of-the-shard-that-holds-its-call-and-the-node-keeps-the-clock-of-the-home-shard-until-m15.md)
 - Date: 2026-12-28
 
 ## Context

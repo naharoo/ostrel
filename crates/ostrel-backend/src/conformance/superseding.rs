@@ -13,8 +13,9 @@ use super::events::next_event;
 use super::quotas::{admit_under, slots, throttled};
 use super::retrying::{
     ONE_MICROSECOND, TimedOut, accepted, applied, attempt_moved, attempt_of, branch_of, by_id,
-    call_moved, cancel_request, claim_one, claimed_of, create, deadline_of, leading_to, lost,
-    made_new, plain_call, retry_due_of, retrying_after, standing, timed_out_for_retry,
+    call_moved, call_moved_admitted_at, cancel_request, claim_one, claimed_of, create, deadline_of,
+    leading_to, lost, made_new, plain_call, retry_due_of, retrying_after, standing,
+    timed_out_for_retry,
 };
 use super::samples::{ATTEMPT_LEASE_TTL, earlier, later, redelivery_until, session};
 use super::scenarios::{
@@ -182,7 +183,7 @@ async fn f97_cancel_ack<F: BackendFactory>(factory: &F) -> Result<(), Conformanc
         None,
         "nothing is queued for the responder"
     );
-    fixture.clock().set(stopped.retry_at)?;
+    stopped.set_clock_to(&fixture, stopped.retry_at)?;
     assert_eq!(
         claimed_of(backend, ExpiryKind::RetryDue).await?,
         retry_due_of(call_id)
@@ -242,7 +243,7 @@ async fn f97_lease_expiry<F: BackendFactory>(factory: &F) -> Result<(), Conforma
         Vec::new(),
         "nothing is queued and no entry of the ended attempt is left"
     );
-    fixture.clock().set(stopped.retry_at)?;
+    stopped.set_clock_to(&fixture, stopped.retry_at)?;
     stopped.second_attempt_queued(&fixture).await?;
 
     Ok(())
@@ -947,7 +948,12 @@ pub async fn f101_a_non_winning_end_of_the_next_attempt_waits_for_the_stopping_o
             accepted(
                 false,
                 made_new(
-                    call_moved(CallState::Running, CallState::Running, None),
+                    call_moved_admitted_at(
+                        original.admitted_at(),
+                        CallState::Running,
+                        CallState::Running,
+                        None
+                    ),
                     vec![attempt_moved(
                         &second.attempt_ref,
                         AttemptPhase::Running,
@@ -1031,7 +1037,7 @@ pub async fn f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_sl
         .complete(
             &running.attempt(),
             app_error(true),
-            Next::RetryAt(later(conformance_start(), Duration::from_secs(2))),
+            Next::RetryAt(later(call.admitted_at(), Duration::from_secs(2))),
         )
         .await?;
     assert_holds(backend, &call, "a call in BACKOFF after an attempt").await?;
@@ -1057,7 +1063,7 @@ pub async fn f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_sl
         .resolve(super::retrying::of_call(
             super::retrying::fail(OutcomeCode::NoResponders, ""),
             call.call_id,
-            Next::RetryAt(later(conformance_start(), Duration::from_secs(2))),
+            Next::RetryAt(later(call.admitted_at(), Duration::from_secs(2))),
         ))
         .await?;
     assert_holds(backend, &call, "a call in BACKOFF before any attempt").await?;
@@ -1099,7 +1105,7 @@ async fn f162_with_the_stopping_attempt_untouched<F: BackendFactory>(
     let call_id = stopped.call_id();
     let node_id = stopped.running.responder.node_id;
     let again = later(stopped.retry_at, Duration::from_secs(3));
-    fixture.clock().set(stopped.retry_at)?;
+    stopped.set_clock_to(&fixture, stopped.retry_at)?;
 
     assert_eq!(
         backend
