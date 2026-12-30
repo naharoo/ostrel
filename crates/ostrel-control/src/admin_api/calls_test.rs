@@ -473,6 +473,8 @@ mod partial {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["incompleteShards"], json!([1, 3]));
         assert_eq!(body["items"].as_array().unwrap().len(), 1);
+        assert_eq!(body["items"][0]["callId"], CALL);
+        assert_eq!(body["items"][0]["state"], "RUNNING");
         assert_eq!(whole.received().len(), 0);
         assert_eq!(shown.received().len(), 1);
     }
@@ -498,9 +500,10 @@ mod partial {
             },
         );
 
-        let (status, _body) = get(app, "/api/v1/calls?partial=allow").await;
+        let (status, body) = get(app, "/api/v1/calls?partial=allow").await;
 
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["detail"], "the home shard did not answer");
     }
 
     #[tokio::test]
