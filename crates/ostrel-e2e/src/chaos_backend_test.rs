@@ -2,7 +2,8 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::{FutureExt as _, StreamExt as _};
 use ostrel_backend::types::{
-    CallState, Channel, ClaimRequest, DispatchSpec, Event, StreamDirection, StreamRef, Target,
+    CallFilter, CallState, Channel, ClaimRequest, DispatchSpec, Event, Page, StreamDirection,
+    StreamRef, Target,
 };
 use std::time::Duration;
 
@@ -242,8 +243,8 @@ async fn a_call_of_any_backend_method_the_interference_holds_never_answers() {
 
     assert_held!("now", |backend| backend.now());
     assert_held!("calls", |backend| backend.calls_shown(
-        ostrel_backend::types::CallFilter::default(),
-        ostrel_backend::types::Page {
+        CallFilter::default(),
+        Page {
             after: None,
             limit: std::num::NonZeroU32::MIN,
         }
@@ -1052,7 +1053,7 @@ async fn a_claim_whose_answer_is_paused_asks_after_the_backend_answered_and_answ
 async fn a_listing_for_display_reaches_the_backend_it_decorates_and_names_the_shard_that_did_not_answer()
  {
     use ostrel_backend::conformance::FaultyBackend;
-    use ostrel_backend::types::{CallFilter, CallsShown, Page};
+    use ostrel_backend::types::CallsShown;
     use ostrel_backend::{ShardCount, ShardIndex, ShardedBackend, SlotMap};
 
     let clock = Arc::new(ManualClock::new(
