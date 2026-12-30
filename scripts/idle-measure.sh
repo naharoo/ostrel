@@ -10,11 +10,14 @@ interval=5
 network=ostrel-idle-$$
 workdir=$(mktemp -d)
 cleanup() {
+    trap '' EXIT INT TERM HUP
     docker rm -f ostrel-idle-node ostrel-idle-redis >/dev/null 2>&1 || true
     docker network rm "$network" >/dev/null 2>&1 || true
     rm -rf "$workdir"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 docker network create "$network" >/dev/null
 docker run -d --name ostrel-idle-redis --network "$network" redis:7.0-alpine >/dev/null

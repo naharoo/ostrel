@@ -19,7 +19,7 @@ case "$1" in
             *--version*) echo "ostrel 1.0.0" ;;
             *keygen*) echo "keys" ;;
             *"-c true"*) exit 1 ;;
-            *" -d "*) echo "node-container"; touch "$STUB_STARTED" ;;
+            *" -d "*) touch "$STUB_STARTED" ;;
         esac
         ;;
     port) echo "127.0.0.1:49152" ;;
@@ -48,7 +48,7 @@ removed_after() {
     done
     kill -s "$signal" "$pid"
     wait "$pid" || true
-    grep -q '^rm -f .*node-container' "$STUB_LOG"
+    grep -q '^rm -f ostrel-image-test-' "$STUB_LOG"
 }
 
 for signal in TERM HUP; do
