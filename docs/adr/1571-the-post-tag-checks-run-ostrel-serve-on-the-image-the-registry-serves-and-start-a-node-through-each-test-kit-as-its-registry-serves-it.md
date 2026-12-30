@@ -1,6 +1,6 @@
-# 1570. The post-tag checks run `ostrel serve` on the image the registry serves and start a node through each test kit as its registry serves it
+# 1571. The post-tag checks run `ostrel serve` on the image the registry serves and start a node through each test kit as its registry serves it
 
-- Status: Accepted
+- Status: Accepted. Amends [1099](1099-the-released-image-is-proven-as-a-dev-node-by-the-example-tests-of-the-three-kits-and-the-row-that-asked-for-the-consumer-harness-to-start-its-nodes-from-it-is-narrowed-to-the-serve-command-of-the-released-image-which-no-check-runs.md): the check of the `serve` command that it says no check runs now exists
 - Date: 2026-12-30
 
 ## Context

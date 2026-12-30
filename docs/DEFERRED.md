@@ -6,7 +6,7 @@ This file stays as the stable address the ADRs and older documents cite. The reg
 
 ## Proving a published package, not only an installed one
 
-Built: after every tag the published test kits start a node and `ostrel serve` runs on the image the registry serves ([ADR 1570](adr/1570-the-post-tag-checks-run-ostrel-serve-on-the-image-the-registry-serves-and-start-a-node-through-each-test-kit-as-its-registry-serves-it.md)). The issues [#111](https://github.com/naharoo/ostrel/issues/111) and [#112](https://github.com/naharoo/ostrel/issues/112) close when the first tag after it has run both.
+Built: after every tag the published test kits start a node and `ostrel serve` runs on the image the registry serves ([ADR 1571](adr/1571-the-post-tag-checks-run-ostrel-serve-on-the-image-the-registry-serves-and-start-a-node-through-each-test-kit-as-its-registry-serves-it.md)). The issues [#111](https://github.com/naharoo/ostrel/issues/111) and [#112](https://github.com/naharoo/ostrel/issues/112) close when the first tag after it has run both.
 
 ## The released image as a node
 
