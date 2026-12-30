@@ -202,6 +202,47 @@ mod calls_shown {
     }
 
     #[tokio::test]
+    async fn a_contract_is_not_deleted_while_a_shard_that_may_hold_a_live_call_of_its_ops_does_not_answer()
+     {
+        use std::collections::BTreeSet;
+
+        use bytes::Bytes;
+        use ostrel_backend::types::{ContractDeletion, RevisionWrite, Seq};
+        use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
+
+        let rig = gated();
+        let package: ContractPackage = "acme.orders.v1".parse().unwrap();
+        let ops: BTreeSet<OpId> = BTreeSet::from([crate::state::test_support::create()]);
+        rig.router
+            .put_revision(
+                RevisionWrite {
+                    package: package.clone(),
+                    content_hash: format!("sha256:{:1<64}", "").parse().unwrap(),
+                    descriptor_set: Bytes::from_static(b"one"),
+                    pushed_by: "admin".to_owned(),
+                    forced: false,
+                    change_summary: String::new(),
+                },
+                Seq::from(0),
+            )
+            .await
+            .unwrap();
+        admit_in(&rig, 2).await;
+        down(&rig, 2);
+
+        let answer = rig
+            .router
+            .delete_contract(&package, Seq::from(1), &ops)
+            .await;
+
+        assert!(
+            matches!(answer, Err(BackendError::NotExecuted { .. })),
+            "a deletion that skipped the shard would be {:?}",
+            ContractDeletion::InUse { ops },
+        );
+    }
+
+    #[tokio::test]
     async fn the_same_listing_by_calls_still_fails_while_a_shard_is_down() {
         let rig = gated();
         admit_in(&rig, 0).await;

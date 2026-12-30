@@ -33,19 +33,21 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptRecord, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
-    CallState, CallStatus, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, ClusterCounts,
-    CollectRule, Completion, ContractChange, ContractChanges, ContractDeletion, Cursor,
-    DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms, Deregistration, DispatchSpec,
-    DispatchedAttempt, DispatchedClaim, Event, EventStream, Expired, ExpiryId, ExpiryKind,
-    ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, LocalClaim, Made, Moved, NewCall,
-    Next, NodeInfo, NotClaimed, Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, ReportId, Resolve, ResolveReason, ResolveTarget, Revision,
-    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, SpanId,
+    CallState, CallStatus, CallSummary, CallsShown, CancelMark, CancelReason, CancelRequest,
+    CancelResult, Capabilities, Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed,
+    ClusterCounts, CollectRule, Completion, ContractChange, ContractChanges, ContractDeletion,
+    Cursor, DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms, Deregistration,
+    DispatchSpec, DispatchedAttempt, DispatchedClaim, Event, EventStream, Expired, ExpiryId,
+    ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, LocalClaim, Made, Moved,
+    NewCall, Next, NodeInfo, NotClaimed, Page, Paged, PutRevision, RecordEffect, RegFilter,
+    RegRenewal, Registration, RegistrationInfo, ReportId, Resolve, ResolveReason, ResolveTarget,
+    Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, SpanId,
     StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition,
     WaitAnswer, WaitEntry, WrappedDek, dedup_hash, expires_at,
 };
-use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
+use ostrel_backend::{
+    Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result, ShardIndex,
+};
 use ostrel_gateway_proto::ostrel::gateway::v1::{
     BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, Progress,
 };
@@ -4945,6 +4947,18 @@ impl Backend for FakeBackend {
             .read_record(id, FailingMethod::CallStatus)
             .await?
             .map(|record| CallStatus::of_record(&record)))
+    }
+
+    /// A display listing that skipped a shard and shows nothing of the calls it holds: a reader that takes it for
+    /// the listing it must act on misses every call the fake holds.
+    async fn calls_shown(&self, _f: CallFilter, _page: Page) -> Result<CallsShown> {
+        Ok(CallsShown::Partial {
+            shown: Paged {
+                items: Vec::new(),
+                next: None,
+            },
+            unanswered: vec![ShardIndex::new(1)],
+        })
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
