@@ -16,9 +16,7 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, ManualClock};
 use ostrel_backend_postgres::PostgresBackend;
-use ostrel_gateway_proto::identifiers::{
-    AttemptNumber, Branch, CallId, ContractPackage, GroupName, OpId,
-};
+use ostrel_gateway_proto::identifiers::{AttemptNumber, Branch, ContractPackage, GroupName, OpId};
 use ostrel_values::{NodeId, Ts};
 
 use crate::PostgresFactory;
@@ -396,27 +394,43 @@ pooler_session_tests! {
     the_one_server_session_of_pgbouncer_with_a_direct_listen_url_keeps_nothing_the_backend_set: PgBouncerWithDirectListenUrl,
 }
 
-/// Two nodes that prepare the same functions on their own client connections and are handed the one server
-/// session of `PgBouncer` in turn are each answered, again and again: the functions are prepared once on each
-/// client connection and `PgBouncer` (1.21 and later, `MAX_PREPARED_STATEMENTS` above zero) follows them.
+/// A function prepared on one server session of `PgBouncer` is executed on another: a second client holds the
+/// only session the node has used in an open transaction, so the node's next call of the functions it prepared
+/// there can only run on a session that never saw their Parse. It is answered because `PgBouncer` (1.21 and later,
+/// `MAX_PREPARED_STATEMENTS` above zero) prepares the statement on the session it hands the call to.
 #[tokio::test]
-async fn two_nodes_that_call_the_same_functions_through_one_server_session_each_get_their_own_answers()
+async fn a_function_prepared_on_one_server_session_is_executed_on_another_through_pgbouncer()
 -> Result<(), BoxError> {
-    let running = support::start(Variant::PgBouncer, NEWEST).await?;
-    let schema = format!("shared_{}", uuid::Uuid::now_v7().simple());
-    let first = PostgresBackend::connect(running.settings(&schema)?).await?;
-    let second = PostgresBackend::connect(running.settings(&schema)?).await?;
-    first.migrate(LAYOUT_VERSION).await?;
-    let (sampler, other) = (NodeId::generate(), NodeId::generate());
+    const TWO_SERVER_SESSIONS: u32 = 2;
+    let running =
+        support::start_with_pool_size(Variant::PgBouncer, NEWEST, TWO_SERVER_SESSIONS).await?;
+    let schema = format!("moved_{}", uuid::Uuid::now_v7().simple());
+    let backend = PostgresBackend::connect(running.settings(&schema)?).await?;
+    backend.migrate(LAYOUT_VERSION).await?;
+    let sampler = NodeId::generate();
+    backend.release_sampler(&sampler).await?;
+    backend.cluster_counts().await?;
 
-    for _round in 0..3 {
-        first.release_sampler(&sampler).await?;
-        second.release_sampler(&other).await?;
-        first.cluster_counts().await?;
-        second.cluster_counts().await?;
-        first.call_status(&CallId::generate()).await?;
-        second.call_status(&CallId::generate()).await?;
+    let (pinner, connection) =
+        tokio_postgres::connect(running.node_url(), tokio_postgres::NoTls).await?;
+    let driver = tokio::spawn(connection);
+    pinner.batch_execute("BEGIN").await?;
+    pinner.simple_query("SELECT 1").await?;
+
+    let again = async {
+        backend.release_sampler(&sampler).await?;
+        backend.cluster_counts().await?;
+        Ok::<(), ostrel_backend::BackendError>(())
     }
+    .await;
+    pinner.batch_execute("ROLLBACK").await?;
+    drop(pinner);
+    drop(driver.await);
+
+    assert!(
+        again.is_ok(),
+        "the functions prepared on the first server session, called while it is held: {again:?}"
+    );
     Ok(())
 }
 
