@@ -1,8 +1,8 @@
 use testcontainers::bollard::models::HostConfig;
 
 use crate::postgres::{
-    CONFIG_PATH, Durability, ServerSettings, server_command, server_request, usage_micros_of,
-    writer_pid_of,
+    CONFIG_PATH, Durability, Replication, ServerSettings, multi_host_url, primary_script,
+    server_command, server_request, standby_script, usage_micros_of, writer_pid_of,
 };
 use crate::redis::Limits;
 
@@ -123,4 +123,41 @@ fn the_wal_writer_is_the_process_id_the_server_answered() {
 fn a_server_that_answered_no_row_has_no_wal_writer_to_kill() {
     assert_eq!(writer_pid_of(""), None);
     assert_eq!(writer_pid_of("walwriter\n"), None);
+}
+
+#[test]
+fn an_asynchronous_primary_names_no_synchronous_standby() {
+    let script = primary_script(Replication::Asynchronous);
+
+    assert!(!script.contains("synchronous_standby_names"), "{script}");
+}
+
+#[test]
+fn a_synchronous_primary_waits_for_any_standby_and_stays_alive_when_the_server_is_killed() {
+    let script = primary_script(Replication::Synchronous);
+
+    assert!(
+        script.contains("-c synchronous_standby_names=*"),
+        "{script}"
+    );
+    assert!(script.ends_with("; exec tail -f /dev/null"), "{script}");
+}
+
+#[test]
+fn a_standby_copies_the_primary_it_is_given_and_says_where_to_stream_from() {
+    let script = standby_script("172.17.0.2");
+
+    assert!(script.contains("pg_basebackup -h 172.17.0.2"), "{script}");
+    assert!(script.contains("host=172.17.0.2"), "{script}");
+    assert!(script.ends_with("; exec tail -f /dev/null"), "{script}");
+}
+
+#[test]
+fn the_nodes_url_lists_every_host_in_order_and_asks_for_the_one_that_accepts_writes() {
+    let url = multi_host_url(&[("127.0.0.1".to_owned(), 5001), ("127.0.0.1".to_owned(), 5002)]);
+
+    assert_eq!(
+        url,
+        "postgres://postgres:ostrel-e2e@127.0.0.1:5001,127.0.0.1:5002/postgres?target_session_attrs=read-write"
+    );
 }
