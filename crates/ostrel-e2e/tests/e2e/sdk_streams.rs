@@ -12,8 +12,8 @@ use std::time::Duration;
 use ostrel_backend::types::ExpiryKind;
 
 use crate::support::{
-    Test, cluster_serving_contracts, cluster_with, on_a_manual_clock,
-    with_tokens_out_of_reach_of_the_clock,
+    Test, cluster_serving_contracts, cluster_with, on_a_manual_clock, the_only_call,
+    until_call_watched, with_tokens_out_of_reach_of_the_clock,
 };
 
 /// How long a node lets an attempt that was told to stop run on before it counts as gone.
@@ -103,6 +103,7 @@ async fn a_responder_killed_mid_stream_ends_the_callers_stream_interrupted_and_i
         .event("the handler starting", "started forever", GRACE)
         .await?;
     let session = cluster.session_serving(Feed::WATCH, "feeders").await?;
+    until_call_watched(&cluster, 0, the_only_call(&cluster).await?).await?;
 
     cluster
         .kill_responder(&mut responder, None, &session)
