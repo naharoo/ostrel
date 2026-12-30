@@ -884,6 +884,13 @@ pub async fn f421_a_deletion_and_a_use_that_run_together_leave_one_of_the_two_co
                     backend.revisions(&orders).await?.is_empty(),
                     "round {round} ({rival:?}): a deletion that did not see the use deleted the contract whole, and the use came after it"
                 );
+                if refused_while_closed {
+                    assert_eq!(
+                        backend.call(&call.call_id).await?,
+                        None,
+                        "round {round} ({rival:?}): a call refused for the closure of its op was not written"
+                    );
+                }
             }
             ContractDeletion::Decided(_) | ContractDeletion::TooManyOps { .. } => {
                 return Err(ConformanceError::Setup {
