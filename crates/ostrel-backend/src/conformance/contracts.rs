@@ -773,6 +773,27 @@ enum Rival {
     Call,
 }
 
+/// Whether the call rival was refused for the closure of its op, which is an outcome of the race: the call was not
+/// written. Any other failure of the rival is the test's.
+fn refused_for_the_closure(
+    rival: Rival,
+    done: Result<(), BackendError>,
+) -> Result<bool, BackendError> {
+    match done {
+        Ok(()) => Ok(false),
+        Err(error)
+            if matches!(rival, Rival::Call)
+                && matches!(
+                    OpClosureRefusal::of(&error),
+                    Some(OpClosureRefusal::Closed { .. })
+                ) =>
+        {
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// A consistency check, not a proof that the deletion is atomic: the two run together and whichever order they took
 /// leaves one of two outcomes. That the check and the write are one step is structural (one script on Redis, one lock
 /// on memory) and F412 to F414 pin what the check sees.
@@ -815,19 +836,7 @@ pub async fn f421_a_deletion_and_a_use_that_run_together_leave_one_of_the_two_co
                 }
             }
         );
-        let refused_while_closed = match rival_done {
-            Ok(()) => false,
-            Err(error)
-                if matches!(rival, Rival::Call)
-                    && matches!(
-                        OpClosureRefusal::of(&error),
-                        Some(OpClosureRefusal::Closed { .. })
-                    ) =>
-            {
-                true
-            }
-            Err(error) => return Err(error.into()),
-        };
+        let refused_while_closed = refused_for_the_closure(rival, rival_done)?;
 
         match deletion? {
             ContractDeletion::InUse { ops: named } => {
