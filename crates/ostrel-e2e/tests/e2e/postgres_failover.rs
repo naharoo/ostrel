@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use std::error::Error;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use ostrel_contract_fixtures::billing_contract::{Invoices, pb as billing};
+use ostrel_core::admission::admit_retry::{ADMIT_TRIES, BACKOFF_CAP};
+use ostrel_core::armed_waits::ADMISSION_BACKOFF_LABEL;
 use ostrel_e2e::cluster::{ClusterOptions, Deployment, Migration};
 use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::postgres::{PostgresCluster, PostgresStack, Replication};
@@ -24,6 +25,7 @@ use ostrel_gateway_proto::ostrel::gateway::v1::{
 };
 use ostrel_sdk::{Attachment, Completion, OutcomeCode};
 use prost::Message as _;
+use tokio::sync::Notify;
 use tonic::Code;
 
 use crate::admission::header_frame;
@@ -367,9 +369,11 @@ async fn an_admission_unconfirmed_when_the_primary_was_lost_ends_internal_backen
     a_call_after_the_failover_is_answered(&caller, "o-after-the-ambiguous-admission").await
 }
 
-/// The ordering the real-clock scenario cannot make: the admission the loss caught is held where it waits for its
-/// retry, on a clock that stands still between advances, the standby is promoted, and only then the clock moves.
-/// The retry, which carries the call's id, is admitted once, on the promoted standby.
+/// The ordering the real-clock scenario cannot make: the admission the loss caught is held asleep on its backoff, on
+/// a clock that moves only when a move is waited for, the standby is promoted, and only then the clock moves, once
+/// for each time the admission is observed asleep again, at most as often as it has tries after the first. The
+/// call is answered by the node whose retry reached the promoted standby; that the retry carries the call's id is
+/// pinned by the unit tests of the admission retry, not here.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_admission_the_loss_caught_is_retried_on_the_promoted_standby_and_admitted_once_when_the_promotion_comes_before_the_clock_moves()
 -> Test {
@@ -391,7 +395,7 @@ async fn an_admission_the_loss_caught_is_retried_on_the_promoted_standby_and_adm
         GRACE * 6,
         caller.call(issue_call(&order, LONG_CALL)?),
     );
-    let ended = AtomicBool::new(false);
+    let ended = Notify::new();
     let failing_over_then_moving_the_clock = async {
         cluster
             .stack
@@ -399,16 +403,21 @@ async fn an_admission_the_loss_caught_is_retried_on_the_promoted_standby_and_adm
             .await?;
         cluster.stack.lose_the_primary().await?;
         cluster.stack.promote_the_standby().await?;
-        while !ended.load(Ordering::SeqCst) {
-            cluster
-                .advance_clock(ostrel_core::admission::admit_retry::BACKOFF_CAP)
-                .await?;
+        let mut asleep_at = 0;
+        for _ in 1..ADMIT_TRIES.get() {
+            tokio::select! {
+                woken = cluster.until_asleep_after(CALLER_NODE, ADMISSION_BACKOFF_LABEL, asleep_at) => {
+                    asleep_at = woken?;
+                    cluster.advance_clock(BACKOFF_CAP).await?;
+                }
+                () = ended.notified() => break,
+            }
         }
         Ok::<(), Box<dyn Error>>(())
     };
     let calling = async {
         let completion = calling.await;
-        ended.store(true, Ordering::SeqCst);
+        ended.notify_one();
         completion
     };
     let (completion, moved) = tokio::join!(calling, failing_over_then_moving_the_clock);
