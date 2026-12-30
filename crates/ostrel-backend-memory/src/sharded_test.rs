@@ -7,10 +7,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AttemptResult, CallFilter, CallSelector, CallSummary, CancelRequest, CancelResult,
-    Channel, ClaimContinuation, ClaimId, Claimed, Completion, Deregistration, DispatchedClaim, Event, EventStream,
-    ExpiryId, ExpiryKind, ExpirySubject, LeaseState, LocalClaim, NewCall, Next, NodeInfo,
-    NotClaimed, Page, Paged, QueueGroup, RegFilter, RegRenewal, Registration, SamplerLease,
-    Transition, WaitAnswer, WaitEntry,
+    Channel, ClaimContinuation, ClaimId, Claimed, Completion, Deregistration, DispatchedClaim,
+    Event, EventStream, ExpiryId, ExpiryKind, ExpirySubject, LeaseState, LocalClaim, NewCall, Next,
+    NodeInfo, NotClaimed, Page, Paged, QueueGroup, RegFilter, RegRenewal, Registration,
+    SamplerLease, Transition, WaitAnswer, WaitEntry,
 };
 use ostrel_backend::{
     Backend, BackendError, ManualClock, ShardCount, ShardIndex, ShardableBackend, ShardedBackend,
@@ -1435,8 +1435,8 @@ mod continuation_and_sweep {
         detail
     }
 
-    fn tagged_with(continuation: &Option<ClaimContinuation>) -> Option<String> {
-        let (shard, _inner) = continuation.as_ref()?.as_str().split_once(':')?;
+    fn tagged_with(continuation: Option<&ClaimContinuation>) -> Option<String> {
+        let (shard, _inner) = continuation?.as_str().split_once(':')?;
         Some(shard.to_owned())
     }
 
@@ -1456,11 +1456,15 @@ mod continuation_and_sweep {
             .await
             .unwrap();
 
-        assert_eq!(tagged_with(&stopped.continuation), Some("2".to_owned()));
+        assert_eq!(
+            tagged_with(stopped.continuation.as_ref()),
+            Some("2".to_owned())
+        );
     }
 
     #[tokio::test]
-    async fn claims_that_carry_each_continuation_on_reach_an_invocation_behind_many_times_the_bound() {
+    async fn claims_that_carry_each_continuation_on_reach_an_invocation_behind_many_times_the_bound()
+     {
         let rig = rig(4);
         let registration = workers();
         rig.router.register(registration.clone()).await.unwrap();
@@ -1477,7 +1481,10 @@ mod continuation_and_sweep {
             request.continuation = continuation.take();
             let claimed = rig.router.claim_invocations(request).await.unwrap();
             continuation = claimed.continuation.clone();
-            answers.push((calls_of(&claimed), tagged_with(&claimed.continuation)));
+            answers.push((
+                calls_of(&claimed),
+                tagged_with(claimed.continuation.as_ref()),
+            ));
         }
 
         assert_eq!(
@@ -1491,7 +1498,8 @@ mod continuation_and_sweep {
     }
 
     #[tokio::test]
-    async fn a_claim_sent_again_gets_the_same_answer_with_the_same_tagged_continuation_and_takes_nothing_more() {
+    async fn a_claim_sent_again_gets_the_same_answer_with_the_same_tagged_continuation_and_takes_nothing_more()
+     {
         let rig = rig(4);
         let registration = workers();
         rig.router.register(registration.clone()).await.unwrap();

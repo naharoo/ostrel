@@ -1250,7 +1250,8 @@ fn seed_leased_waiters(fixture: &Fixture, waiters: &Waiters, count: usize) {
 }
 
 #[tokio::test]
-async fn a_pass_has_at_most_twice_the_serving_bound_of_backend_calls_in_flight_one_bound_per_lane() {
+async fn a_pass_has_at_most_twice_the_serving_bound_of_backend_calls_in_flight_one_bound_per_lane()
+{
     let (fixture, _) = patient().await;
     let waiters = Waiters::new(ROOM);
     let leased = SERVING_CONCURRENCY * WAIT_BATCH_BOUND + 1;
@@ -1263,30 +1264,43 @@ async fn a_pass_has_at_most_twice_the_serving_bound_of_backend_calls_in_flight_o
         .collect();
     let dispatcher = dispatcher(&fixture, first()).holding(&waiters);
 
-    let ((), (reading, renewing, over_the_bound)) = tokio::join!(dispatcher.renew_waiters(), async {
-        let mut reading = 0;
-        let mut renewing = 0;
-        for gate in &reads[..SERVING_CONCURRENCY] {
-            if tokio::time::timeout(GATE_BOUND, gate.entered()).await.is_err() {
-                break;
+    let ((), (reading, renewing, over_the_bound)) =
+        tokio::join!(dispatcher.renew_waiters(), async {
+            let mut reading = 0;
+            let mut renewing = 0;
+            for gate in &reads[..SERVING_CONCURRENCY] {
+                if tokio::time::timeout(GATE_BOUND, gate.entered())
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                reading += 1;
             }
-            reading += 1;
-        }
-        for gate in &renewals[..SERVING_CONCURRENCY] {
-            if tokio::time::timeout(GATE_BOUND, gate.entered()).await.is_err() {
-                break;
+            for gate in &renewals[..SERVING_CONCURRENCY] {
+                if tokio::time::timeout(GATE_BOUND, gate.entered())
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                renewing += 1;
             }
-            renewing += 1;
-        }
-        let over_the_bound = (
-            reads[SERVING_CONCURRENCY].entered().now_or_never().is_some(),
-            renewals[SERVING_CONCURRENCY].entered().now_or_never().is_some(),
-        );
-        for gate in reads.iter().chain(&renewals) {
-            gate.release();
-        }
-        (reading, renewing, over_the_bound)
-    });
+            let over_the_bound = (
+                reads[SERVING_CONCURRENCY]
+                    .entered()
+                    .now_or_never()
+                    .is_some(),
+                renewals[SERVING_CONCURRENCY]
+                    .entered()
+                    .now_or_never()
+                    .is_some(),
+            );
+            for gate in reads.iter().chain(&renewals) {
+                gate.release();
+            }
+            (reading, renewing, over_the_bound)
+        });
 
     assert_eq!(
         (reading, renewing, over_the_bound),

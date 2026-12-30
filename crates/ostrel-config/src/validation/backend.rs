@@ -3,8 +3,8 @@ use ostrel_gateway_proto::identifiers::SLOT_COUNT;
 use ostrel_values::{DELETION_OPS_BUDGET, MAX_CLOSURE_LEASE, deletion_lease};
 
 use crate::{
-    BackendConfig, BackendKind, BackendTlsConfig, PostgresConfig, RedisConfig, RedisEndpoint, RedisMode,
-    SentinelConfig,
+    BackendConfig, BackendKind, BackendTlsConfig, PostgresConfig, RedisConfig, RedisEndpoint,
+    RedisMode, SentinelConfig,
 };
 
 /// The most listen connections of a Postgres deployment: the Postgres channels its notices travel on are sixteen, and
@@ -64,7 +64,10 @@ fn check_redis(redis: &RedisConfig, report: &mut Report) {
 /// shard's choice is what conflicts.
 fn check_connections(redis: &RedisConfig, report: &mut Report) {
     let endpoints = redis.endpoints.as_slice();
-    if endpoints.iter().any(|endpoint| endpoint.pool_size.is_none()) {
+    if endpoints
+        .iter()
+        .any(|endpoint| endpoint.pool_size.is_none())
+    {
         report.positive("backend.redis.pool_size", redis.pool_size);
     }
     if let Some(sentinel) = &redis.sentinel
@@ -73,7 +76,12 @@ fn check_connections(redis: &RedisConfig, report: &mut Report) {
         check_sentinel("backend.redis", sentinel, report);
     }
     if endpoints.iter().any(|endpoint| endpoint.tls.is_none()) {
-        check_tls("backend.redis", &redis.tls, Condition::RedisTlsDisabled, report);
+        check_tls(
+            "backend.redis",
+            &redis.tls,
+            Condition::RedisTlsDisabled,
+            report,
+        );
     }
     let mut section_mode_faulted = false;
     for (index, endpoint) in endpoints.iter().enumerate() {

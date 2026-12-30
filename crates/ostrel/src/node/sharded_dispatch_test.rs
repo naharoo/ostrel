@@ -114,7 +114,7 @@ async fn a_call_is_dispatched_to_a_group_while_a_shard_that_is_not_the_home_is_d
     let shards: Vec<Shard> = (0..SHARDS)
         .map(|_| FaultyBackend::new(MemoryBackend::new(Arc::clone(&clock) as Arc<dyn Clock>)))
         .collect();
-    let router = ShardedBackend::new(map.clone(), shards).unwrap();
+    let router = ShardedBackend::new(map, shards).unwrap();
     let home = map.home_shard();
     let down = map
         .shards()
@@ -149,10 +149,10 @@ async fn a_call_is_dispatched_to_a_group_while_a_shard_that_is_not_the_home_is_d
     );
     let dispatchable = DispatchableCall::admitted(&admitted(&call, clock.now())).unwrap();
 
-    let dispatched = dispatcher.dispatch(&dispatchable).await.unwrap();
+    let answer = dispatcher.dispatch(&dispatchable).await.unwrap();
 
     assert!(
-        matches!(&dispatched, Dispatched::Queued { group, .. } if group.as_str() == "workers"),
-        "the call is queued for the group the home shard lists, got {dispatched:?}"
+        matches!(&answer, Dispatched::Queued { group, .. } if group.as_str() == "workers"),
+        "the call is queued for the group the home shard lists, got {answer:?}"
     );
 }
