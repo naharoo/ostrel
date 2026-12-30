@@ -556,12 +556,11 @@ impl ShardableBackend for MemoryBackend {
     async fn look_for_live_call(
         &self,
         op: &OpId,
-        after: Option<&CallId>,
-        limit: NonZeroU32,
+        _after: Option<&CallId>,
+        _limit: NonZeroU32,
     ) -> Result<LiveCallLook> {
         let (state, now) = self.lock_at_now()?;
-        let limit = usize::try_from(limit.get()).unwrap_or(usize::MAX);
-        Ok(state.calls.look_for_live_call(op, after, limit, now))
+        Ok(state.calls.look_for_live_call(op, now))
     }
 
     async fn reopen_ops(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<()> {

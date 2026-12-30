@@ -409,11 +409,11 @@ async fn a_deletion_of_more_ops_than_its_closures_are_bounded_for_names_the_limi
     let refused = rig.router.delete_contract(&orders(), seq(1), &many).await;
 
     assert_eq!(
-        refused,
-        Ok(ContractDeletion::TooManyOps {
+        refused.unwrap(),
+        ContractDeletion::TooManyOps {
             ops: 33,
             budget: 32
-        })
+        }
     );
 }
 

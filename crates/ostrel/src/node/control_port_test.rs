@@ -1118,7 +1118,8 @@ mod delete_contract_write {
     use super::*;
 
     #[test]
-    fn a_deletion_the_backend_finds_invalid_is_a_fault_of_the_node_and_keeps_its_cause_from_the_caller() {
+    fn a_deletion_the_backend_finds_invalid_is_a_fault_of_the_node_and_keeps_its_cause_from_the_caller()
+     {
         let invalid = BackendError::Invalid {
             detail: "a deletion of 4 ops across 4 shards at a command timeout of 1s cannot be bounded by a lease"
                 .to_owned(),
@@ -1126,7 +1127,9 @@ mod delete_contract_write {
 
         assert_eq!(
             deletion_error(DeleteError::Backend(invalid)),
-            Err(WriteError::Internal("the deletion could not be made".to_owned()))
+            Err(WriteError::Internal(
+                "the deletion could not be made".to_owned()
+            ))
         );
     }
 

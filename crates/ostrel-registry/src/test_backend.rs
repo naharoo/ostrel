@@ -561,7 +561,10 @@ impl Backend for FakeBackend {
                 source: "the fake Backend refuses the deletion".into(),
             });
         }
-        if let Some(budget) = state.deletion_ops_budget.filter(|budget| ops.len() > *budget) {
+        if let Some(budget) = state
+            .deletion_ops_budget
+            .filter(|budget| ops.len() > *budget)
+        {
             return Ok(ContractDeletion::TooManyOps {
                 ops: ops.len(),
                 budget,

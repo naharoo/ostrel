@@ -1,3 +1,4 @@
+use ostrel_backend::BackendError;
 use ostrel_gateway_proto::identifiers::CallId;
 use redis::Value;
 

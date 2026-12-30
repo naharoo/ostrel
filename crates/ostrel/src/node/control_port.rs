@@ -445,15 +445,22 @@ fn write_failure(error: &BackendError, what: &str) -> WriteError {
     }
 }
 
-/// What a deletion the Backend failed is reported as: a refusal as invalid, which names how many ops the deletion
-/// asked for and the most it takes, is the caller's to know; any other failure is a write failure.
-fn deletion_failure(error: &BackendError) -> WriteError {
+/// What the node answers for a deletion that did not delete: the answers the caller is told as outcomes, and for a
+/// failure of the Backend the write failure every write reports. A deletion of more ops than the Backend takes is
+/// the caller's to know; any other refusal of the Backend as invalid is a fault of the node, which the caller is
+/// not told the cause of.
+fn deletion_error(error: DeleteError) -> Result<ContractDeletion, WriteError> {
     match error {
-        BackendError::Invalid { detail } => WriteError::Invalid(detail.clone()),
-        BackendError::NotExecuted { .. }
-        | BackendError::Ambiguous { .. }
-        | BackendError::Conflict { .. }
-        | BackendError::Internal { .. } => write_failure(error, "the deletion"),
+        DeleteError::NotFound => Ok(ContractDeletion::NotFound),
+        DeleteError::InUse { ops } => Ok(ContractDeletion::InUse(
+            ops.iter().map(ToString::to_string).collect(),
+        )),
+        DeleteError::Conflict { .. } => Ok(ContractDeletion::Conflict),
+        DeleteError::TooManyOps { .. } => Err(WriteError::Invalid(error.to_string())),
+        DeleteError::UnreadableRevision { .. } => Err(WriteError::Internal(
+            "the deletion could not be made: a revision of the contract cannot be read".to_owned(),
+        )),
+        DeleteError::Backend(error) => Err(write_failure(&error, "the deletion")),
     }
 }
 
@@ -565,16 +572,7 @@ fn delete_contract_write(
                     revision: deleted.revision.get(),
                     made: deleted.made,
                 }),
-                Err(DeleteError::NotFound) => Ok(ContractDeletion::NotFound),
-                Err(DeleteError::InUse { ops }) => Ok(ContractDeletion::InUse(
-                    ops.iter().map(ToString::to_string).collect(),
-                )),
-                Err(DeleteError::Conflict { .. }) => Ok(ContractDeletion::Conflict),
-                Err(DeleteError::UnreadableRevision { .. }) => Err(WriteError::Internal(
-                    "the deletion could not be made: a revision of the contract cannot be read"
-                        .to_owned(),
-                )),
-                Err(DeleteError::Backend(error)) => Err(deletion_failure(&error)),
+                Err(error) => deletion_error(error),
             }
         })
     }

@@ -141,6 +141,8 @@ pub enum ContractDeletion {
     /// the sequence did not move. The Backend answers it only for a deletion that would otherwise have been
     /// written.
     InUse { ops: BTreeSet<OpId> },
+    /// The deletion names more ops than a Backend that closes them for the deletion takes; nothing was done.
+    TooManyOps { ops: usize, budget: usize },
 }
 
 /// What changed after a given sequence: the latest state of every contract that changed.

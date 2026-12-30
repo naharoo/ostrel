@@ -45,6 +45,9 @@ async fn delete_unchecked<B: Backend>(
         ContractDeletion::InUse { .. } => Err(ConformanceError::Setup {
             what: "a deletion that names no op was refused as in use",
         }),
+        ContractDeletion::TooManyOps { .. } => Err(ConformanceError::Setup {
+            what: "a deletion that names no op was refused as naming too many",
+        }),
     }
 }
 
@@ -857,7 +860,7 @@ pub async fn f421_a_deletion_and_a_use_that_run_together_leave_one_of_the_two_co
                     "round {round} ({rival:?}): a deletion that did not see the use deleted the contract whole, and the use came after it"
                 );
             }
-            ContractDeletion::Decided(_) => {
+            ContractDeletion::Decided(_) | ContractDeletion::TooManyOps { .. } => {
                 return Err(ConformanceError::Setup {
                     what: "the deletion of a contract at its sequence is decided by a use that is neither written nor refused",
                 });

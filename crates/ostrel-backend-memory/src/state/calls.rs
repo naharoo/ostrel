@@ -294,30 +294,16 @@ impl CallsState {
         Ok(Paged { items, next })
     }
 
-    /// One page of the look for a call of `op` that has not ended and has not expired: the calls of the op that have
-    /// not ended, in call id order after `after`, are the members of the page, `limit` of them at most.
-    pub(crate) fn look_for_live_call(
-        &self,
-        op: &OpId,
-        after: Option<&CallId>,
-        limit: usize,
-        now: Ts,
-    ) -> LiveCallLook {
-        let start = after.map_or(Bound::Unbounded, |after| Bound::Excluded(*after));
-        let mut members = self
-            .calls
-            .range((start, Bound::Unbounded))
-            .filter(|(_, stored)| !stored.state().is_terminal() && stored.summary().op == *op);
-        let mut last = None;
-        for (call_id, stored) in members.by_ref().take(limit) {
-            if !stored.is_expired(now) {
-                return LiveCallLook::Found;
-            }
-            last = Some(*call_id);
-        }
-        match (members.next(), last) {
-            (Some(_), Some(after)) => LiveCallLook::More { after },
-            _ => LiveCallLook::Clear,
+    /// The look for a call of `op` that has not ended and has not expired. It answers in one page: a call
+    /// expires only once it has ended, so every call that has not ended is a call found.
+    pub(crate) fn look_for_live_call(&self, op: &OpId, now: Ts) -> LiveCallLook {
+        let live = self.calls.values().any(|stored| {
+            !stored.state().is_terminal() && !stored.is_expired(now) && stored.summary().op == *op
+        });
+        if live {
+            LiveCallLook::Found
+        } else {
+            LiveCallLook::Clear
         }
     }
 

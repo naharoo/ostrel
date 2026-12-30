@@ -24,6 +24,9 @@ pub enum DeleteError {
     /// Ops of the contract have a live registration or a call that is not terminal.
     #[error("the contract's ops are in use")]
     InUse { ops: Vec<OpId> },
+    /// The Backend takes no deletion of this many ops.
+    #[error("a deletion of {ops} ops is more than the {budget} that its closures are bounded for")]
+    TooManyOps { ops: usize, budget: usize },
     /// Another node changed the contracts between this deletion's reads and its write twice in a row.
     #[error(
         "another push or deletion changed the contracts twice while this one ran (change sequence {current})"
@@ -67,6 +70,9 @@ pub async fn delete_contract(
                 return Err(DeleteError::InUse {
                     ops: ops.into_iter().collect(),
                 });
+            }
+            ContractDeletion::TooManyOps { ops, budget } => {
+                return Err(DeleteError::TooManyOps { ops, budget });
             }
             ContractDeletion::Decided(PutRevision::Written { revision, .. }) => {
                 return Ok(followed(backend, revisions, package, revision, true).await);

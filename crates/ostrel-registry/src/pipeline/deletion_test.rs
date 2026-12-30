@@ -166,7 +166,7 @@ async fn a_second_change_by_another_node_is_a_conflict_and_the_contract_stays() 
 
 #[tokio::test]
 async fn a_deletion_of_more_ops_than_the_backend_bounds_is_refused_naming_both_counts_and_the_contract_stays()
-{
+ {
     let (backend, revisions) = holding_orders();
     backend.bound_deletions_to(1);
 

@@ -65,11 +65,9 @@ impl<B: ShardableBackend> ShardedBackend<B> {
         ops: &BTreeSet<OpId>,
     ) -> Result<ContractDeletion> {
         if ops.len() > DELETION_OPS_BUDGET {
-            return Err(BackendError::Invalid {
-                detail: format!(
-                    "a deletion of {} ops is more than the {DELETION_OPS_BUDGET} that its closures are bounded for",
-                    ops.len()
-                ),
+            return Ok(ContractDeletion::TooManyOps {
+                ops: ops.len(),
+                budget: DELETION_OPS_BUDGET,
             });
         }
         let lease = deletion_lease(self.command_timeout, self.map.shard_count().get(), ops.len())
