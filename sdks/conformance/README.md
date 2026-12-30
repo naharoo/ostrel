@@ -327,9 +327,9 @@ Every port passes all of them. `name`: what it pins.
 - `a_token_the_client_renewed_is_pushed_to_the_session_with_reauth`: once the client token is renewed the next heartbeat tick sends ReAuth with it, and ReAuthOk is read
 - `a_traceparent_that_is_not_valid_starts_a_new_trace_and_the_attempt_still_runs`: an invocation whose traceparent is not a valid version 00 one is served, and the handler is in no trace
 - `a_welcome_that_lists_an_attempt_as_gone_stops_its_handler_and_never_sends_its_result`: an attempt Welcome.gone names is stopped as gone, its result is never sent and its credit is granted again
-- `a_welcome_that_marks_the_sdk_deprecated_still_registers_and_serves`: a Welcome with sdk_status DEPRECATED changes nothing the responder does
-- `a_welcome_whose_sdk_status_is_a_number_the_sdk_does_not_know_still_registers_and_serves`: a Welcome whose sdk_status names no status still registers and serves; that no deprecation warning is logged is not observable and is not asserted
-- `a_welcome_whose_sdk_status_is_unspecified_still_registers_and_serves`: a Welcome whose sdk_status names no status still registers and serves; that no deprecation warning is logged is not observable and is not asserted
+- `a_welcome_that_marks_the_sdk_deprecated_still_registers_and_serves`: a Welcome with sdk_status DEPRECATED changes nothing the responder does and makes it log one deprecation warning
+- `a_welcome_whose_sdk_status_is_a_number_the_sdk_does_not_know_still_registers_and_serves`: a Welcome whose sdk_status names no status still registers and serves, and logs no deprecation warning
+- `a_welcome_whose_sdk_status_is_unspecified_still_registers_and_serves`: a Welcome whose sdk_status names no status still registers and serves, and logs no deprecation warning
 - `an_error_the_op_does_not_declare_is_reported_with_the_fixed_text_and_never_the_handlers`: an undeclared failure and a panic are reported RESPONDER_FAILED with the runtime's own detail, and nothing the handler knew reaches a frame
 - `an_invocation_is_charged_to_the_registration_it_names`: one op served by two registrations: each is registered and granted its own capacity, and an attempt claimed through the second frees the credit of the second
 - `an_invocation_that_names_a_registration_the_responder_does_not_hold_fails_that_attempt_only`: an unknown reg_id fails that attempt RESPONDER_FAILED and the Session goes on serving what the node sends next
