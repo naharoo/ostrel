@@ -14,7 +14,7 @@ use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_gateway_proto::ostrel::gateway::v1::{CallState, CallStatus, GetCallRequest};
-use ostrel_sdk::{Executed, OutcomeCode};
+use ostrel_sdk::{Attachment, Executed, OutcomeCode};
 
 use crate::postgres_backend::serving_contracts;
 use crate::support::{LONG_CALL, Test, accepted, failed, invoice_of, issue_call, options};
@@ -86,7 +86,9 @@ async fn a_call_after_the_failover_is_answered(caller: &ostrel_sdk::Client, tag:
     Ok(())
 }
 
-/// A call the caller is waiting on, held in its handler at a gate on the responder's node.
+/// A call the caller is waiting on, held in its handler at a gate on the responder's node. A stream that waits
+/// through the loss of the primary may end `INTERNAL` while the call survives, so a scenario that fails over
+/// detaches the stream and attaches again by the call id.
 struct HeldCall {
     responder: ostrel_e2e::responder_process::ResponderProcess,
     caller: ostrel_sdk::Client,
@@ -125,6 +127,7 @@ async fn a_call_whose_writes_the_standby_received_is_answered_after_the_promotio
         order,
     } = a_call_held_in_its_handler(&cluster, "o-replicated").await?;
     let call_id = handle.call_id();
+    handle.detach().await;
     cluster
         .stack
         .until_the_standby_has_the_writes_so_far(GRACE * 3)
@@ -142,7 +145,17 @@ async fn a_call_whose_writes_the_standby_received_is_answered_after_the_promotio
         );
     }
     responder.release("held").await?;
-    let completion = bounded("the call ending", GRACE * 3, handle.result()).await?;
+    let completion = until("the call attached to and ended", GRACE * 3, || async {
+        match caller.attach(call_id, None).await.ok()? {
+            Attachment::Ended(completion) => Some(completion),
+            Attachment::Running(attached) => {
+                bounded("the attached call ending", GRACE, attached.result())
+                    .await
+                    .ok()
+            }
+        }
+    })
+    .await?;
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
     responder.exactly(&format!("started {order}"), 1).await?;
     a_call_after_the_failover_is_answered(&caller, "o-after-the-promotion").await
