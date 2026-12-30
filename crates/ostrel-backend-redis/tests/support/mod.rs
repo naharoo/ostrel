@@ -60,7 +60,23 @@ impl Server {
 
     /// Starts the server in a container that is removed when the returned value is dropped.
     pub(crate) async fn start(self) -> Result<RunningServer, BoxError> {
+        let mut started = self.start_many(1).await?;
+        started.pop().ok_or_else(|| "no server was started".into())
+    }
+
+    /// `count` servers, started one after the other in the one slot a test takes for all of them: a slot taken per
+    /// container would put every test of a run back in the queue between its containers, behind the tests that
+    /// have not started one yet.
+    pub(crate) async fn start_many(self, count: u16) -> Result<Vec<RunningServer>, BoxError> {
         let _starting = container_start::permit().await?;
+        let mut running = Vec::new();
+        for _ in 0..count {
+            running.push(self.start_with_slot().await?);
+        }
+        Ok(running)
+    }
+
+    async fn start_with_slot(self) -> Result<RunningServer, BoxError> {
         let container = self
             .base_image()
             .with_wait_for(WaitFor::message_on_stdout(READY))
