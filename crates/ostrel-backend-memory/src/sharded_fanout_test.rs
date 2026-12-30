@@ -260,6 +260,28 @@ mod calls_shown {
     }
 
     #[tokio::test]
+    async fn the_counts_and_the_listing_that_fail_name_the_shard_that_did_not_answer() {
+        let rig = gated();
+        down(&rig, 1);
+
+        let counts = rig.router.cluster_counts().await.unwrap_err();
+        let calls = rig
+            .router
+            .calls(CallFilter::default(), page_of(10, None))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            ostrel_backend::ShardUnanswered::of(&counts),
+            Some(ShardIndex::new(1))
+        );
+        assert_eq!(
+            ostrel_backend::ShardUnanswered::of(&calls),
+            Some(ShardIndex::new(1))
+        );
+    }
+
+    #[tokio::test]
     async fn the_home_shard_down_fails_the_listing_for_display_too() {
         let rig = gated();
         admit_in(&rig, 1).await;

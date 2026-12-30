@@ -18,6 +18,8 @@ pub(crate) use claim_start::start_shard;
 #[cfg(feature = "conformance")]
 pub(crate) use routes::slot_of_key;
 mod tagged;
+mod unanswered;
+pub use unanswered::ShardUnanswered;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Deref;
