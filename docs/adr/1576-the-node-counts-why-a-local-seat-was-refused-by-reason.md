@@ -5,7 +5,7 @@
 
 ## Context
 
-`ostrel_dispatch_local_total` and `ostrel_dispatch_remote_total` give the hit rate of the node's steering, and nothing says why a dispatch missed: no seat of the group serves the op, every seat was full, or a seat had room and its registration no credit (a claim of its Session may hold them, `promise_all`). The benchmark record of the sharded claim path found the fast path in 20.6 % of lone calls on one shard and 1–2 % on four, and could not tell the three apart, which decides whether `promise_all` or the shape of the seats is the cause. The maintainer chose a metric over a bench-only counter.
+`ostrel_dispatch_local_total` and `ostrel_dispatch_remote_total` give the hit rate of the node's steering, and nothing says why a dispatch missed: no seat of the group serves the op, every seat was full, or a seat had room and its registration no credit (a claim of its Session may hold them, `promise_all`). The benchmark record of the sharded claim path found the fast path in 20.6 % of lone calls on one shard and 1–2 % on four, and could not tell the three apart, which decides whether `promise_all` or the shape of the seats is the cause. The orchestrator of the run that built it chose a metric over a bench-only counter (decision O34 of that run).
 
 ## Decision
 
