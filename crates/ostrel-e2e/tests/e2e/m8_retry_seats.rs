@@ -20,7 +20,7 @@ use ostrel_sdk::Completion;
 
 use crate::support::{
     LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, cluster_with, create_call, outcome_of,
-    recorded, retry_policy, retrying, triple, until_the_retry_timers_sleep,
+    recorded, retry_policy, retrying, triple, until_call_watched, until_the_retry_timers_sleep,
 };
 
 /// A reaper interval no move of the clock of a scenario reaches, so that only a timer of the node dispatches a
@@ -85,6 +85,7 @@ async fn a_retry_the_nodes_timer_dispatches_is_queued_by_the_plain_dispatch_and_
     until_in(&cluster, call_id, WireState::Backoff).await?;
     let after_the_first = counted(&cluster).await?;
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     until_the_retry_timers_sleep(&cluster).await?;
     cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
@@ -133,6 +134,7 @@ async fn a_retry_queued_alone_where_the_backend_keeps_it_from_the_session_that_f
     until_in(&cluster, call_id, WireState::Backoff).await?;
     let after_the_first = counted(&cluster).await?;
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     until_the_retry_timers_sleep(&cluster).await?;
     cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
     until_in(&cluster, call_id, WireState::Queued).await?;

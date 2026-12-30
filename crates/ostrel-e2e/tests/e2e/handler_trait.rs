@@ -28,7 +28,7 @@ use crate::support::{
     LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_serving_shipping,
     cluster_with, create_call, on_a_manual_clock, options, order_call, outcome_of,
     past_the_avoiding_of_the_retry, recorded, retry_policy, retrying, summed, triple,
-    until_attempts_ended, until_backing_off, until_the_retry_timers_sleep,
+    until_attempts_ended, until_backing_off, until_call_watched, until_the_retry_timers_sleep,
     with_tokens_out_of_reach_of_the_clock,
 };
 use crate::waiting::until_in;
@@ -59,6 +59,7 @@ async fn a_retryable_declared_error_is_retried_and_the_call_ends_with_the_later_
         .event("the first attempt", &format!("started {order}"), GRACE)
         .await?;
 
+    until_call_watched(&cluster, 0, call_id).await?;
     until_backing_off(&cluster, call_id).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
@@ -259,6 +260,7 @@ async fn a_cancellation_returned_by_the_second_attempt_of_a_redelivered_call_end
     let session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
     let standby = cluster.responder(0, "warehouse", 1)?;
     standby.until_ready(GRACE).await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     let killed = cluster.kill_responder(&mut lost, None, &session).await?;
     let call = call_id.to_string();
     cluster
@@ -394,6 +396,8 @@ async fn a_cancellation_returned_after_the_responders_own_stop_is_held_until_the
     .await?;
     until_in(&cluster, 0, later.call_id(), WireState::Queued).await?;
 
+    until_call_watched(&cluster, 0, call_id).await?;
+    until_call_watched(&cluster, 0, later.call_id()).await?;
     cluster
         .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::AMEND, 1)
         .await?;
@@ -437,6 +441,7 @@ async fn a_retryable_declared_error_of_an_op_that_retries_on_nothing_else_is_ret
         .event("the first attempt", &format!("started {order}"), GRACE)
         .await?;
 
+    until_call_watched(&cluster, 0, call_id).await?;
     until_backing_off(&cluster, call_id).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
@@ -511,6 +516,7 @@ async fn a_cancellation_nobody_asked_for_is_a_failed_attempt_that_a_policy_retry
     responder
         .event("the first attempt", &started, GRACE)
         .await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     until_backing_off(&cluster, call_id).await?;
 
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;

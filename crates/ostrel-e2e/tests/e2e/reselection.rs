@@ -13,7 +13,8 @@ use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::Completion;
 
 use crate::support::{
-    LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, move_call, options, outcome_of, recorded,
+    LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, move_call, options, outcome_of,
+    recorded, until_call_watched,
 };
 
 /// Short enough that the heartbeat after the claim of the first call tells the Backend its Responder has no
@@ -122,6 +123,7 @@ async fn a_call_queued_in_a_group_whose_responder_died_in_its_lease_ends_ok_in_t
     )
     .await?;
 
+    until_call_watched(&cluster, 0, stranded_id).await?;
     cluster.advance_clock(A_SECOND_PAST_THE_GRACE).await?;
     cluster
         .until_reapers_passed(ostrel_backend::types::ExpiryKind::Queue)

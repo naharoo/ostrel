@@ -24,7 +24,7 @@ use ostrel_sdk::{Client, Completion};
 
 use crate::support::{
     LONG_CALL, Test, accepted, cluster_serving_shipping_with, recorded, responder_binary,
-    route_call,
+    route_call, until_call_watched,
 };
 
 const GROUP: &str = "north";
@@ -127,6 +127,7 @@ async fn a_call_that_prefers_zone_b_goes_to_the_registration_of_zone_b_through_t
         (status.state() == WireState::Queued).then_some(status)
     })
     .await?;
+    until_call_watched(&cluster, 0, stranded_id).await?;
     assert_eq!(queued.state(), WireState::Queued);
 
     let mut ticks = cluster
