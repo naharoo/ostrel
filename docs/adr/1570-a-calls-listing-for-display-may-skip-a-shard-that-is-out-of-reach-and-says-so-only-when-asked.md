@@ -15,7 +15,7 @@ The control UI, which only shows the list, failed whole while one shard was down
 
 `GET /calls` answers the whole list or fails as before. With `partial=allow` it reads the display listing and answers `incompleteShards`, the indexes of the shards whose calls are missing, which is `[]` when every shard answered. The member is absent without the parameter, so a client that does not know it is never given a partial list; any other value of the parameter is refused. The UI reads with the parameter and says "This list is incomplete: shard 1 did not answer." on the Calls page and on the Overview, for every page of the listing and every filter, and the cancel dialog says that the cancel needs every shard.
 
-Each page asks every shard again after the cursor, so a shard that comes back is listed again from the next read on, and one that goes down mid-listing is named on the page it did not answer. The calls of a shard that was down for the pages before are not recovered by paging on; restarting the listing does.
+Each page asks every shard again after the cursor, and the cursor names the shards that an earlier page did not get an answer from: a page's `incompleteShards` are those and the shards that do not answer it. A shard that comes back is listed again from the next page on, and the warning stays for the rest of the listing, because the calls of that shard before the cursor were never shown; restarting the listing, which a new filter does, forgets it. The cursor of a listing that missed no shard is the plain call id; a cursor that names a shard the deployment does not have, or a list that is not shard indexes, is refused as invalid.
 
 ## Consequences
 
