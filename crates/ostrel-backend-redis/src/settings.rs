@@ -38,6 +38,8 @@ pub enum RedisTarget {
     /// With TLS, both the sentinels and the primary are reached over it.
     Sentinel {
         master_name: String,
+        /// The sentinels as lowercase `host:port`, sorted: which cluster the master is named in.
+        nodes: Vec<String>,
         client: SentinelClient,
         transport: Transport,
     },
@@ -210,7 +212,9 @@ impl RedisSettings {
     }
 
     /// Which keyspace the settings reach: the server's host and port and the database number, whatever the
-    /// credentials, the scheme or the spelling of the URL. Two shards of one keyspace would share every key.
+    /// credentials, the scheme or the spelling of the URL; for Sentinel, the master name within its set of
+    /// sentinels, since two clusters may each name their master `mymaster`. Two shards of one keyspace would
+    /// share every key.
     fn keyspace(&self) -> String {
         match &self.target {
             RedisTarget::Standalone(info) => {
@@ -220,7 +224,9 @@ impl RedisSettings {
                     info.redis_settings().db()
                 )
             }
-            RedisTarget::Sentinel { master_name, .. } => format!("sentinel:{master_name}"),
+            RedisTarget::Sentinel {
+                master_name, nodes, ..
+            } => format!("sentinel:{master_name}@{}", nodes.join(",")),
         }
     }
 
@@ -307,8 +313,15 @@ impl RedisTarget {
             tls.as_deref(),
         )
         .map_err(|source| SettingsError::Sentinel { source })?;
+        let mut nodes: Vec<String> = sentinels
+            .iter()
+            .map(|node| format!("{}:{}", node.host(), node.port()).to_ascii_lowercase())
+            .collect();
+        nodes.sort();
+        nodes.dedup();
         Ok(Self::Sentinel {
             master_name: master_name.to_owned(),
+            nodes,
             client,
             transport: tls.map_or(Transport::Plaintext, |tls| tls.transport()),
         })
