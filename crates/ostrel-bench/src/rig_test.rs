@@ -251,3 +251,20 @@ fn a_shard_is_the_size_of_the_baseline_redis_unless_the_run_says_its_vcpus() {
     assert_eq!(constrained.cpus, 1);
     assert_eq!(constrained.memory_bytes, REDIS_LIMITS.memory_bytes);
 }
+
+#[test]
+fn a_group_limit_asked_for_is_the_limit_of_every_op_of_the_cluster() {
+    let limited = cluster_options_of(
+        &options(&["--backend", "postgres", "--group-limit", "100000"]),
+        backend_of("postgres"),
+        &Settings::default(),
+    );
+    let unlimited = cluster_options_of(
+        &options(&["--backend", "postgres"]),
+        backend_of("postgres"),
+        &Settings::default(),
+    );
+
+    assert_eq!(limited.extra.options.group_max_in_flight, Some(100_000));
+    assert_eq!(unlimited.extra.options.group_max_in_flight, None);
+}

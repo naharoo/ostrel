@@ -33,6 +33,7 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             remote: None,
             shards: 1,
             shard_vcpus: None,
+            group_limit: None,
         }
     );
 }
@@ -134,6 +135,7 @@ fn every_flag_sets_its_option() {
             remote: None,
             shards: 1,
             shard_vcpus: None,
+            group_limit: None,
         }
     );
 }
@@ -462,5 +464,36 @@ fn one_shard_is_taken_on_any_backend() {
             .unwrap()
             .shards,
         1
+    );
+}
+
+#[test]
+fn a_group_limit_is_one_the_node_gives_every_op() {
+    assert_eq!(parse(&[]).unwrap().group_limit, None);
+    assert_eq!(
+        parse(&["--group-limit", "100000"]).unwrap().group_limit,
+        Some(100_000)
+    );
+}
+
+#[test]
+fn a_group_limit_that_is_not_a_number_is_refused() {
+    assert_eq!(
+        parse(&["--group-limit", "many"]),
+        Err(ArgsError::NotANumber {
+            flag: "--group-limit",
+            value: "many".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_group_limit_of_zero_is_refused_with_its_message() {
+    let error = parse(&["--group-limit", "0"]).unwrap_err();
+
+    assert_eq!(error, ArgsError::NoGroupLimit);
+    assert_eq!(
+        error.to_string(),
+        "`--group-limit` is zero: no attempt of the op could run in a group"
     );
 }
