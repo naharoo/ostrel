@@ -71,6 +71,9 @@ fn server_command(settings: &ServerSettings) -> Vec<String> {
     command
 }
 
+/// The standbys the primary lists, as `state|sync_state` rows.
+const STREAMING: &str = "SELECT state || '|' || sync_state FROM pg_stat_replication";
+
 const WAL_WRITER_PID: &str = "SELECT pid FROM pg_stat_activity WHERE backend_type = 'walwriter'";
 
 /// The process id the answer to [`WAL_WRITER_PID`] names.
@@ -109,6 +112,73 @@ fn server_request(name: &str, settings: ServerSettings) -> ContainerRequest<Gene
     request
 }
 
+/// When a commit of the primary is acknowledged, for a stack that has a standby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replication {
+    /// A commit is acknowledged once the primary flushed it: the standby gets it later, or never.
+    Asynchronous,
+    /// `synchronous_standby_names = '*'`: a commit waits until the standby has flushed its record, and waits
+    /// for as long as no standby is connected.
+    Synchronous,
+}
+
+impl Replication {
+    /// The row of `pg_stat_replication` the primary shows once its standby is connected as this mode needs.
+    fn expected_row(self) -> &'static str {
+        match self {
+            Self::Asynchronous => "streaming|async",
+            Self::Synchronous => "streaming|sync",
+        }
+    }
+}
+
+/// Keeps a container up when its server is killed, so that the address Docker published for it stays held.
+const KEEP_THE_CONTAINER: &str = "; exec tail -f /dev/null";
+/// The line that lets the standby's replication connection in: the image's own rules cover no `replication`
+/// database.
+const REPLICATION_RULE: &str =
+    "echo 'host replication all all scram-sha-256' >> \"$PGDATA/pg_hba.conf\"\n";
+const REPLICATION_RULE_PATH: &str = "/docker-entrypoint-initdb.d/replication.sh";
+const STANDBY_READY: &str = "database system is ready to accept read-only connections";
+
+/// What the primary's container runs: the image's entrypoint, as a child of a shell that outlives it.
+fn primary_script(replication: Replication) -> String {
+    let synchronous = if replication == Replication::Synchronous {
+        " -c 'synchronous_standby_names=*'"
+    } else {
+        ""
+    };
+    format!("docker-entrypoint.sh postgres{synchronous}{KEEP_THE_CONTAINER}")
+}
+
+/// What the standby's container runs: a base backup of the primary at `primary_address`, a connection to stream
+/// from it, and the server, as a child of a shell that outlives it.
+fn standby_script(primary_address: &str) -> String {
+    format!(
+        "set -e; mkdir -p \"$PGDATA\"; chown postgres:postgres \"$PGDATA\"; chmod 700 \"$PGDATA\"; \
+         gosu postgres pg_basebackup -h {primary_address} -U postgres -D \"$PGDATA\" -R -X stream -c fast; \
+         echo \"primary_conninfo = 'host={primary_address} port={PORT} user=postgres password={PASSWORD}'\" >> \"$PGDATA/postgresql.auto.conf\"; \
+         set +e; gosu postgres postgres{KEEP_THE_CONTAINER}"
+    )
+}
+
+/// The URL that lists every host, in order, and takes the one that accepts writes.
+fn multi_host_url(hosts: &[(String, u16)]) -> String {
+    let authorities: Vec<String> = hosts
+        .iter()
+        .map(|(host, port)| format!("{host}:{port}"))
+        .collect();
+    format!(
+        "postgres://postgres:{PASSWORD}@{}/postgres?target_session_attrs=read-write",
+        authorities.join(",")
+    )
+}
+
+/// What a boolean query printed through `psql -At`.
+fn is_true(answer: &str) -> bool {
+    answer.trim() == "t"
+}
+
 /// How the nodes reach the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
@@ -125,11 +195,18 @@ struct Container {
     container: ContainerAsync<GenericImage>,
 }
 
+/// The standby of a stack that has one, and what the nodes are given to find whichever of the two is the primary.
+struct Standby {
+    server: Container,
+    nodes_url: String,
+}
+
 /// The server and whatever stands between it and the nodes.
 pub struct PostgresStack {
     route: Route,
     server: Container,
     bouncer: Option<Container>,
+    standby: Option<Standby>,
 }
 
 impl PostgresStack {
@@ -159,7 +236,218 @@ impl PostgresStack {
             route,
             server: Container { url, container },
             bouncer,
+            standby: None,
         }))
+    }
+
+    /// Starts a primary and a standby that streams from it, reached by the nodes through one URL that lists both
+    /// and takes the one that accepts writes. Answers once the standby is connected to the primary and, where
+    /// `replication` is synchronous, is the one the primary waits for.
+    ///
+    /// # Errors
+    ///
+    /// When a container does not start or answer, or the standby does not connect within the grace.
+    pub async fn start_with_standby(
+        replication: Replication,
+    ) -> Result<Arc<Self>, PostgresUnavailable> {
+        let name = crate::container_name::unique("postgres-primary");
+        let container = GenericImage::new(SERVER.0, SERVER.1)
+            .with_entrypoint("sh")
+            .with_exposed_port(PORT.tcp())
+            .with_wait_for(WaitFor::message_on_stderr(SERVER_READY))
+            .with_env_var("POSTGRES_PASSWORD", PASSWORD)
+            .with_container_name(name)
+            .with_copy_to(REPLICATION_RULE_PATH, REPLICATION_RULE.as_bytes().to_vec())
+            .with_cmd(["-c".to_owned(), primary_script(replication)])
+            .start()
+            .await?;
+        let host = container.get_host().await?;
+        let port = container.get_host_port_ipv4(PORT).await?;
+        let url = format!("postgres://postgres:{PASSWORD}@{host}:{port}/postgres");
+        until_it_answers(&url).await?;
+        let bridge = container.get_bridge_ip_address().await?;
+
+        let standby_name = crate::container_name::unique("postgres-standby");
+        let standby = GenericImage::new(SERVER.0, SERVER.1)
+            .with_entrypoint("sh")
+            .with_exposed_port(PORT.tcp())
+            .with_wait_for(WaitFor::message_on_stderr(STANDBY_READY))
+            .with_env_var("PGPASSWORD", PASSWORD)
+            .with_container_name(standby_name)
+            .with_cmd(["-c".to_owned(), standby_script(&bridge.to_string())])
+            .start()
+            .await?;
+        let standby_host = standby.get_host().await?;
+        let standby_port = standby.get_host_port_ipv4(PORT).await?;
+        let nodes_url = multi_host_url(&[
+            (host.to_string(), port),
+            (standby_host.to_string(), standby_port),
+        ]);
+        let standby_url =
+            format!("postgres://postgres:{PASSWORD}@{standby_host}:{standby_port}/postgres");
+        let stack = Self {
+            route: Route::Direct,
+            server: Container { url, container },
+            bouncer: None,
+            standby: Some(Standby {
+                server: Container {
+                    url: standby_url,
+                    container: standby,
+                },
+                nodes_url,
+            }),
+        };
+        until(
+            "the standby streaming from the primary",
+            GRACE * 3,
+            || async {
+                let rows = stack.sql(STREAMING).await.ok()?;
+                let streaming = rows.lines().any(|row| row == replication.expected_row());
+                streaming.then_some(())
+            },
+        )
+        .await?;
+        Ok(Arc::new(stack))
+    }
+
+    fn standby_server(&self) -> Result<&Standby, PostgresUnavailable> {
+        self.standby
+            .as_ref()
+            .ok_or_else(|| PostgresUnavailable::Command {
+                command: "the standby".to_owned(),
+                detail: "the stack has no standby".to_owned(),
+            })
+    }
+
+    /// What `psql` printed for `statement` run on the standby, which is the primary once it was promoted.
+    ///
+    /// # Errors
+    ///
+    /// When the stack has no standby, or as [`PostgresStack::sql`].
+    pub async fn standby_sql(&self, statement: &str) -> Result<String, PostgresUnavailable> {
+        run_in(
+            &self.standby_server()?.server.container,
+            &[
+                "psql", "-U", "postgres", "-d", "postgres", "-At", "-F", "|", "-c", statement,
+            ],
+        )
+        .await
+    }
+
+    /// Answers once the standby has received every write the primary had made when this was called, which is the
+    /// condition that a call whose writes preceded it is a call that survives the loss of the primary.
+    ///
+    /// # Errors
+    ///
+    /// When the standby has not received them within `within`.
+    pub async fn until_the_standby_has_the_writes_so_far(
+        &self,
+        within: std::time::Duration,
+    ) -> Result<(), PostgresUnavailable> {
+        let reached = self
+            .sql("SELECT pg_current_wal_lsn()")
+            .await?
+            .trim()
+            .to_owned();
+        until(
+            "the standby receiving what the primary wrote",
+            within,
+            || async {
+                let answer = self
+                    .standby_sql(&format!(
+                        "SELECT pg_last_wal_receive_lsn() >= '{reached}'::pg_lsn"
+                    ))
+                    .await
+                    .ok()?;
+                is_true(&answer).then_some(())
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Ends the standby's link to the primary, as a partition does, and answers once the primary lists no standby:
+    /// what the primary writes from now on is not replicated.
+    ///
+    /// # Errors
+    ///
+    /// When the standby cannot be asked, or the primary still lists it after the grace.
+    pub async fn cut_the_standby_off(&self) -> Result<(), PostgresUnavailable> {
+        self.standby_sql("ALTER SYSTEM SET primary_conninfo = ''")
+            .await?;
+        self.standby_sql("SELECT pg_reload_conf()").await?;
+        until("the primary listing no standby", GRACE * 3, || async {
+            let rows = self
+                .sql("SELECT count(*) FROM pg_stat_replication")
+                .await
+                .ok()?;
+            (rows.trim() == "0").then_some(())
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Answers once a session of the primary has written to `relation` and waits for a standby to confirm its
+    /// commit, which a write made while no standby is connected, on a synchronous primary, does. Such a commit
+    /// still holds its locks, and shows nothing of its rows to other sessions.
+    ///
+    /// # Errors
+    ///
+    /// When no such session waits within `within`.
+    pub async fn until_a_write_to_a_relation_waits_for_the_standby(
+        &self,
+        relation: &str,
+        within: std::time::Duration,
+    ) -> Result<(), PostgresUnavailable> {
+        let statement = format!(
+            "SELECT count(*) FROM pg_locks lock JOIN pg_stat_activity session USING (pid) \
+             WHERE session.wait_event = 'SyncRep' AND lock.locktype = 'relation' AND lock.granted \
+             AND lock.mode = 'RowExclusiveLock' AND lock.relation = '{}'::regclass",
+            relation.replace('\'', "''")
+        );
+        until("a write waiting for the standby", within, || async {
+            let rows = self.sql(&statement).await.ok()?;
+            (rows.trim().parse::<u64>().ok()? > 0).then_some(())
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Kills the primary's server with `SIGKILL`, as a server that crashed: the kernel closes its sockets, so the
+    /// nodes see the loss at once (a host that vanished would leave them waiting out `command_timeout`). Answers
+    /// once it refuses sessions. The container stays and holds its address, so that nothing else takes it while a node still points there.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be killed or still answers after the grace.
+    pub async fn lose_the_primary(&self) -> Result<(), PostgresUnavailable> {
+        self.in_server(&["pkill", "-9", "postgres"]).await?;
+        until("the killed primary refusing sessions", GRACE, || async {
+            self.in_server(&["pg_isready", "-U", "postgres"])
+                .await
+                .is_err()
+                .then_some(())
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Promotes the standby and answers once it accepts writes.
+    ///
+    /// # Errors
+    ///
+    /// When the standby cannot be asked or is still in recovery after the grace.
+    pub async fn promote_the_standby(&self) -> Result<(), PostgresUnavailable> {
+        self.standby_sql("SELECT pg_promote(true, 60)").await?;
+        until("the standby out of recovery", GRACE * 3, || async {
+            let answer = self
+                .standby_sql("SELECT NOT pg_is_in_recovery()")
+                .await
+                .ok()?;
+            is_true(&answer).then_some(())
+        })
+        .await?;
+        Ok(())
     }
 
     /// Where an administrator reaches the server, never through a pooler.
@@ -234,29 +522,14 @@ impl PostgresStack {
     }
 
     async fn in_server(&self, command: &[&str]) -> Result<String, PostgresUnavailable> {
-        let failed = |detail: String| PostgresUnavailable::Command {
-            command: command.join(" "),
-            detail,
-        };
-        let mut ran = self
-            .server
-            .container
-            .exec(ExecCommand::new(command.iter().copied()))
-            .await?;
-        let stdout = ran.stdout_to_vec().await?;
-        let stderr = ran.stderr_to_vec().await?;
-        match ran.exit_code().await? {
-            Some(0) => Ok(String::from_utf8_lossy(&stdout).into_owned()),
-            Some(code) => Err(failed(format!(
-                "exit code {code}: {}",
-                String::from_utf8_lossy(&stderr).trim()
-            ))),
-            None => Err(failed("it did not end".to_owned())),
-        }
+        run_in(&self.server.container, command).await
     }
 
     /// Where the nodes send their commands.
     pub fn node_url(&self) -> &str {
+        if let Some(standby) = &self.standby {
+            return &standby.nodes_url;
+        }
         self.bouncer
             .as_ref()
             .map_or(&self.server.url, |bouncer| &bouncer.url)
@@ -279,6 +552,29 @@ impl PostgresStack {
                 ..section
             },
         }
+    }
+}
+
+async fn run_in(
+    container: &ContainerAsync<GenericImage>,
+    command: &[&str],
+) -> Result<String, PostgresUnavailable> {
+    let failed = |detail: String| PostgresUnavailable::Command {
+        command: command.join(" "),
+        detail,
+    };
+    let mut ran = container
+        .exec(ExecCommand::new(command.iter().copied()))
+        .await?;
+    let stdout = ran.stdout_to_vec().await?;
+    let stderr = ran.stderr_to_vec().await?;
+    match ran.exit_code().await? {
+        Some(0) => Ok(String::from_utf8_lossy(&stdout).into_owned()),
+        Some(code) => Err(failed(format!(
+            "exit code {code}: {}",
+            String::from_utf8_lossy(&stderr).trim()
+        ))),
+        None => Err(failed("it did not end".to_owned())),
     }
 }
 

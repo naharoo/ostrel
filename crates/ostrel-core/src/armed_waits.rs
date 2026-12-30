@@ -141,6 +141,10 @@ pub const SESSION_CLAIM_LABEL: &str = "session-claim";
 /// next heartbeat is due: an instance is `session-heartbeat-deadline:<session id>`.
 pub const SESSION_HEARTBEAT_DEADLINE_LABEL: &str = "session-heartbeat-deadline";
 
+/// The label of the wait an admission makes for the backoff before its next try, one loop for every admission of the
+/// node: a scenario that reads it reads it with no other admission in flight.
+pub const ADMISSION_BACKOFF_LABEL: &str = "admission-backoff";
+
 /// The label of the loops that read again a call a stream waits on.
 pub const ATTACHMENT_POLL_LABEL: &str = "attachment-poll";
 
