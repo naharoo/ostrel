@@ -5,7 +5,7 @@
 
 ## Context
 
-[ADR 1309](1309-the-postgres-backend-uses-typed-queries-so-that-no-session-holds-a-named-prepared-statement.md) ran every statement through the unnamed statement, so no session held state a pooler could not follow. The server therefore parsed the function of each call on every call, and the work was measured (two functions called a second time parsed twice, wanted none). Naming the statements removes the Parse and leaves one prepared statement for each function in the session: the adapter calls 54 functions of its schema, so 54 at most.
+[ADR 1309](1309-the-postgres-backend-uses-typed-queries-so-that-no-session-holds-a-named-prepared-statement.md) ran every statement through the unnamed statement, so no session held state a pooler could not follow. The server therefore parsed the function of each call on every call, and the work was measured (two functions called a second time parsed twice, wanted none). Naming the statements removes the Parse and leaves one prepared statement for each function in the session: the adapter calls 54 functions of its schema at layout 4, so 54 at most there. The count is written in prose and not asserted by a test, because the guarantee test exercises only some of the functions and could not see a fifty-fifth; a layout that adds or drops a function restates it here and in the guides.
 
 The maintainer decided that PgBouncer 1.21 or later is a hard requirement of the Postgres Backend. Since 1.21 PgBouncer tracks the prepared statements of each client connection, whatever server session a transaction lands on, when `max_prepared_statements` is above zero.
 
@@ -21,9 +21,9 @@ A call of a function the session already prepared sends no Parse. The first call
 
 A deployment behind a pooler that does not track prepared statements (PgBouncer older than 1.21, or `max_prepared_statements` of zero, or another pooler) is unsupported: its calls fail with a missing or duplicated prepared statement. A deployment without a pooler is unaffected.
 
-A node that stays up across a migration keeps working while a function it has prepared is dropped and recreated with the same signature and result columns, because the server revalidates a cached plan by name. A migration that changes the result type of such a function fails its calls with `cached plan must not change result type`, and an error never replaces a pooled connection (the pool recycles with `RecyclingMethod::Fast`), so those calls fail until the node restarts or the silence bound drops the connection. A node refuses to start on a layout other than its own, so such a node was already outdated.
+A node that stays up across a migration keeps working while a function it has prepared is dropped and recreated with the same signature and result columns, because the server revalidates a cached plan by name. A migration that changes the result type of such a function fails its calls with `cached plan must not change result type`, and an error never replaces a pooled connection (the pool recycles with `RecyclingMethod::Fast`), so those calls fail until the node restarts or the silence bound drops the connection. Behind PgBouncer a server session the node has not used yet prepares the statement afresh against the new definition, so only the connections that kept the old plan fail. A node refuses to start on a layout other than its own, so such a node was already outdated.
 
-Behind PgBouncer, `max_prepared_statements` is a least-recently-used cap on the statements tracked for each server connection. A deployment needs at least 54 for each deployment that shares the pooler's server connections; below that the Backend stays correct and silently parses again the statements the cap dropped.
+Behind PgBouncer, `max_prepared_statements` is a least-recently-used cap on the statements tracked for each server connection. A deployment needs at least 54 (at layout 4) for each deployment that shares the pooler's server connections; below that the Backend stays correct and silently parses again the statements the cap dropped.
 
 ## Alternatives considered
 
