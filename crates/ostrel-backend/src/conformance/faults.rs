@@ -21,6 +21,7 @@ pub struct Faults {
 struct FaultPlan {
     unavailable_calls: u32,
     duplicated_calls: u32,
+    unfinished_looks: u32,
     dropped_claims: u32,
     notifications: NotificationDelivery,
     hold: Option<Arc<Hold>>,
@@ -252,6 +253,16 @@ impl Faults {
     /// The next `calls` calls fail with `NotExecuted` without reaching the wrapped Backend.
     pub fn make_unavailable(&self, calls: u32) {
         self.plan().unavailable_calls = calls;
+    }
+
+    /// The next `looks` looks for a live call answer that more calls follow, without reaching the wrapped Backend,
+    /// as a shard whose index of calls in flight holds many calls that ended would.
+    pub fn page_looks(&self, looks: u32) {
+        self.plan().unfinished_looks = looks;
+    }
+
+    pub(crate) fn take_unfinished_look(&self) -> bool {
+        take_one(&mut self.plan().unfinished_looks)
     }
 
     /// The next `calls` calls that reach the wrapped Backend execute twice, as a network retry would.

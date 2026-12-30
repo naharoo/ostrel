@@ -10,7 +10,9 @@ use ostrel_backend::types::{
     Paged, ResolveReason, ResolveTarget, StateFilter, StreamDirection, StreamItem, StreamRef,
     Transition,
 };
-use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, ManualClock, check_layout};
+use ostrel_backend::{
+    BackendError, LAYOUT_VERSION, LayoutCheckError, ManualClock, ShardableBackend, check_layout,
+};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName};
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 use ostrel_values::NodeId;

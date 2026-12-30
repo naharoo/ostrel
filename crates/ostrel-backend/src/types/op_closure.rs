@@ -24,6 +24,19 @@ pub enum OpsClosing {
     Occupied,
 }
 
+/// What one page of the look for a call of an op that is not terminal found on a shard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveCallLook {
+    /// A call of the op that is not terminal and has not expired.
+    Found,
+    /// No call of the op that is in flight, past the page asked for or anywhere.
+    Clear,
+    /// Every call of the page had ended or was gone, and more follow: the look goes on after the call named.
+    More {
+        after: ostrel_gateway_proto::identifiers::CallId,
+    },
+}
+
 /// Why a shard did not admit a call of an op that a deletion has closed: the call was not written. It is the source of
 /// a [`crate::BackendError::NotExecuted`], so that a node answers the caller as unavailable and a router tells a
 /// closure that lapsed from one that holds.

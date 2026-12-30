@@ -8,11 +8,11 @@ use ostrel_backend::types::{
     CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
     Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
     ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
-    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
-    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
-    SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LiveCallLook,
+    LocalClaim, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
+    SweepKind, Transition, WaitAnswer, WaitEntry, WrappedDek, check_wait_batch,
 };
 use ostrel_backend::types::{
     AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClosureOwner,
@@ -28,7 +28,7 @@ use ostrel_gateway_proto::ostrel::gateway::v1::BranchResult;
 use ostrel_values::{DekId, NodeId, Ts};
 
 use crate::error::MemoryBackendError;
-use crate::state::{ClaimIdReused, RecordKey, State, expires_at, node_lease};
+use crate::state::{ClaimIdReused, ClosedDeletion, RecordKey, State, expires_at, node_lease};
 
 /// Nothing persists and nothing is shared beyond the process; payload size limits are the gateway's caps, not
 /// this Backend's.
@@ -92,37 +92,6 @@ impl MemoryBackend {
     }
 }
 
-/// The deletion as one step of the shard: whoever calls it holds the lock and has read the one time it decides at.
-fn delete_in(
-    state: &mut State,
-    now: Ts,
-    package: &ContractPackage,
-    expect_seq: Seq,
-    ops: &BTreeSet<OpId>,
-) -> Result<ContractDeletion> {
-    let deletion = state.contracts.delete(package, expect_seq, || {
-        let calls = state.calls.in_flight_by_op(now);
-        ops.iter()
-            .filter(|op| calls.contains_key(*op) || state.membership.serves(op, now))
-            .cloned()
-            .collect()
-    })?;
-    if let ContractDeletion::Decided(put) = &deletion {
-        publish_contract_change(state, *put);
-    }
-    Ok(deletion)
-}
-
-/// Publishes `ContractsChanged` when a contract write or deletion advanced the sequence.
-fn publish_contract_change(state: &mut State, put: PutRevision) {
-    match put {
-        PutRevision::Written { seq, .. } => state
-            .notifications
-            .publish(&Channel::Contracts, &Event::ContractsChanged { seq }),
-        PutRevision::Unchanged { .. } | PutRevision::SeqMismatch { .. } => {}
-    }
-}
-
 fn publish_membership_change(state: &mut State, ops: Vec<OpId>) {
     for op in ops {
         state
@@ -160,7 +129,7 @@ impl Backend for MemoryBackend {
     async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {
         let (mut state, now) = self.lock_at_now()?;
         let put = state.contracts.put_revision(w, expect_seq, now)?;
-        publish_contract_change(&mut state, put);
+        state.publish_contract_change(put);
         Ok(put)
     }
 
@@ -171,7 +140,7 @@ impl Backend for MemoryBackend {
         ops: &BTreeSet<OpId>,
     ) -> Result<ContractDeletion> {
         let (mut state, now) = self.lock_at_now()?;
-        Ok(delete_in(&mut state, now, package, expect_seq, ops)?)
+        Ok(state.delete_contract(now, package, expect_seq, ops)?)
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
@@ -575,16 +544,24 @@ impl ShardableBackend for MemoryBackend {
         ops: &BTreeSet<OpId>,
     ) -> Result<ContractDeletion> {
         let (mut state, now) = self.lock_at_now()?;
-        if !state
-            .op_closures
-            .is_closed_for(owner, ops.iter().cloned(), now)
-        {
-            return Err(BackendError::NotExecuted {
+        match state.delete_contract_under_closure(owner, now, package, expect_seq, ops)? {
+            ClosedDeletion::Done(deletion) => Ok(deletion),
+            ClosedDeletion::Lapsed => Err(BackendError::NotExecuted {
                 source: "the closure of the ops did not last until the write of the deletion"
                     .into(),
-            });
+            }),
         }
-        delete_in(&mut state, now, package, expect_seq, ops)
+    }
+
+    async fn look_for_live_call(
+        &self,
+        op: &OpId,
+        after: Option<&CallId>,
+        limit: NonZeroU32,
+    ) -> Result<LiveCallLook> {
+        let (state, now) = self.lock_at_now()?;
+        let limit = usize::try_from(limit.get()).unwrap_or(usize::MAX);
+        Ok(state.calls.look_for_live_call(op, after, limit, now))
     }
 
     async fn reopen_ops(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<()> {

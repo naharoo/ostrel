@@ -1,5 +1,6 @@
 use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, GroupName, OpId, RegId};
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use std::collections::BTreeSet;
@@ -9,9 +10,9 @@ use crate::backend::Backend;
 use crate::types::{
     AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest,
     Claimed, ClosureOwner, Confirmation, ContractDeletion, CreditDecision, CreditTaken,
-    DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, LocalClaim,
-    NewCall, OpsClosing, PlacedAdmission, Placement, QuotaReservation, ReservationRequestId,
-    Reserved, Seq, SessionId, SlotHold, SlotHoldCursor,
+    DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, LiveCallLook,
+    LocalClaim, NewCall, OpsClosing, PlacedAdmission, Placement, QuotaReservation,
+    ReservationRequestId, Reserved, Seq, SessionId, SlotHold, SlotHoldCursor,
 };
 
 /// A Backend that can be one shard of a sharded Backend: besides the port, it takes part in the steps that span
@@ -196,6 +197,17 @@ pub trait ShardableBackend: Backend {
     /// asks it of an admission that found a closure whose lease passed and was not reopened, so that the admission
     /// and the deletion of the contract are ordered by this step alone and never by the clocks of two shards.
     async fn reclaim_ops(&self, package: &ContractPackage, ops: &BTreeSet<OpId>) -> Result<bool>;
+
+    /// One page of the look for a call of `op` that is not terminal and has not expired: it reads at most `limit`
+    /// members of the index of the calls of the op in flight, in the order of their call ids and after `after`, and
+    /// so costs what the page costs and not what the shard retains. [`LiveCallLook::More`] names where the next page
+    /// begins, as the page was full and members follow.
+    async fn look_for_live_call(
+        &self,
+        op: &OpId,
+        after: Option<&CallId>,
+        limit: NonZeroU32,
+    ) -> Result<LiveCallLook>;
 
     /// Opens the ops of `ops` whose closure's lease has passed, whoever made them; a closure within its lease is left
     /// as it is. Idempotent.

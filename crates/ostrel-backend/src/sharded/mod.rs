@@ -21,6 +21,7 @@ pub(crate) use routes::slot_of_key;
 mod tagged;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::num::NonZeroU32;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -60,10 +61,14 @@ pub struct ShardedBackend<B> {
     shared: Arc<Shared<B>>,
     lock_retry: LockRetry,
     command_timeout: Duration,
+    look_page: NonZeroU32,
 }
 
 /// The command timeout a router assumes of its shards until it is told theirs: the default of `backend.redis`.
 const ASSUMED_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How many calls of an op one page of a contract deletion's look at a shard reads.
+const DEFAULT_LOOK_PAGE: NonZeroU32 = NonZeroU32::new(256).unwrap();
 
 impl<B> Clone for ShardedBackend<B> {
     fn clone(&self) -> Self {
@@ -71,6 +76,7 @@ impl<B> Clone for ShardedBackend<B> {
             shared: Arc::clone(&self.shared),
             lock_retry: self.lock_retry.clone(),
             command_timeout: self.command_timeout,
+            look_page: self.look_page,
         }
     }
 }
@@ -173,6 +179,7 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             }),
             lock_retry: LockRetry::never(),
             command_timeout: ASSUMED_COMMAND_TIMEOUT,
+            look_page: DEFAULT_LOOK_PAGE,
         }
     }
 
@@ -184,6 +191,13 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             command_timeout,
             ..self
         }
+    }
+
+    /// How many calls of an op one page of a contract deletion's look at a shard reads: a look that needs more than
+    /// [`ostrel_values::SCAN_PAGES_PER_OP`] pages of an op on a shard is refused as not executed.
+    #[must_use]
+    pub fn with_look_page(self, look_page: NonZeroU32) -> Self {
+        Self { look_page, ..self }
     }
 
     /// How many sends of the claim id this router has on their way, the one that holds the turn and those waiting

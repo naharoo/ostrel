@@ -1,57 +1,55 @@
 use std::collections::BTreeSet;
-use std::num::NonZeroU32;
 
 use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
-use ostrel_values::{DELETION_OPS_BUDGET, NodeId, deletion_lease};
+use ostrel_values::{DELETION_OPS_BUDGET, NodeId, SCAN_PAGES_PER_OP, deletion_lease};
 
 use crate::types::{
-    Admission, CallFilter, ClosureOwner, ContractDeletion, NewCall, OpClosureRefusal, OpsClosing,
-    Page, Seq,
+    Admission, ClosureOwner, ContractDeletion, LiveCallLook, NewCall, OpClosureRefusal, OpsClosing,
+    Seq,
 };
-use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend};
+use crate::{BackendError, Result, ShardIndex, ShardableBackend};
 
 use super::ShardedBackend;
 
-/// How many calls of an op one look at a shard reads: a page of the listing by op, which a shard reads in chunks and
-/// whose cost does not grow with the calls the shard holds in flight.
-pub(super) const CALLS_SCANNED_PER_PAGE: u32 = 256;
-
-/// The filter and the page of the look for calls of `op`, resuming after `after`. It carries no state filter: a
-/// shard answers one by reading and ordering every call in flight it holds.
-pub(super) fn scan_of_op(op: &OpId, after: Option<crate::types::Cursor>) -> (CallFilter, Page) {
-    (
-        CallFilter {
-            op: Some(op.clone()),
-            ..CallFilter::default()
-        },
-        Page {
-            after,
-            limit: NonZeroU32::MIN.saturating_add(CALLS_SCANNED_PER_PAGE - 1),
-        },
-    )
-}
-
 impl<B: ShardableBackend> ShardedBackend<B> {
-    /// The ops of `ops` that have a call, on any shard, that is not terminal. A shard that cannot be asked fails the
-    /// look: an op is never reported free for want of an answer.
+    /// The ops of `ops` that have a call, on any shard, that is not terminal. Each shard is asked in pages of the
+    /// index of the calls of the op in flight, which a call leaves when it ends, so that a page costs what it reads
+    /// and not what the shard retains; a shard that cannot be asked, or whose pages of an op pass
+    /// [`SCAN_PAGES_PER_OP`], refuses the look as not executed: an op is never reported free for want of an answer.
     pub(super) async fn ops_with_live_calls(&self, ops: &BTreeSet<OpId>) -> Result<BTreeSet<OpId>> {
         let mut busy = BTreeSet::new();
         for op in ops {
-            let mut after = None;
-            loop {
-                let (filter, page) = scan_of_op(op, after.take());
-                let listed = self.calls(filter, page).await?;
-                if listed.items.iter().any(|call| !call.state.is_terminal()) {
+            for shard in self.map.shards() {
+                if self.shard_has_live_call(shard, op).await? {
                     busy.insert(op.clone());
                     break;
-                }
-                match listed.next {
-                    Some(next) => after = Some(next),
-                    None => break,
                 }
             }
         }
         Ok(busy)
+    }
+
+    async fn shard_has_live_call(&self, shard: ShardIndex, op: &OpId) -> Result<bool> {
+        let mut after = None;
+        for _page in 0..SCAN_PAGES_PER_OP {
+            match self
+                .at(shard)?
+                .look_for_live_call(op, after.as_ref(), self.look_page)
+                .await?
+            {
+                LiveCallLook::Found => return Ok(true),
+                LiveCallLook::Clear => return Ok(false),
+                LiveCallLook::More { after: next } => after = Some(next),
+            }
+        }
+        Err(BackendError::NotExecuted {
+            source: format!(
+                "the look for calls of {op} on shard {} needed more than {SCAN_PAGES_PER_OP} pages of {}",
+                shard.get(),
+                self.look_page
+            )
+            .into(),
+        })
     }
 
     /// Deletes the contract once its ops are closed to admission on every shard and have no call that is not
@@ -169,7 +167,3 @@ fn closure_lapsed(shard: ShardIndex) -> BackendError {
         .into(),
     }
 }
-
-#[cfg(test)]
-#[path = "contract_deletion_test.rs"]
-mod contract_deletion_test;

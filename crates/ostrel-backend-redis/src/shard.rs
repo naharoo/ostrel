@@ -2,14 +2,15 @@
 //! step of the shard, and each reads the time of the shard it runs on.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::types::{
     AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest,
     Claimed, ClosureOwner, Confirmation, ContractDeletion, CreditDecision, CreditTaken,
     DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, HoldState,
-    LocalClaim, NewCall, OpsClosing, PlacedAdmission, Placement, QuotaReservation, QuotaTerms,
-    ReservationRequestId, Reserved, Seq, SessionId, SlotHold, SlotHoldCursor,
+    LiveCallLook, LocalClaim, NewCall, OpsClosing, PlacedAdmission, Placement, QuotaReservation,
+    QuotaTerms, ReservationRequestId, Reserved, Seq, SessionId, SlotHold, SlotHoldCursor,
 };
 use ostrel_backend::{BackendError, Result, ShardIndex, ShardableBackend};
 use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, GroupName, OpId, RegId};
@@ -280,6 +281,39 @@ impl ShardableBackend for RedisBackend {
                 detail: format!("reclaim_ops answered {tag:?}"),
             }),
         }
+    }
+
+    async fn look_for_live_call(
+        &self,
+        op: &OpId,
+        after: Option<&CallId>,
+        limit: NonZeroU32,
+    ) -> Result<LiveCallLook> {
+        let args = ScriptArgs::new()
+            .text(op)
+            .text(after.map(ToString::to_string).unwrap_or_default())
+            .text(limit);
+        let mut reply = self.step(ScriptName::LookForLiveCall, args).await?;
+        let tag = reply.text()?;
+        let look = match tag.as_str() {
+            "found" => LiveCallLook::Found,
+            "clear" => LiveCallLook::Clear,
+            "more" => {
+                let last = reply.text()?;
+                LiveCallLook::More {
+                    after: last.parse().map_err(|_| BackendError::Invalid {
+                        detail: format!("look_for_live_call named the call {last:?}"),
+                    })?,
+                }
+            }
+            _ => {
+                return Err(BackendError::Invalid {
+                    detail: format!("look_for_live_call answered {tag:?}"),
+                });
+            }
+        };
+        reply.finish()?;
+        Ok(look)
     }
 
     async fn clear_lapsed_op_closures(&self, ops: &BTreeSet<OpId>) -> Result<()> {

@@ -108,6 +108,7 @@ fn every_script_has_a_distinct_name() {
             "ops_closed_for",
             "reopen_ops",
             "reclaim_ops",
+            "look_for_live_call",
             "clear_lapsed_op_closures",
             "take_credit",
             "give_credit",

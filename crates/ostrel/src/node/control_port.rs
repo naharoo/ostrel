@@ -445,6 +445,15 @@ fn write_failure(error: &BackendError, what: &str) -> WriteError {
     }
 }
 
+/// What a deletion the Backend failed is reported as: a refusal as invalid, which names how many ops the deletion
+/// asked for and the most it takes, is the caller's to know; any other failure is a write failure.
+fn deletion_failure(error: &BackendError) -> WriteError {
+    match error {
+        BackendError::Invalid { detail } => WriteError::Invalid(detail.clone()),
+        other => write_failure(other, "the deletion"),
+    }
+}
+
 /// The cancel write of this node: the operator's cancel of one call through its Backend.
 fn cancel_write(
     backend: &'static dyn Backend,
@@ -562,7 +571,7 @@ fn delete_contract_write(
                     "the deletion could not be made: a revision of the contract cannot be read"
                         .to_owned(),
                 )),
-                Err(DeleteError::Backend(error)) => Err(write_failure(&error, "the deletion")),
+                Err(DeleteError::Backend(error)) => Err(deletion_failure(&error)),
             }
         })
     }

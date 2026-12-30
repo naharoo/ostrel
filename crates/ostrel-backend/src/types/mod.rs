@@ -60,7 +60,7 @@ pub use membership::{
 pub use moved::{AttemptMove, AttemptPhase, CallMove, LedTo, Made, Moved};
 pub use nodes::{NodeCounts, NodeInfo};
 pub use notifications::{Channel, Delivery, Event, EventStream, INBOX_CAPACITY, QueueGroup};
-pub use op_closure::{ClosureOwner, OpClosureRefusal, OpsClosing};
+pub use op_closure::{ClosureOwner, LiveCallLook, OpClosureRefusal, OpsClosing};
 pub use opaque_id::{ClaimContinuation, ClaimId, Cursor, ExpiryId, OpaqueIdError, SessionId};
 pub use ostrel_proto::ostrel::internal::v1::{
     AuditEvent, KeyProviderKind, StoredResult, WrappedDek, audit_event,

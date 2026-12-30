@@ -11,7 +11,8 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::types::{ClosureOwner, OpClosureRefusal};
 use ostrel_backend::{
-    Backend, BackendError, ManualClock, ShardCount, ShardableBackend, ShardedBackend, SlotMap,
+    Backend, BackendError, ManualClock, ShardCount, ShardIndex, ShardableBackend, ShardedBackend,
+    SlotMap,
 };
 use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
 use ostrel_values::NodeId;
@@ -414,40 +415,19 @@ async fn a_deletion_of_more_ops_than_its_closures_are_bounded_for_names_the_limi
     assert!(detail.contains("33") && detail.contains("32"), "{detail}");
 }
 
-/// Four shards on one clock, whose router reads one call at a time in its look for the calls of an op.
-async fn shards_that_look_at_one_call_at_a_time() -> Arc<Gated> {
-    let clock = Arc::new(ManualClock::new(ts(1_000)));
-    let map = SlotMap::new(ShardCount::new(4).unwrap());
-    let shards = (0..4)
-        .map(|_| FaultyBackend::new(MemoryBackend::new(Arc::<ManualClock>::clone(&clock))))
-        .collect();
-    let rig = Arc::new(Gated {
-        router: ShardedBackend::new(map, shards)
-            .unwrap()
-            .with_look_page(std::num::NonZeroU32::MIN),
-        clock,
-        map,
-    });
-    pushed_on(rig).await
-}
-
-/// `count` calls of the op on a shard apart from the home, whose retention then passes: each is a member of the
-/// shard's calls in flight that holds no call any more.
-async fn calls_that_were_lost_on_a_shard(rig: &Gated, count: usize) {
-    for _ in 0..count {
-        rig.router
-            .admit(rig.call_in(APART, Vec::new()))
-            .await
-            .unwrap();
-    }
-    rig.clock.advance(Duration::from_hours(24 * 365)).unwrap();
+fn shard_that_answers_more_follow(rig: &Gated, shard: u16, looks: u32) {
+    rig.router
+        .shard(ShardIndex::new(shard))
+        .unwrap()
+        .faults()
+        .page_looks(looks);
 }
 
 #[tokio::test]
 async fn a_look_for_calls_that_needs_a_third_page_refuses_the_deletion_as_not_executed_and_leaves_the_op_open()
  {
-    let rig = shards_that_look_at_one_call_at_a_time().await;
-    calls_that_were_lost_on_a_shard(&rig, 3).await;
+    let rig = a_pushed_contract().await;
+    shard_that_answers_more_follow(&rig, APART, 3);
 
     let refused = rig
         .router
@@ -464,8 +444,8 @@ async fn a_look_for_calls_that_needs_a_third_page_refuses_the_deletion_as_not_ex
 
 #[tokio::test]
 async fn a_look_for_calls_that_is_done_in_two_pages_goes_on_to_the_deletion() {
-    let rig = shards_that_look_at_one_call_at_a_time().await;
-    calls_that_were_lost_on_a_shard(&rig, 2).await;
+    let rig = a_pushed_contract().await;
+    shard_that_answers_more_follow(&rig, APART, 1);
 
     let deleted = rig
         .router

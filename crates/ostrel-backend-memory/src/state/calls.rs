@@ -7,8 +7,8 @@ use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     AttemptRecord, BranchTarget, CallFilter, CallRecord, CallState, CallSummary, CollectRule,
-    Cursor, DispatchSpec, ForwardedToken, Invocation, Moved, NewCall, Page, Paged, QueueGroup,
-    SpanId, StoredResult, Target, TtlError, check_time_range,
+    Cursor, DispatchSpec, ForwardedToken, Invocation, LiveCallLook, Moved, NewCall, Page, Paged,
+    QueueGroup, SpanId, StoredResult, Target, TtlError, check_time_range,
 };
 use ostrel_gateway_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, OpId};
 use ostrel_gateway_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, OutcomeCode};
@@ -292,6 +292,33 @@ impl CallsState {
             .and(items.last())
             .map(|last| cursor_after(last.call_id));
         Ok(Paged { items, next })
+    }
+
+    /// One page of the look for a call of `op` that has not ended and has not expired: the calls of the op that have
+    /// not ended, in call id order after `after`, are the members of the page, `limit` of them at most.
+    pub(crate) fn look_for_live_call(
+        &self,
+        op: &OpId,
+        after: Option<&CallId>,
+        limit: usize,
+        now: Ts,
+    ) -> LiveCallLook {
+        let start = after.map_or(Bound::Unbounded, |after| Bound::Excluded(*after));
+        let mut members = self
+            .calls
+            .range((start, Bound::Unbounded))
+            .filter(|(_, stored)| !stored.state().is_terminal() && stored.summary().op == *op);
+        let mut last = None;
+        for (call_id, stored) in members.by_ref().take(limit) {
+            if !stored.is_expired(now) {
+                return LiveCallLook::Found;
+            }
+            last = Some(*call_id);
+        }
+        match (members.next(), last) {
+            (Some(_), Some(after)) => LiveCallLook::More { after },
+            _ => LiveCallLook::Clear,
+        }
     }
 
     /// The calls that have not ended and not expired, by op.

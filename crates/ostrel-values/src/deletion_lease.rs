@@ -8,7 +8,7 @@ pub const MAX_CLOSURE_LEASE: Duration = Duration::from_mins(30);
 pub const DELETION_OPS_BUDGET: usize = 32;
 
 /// The pages of calls of one op, of one shard, that the lease of a deletion allows its look for them. A look that
-/// needs more outlasts its lease and is refused at the check of the closures as not executed, which is safe.
+/// would need more is refused as not executed, which is safe.
 pub const SCAN_PAGES_PER_OP: u32 = 2;
 
 /// How long a deletion of `ops` ops across `shards` shards holds its closures: the commands it sends before its

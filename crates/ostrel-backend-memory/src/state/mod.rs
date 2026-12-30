@@ -49,6 +49,7 @@ use audit::AuditState;
 use calls::CallsState;
 use claim_anchors::ClaimAnchorsState;
 use claim_replays::ClaimReplaysState;
+pub(crate) use contract_deletion::ClosedDeletion;
 use contracts::ContractsState;
 use dedup::DedupState;
 pub(crate) use dedup::RecordKey;
