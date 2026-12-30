@@ -379,13 +379,22 @@ impl Script {
 }
 
 /// The arguments of one script invocation, each sent as a binary-safe string.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default)]
 pub(crate) struct ScriptArgs(
     Vec<Vec<u8>>,
     /// The call and claim ids the step is for, which the step log of a benchmark node names it by; never sent.
     #[cfg(feature = "step-log")]
     Vec<String>,
 );
+
+/// Equal when they send the same arguments: the ids a step is traced with are not part of what it asks.
+impl PartialEq for ScriptArgs {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for ScriptArgs {}
 
 impl ScriptArgs {
     pub(crate) fn new() -> Self {

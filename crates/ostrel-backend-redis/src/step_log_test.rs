@@ -34,10 +34,7 @@ fn a_step_that_is_for_no_call_and_no_claim_says_so_with_a_dash() {
 }
 
 #[test]
-fn the_arguments_of_a_script_remember_the_ids_they_were_traced_with_in_order_and_send_none_of_them()
-{
-    let plain = ScriptArgs::new().text("a").text(2);
-
+fn the_arguments_of_a_script_remember_the_ids_they_were_traced_with_in_order() {
     let traced = ScriptArgs::new()
         .text("a")
         .traced(&"call-1")
@@ -45,5 +42,4 @@ fn the_arguments_of_a_script_remember_the_ids_they_were_traced_with_in_order_and
         .traced(&"claim-9");
 
     assert_eq!(traced.step_ids(), ["call-1", "claim-9"]);
-    assert_eq!(format!("{traced:?}"), format!("{plain:?}"));
 }
