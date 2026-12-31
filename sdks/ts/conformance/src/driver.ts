@@ -333,6 +333,8 @@ export class Driver {
       case 'release':
         this.#responders.release(text(args, 'gate'));
         return { released: true };
+      case 'warned':
+        return { deprecated: this.#responders.deprecationWarnings() };
       case 'reports':
         return { reports: await this.#responders.reports(optionalNumber(args, 'count') ?? 1) };
       default:

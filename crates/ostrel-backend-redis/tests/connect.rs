@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, LayoutCheckError, check_layout};
 use ostrel_backend_redis::{CertificateProblem, ConnectError, RedisBackend, RedisSettings};
 use ostrel_config::{
-    BackendClientCertConfig, BackendTlsConfig, ConfigDuration, KeyPrefix, RedisConfig, RedisMode,
-    SecretRef, SecretSource, SentinelConfig,
+    BackendClientCertConfig, BackendTlsConfig, ConfigDuration, KeyPrefix, RedisConfig,
+    RedisEndpoint, RedisMode, SecretRef, SecretSource, SentinelConfig,
 };
 use rcgen::date_time_ymd;
 use support::{Issued, Pki, Server, certificate_for};
@@ -26,7 +26,9 @@ const MASTER_NAME: &str = "ostrel-primary";
 
 fn config() -> RedisConfig {
     RedisConfig {
-        endpoints: vec![SecretRef::Env("OSTREL_REDIS_URL".to_owned())],
+        endpoints: vec![RedisEndpoint::new(SecretRef::Env(
+            "OSTREL_REDIS_URL".to_owned(),
+        ))],
         mode: RedisMode::Standalone,
         sentinel: None,
         tls: BackendTlsConfig::default(),
@@ -375,6 +377,7 @@ async fn start_sentinel_over_tls(
     primary_address: &str,
 ) -> Result<ContainerAsync<GenericImage>, BoxError> {
     let image = GenericImage::new("redis", "7.0-alpine").with_exposed_port(SENTINEL_PORT.tcp());
+    let _starting = support::container_start::permit().await?;
     let container =
         support::start_awaiting_tls_files(image, "redis-sentinel /tls/sentinel.conf").await?;
     let issued = pki.issue(&certificate_for(&support::names_of(&container).await?)?)?;

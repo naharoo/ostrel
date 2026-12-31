@@ -29,7 +29,7 @@ The last stage of the end-to-end scenarios (a node dying between the steps of a 
 - A token is honoured for the clock skew past its expiry, and a Session's token is checked against its expiry itself.
 - A caller's trace id reaches the responder; the span id is not pinned.
 
-**The long outage with a live responder is not pinned beyond what is deterministic:** every node's `/readyz` follows the outage down and back up, `/livez` stays `200`, and the cluster serves a new call afterwards. The call that was in flight is a row in [M2.md](../milestones/M2.md), because the outcome is not the spec's and a fix belongs with the redelivery rules.
+**The long outage with a live responder is not pinned beyond what is deterministic:** every node's `/readyz` follows the outage down and back up, `/livez` stays `200`, and the cluster serves a new call afterwards. The call that was in flight is a row in [M2.md](https://github.com/naharoo/ostrel/blob/305a5155d/docs/milestones/M2.md), because the outcome is not the spec's and a fix belongs with the redelivery rules.
 
 **A drain that outlasts a node's lease is not written.** A node closes every Session and call stream at the start of a drain, so a drain lasts as long as the slowest open connection, which no client the harness has keeps open. The row is in [DEFERRED.md](../DEFERRED.md).
 

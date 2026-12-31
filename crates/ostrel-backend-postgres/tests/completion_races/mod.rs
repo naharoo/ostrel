@@ -5,6 +5,7 @@
 //! that plays both orders on a fresh server each; a point that only needs one racer to hold the row while another
 //! meets it is held by that racer itself, the gate holding a row the racer needs after it has taken the call row.
 
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,11 +16,11 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptProgress, AttemptResult, AttemptState, CallSelector, CallState, CancelRequest,
     CancelResult, CollectRule, Completion, DedupSpec, DispatchSpec, Made, Next, Registration,
-    Resolve, ResolveReason, ResolveTarget, SpanId, Target, Transition,
+    ReportId, ReportedProgress, Resolve, ResolveReason, ResolveTarget, SpanId, Target, Transition,
 };
 use ostrel_backend::{Backend, BackendError, BoxError, Clock};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName};
-use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_gateway_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, Progress};
 use ostrel_values::Ts;
 use tokio::task::JoinHandle;
 
@@ -471,14 +472,43 @@ fn heartbeat_of(scene: &Scene) -> AttemptProgress {
     }
 }
 
+fn reporting_heartbeat_of(scene: &Scene) -> AttemptProgress {
+    AttemptProgress {
+        progress: Some(ReportedProgress {
+            id: ReportId::from_nonzero(NonZeroU64::MIN),
+            progress: Progress {
+                percent: Some(10),
+                message: "ten".to_owned(),
+                at: None,
+            },
+        }),
+        ..heartbeat_of(scene)
+    }
+}
+
+/// A gate that holds the attempt row of a call and not its call row, as a renewal of its lease does.
+async fn holding_attempt(rig: &Rig, scene: &Scene) -> Result<(Gate, Gate), BoxError> {
+    let gate = rig.gate().await?;
+    gate.client
+        .batch_execute(&format!(
+            "SELECT 1 FROM \"{}\".attempts WHERE call_id = '{}' AND ended_at IS NULL FOR UPDATE",
+            rig.schema, scene.call_id
+        ))
+        .await?;
+    Ok((gate, rig.watcher().await?))
+}
+
 #[tokio::test]
-async fn a_claim_that_meets_a_call_a_heartbeat_batch_holds_passes_it_over_and_a_fresh_claim_from_the_head_takes_it()
+async fn a_claim_that_meets_a_call_a_reporting_heartbeat_batch_holds_passes_it_over_and_a_fresh_claim_from_the_head_takes_it()
 -> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
     let (first, last) = a_queued_retry_ahead_of_another_running_call(&rig).await?;
     let (gate, watcher) = holding(&rig, &last.call_id).await?;
     let backend = Arc::clone(&rig.backend);
-    let batch = vec![heartbeat_of(&first), heartbeat_of(&last)];
+    let batch = vec![
+        reporting_heartbeat_of(&first),
+        reporting_heartbeat_of(&last),
+    ];
     let mut heartbeat = tokio::spawn(async move { backend.progress(&batch).await });
     rig.until_waiting_in(&watcher, "progress_attempts", &mut heartbeat)
         .await?;
@@ -509,6 +539,91 @@ async fn a_claim_that_meets_a_call_a_heartbeat_batch_holds_passes_it_over_and_a_
         ]
     );
     assert_eq!(after.invocations.len(), 1, "the next claim takes it");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_claim_takes_a_call_whose_attempt_a_renewal_only_heartbeat_batch_holds_and_the_batch_still_answers()
+-> Result<(), BoxError> {
+    let rig = rig(Duration::from_secs(60)).await?;
+    let (first, last) = a_queued_retry_ahead_of_another_running_call(&rig).await?;
+    let (gate, watcher) = holding_attempt(&rig, &last).await?;
+    let mut heartbeat = heartbeating(&rig, vec![heartbeat_of(&first), heartbeat_of(&last)]);
+    rig.until_waiting_in(&watcher, "progress_attempts", &mut heartbeat)
+        .await?;
+
+    let while_held = rig
+        .backend
+        .claim_invocations(claiming(&first.responder, "claim-2", 1)?)
+        .await?;
+    gate.client.batch_execute("ROLLBACK").await?;
+    let states = done(heartbeat).await??;
+
+    assert_eq!(
+        while_held.invocations.len(),
+        1,
+        "a batch that only renews leases holds no call row, so the claim takes the queued attempt"
+    );
+    assert_eq!(
+        states,
+        vec![
+            AttemptState::CancelRequested {
+                reason: "ATTEMPT_TIMEOUT".to_owned()
+            },
+            AttemptState::Running
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_renewal_only_heartbeat_batch_waits_for_a_completion_of_its_attempt_and_answers_what_the_order_decides()
+-> Result<(), BoxError> {
+    for heartbeat_first in [true, false] {
+        let rig = rig(Duration::from_secs(60)).await?;
+        let scene = running(&rig).await?;
+        let (gate, watcher) = holding_attempt(&rig, &scene).await?;
+        let batch = vec![heartbeat_of(&scene)];
+        let mut heartbeat;
+        let completion;
+        let backend = Arc::clone(&rig.backend);
+        let attempt = scene.attempt.clone();
+        let complete = move || {
+            tokio::spawn(async move {
+                backend
+                    .complete(&attempt, winning_result(), Next::Final)
+                    .await
+            })
+        };
+        if heartbeat_first {
+            heartbeat = heartbeating(&rig, batch);
+            rig.until_waiting_in(&watcher, "progress_attempts", &mut heartbeat)
+                .await?;
+            let mut started = complete();
+            rig.until_waiting_in(&watcher, "complete_attempt", &mut started)
+                .await?;
+            completion = started;
+        } else {
+            let mut started = complete();
+            rig.until_waiting_in(&watcher, "complete_attempt", &mut started)
+                .await?;
+            heartbeat = heartbeating(&rig, batch);
+            completion = started;
+            until_waiting_count(&rig, &watcher, "progress_attempts", 1).await?;
+        }
+        gate.client.batch_execute("ROLLBACK").await?;
+        let states = done(heartbeat).await??;
+        done(completion).await??;
+        assert_eq!(
+            states,
+            vec![if heartbeat_first {
+                AttemptState::Running
+            } else {
+                AttemptState::Gone
+            }],
+            "the heartbeat came first: {heartbeat_first}"
+        );
+    }
     Ok(())
 }
 
@@ -796,6 +911,66 @@ async fn a_completion_and_the_loss_of_its_attempt_decide_the_attempt_once_whiche
 }
 
 #[tokio::test]
+async fn a_loss_resolution_that_waits_for_the_attempt_row_of_a_renewal_acts_on_the_lease_the_renewal_leaves()
+-> Result<(), BoxError> {
+    for renewed in [true, false] {
+        let rig = rig(Duration::from_secs(60)).await?;
+        let scene = running(&rig).await?;
+        rig.clock.advance(Duration::from_secs(31))?;
+        let gate = rig.gate().await?;
+        gate.client
+            .batch_execute(&format!(
+                "SELECT 1 FROM \"{schema}\".attempts WHERE call_id = '{call_id}' AND ended_at IS NULL FOR UPDATE;{renewal}",
+                schema = rig.schema,
+                call_id = scene.call_id,
+                renewal = if renewed {
+                    format!(
+                        "UPDATE \"{}\".attempts SET lease_expires_at = lease_expires_at + 60000000 WHERE call_id = '{}'",
+                        rig.schema, scene.call_id
+                    )
+                } else {
+                    String::new()
+                }
+            ))
+            .await?;
+        let watcher = rig.watcher().await?;
+        let mut resolution = resolving(
+            &rig,
+            Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Attempt(scene.attempt.clone()),
+                next: Next::Final,
+            },
+        );
+        rig.until_waiting_in(&watcher, "resolve_call", &mut resolution)
+            .await?;
+
+        gate.client.batch_execute("COMMIT").await?;
+        let resolved = done(resolution).await??;
+
+        if renewed {
+            assert_eq!(
+                resolved,
+                Transition::Stale,
+                "the lease the renewal left reaches past now"
+            );
+            assert_eq!(
+                state_and_outcome(&rig, &scene.call_id).await?,
+                (CallState::Running, None),
+                "the renewed attempt lives"
+            );
+        } else {
+            assert!(matches!(resolved, Transition::Applied(_)), "{resolved:?}");
+            assert_eq!(
+                state_and_outcome(&rig, &scene.call_id).await?,
+                (CallState::Completed, Some(OutcomeCode::ResponderLost))
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_completion_and_the_end_of_the_grace_of_its_stopping_attempt_decide_the_attempt_once_whichever_takes_the_row_first()
 -> Result<(), BoxError> {
     for completion_first in [true, false] {
@@ -907,7 +1082,7 @@ async fn a_heartbeat_and_a_completion_of_one_attempt_answer_running_or_gone_by_t
         let rig = rig(Duration::from_secs(60)).await?;
         let scene = running(&rig).await?;
         let (gate, watcher) = holding(&rig, &scene.call_id).await?;
-        let batch = vec![heartbeat_of(&scene)];
+        let batch = vec![reporting_heartbeat_of(&scene)];
         let (heartbeat, completion) = if heartbeat_first {
             let mut heartbeat = heartbeating(&rig, batch);
             rig.until_waiting_in(&watcher, "progress_attempts", &mut heartbeat)
@@ -1015,6 +1190,13 @@ async fn a_cancel_and_the_deadline_of_a_running_call_leave_the_pending_outcome_o
 #[tokio::test]
 async fn two_heartbeat_batches_naming_two_calls_in_opposite_orders_wait_for_each_other_in_no_cycle()
 -> Result<(), BoxError> {
+    for reporting in [false, true] {
+        opposite_orders(reporting).await?;
+    }
+    Ok(())
+}
+
+async fn opposite_orders(reporting: bool) -> Result<(), BoxError> {
     let rig = rig(Duration::from_secs(60)).await?;
     let one = running_claimed_as(&rig, "claim-1").await?;
     let other = running_claimed_as(&rig, "claim-other").await?;
@@ -1023,11 +1205,20 @@ async fn two_heartbeat_batches_naming_two_calls_in_opposite_orders_wait_for_each
     } else {
         (other, one)
     };
-    let (gate, watcher) = holding(&rig, &small.call_id).await?;
-    let mut ascending = heartbeating(&rig, vec![heartbeat_of(&small), heartbeat_of(&large)]);
+    let heartbeat = if reporting {
+        reporting_heartbeat_of
+    } else {
+        heartbeat_of
+    };
+    let (gate, watcher) = if reporting {
+        holding(&rig, &small.call_id).await?
+    } else {
+        holding_attempt(&rig, &small).await?
+    };
+    let mut ascending = heartbeating(&rig, vec![heartbeat(&small), heartbeat(&large)]);
     rig.until_waiting_in(&watcher, "progress_attempts", &mut ascending)
         .await?;
-    let descending = heartbeating(&rig, vec![heartbeat_of(&large), heartbeat_of(&small)]);
+    let descending = heartbeating(&rig, vec![heartbeat(&large), heartbeat(&small)]);
     until_waiting_count(&rig, &watcher, "progress_attempts", 2).await?;
 
     gate.client.batch_execute("ROLLBACK").await?;

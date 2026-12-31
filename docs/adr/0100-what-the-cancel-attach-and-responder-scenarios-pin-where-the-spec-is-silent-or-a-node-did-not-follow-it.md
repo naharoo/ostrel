@@ -31,7 +31,7 @@ The scenarios of cancelling, attaching and responders ([§17](../spec/17-cancell
 
 ## Consequences
 
-`known_limitation_a_replayed_result_is_counted_again_because_the_port_does_not_say_it_was_a_replay` ([M2.md](../milestones/M2.md), M2-1a) now also covers a cancel of a call that already ended: a node counts it as one more call that ended, and the scenarios that read `ostrel_calls_total` after such a cancel would see it, so they read the call instead.
+`known_limitation_a_replayed_result_is_counted_again_because_the_port_does_not_say_it_was_a_replay` ([M2.md](https://github.com/naharoo/ostrel/blob/305a5155d/docs/milestones/M2.md), M2-1a) now also covers a cancel of a call that already ended: a node counts it as one more call that ended, and the scenarios that read `ostrel_calls_total` after such a cancel would see it, so they read the call instead.
 
 A scenario that holds a call `QUEUED` needs a responder whose advertised credits stay what they were when it registered, so it runs on a heartbeat of two minutes; the credits a responder advertises are what a node dispatches on, and a responder that spent its last credit is advertised with none after its next heartbeat, so a call dispatched then is `OVERLOADED`, as [§11.5](../spec/11-call-lifecycle.md) says.
 

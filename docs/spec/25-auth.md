@@ -120,6 +120,7 @@ auth:
 ```
 
 - The issuer is selected by the token's `iss` (read before verification, then verified against that issuer's keys only).
+- A token whose signature verified is kept by a digest of it, at most `auth.token_cache.capacity` of them, until its `exp`; the entries are dropped when the keys of an issuer change, and a token that fails verification is never kept [SD].
 - **Automatic attributes**: `issuer` (the validated `iss`) and `issuer_name` (the config `name`) are always set; mappings cannot override them.
 - **Attribute mapping**: each attribute expression is evaluated with `claims` bound to the verified claim set. An evaluation error or missing claim makes that attribute **absent**; a missing `required_attributes` entry → `REJECTED/UNAUTHENTICATED`. All issuers map into one normalized attribute namespace, so rules are written once against `user.*` regardless of IdP.
 - **Uses of attributes**: authz rules, dedup scope, quota keys, `TARGETED` group derivation, tenant resolution, audit log, opt-in trace/log attributes (`observability.trace_user_attributes`, `log_user_attributes`), forwarding to responders ([§25.8](25-auth.md)).

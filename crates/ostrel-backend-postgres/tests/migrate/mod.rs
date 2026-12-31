@@ -180,7 +180,8 @@ async fn migrating_twice_leaves_one_layout() {
 }
 
 /// The schema of a populated layout 3 deployment: the layout-4 schema with the column and the function that
-/// layout 3 did not have undone, and an answer stored the way layout 3 stored it.
+/// layout 3 did not have undone, the function of the time at an insert layout 3 did not have, and an answer stored
+/// the way layout 3 stored it.
 async fn made_layout_three(admin: &Admin, schema: &str) -> Result<(), BoxError> {
     let arguments = admin
         .text(&format!(
@@ -194,6 +195,7 @@ async fn made_layout_three(admin: &Admin, schema: &str) -> Result<(), BoxError> 
         format!(
             "CREATE FUNCTION {schema}.admit({old_arguments}) RETURNS integer LANGUAGE sql AS 'SELECT 1'"
         ),
+        format!("DROP FUNCTION {schema}.backend_instant()"),
         format!("ALTER TABLE {schema}.admit_answers DROP COLUMN admitted_at"),
         format!(
             "INSERT INTO {schema}.admit_answers (call_id, kind, original_call_id, state, cached, init, deadline, \
@@ -207,6 +209,15 @@ async fn made_layout_three(admin: &Admin, schema: &str) -> Result<(), BoxError> 
     Ok(())
 }
 
+async fn instant_functions(admin: &Admin, schema: &str) -> Result<i64, BoxError> {
+    admin
+        .count(&format!(
+            "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = '{schema}' AND p.proname = 'backend_instant'"
+        ))
+        .await
+}
+
 #[tokio::test]
 async fn a_populated_layout_three_schema_advances_to_four_and_then_admits_and_attaches() {
     let running = support::start(Variant::Plain, OLDEST).await.unwrap();
@@ -216,9 +227,15 @@ async fn a_populated_layout_three_schema_advances_to_four_and_then_admits_and_at
     let admin = admin(&running).await.unwrap();
     made_layout_three(&admin, &schema).await.unwrap();
     assert_eq!(backend.layout_version().await.unwrap(), Some(3));
+    assert_eq!(instant_functions(&admin, &schema).await.unwrap(), 0);
 
     backend.migrate(LAYOUT_VERSION).await.unwrap();
 
+    assert_eq!(
+        instant_functions(&admin, &schema).await.unwrap(),
+        1,
+        "the function of the time at an insert arrives with the step"
+    );
     assert_eq!(
         backend.layout_version().await.unwrap(),
         Some(LAYOUT_VERSION)

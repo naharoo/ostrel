@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    Admission, CallRecordError, Made, NewCall, QuotaTerms, ValidatedCall, is_sampled,
-    sampled_trace_id,
+    Admission, CallRecordError, Made, NewCall, OpClosureRefusal, QuotaTerms, ValidatedCall,
+    is_sampled, sampled_trace_id,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_gateway_proto::identifiers::CallId;
@@ -208,6 +208,16 @@ impl<'c> Admitting<'c> {
                 } else {
                     Err(AdmissionError::Reused { call_id }.into())
                 }
+            }
+            "op_closed" => {
+                let op = self.call.op.clone();
+                let state = reply.text()?;
+                reply.finish()?;
+                Err(match state.as_str() {
+                    "lapsed" => OpClosureRefusal::Lapsed { op },
+                    _ => OpClosureRefusal::Closed { op },
+                }
+                .into_error())
             }
             "attached" => {
                 let original = reply.parse()?;

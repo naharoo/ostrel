@@ -5,7 +5,7 @@
 
 ## Context
 
-[M11](../milestones/M11.md) (decision 2) puts a remote rig inside `ostrel-bench`, behind one internal interface shared with the local rig, so that every benchmark body is shared and a figure from AWS is comparable with the records. The glossary defines [Rig](../GLOSSARY.md), Local rig and Remote rig. Until now `Rig` was one struct that started one node and read its process from `/proc`. Decision 35 says the remote rig starts no node, no Redis and no container and reads no process; decision 39 lists what it refuses.
+[M11](https://github.com/naharoo/ostrel/blob/76bd2d6a4/docs/milestones/M11.md) (decision 2) puts a remote rig inside `ostrel-bench`, behind one internal interface shared with the local rig, so that every benchmark body is shared and a figure from AWS is comparable with the records. The glossary defines [Rig](../GLOSSARY.md), Local rig and Remote rig. Until now `Rig` was one struct that started one node and read its process from `/proc`. Decision 35 says the remote rig starts no node, no Redis and no container and reads no process; decision 39 lists what it refuses.
 
 ## Decision
 

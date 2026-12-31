@@ -1,16 +1,16 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_core::Stream;
 use ostrel_backend::types::{
-    CallState, Channel, Delivery, Event, EventStream, INBOX_CAPACITY, QueueGroup, Seq,
-    StreamDirection, StreamRef,
+    CallState, Channel, Delivery, Event, EventStream, Inbox, QueueGroup, Seq, StreamDirection,
+    StreamRef,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, AttemptRef};
@@ -247,6 +247,7 @@ impl Notifications {
         self.hub.add(&subscription);
         let events = Subscriber {
             subscription,
+            hub: Arc::clone(&self.hub),
             closing: self.closing.clone(),
         };
         for connection in self.connections.iter() {
@@ -428,30 +429,86 @@ pub(crate) fn published(
     })
 }
 
-/// The open subscriptions. A subscription closes when its stream is dropped.
+fn address(subscription: &Arc<Subscription>) -> usize {
+    Arc::as_ptr(subscription).addr()
+}
+
+/// The open subscriptions, and for each channel the ones that hold it, so that a message is handed to its
+/// subscriptions without a walk of all the others. A subscription closes when its stream is dropped.
 #[derive(Debug, Default)]
 struct Hub {
-    subscriptions: Mutex<Vec<Weak<Subscription>>>,
+    subscriptions: Mutex<Subscriptions>,
+    #[cfg(test)]
+    examined: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Debug, Default)]
+struct Subscriptions {
+    all: HashMap<usize, Weak<Subscription>>,
+    by_channel: HashMap<String, Vec<Weak<Subscription>>>,
 }
 
 impl Hub {
-    /// The list holds only weak references, which a panic cannot leave inconsistent, so a poisoned list is used
+    /// The lists hold only weak references, which a panic cannot leave inconsistent, so a poisoned list is used
     /// as it is.
-    fn subscriptions(&self) -> MutexGuard<'_, Vec<Weak<Subscription>>> {
+    fn subscriptions(&self) -> MutexGuard<'_, Subscriptions> {
         self.subscriptions
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn add(&self, subscription: &Arc<Subscription>) {
-        self.subscriptions().push(Arc::downgrade(subscription));
+        let mut subscriptions = self.subscriptions();
+        subscriptions
+            .all
+            .insert(address(subscription), Arc::downgrade(subscription));
+        for channel in subscription.channels().iter() {
+            let holders = subscriptions.by_channel.entry(channel.clone()).or_default();
+            holders.retain(|holder| holder.strong_count() > 0);
+            holders.push(Arc::downgrade(subscription));
+        }
+    }
+
+    /// Forgets what the index keeps of a subscription whose stream was dropped.
+    fn forget(&self, subscription: &Arc<Subscription>) {
+        let mut subscriptions = self.subscriptions();
+        subscriptions.all.remove(&address(subscription));
+        for channel in subscription.channels().iter() {
+            let Some(holders) = subscriptions.by_channel.get_mut(channel) else {
+                continue;
+            };
+            holders.retain(|holder| {
+                holder.strong_count() > 0
+                    && !std::ptr::eq(holder.as_ptr(), Arc::as_ptr(subscription))
+            });
+            if holders.is_empty() {
+                subscriptions.by_channel.remove(channel);
+            }
+        }
     }
 
     /// The subscriptions whose stream is still held; the others are forgotten.
     fn open(&self) -> Vec<Arc<Subscription>> {
         let mut subscriptions = self.subscriptions();
-        subscriptions.retain(|subscription| subscription.strong_count() > 0);
         subscriptions
+            .all
+            .retain(|_, subscription| subscription.strong_count() > 0);
+        subscriptions
+            .all
+            .values()
+            .filter_map(Weak::upgrade)
+            .filter(|subscription| !subscription.is_closed())
+            .collect()
+    }
+
+    /// The open subscriptions that hold `channel`.
+    fn holding(&self, channel: &str) -> Vec<Arc<Subscription>> {
+        let mut subscriptions = self.subscriptions();
+        let Some(holders) = subscriptions.by_channel.get_mut(channel) else {
+            return Vec::new();
+        };
+        holders.retain(|holder| holder.strong_count() > 0);
+        holders
             .iter()
             .filter_map(Weak::upgrade)
             .filter(|subscription| !subscription.is_closed())
@@ -468,10 +525,17 @@ impl Hub {
 
     /// Stops delivering `names` to every open subscription.
     fn remove_channels(&self, names: &[String]) {
-        for subscription in self.open() {
-            subscription
-                .channels()
-                .retain(|channel| !names.contains(channel));
+        let mut subscriptions = self.subscriptions();
+        for name in names {
+            for subscription in subscriptions
+                .by_channel
+                .remove(name)
+                .into_iter()
+                .flatten()
+                .filter_map(|holder| holder.upgrade())
+            {
+                subscription.channels().retain(|channel| channel != name);
+            }
         }
     }
 
@@ -502,10 +566,10 @@ impl Hub {
     }
 
     fn publish(&self, channel: &str, event: &Event) {
-        for subscription in self.open() {
-            if subscription.holds(channel) {
-                subscription.deliver(event);
-            }
+        for subscription in self.holding(channel) {
+            #[cfg(test)]
+            self.examined.fetch_add(1, Ordering::SeqCst);
+            subscription.deliver(event);
         }
     }
 }
@@ -696,25 +760,17 @@ fn parsed<T: std::str::FromStr>(
 struct Subscription {
     /// By the names Redis knows them under: the cluster's key prefix is already applied.
     channels: Mutex<Vec<String>>,
-    inbox: Mutex<Inbox>,
+    inbox: Inbox,
     /// Set when the stream is dropped, from which the subscription receives and holds nothing, though its
     /// channels are unsubscribed on Redis a moment later.
     closed: AtomicBool,
-}
-
-#[derive(Debug, Default)]
-struct Inbox {
-    events: VecDeque<Event>,
-    waker: Option<Waker>,
-    /// Set when the inbox dropped its oldest event, and cleared once the holder was told.
-    overflowed: bool,
 }
 
 impl Subscription {
     fn new(channels: Vec<String>) -> Arc<Self> {
         Arc::new(Self {
             channels: Mutex::new(channels),
-            inbox: Mutex::new(Inbox::default()),
+            inbox: Inbox::default(),
             closed: AtomicBool::new(false),
         })
     }
@@ -729,26 +785,8 @@ impl Subscription {
         self.channels.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn holds(&self, channel: &str) -> bool {
-        self.channels().iter().any(|name| name == channel)
-    }
-
-    /// An inbox holds only events and a waker, which a panic cannot leave inconsistent, so a poisoned inbox is
-    /// used as it is.
-    fn inbox(&self) -> MutexGuard<'_, Inbox> {
-        self.inbox.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn deliver(&self, event: &Event) {
-        let mut inbox = self.inbox();
-        if inbox.events.len() == INBOX_CAPACITY {
-            inbox.events.pop_front();
-            inbox.overflowed = true;
-        }
-        inbox.events.push_back(event.clone());
-        if let Some(waker) = inbox.waker.take() {
-            waker.wake();
-        }
+        self.inbox.deliver(event);
     }
 }
 
@@ -756,12 +794,14 @@ impl Subscription {
 /// subscription holds.
 struct Subscriber {
     subscription: Arc<Subscription>,
+    hub: Arc<Hub>,
     closing: mpsc::UnboundedSender<Arc<Subscription>>,
 }
 
 impl Drop for Subscriber {
     fn drop(&mut self) {
         self.subscription.closed.store(true, Ordering::SeqCst);
+        self.hub.forget(&self.subscription);
         // The receiver is gone only once the node itself was dropped, which closes every connection with it.
         let _node_dropped = self.closing.send(Arc::clone(&self.subscription));
     }
@@ -771,15 +811,7 @@ impl Stream for Subscriber {
     type Item = Event;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Event>> {
-        let mut inbox = self.subscription.inbox();
-        if let Some(event) = inbox.events.pop_front() {
-            return Poll::Ready(Some(event));
-        }
-        if std::mem::take(&mut inbox.overflowed) {
-            return Poll::Ready(Some(Event::Delivery(Delivery::Resumed)));
-        }
-        inbox.waker = Some(cx.waker().clone());
-        Poll::Pending
+        self.subscription.inbox.poll_next(cx)
     }
 }
 

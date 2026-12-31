@@ -139,6 +139,10 @@ pub enum RemoteRefusal {
     #[error("`--node-binary` is not run remotely: the remote rig starts no node")]
     NodeBinary,
     #[error(
+        "`--group-limit` is not run remotely: it changes the configuration of a node for one run, and the remote rig starts no node"
+    )]
+    GroupLimit,
+    #[error(
         "`--backend {0}` is not run remotely: the remote rig measures the one Backend the nodes were given, which `--backend redis` or `--backend postgres` names"
     )]
     Backend(String),
@@ -276,6 +280,7 @@ pub fn refused_flag(flag: &str, value: &str) -> Option<RemoteRefusal> {
         ("--shards", _) => Some(RemoteRefusal::Shards),
         ("--shard-vcpus", _) => Some(RemoteRefusal::ShardVcpus),
         ("--node-binary", _) => Some(RemoteRefusal::NodeBinary),
+        ("--group-limit", _) => Some(RemoteRefusal::GroupLimit),
         ("--postgres-route", _) => Some(RemoteRefusal::PostgresRoute),
         ("--postgres-synchronous-commit", _) => Some(RemoteRefusal::PostgresSynchronousCommit),
         ("--backend", "memory" | "both" | "all") => Some(RemoteRefusal::Backend(value.to_owned())),

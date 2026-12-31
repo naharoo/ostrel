@@ -25,7 +25,19 @@ use super::{UiState, audit, form};
 pub(super) struct Chrome {
     pub(super) counts: J,
     pub(super) ops: J,
+    /// Why the counts could not be read, or empty where they were.
+    pub(super) counts_unread: String,
+    pub(super) ops_unread: String,
     pub(super) badges: Badges,
+}
+
+/// Why a read failed, or empty where it answered.
+fn unread(answer: &Answer) -> String {
+    if answer.is_ok() {
+        String::new()
+    } else {
+        answer.detail()
+    }
 }
 
 impl UiState {
@@ -80,24 +92,30 @@ impl UiState {
     pub(super) async fn chrome(&self, signed: &Signed, request: &Via) -> Chrome {
         let counts = self.get(signed, request, "/api/v1/counts").await;
         let ops = self.get_whole(signed, request, "/api/v1/ops").await;
+        let (counts_unread, ops_unread) = (unread(&counts), unread(&ops));
         let (counts, ops) = (counts.j(), ops.j());
+        let counted = |count: usize| u64::try_from(count).unwrap_or(0);
         let badges = Badges {
-            queued: u64::try_from(counts.at("totals").n("queueDepth")).unwrap_or(0),
-            invalid_ops: u64::try_from(
-                ops.list("items").iter().filter(|op| !op.b("valid")).count(),
-            )
-            .unwrap_or(0),
-            groups_out_of_credit: u64::try_from(
-                groups_of(&counts)
-                    .iter()
-                    .filter(|g| g.free == 0 && g.registrations > 0)
-                    .count(),
-            )
-            .unwrap_or(0),
+            queued: counts_unread
+                .is_empty()
+                .then(|| u64::try_from(counts.at("totals").n("queueDepth")).unwrap_or(0)),
+            invalid_ops: ops_unread
+                .is_empty()
+                .then(|| counted(ops.list("items").iter().filter(|op| !op.b("valid")).count())),
+            groups_out_of_credit: counts_unread.is_empty().then(|| {
+                counted(
+                    groups_of(&counts)
+                        .iter()
+                        .filter(|g| g.free == 0 && g.registrations > 0)
+                        .count(),
+                )
+            }),
         };
         Chrome {
             counts,
             ops,
+            counts_unread,
+            ops_unread,
             badges,
         }
     }
@@ -198,6 +216,20 @@ fn pager_of(request: &Request, answer: &J, path: &str) -> Pager {
     Pager::of(&query_pairs(request), next.as_deref(), path)
 }
 
+/// What the shards that did not answer a calls listing are called in a sentence, or empty when every shard did.
+fn unanswered(listing: &J) -> String {
+    let shards: Vec<String> = listing
+        .numbers("incompleteShards")
+        .iter()
+        .map(i64::to_string)
+        .collect();
+    match shards.as_slice() {
+        [] => String::new(),
+        [one] => format!("shard {one} did not answer"),
+        [rest @ .., last] => format!("shards {} and {last} did not answer", rest.join(", ")),
+    }
+}
+
 /// The path segment after `prefix`, decoded.
 fn segment(request: &Request, prefix: &str) -> Option<String> {
     let rest = request.uri().path().strip_prefix(prefix)?;
@@ -207,6 +239,40 @@ fn segment(request: &Request, prefix: &str) -> Option<String> {
 
 const PAGE_LIMIT: u32 = 50;
 
+/// The entries of Needs attention for the reads that failed and for each shard that did not answer.
+fn unread_attention(unread: [(&str, &String); 5], shards: &J) -> Vec<Attention> {
+    let mut attention = Vec::new();
+    for (subject, why) in unread {
+        if !why.is_empty() {
+            attention.push(Attention {
+                tone: "bad",
+                subject: subject.to_owned(),
+                href: String::new(),
+                is_op: false,
+                text: format!("could not be read: {why}"),
+            });
+        }
+    }
+    for shard in shards
+        .list("items")
+        .iter()
+        .filter(|s| s.s("health") != "reachable")
+    {
+        attention.push(Attention {
+            tone: "bad",
+            subject: format!("Shard {}", shard.n("shard")),
+            href: "/ui/nodes".to_owned(),
+            is_op: false,
+            text: format!(
+                "({}) is {}: this node's last probe got no answer",
+                shard.s("endpoint"),
+                shard.s("health")
+            ),
+        });
+    }
+    attention
+}
+
 pub(super) async fn overview(state: UiState, request: Request) -> Response {
     let signed = match state.require(&request, ControlRole::Viewer, "Overview") {
         Ok(signed) => signed,
@@ -215,15 +281,29 @@ pub(super) async fn overview(state: UiState, request: Request) -> Response {
     let via = state.via(&request);
     let chrome = state.chrome(&signed, &via).await;
     let calls = state
-        .get(&signed, &via, "/api/v1/calls?state=NON_TERMINAL&limit=8")
-        .await
-        .j();
-    let nodes = state
-        .get(&signed, &via, "/api/v1/nodes?limit=100")
-        .await
-        .j();
+        .get(
+            &signed,
+            &via,
+            "/api/v1/calls?state=NON_TERMINAL&limit=8&partial=allow",
+        )
+        .await;
+    let nodes = state.get(&signed, &via, "/api/v1/nodes?limit=100").await;
+    let shards = state.get(&signed, &via, "/api/v1/shards").await;
+    let (calls_unread, nodes_unread, shards_unread) =
+        (unread(&calls), unread(&nodes), unread(&shards));
+    let (calls, nodes, shards) = (calls.j(), nodes.j(), shards.j());
+    let calls_incomplete = unanswered(&calls);
     let groups = groups_of(&chrome.counts);
-    let mut attention = Vec::new();
+    let mut attention = unread_attention(
+        [
+            ("Counts", &chrome.counts_unread),
+            ("Ops", &chrome.ops_unread),
+            ("Calls", &calls_unread),
+            ("Nodes", &nodes_unread),
+            ("Shards", &shards_unread),
+        ],
+        &shards,
+    );
     for group in groups.iter().filter(|g| g.free == 0 && g.registrations > 0) {
         attention.push(Attention {
             tone: "bad",
@@ -275,8 +355,12 @@ pub(super) async fn overview(state: UiState, request: Request) -> Response {
         cluster: &state.cluster,
         shell: state.shell_of(&signed, "/ui/", chrome.badges),
         counts: chrome.counts,
+        counts_unread: chrome.counts_unread,
         calls,
+        calls_unread,
+        calls_incomplete,
         nodes,
+        nodes_unread,
         attention,
         groups,
         live: true,
@@ -309,6 +393,7 @@ pub(super) async fn calls(state: UiState, request: Request) -> Response {
         &["op", "state", "tenant", "client_id"],
         PAGE_LIMIT,
     );
+    api.push_str("&partial=allow");
     if let Some(since) = named
         .iter()
         .find(|(name, _)| name == "since")
@@ -330,6 +415,7 @@ pub(super) async fn calls(state: UiState, request: Request) -> Response {
     };
     let live = !matches!(filter.state.as_str(), "COMPLETED");
     let data = answer.j();
+    let incomplete = unanswered(&data);
     let live_href = {
         let query = query_pairs(&request);
         let kept: Vec<String> = query
@@ -357,6 +443,7 @@ pub(super) async fn calls(state: UiState, request: Request) -> Response {
             .map(|op| op.s("op"))
             .collect(),
         data,
+        incomplete,
         filter,
         live,
         live_href,
@@ -500,6 +587,7 @@ pub(super) async fn registrations(state: UiState, request: Request) -> Response 
         cluster: &state.cluster,
         shell: state.shell_of(&signed, "/ui/registrations", chrome.badges),
         groups: groups_of(&chrome.counts),
+        groups_unread: chrome.counts_unread,
         pager: pager_of(&request, &data, "/ui/registrations"),
         data,
     };
@@ -749,7 +837,10 @@ pub(super) async fn nodes(state: UiState, request: Request) -> Response {
         return state.problem(signed, "Nodes", &nodes);
     }
     let listeners = state.get_whole(&signed, &via, "/api/v1/listeners").await;
+    let shards = state.get(&signed, &via, "/api/v1/shards").await;
     let page = NodesPage {
+        shards_unread: unread(&shards),
+        shards: shards.j(),
         cluster: &state.cluster,
         shell: state.shell_of(&signed, "/ui/nodes", chrome.badges),
         nodes: nodes.j(),

@@ -2,10 +2,10 @@ use std::collections::BTreeSet;
 use std::future::{Future, poll_fn};
 use std::num::NonZeroU32;
 use std::pin::Pin;
-use std::task::Poll;
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
-use ostrel_backend::types::{StreamDirection, StreamRef};
+use ostrel_backend::types::{INBOX_CAPACITY, StreamDirection, StreamRef};
 use ostrel_gateway_proto::identifiers::OpId;
 
 use super::*;
@@ -79,8 +79,8 @@ async fn next_event(events: &mut EventStream) -> Event {
 /// The newest event in the inbox of the first open subscription.
 fn newest_delivered(notifications: &Notifications) -> Option<Event> {
     let subscriptions = notifications.hub.subscriptions();
-    let subscription = subscriptions.first()?.upgrade()?;
-    subscription.inbox().events.back().cloned()
+    let subscription = subscriptions.all.values().next()?.upgrade()?;
+    subscription.inbox.queued().last().cloned()
 }
 
 #[test]
@@ -452,7 +452,7 @@ async fn a_dropped_subscription_no_longer_receives_events() {
         next_event(&mut kept).await,
         Event::ContractsChanged { seq: Seq::from(6) }
     );
-    assert_eq!(notifications.hub.subscriptions().len(), 1);
+    assert_eq!(notifications.hub.subscriptions().all.len(), 1);
 }
 
 #[tokio::test]
@@ -540,7 +540,7 @@ fn a_push_that_is_not_a_published_message_is_ignored() {
         ],
     });
 
-    assert!(subscription.inbox().events.is_empty());
+    assert_eq!(subscription.inbox.queued(), []);
 }
 
 #[tokio::test]
@@ -728,13 +728,13 @@ fn removing_channels_stops_delivering_them_to_every_subscription_which_keep_the_
     hub.publish("test:a", &Event::ContractsChanged { seq: Seq::from(3) });
 
     assert_eq!(
-        first.inbox().events,
+        first.inbox.queued(),
         [
             changed.clone(),
             Event::ContractsChanged { seq: Seq::from(3) }
         ]
     );
-    assert_eq!(second.inbox().events, [changed]);
+    assert_eq!(second.inbox.queued(), [changed]);
     assert_eq!(hub.channels(), BTreeSet::from(["test:a".to_owned()]));
 }
 
@@ -749,7 +749,7 @@ fn a_disconnection_is_no_published_message() {
         data: Vec::new(),
     });
 
-    assert!(subscription.inbox().events.is_empty());
+    assert_eq!(subscription.inbox.queued(), []);
 }
 
 #[test]
@@ -1165,7 +1165,7 @@ fn a_push_is_a_message_for_the_hub_or_the_drop_of_the_current_connection() {
         2,
     );
     assert_eq!(
-        subscription.inbox().events,
+        subscription.inbox.queued(),
         [Event::ContractsChanged { seq: Seq::from(1) }]
     );
     assert!(!has_drop_signal(&connection), "a message is no drop");
@@ -1398,7 +1398,7 @@ async fn a_subscribe_takes_the_turn_of_the_connections_that_own_its_channels_and
 
     assert!(!finished);
     assert_eq!(
-        notifications.hub.subscriptions().len(),
+        notifications.hub.subscriptions().all.len(),
         0,
         "it waits for the turn before it enters the hub"
     );
@@ -1406,13 +1406,13 @@ async fn a_subscribe_takes_the_turn_of_the_connections_that_own_its_channels_and
         .await
         .expect("a subscribe of a channel of the other connection does not wait for the held turn")
         .unwrap();
-    assert_eq!(notifications.hub.subscriptions().len(), 1);
+    assert_eq!(notifications.hub.subscriptions().all.len(), 1);
     drop(outside);
     let held = tokio::time::timeout(WAIT, waiting)
         .await
         .expect("the subscribe has its turn once the held one is given back")
         .unwrap();
-    assert_eq!(notifications.hub.subscriptions().len(), 2);
+    assert_eq!(notifications.hub.subscriptions().all.len(), 2);
     drop((held, other));
 }
 
@@ -1509,6 +1509,7 @@ fn stream_of(subscription: &Arc<Subscription>) -> EventStream {
     let (closing, _closed) = mpsc::unbounded_channel();
     Box::pin(Subscriber {
         subscription: Arc::clone(subscription),
+        hub: Arc::default(),
         closing,
     })
 }
@@ -1667,5 +1668,53 @@ async fn a_subscription_made_while_its_pub_sub_connection_is_down_starts_interru
         next_event(&mut events).await,
         contracts_changed(1),
         "the reopening subscribed the channel the subscription was made for"
+    );
+}
+
+#[test]
+fn a_message_is_handed_only_to_the_subscriptions_that_hold_its_channel_however_many_are_open() {
+    let hub = Hub::default();
+    let held: Vec<Arc<Subscription>> = (0..1_000)
+        .map(|n| Subscription::new(vec![format!("test:call:{n}")]))
+        .collect();
+    for subscription in &held {
+        hub.add(subscription);
+    }
+    let changed = Event::ContractsChanged { seq: Seq::from(1) };
+
+    hub.publish("test:call:7", &changed);
+
+    assert_eq!(
+        (
+            hub.examined.load(Ordering::SeqCst),
+            held[7].inbox.queued().len(),
+            held[8].inbox.queued().len()
+        ),
+        (1, 1, 0)
+    );
+}
+
+#[test]
+fn dropping_the_stream_of_a_subscription_forgets_it_and_the_channels_only_it_held() {
+    let hub = Arc::new(Hub::default());
+    let alone = Subscription::new(vec!["test:call:1".to_owned(), "test:shared".to_owned()]);
+    let other = Subscription::new(vec!["test:shared".to_owned()]);
+    hub.add(&alone);
+    hub.add(&other);
+    let (closing, _closed) = mpsc::unbounded_channel();
+    let stream = Subscriber {
+        subscription: Arc::clone(&alone),
+        hub: Arc::clone(&hub),
+        closing,
+    };
+
+    drop(stream);
+
+    let subscriptions = hub.subscriptions();
+    let mut indexed: Vec<_> = subscriptions.by_channel.keys().cloned().collect();
+    indexed.sort();
+    assert_eq!(
+        (subscriptions.all.len(), indexed),
+        (1, vec!["test:shared".to_owned()])
     );
 }

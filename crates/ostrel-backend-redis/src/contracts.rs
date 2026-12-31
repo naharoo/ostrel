@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use ostrel_backend::types::{
-    ContractChange, ContractChanges, ContractDeletion, PutRevision, Revision, RevisionMeta,
-    RevisionNumber, RevisionWrite, Seq,
+    ClosureOwner, ContractChange, ContractChanges, ContractDeletion, PutRevision, Revision,
+    RevisionMeta, RevisionNumber, RevisionWrite, Seq,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_gateway_proto::identifiers::{ContractPackage, OpId};
@@ -29,19 +29,21 @@ pub(crate) fn put_revision_args(w: &RevisionWrite, expect_seq: Seq, channel: &st
         .text(channel)
 }
 
-/// The arguments of the `delete_contract` script: the package, the expected sequence, the channel, then the ops
-/// whose use refuses the deletion.
+/// The arguments of the `delete_contract` script: the package, the expected sequence, the channel, who must hold
+/// the closure of the ops (empty for nobody), then the ops whose use refuses the deletion.
 pub(crate) fn delete_contract_args(
     package: &ContractPackage,
     expect_seq: Seq,
     channel: &str,
+    closed_for: Option<&ClosureOwner>,
     ops: &BTreeSet<OpId>,
 ) -> ScriptArgs {
     ops.iter().fold(
         ScriptArgs::new()
             .text(package)
             .text(expect_seq)
-            .text(channel),
+            .text(channel)
+            .text(closed_for.map_or("", ClosureOwner::as_str)),
         ScriptArgs::text,
     )
 }
@@ -53,6 +55,12 @@ pub(crate) fn deletion_outcome(
 ) -> Result<ContractDeletion> {
     let mut reply = Fields::new(ScriptName::DeleteContract, reply)?;
     let tag = reply.text()?;
+    if tag == "closure_lapsed" {
+        reply.finish()?;
+        return Err(BackendError::NotExecuted {
+            source: "the closure of the ops did not last until the write of the deletion".into(),
+        });
+    }
     if tag != "in_use" {
         return Ok(ContractDeletion::Decided(decided_write(
             package, &tag, reply,

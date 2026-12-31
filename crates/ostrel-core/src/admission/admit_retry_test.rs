@@ -164,6 +164,21 @@ async fn three_unexecuted_tries_prove_the_call_unavailable() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn three_tries_refused_for_the_deletion_of_the_contract_prove_the_call_not_admitted_and_say_why()
+ {
+    let backend = FakeBackend::new(backend_clock());
+    backend.script_admits(vec![AdmitReply::ClosedByDeletion; 3]);
+    let call = new_call();
+
+    let admitted = admit_with_retries(&backend, &paused(), &call, budget(), WITHIN).await;
+
+    assert_eq!(
+        (admitted, backend.take_calls(), backend.admitted().len()),
+        (Err(AdmitFailure::ContractBeingDeleted), admits(&call, 3), 0)
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn three_ambiguous_tries_leave_the_call_ambiguous() {
     let backend = FakeBackend::new(backend_clock());
     backend.script_admits(vec![AdmitReply::Ambiguous { executed: false }; 3]);

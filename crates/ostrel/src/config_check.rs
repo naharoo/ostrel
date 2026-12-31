@@ -439,7 +439,8 @@ fn control_auth(
     let refresh = refresh_policy(&JwksConfig::default())?;
     Ok(Some(
         ControlAuth::new(
-            TokenIssuers::new(issuers, cel, refresh)?,
+            TokenIssuers::new(issuers, cel, refresh)?
+                .with_verified_cache(crate::node::auth::verified_cache_entries(config)),
             &control.roles,
             cel,
         )
@@ -455,11 +456,10 @@ fn user_tokens(
         return Ok(None);
     };
     let issuers = trusted_issuers(&user.issuers, &user.jwks)?;
-    Ok(Some(TokenIssuers::new(
-        issuers,
-        cel,
-        refresh_policy(&user.jwks)?,
-    )?))
+    Ok(Some(
+        TokenIssuers::new(issuers, cel, refresh_policy(&user.jwks)?)?
+            .with_verified_cache(crate::node::auth::verified_cache_entries(config)),
+    ))
 }
 
 /// Pairs every configured issuer with the fetcher of its key set. Building a fetcher fetches nothing.

@@ -72,6 +72,12 @@ pub(crate) enum ScriptName {
     FreePlace,
     SlotHolds,
     FenceAdmission,
+    CloseOps,
+    OpsClosedFor,
+    ReopenOps,
+    ReclaimOps,
+    LookForLiveCall,
+    ClearLapsedOpClosures,
     TakeCredit,
     GiveCredit,
     SpendCredits,
@@ -86,7 +92,7 @@ pub(crate) enum ScriptName {
 
 impl ScriptName {
     /// Every script, in declaration order.
-    pub(crate) const ALL: [Self; 69] = [
+    pub(crate) const ALL: [Self; 75] = [
         Self::Now,
         Self::Migrate,
         Self::PutRevision,
@@ -146,6 +152,12 @@ impl ScriptName {
         Self::FreePlace,
         Self::SlotHolds,
         Self::FenceAdmission,
+        Self::CloseOps,
+        Self::OpsClosedFor,
+        Self::ReopenOps,
+        Self::ReclaimOps,
+        Self::LookForLiveCall,
+        Self::ClearLapsedOpClosures,
         Self::TakeCredit,
         Self::GiveCredit,
         Self::SpendCredits,
@@ -209,6 +221,12 @@ impl ScriptName {
             Self::FreePlace => "free_place",
             Self::SlotHolds => "slot_holds",
             Self::FenceAdmission => "fence_admission",
+            Self::CloseOps => "close_ops",
+            Self::OpsClosedFor => "ops_closed_for",
+            Self::ReopenOps => "reopen_ops",
+            Self::ReclaimOps => "reclaim_ops",
+            Self::LookForLiveCall => "look_for_live_call",
+            Self::ClearLapsedOpClosures => "clear_lapsed_op_closures",
             Self::TakeCredit => "take_credit",
             Self::GiveCredit => "give_credit",
             Self::SpendCredits => "spend_credits",
@@ -295,6 +313,12 @@ impl ScriptName {
             Self::FreePlace => include_str!("scripts/free_place.lua"),
             Self::SlotHolds => include_str!("scripts/slot_holds.lua"),
             Self::FenceAdmission => include_str!("scripts/fence_admission.lua"),
+            Self::CloseOps => include_str!("scripts/close_ops.lua"),
+            Self::OpsClosedFor => include_str!("scripts/ops_closed_for.lua"),
+            Self::ReopenOps => include_str!("scripts/reopen_ops.lua"),
+            Self::ReclaimOps => include_str!("scripts/reclaim_ops.lua"),
+            Self::LookForLiveCall => include_str!("scripts/look_for_live_call.lua"),
+            Self::ClearLapsedOpClosures => include_str!("scripts/clear_lapsed_op_closures.lua"),
             Self::TakeCredit => include_str!("scripts/take_credit.lua"),
             Self::GiveCredit => include_str!("scripts/give_credit.lua"),
             Self::SpendCredits => include_str!("scripts/spend_credits.lua"),
@@ -379,8 +403,22 @@ impl Script {
 }
 
 /// The arguments of one script invocation, each sent as a binary-safe string.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(crate) struct ScriptArgs(Vec<Vec<u8>>);
+#[derive(Clone, Default)]
+pub(crate) struct ScriptArgs(
+    Vec<Vec<u8>>,
+    /// The call and claim ids the step is for, which the step log of a benchmark node names it by; never sent.
+    #[cfg(feature = "step-log")]
+    Vec<String>,
+);
+
+/// Equal when they send the same arguments: the ids a step is traced with are not part of what it asks.
+impl PartialEq for ScriptArgs {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for ScriptArgs {}
 
 impl ScriptArgs {
     pub(crate) fn new() -> Self {
@@ -397,6 +435,26 @@ impl ScriptArgs {
     pub(crate) fn bytes(mut self, value: &[u8]) -> Self {
         self.0.push(value.to_vec());
         self
+    }
+
+    /// Names the call or claim the step is for in the step log of a benchmark node.
+    #[must_use]
+    #[cfg(feature = "step-log")]
+    pub(crate) fn traced(mut self, id: &impl fmt::Display) -> Self {
+        self.1.push(id.to_string());
+        self
+    }
+
+    /// In a build without the step log nothing is kept, and the id is not even formatted.
+    #[must_use]
+    #[cfg(not(feature = "step-log"))]
+    pub(crate) fn traced(self, _id: &impl fmt::Display) -> Self {
+        self
+    }
+
+    #[cfg(feature = "step-log")]
+    pub(crate) fn step_ids(&self) -> &[String] {
+        &self.1
     }
 
     /// A count followed by the items, so a script can read a list of any length and the arguments after it.

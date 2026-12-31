@@ -6,10 +6,13 @@ use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AppendResult, AttemptProgress, AttemptState, CallFilter, CallSelector,
     CallState, CallSummary, CancelRequest, CancelResult, Capabilities, Claimed, ClusterCounts,
-    Deregistration, DispatchedClaim, GroupInfo, LocalClaim, Made, NewCall, Page, Paged,
-    ResolveReason, ResolveTarget, StateFilter, StreamDirection, StreamItem, StreamRef, Transition,
+    Deregistration, DispatchedClaim, GroupInfo, LiveCallLook, LocalClaim, Made, NewCall, Page,
+    Paged, ResolveReason, ResolveTarget, StateFilter, StreamDirection, StreamItem, StreamRef,
+    Transition,
 };
-use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, ManualClock, check_layout};
+use ostrel_backend::{
+    BackendError, LAYOUT_VERSION, LayoutCheckError, ManualClock, ShardableBackend, check_layout,
+};
 use ostrel_gateway_proto::identifiers::{AttemptNumber, CallId, GroupName};
 use ostrel_gateway_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 use ostrel_values::NodeId;
@@ -2945,6 +2948,36 @@ mod test_clock {
     }
 
     #[tokio::test]
+    async fn sweeping_dedup_deletes_a_record_at_the_end_of_its_window_and_not_a_microsecond_before()
+    {
+        const START: i64 = 1_000;
+        const WINDOW_MICROS: i64 = 3_600_000_000;
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, START).await;
+        let call = idempotent_sample();
+        let attempt = run_call(&redis, &backend, &call).await;
+        backend
+            .complete(
+                &attempt,
+                AttemptResult::Ok {
+                    result: Bytes::from_static(b"done"),
+                },
+                Next::Final,
+            )
+            .await
+            .unwrap();
+        let ends = START + WINDOW_MICROS;
+
+        clock.set(Ts::try_from(ends - 1).unwrap()).unwrap();
+        let before = backend.sweep(SweepKind::Dedup, 10).await.unwrap();
+        clock.set(Ts::try_from(ends).unwrap()).unwrap();
+        let at = backend.sweep(SweepKind::Dedup, 10).await.unwrap();
+        let again = backend.sweep(SweepKind::Dedup, 10).await.unwrap();
+
+        assert_eq!((before, at, again), (0, 1, 0));
+    }
+
+    #[tokio::test]
     async fn sweeping_calls_removes_the_span_id_each_attempt_was_dispatched_with() {
         let redis = TestRedis::start().await;
         let (backend, clock) = connect_at(&redis, 1_000).await;
@@ -4801,4 +4834,181 @@ mod members_read {
             );
         }
     }
+}
+
+fn the_op_looked_for() -> OpId {
+    "acme.orders.v1.Orders/Cancel".parse().unwrap()
+}
+
+const A_PAGE: u32 = 100;
+
+fn page_of(limit: u32) -> NonZeroU32 {
+    NonZeroU32::new(limit).unwrap()
+}
+
+/// The look for a call that is not terminal reads the index of the calls of the op in flight, and so runs the same
+/// commands whatever number of calls of other ops the shard retains after they ended.
+#[tokio::test]
+async fn the_look_for_a_live_call_of_an_op_runs_the_same_commands_whatever_ended_calls_the_shard_retains()
+ {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = roomy_registration();
+    backend.register(r.clone()).await.unwrap();
+    let looked_for = the_op_looked_for();
+    assert_eq!(
+        backend
+            .look_for_live_call(&looked_for, None, page_of(A_PAGE))
+            .await
+            .unwrap(),
+        LiveCallLook::Clear
+    );
+    let with_none = commands_of(&redis, async {
+        backend
+            .look_for_live_call(&looked_for, None, page_of(A_PAGE))
+            .await
+            .unwrap();
+    })
+    .await;
+
+    for (index, attempt) in run_unlimited(&redis, &backend, &r, RUNNING_ATTEMPTS, "ended")
+        .await
+        .into_iter()
+        .enumerate()
+    {
+        backend
+            .complete(
+                &attempt,
+                AttemptResult::Ok {
+                    result: Bytes::from(format!("done {index}")),
+                },
+                Next::Final,
+            )
+            .await
+            .unwrap();
+    }
+    let with_many = commands_of(&redis, async {
+        assert_eq!(
+            backend
+                .look_for_live_call(&looked_for, None, page_of(A_PAGE))
+                .await
+                .unwrap(),
+            LiveCallLook::Clear
+        );
+    })
+    .await;
+
+    assert_eq!(
+        with_many, with_none,
+        "the look ran other commands with sixty ended calls of another op retained than with none"
+    );
+}
+
+/// The calls of the op looked for that ended leave the index of the calls in flight, so the look costs what the
+/// calls still in flight cost.
+#[tokio::test]
+async fn the_look_for_a_live_call_of_an_op_runs_the_same_commands_whatever_ended_calls_of_that_op_the_shard_retains()
+ {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = roomy_registration();
+    backend.register(r.clone()).await.unwrap();
+    let looked_for = create();
+    let with_none = commands_of(&redis, async {
+        assert_eq!(
+            backend
+                .look_for_live_call(&looked_for, None, page_of(A_PAGE))
+                .await
+                .unwrap(),
+            LiveCallLook::Clear
+        );
+    })
+    .await;
+
+    for (index, attempt) in run_unlimited(&redis, &backend, &r, RUNNING_ATTEMPTS, "ended")
+        .await
+        .into_iter()
+        .enumerate()
+    {
+        backend
+            .complete(
+                &attempt,
+                AttemptResult::Ok {
+                    result: Bytes::from(format!("done {index}")),
+                },
+                Next::Final,
+            )
+            .await
+            .unwrap();
+    }
+    let with_many = commands_of(&redis, async {
+        assert_eq!(
+            backend
+                .look_for_live_call(&looked_for, None, page_of(A_PAGE))
+                .await
+                .unwrap(),
+            LiveCallLook::Clear
+        );
+    })
+    .await;
+
+    assert_eq!(
+        with_many, with_none,
+        "the look ran other commands with sixty ended calls of the same op retained than with none"
+    );
+}
+
+#[tokio::test]
+async fn the_look_for_a_live_call_finds_a_call_of_the_op_that_has_not_ended_and_none_of_another_op()
+{
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    backend.admit(call.clone()).await.unwrap();
+
+    assert_eq!(
+        backend
+            .look_for_live_call(&call.op, None, page_of(A_PAGE))
+            .await
+            .unwrap(),
+        LiveCallLook::Found
+    );
+    assert_eq!(
+        backend
+            .look_for_live_call(&the_op_looked_for(), None, page_of(A_PAGE))
+            .await
+            .unwrap(),
+        LiveCallLook::Clear
+    );
+}
+
+#[tokio::test]
+async fn the_look_for_a_live_call_goes_on_after_a_page_of_members_whose_calls_are_gone() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let call = sample_call();
+        backend.admit(call.clone()).await.unwrap();
+        let _: () = redis
+            .admin()
+            .await
+            .del(format!("test:call:{}", call.call_id))
+            .await
+            .unwrap();
+        ids.push(call.call_id);
+    }
+    ids.sort_by_key(ToString::to_string);
+
+    let first = backend
+        .look_for_live_call(&create(), None, page_of(2))
+        .await
+        .unwrap();
+    assert_eq!(first, LiveCallLook::More { after: ids[1] });
+    let second = backend
+        .look_for_live_call(&create(), Some(&ids[1]), page_of(2))
+        .await
+        .unwrap();
+
+    assert_eq!(second, LiveCallLook::Clear);
 }

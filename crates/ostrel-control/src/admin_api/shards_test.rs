@@ -16,6 +16,7 @@ fn shard(index: u16, first_slot: u16, last_slot: u16, reachable: bool) -> ShardI
         first_slot,
         last_slot,
         reachable,
+        home: index == 0,
     }
 }
 
@@ -43,8 +44,8 @@ async fn each_shard_is_shown_with_its_endpoint_its_slots_and_its_health_in_the_o
     assert_eq!(
         body,
         json!({"items": [
-            {"shard": 0, "endpoint": "redis-0:6379", "firstSlot": 0, "lastSlot": 511, "health": "reachable"},
-            {"shard": 1, "endpoint": "redis-1:6379", "firstSlot": 512, "lastSlot": 1023, "health": "unreachable"},
+            {"shard": 0, "endpoint": "redis-0:6379", "firstSlot": 0, "lastSlot": 511, "health": "reachable", "home": true},
+            {"shard": 1, "endpoint": "redis-1:6379", "firstSlot": 512, "lastSlot": 1023, "health": "unreachable", "home": false},
         ]})
     );
     assert_eq!(queries.received().len(), 1);

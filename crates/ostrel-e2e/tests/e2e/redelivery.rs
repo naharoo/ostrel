@@ -19,8 +19,8 @@ use prost::Message as _;
 use crate::support::{
     LEASE_TTL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, cluster_with, create_call,
     dispatches_of, on_a_manual_clock, outcome_of, recorded, retry_policy, retrying, summed, triple,
-    until_backing_off, until_the_responder_served, until_the_retry_timers_sleep,
-    with_tokens_out_of_reach_of_the_clock,
+    until_backing_off, until_call_watched, until_the_responder_served,
+    until_the_retry_timers_sleep, with_tokens_out_of_reach_of_the_clock,
 };
 
 const REAPER_CLAIMS: &str = "ostrel_reaper_claims_total";
@@ -42,6 +42,7 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
     let session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
     let mut standby = cluster.responder(0, "warehouse", 1)?;
     standby.until_ready(GRACE).await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     let killed = cluster.kill_responder(&mut lost, None, &session).await?;
     let call = call_id.to_string();
     cluster
@@ -98,6 +99,7 @@ async fn a_frame_the_relay_held_when_its_responder_was_killed_never_reaches_the_
     let session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
     let mut standby = cluster.responder(0, "warehouse", 1)?;
     standby.until_ready(GRACE).await?;
+    until_call_watched(&cluster, 0, handle.call_id()).await?;
     let call = handle.call_id().to_string().into_bytes();
     front.hold_from(move |chunk| chunk.windows(call.len()).any(|window| window == call));
     bounded(
@@ -147,6 +149,7 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
         .event("the first attempt starting", &started, GRACE)
         .await?;
 
+    until_call_watched(&cluster, 0, call_id).await?;
     let first_session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
     cluster
         .kill_responder(&mut first, None, &first_session)

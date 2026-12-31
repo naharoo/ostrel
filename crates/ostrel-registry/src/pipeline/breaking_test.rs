@@ -36,6 +36,20 @@ async fn an_op_with_a_live_registration_is_in_use() {
 }
 
 #[tokio::test]
+async fn an_op_is_never_found_not_in_use_when_the_listing_of_its_calls_fails() {
+    let backend = FakeBackend::new();
+    backend.add_call(&op(CANCEL), CallState::Running);
+    backend.fail_calls(1);
+
+    let refused = ops_in_use(&backend, &[op(CANCEL)]).await;
+
+    assert!(
+        matches!(refused, Err(BackendError::NotExecuted { .. })),
+        "a partial or empty answer would let a contract lose an op that is in use: {refused:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_op_with_a_non_terminal_call_in_any_state_is_in_use() {
     for state in [
         CallState::Admitted,

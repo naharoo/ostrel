@@ -31,8 +31,8 @@ use prost::Message as _;
 use crate::support::{
     FIRST_BACKOFF, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, accepted_call_id,
     cluster_with, create_call, dispatches_of, final_of, outcome_of, past_the_avoiding_of_the_retry,
-    recorded, retry_policy, retrying, triple, until_logged, until_the_responder_served,
-    until_the_retry_timers_sleep,
+    recorded, retry_policy, retrying, triple, until_call_watched, until_logged,
+    until_the_responder_served, until_the_retry_timers_sleep,
 };
 
 /// How far the first advance goes: half a minute under the least the first retry waits (half of the backoff,
@@ -107,6 +107,7 @@ async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_an
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     let dispatches_before = dispatches_of(&cluster, 1).await?;
     let responder = cluster.responder_on_the_manual_clock(1, "warehouse", 1)?;
     responder.until_ready(GRACE).await?;
@@ -165,6 +166,7 @@ async fn a_calls_failure_after_the_attempts_its_caller_allows_is_the_last_outcom
     let started = format!("started {order}");
     let mut call = raw_create(&cluster, &order, 2, LONGEST_CALL).await?;
     until_in(&cluster, call.call_id, WireState::Backoff).await?;
+    until_call_watched(&cluster, 0, call.call_id).await?;
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
 
     until_the_retry_timers_sleep(&cluster).await?;
@@ -268,6 +270,7 @@ async fn a_retry_in_a_group_of_two_responders_runs_on_the_responder_that_did_not
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
     until_the_retry_timers_sleep(&cluster).await?;
     cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
@@ -309,6 +312,7 @@ async fn a_retry_that_prefers_another_responder_runs_on_the_only_one_and_is_not_
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
 
     until_the_retry_timers_sleep(&cluster).await?;
@@ -354,6 +358,7 @@ async fn a_retry_is_dispatched_at_its_instant_plus_the_grace_though_the_reaper_w
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     let responder = cluster.responder_on_the_manual_clock(0, "warehouse", 1)?;
     responder.until_ready(GRACE).await?;
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
@@ -410,6 +415,7 @@ async fn a_retry_the_timer_dispatched_that_ended_before_a_claim_is_itself_dispat
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     let first_timer = cluster
         .until_every_instance_asleep(0, ostrel_core::armed_waits::RETRY_TIMER_KIND)
         .await?;
@@ -488,6 +494,7 @@ async fn a_retry_that_avoids_the_session_the_wake_reached_is_taken_by_the_idle_r
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     cluster.until_credits_advertised(Orders::CREATE, 2).await?;
     until_the_retry_timers_sleep(&cluster).await?;
     cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;

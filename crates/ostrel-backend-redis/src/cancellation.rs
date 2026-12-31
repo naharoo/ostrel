@@ -49,7 +49,7 @@ impl<'r> Cancelling<'r> {
     /// What the cancel names, the cancel's reason and requester, and the outcome a cancel brings.
     pub(crate) fn args(&self) -> ScriptArgs {
         let args = match &self.target {
-            Target::Call(call_id) => ScriptArgs::new().text("call").text(call_id),
+            Target::Call(call_id) => ScriptArgs::new().text("call").text(call_id).traced(call_id),
             Target::Record(name) => ScriptArgs::new().text("record").text(name),
         };
         args.text(self.reason.as_str())

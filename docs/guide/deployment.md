@@ -231,7 +231,7 @@ within about twenty seconds of its last reading.
 | Survives Backend restart | — | per your Redis durability (AOF/replica) | yes (a durable database) |
 | Use for | dev, tests, single-box installs | production | production, where Postgres already runs or Redis durability is not enough |
 
-All three adapters pass the same conformance suite, so semantics never differ — only durability and multi-node reach do ([§19](../spec/19-backend-abstraction.md)). A Postgres Backend wants one thing the Redis example does not show: a transaction pooler needs notifications switched off or a direct listen URL, and [the operations page](operations.md#postgres) says which. A minimal Postgres block, in place of the `redis:` one of the cluster config above:
+All three adapters pass the same conformance suite, so semantics never differ — only durability and multi-node reach do ([§19](../spec/19-backend-abstraction.md)). A Postgres Backend wants one thing the Redis example does not show: a pooler must be PgBouncer 1.21 or later in transaction mode with `max_prepared_statements` above zero, and then needs notifications switched off or a direct listen URL; [the operations page](operations.md#postgres) says which. A minimal Postgres block, in place of the `redis:` one of the cluster config above:
 
 ```yaml
 backend:

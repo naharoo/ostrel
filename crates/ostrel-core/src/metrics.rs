@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::hash::Hash;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use ostrel_auth::client::Throttled;
@@ -29,6 +29,7 @@ use prometheus_client::registry::Registry;
 
 use crate::auth_failures::AuthFailures;
 use crate::cluster_gauges::ClusterSeries;
+use crate::local_seats::{LocalSeats, SeatRefusals};
 use crate::observation::{AttemptEnded, CallFinished, Redelivered, Retried};
 use crate::open_count::OpenCount;
 
@@ -117,6 +118,41 @@ impl prometheus_client::collector::Collector for RefusalCounters {
                 .encode(family.encode_family(&AdmissionRefusalLabels {
                     reason: reason.label(),
                 })?)?;
+        }
+        Ok(())
+    }
+}
+
+/// The reasons the seats of the node refused a reservation, read from the seats when the endpoint is scraped, each
+/// shown from the start at zero and always in the same order.
+#[derive(Debug, Default)]
+struct SeatRefusalSeries {
+    seats: OnceLock<Arc<LocalSeats>>,
+}
+
+impl prometheus_client::collector::Collector for SeatRefusalSeries {
+    fn encode(
+        &self,
+        mut encoder: prometheus_client::encoding::DescriptorEncoder<'_>,
+    ) -> Result<(), fmt::Error> {
+        let refused = self
+            .seats
+            .get()
+            .map_or_else(SeatRefusals::default, |seats| seats.refusals());
+        let mut family = encoder.encode_descriptor(
+            "ostrel_dispatch_local_refusals",
+            "Reservations of a seat of this node for a dispatch that found none, by reason",
+            None,
+            prometheus_client::metrics::MetricType::Counter,
+        )?;
+        for (reason, count) in [
+            ("no_seat", refused.no_seat),
+            ("no_room", refused.no_room),
+            ("no_credit", refused.no_credit),
+        ] {
+            let counter = Counter::<u64>::default();
+            counter.inc_by(count);
+            counter.encode(family.encode_family(&AdmissionRefusalLabels { reason })?)?;
         }
         Ok(())
     }
@@ -598,6 +634,7 @@ pub struct Metrics {
     token_throttles: Family<TokenThrottleLabels, Counter>,
     unconfirmed_admissions: Counter,
     pacing: PacingSeries,
+    seat_refusals: Arc<SeatRefusalSeries>,
     cluster: ClusterSeries,
 }
 
@@ -629,6 +666,8 @@ impl Metrics {
         let token_throttles = token_throttle_counter(&mut registry);
         let unconfirmed_admissions = unconfirmed_admissions_counter(&mut registry);
         let pacing = PacingSeries::registered(&mut registry);
+        let seat_refusals = Arc::new(SeatRefusalSeries::default());
+        registry.register_collector(Box::new(Arc::clone(&seat_refusals)));
 
         registry.register(
             "ostrel_calls",
@@ -697,6 +736,7 @@ impl Metrics {
             token_throttles,
             unconfirmed_admissions,
             pacing,
+            seat_refusals,
             cluster: ClusterSeries::new(group_label),
             exemplars: false,
             listener_gauges: Mutex::default(),
@@ -735,6 +775,11 @@ impl Metrics {
         self.deprecated_calls
             .get_or_create(&OpLabels { op: op.to_string() })
             .inc();
+    }
+
+    /// The seats whose refusals `ostrel_dispatch_local_refusals_total` shows from now on; the first call counts.
+    pub fn counting_seat_refusals_of(&self, seats: Arc<LocalSeats>) {
+        let _first = self.seat_refusals.seats.set(seats);
     }
 
     /// A call of `op` was queued and claimed for a registration of this node in one step. Both dispatch series of

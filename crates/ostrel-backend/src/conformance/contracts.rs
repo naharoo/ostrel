@@ -11,7 +11,7 @@ use super::samples::{
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
     CallSelector, CancelRequest, Channel, ContractChange, ContractChanges, ContractDeletion, Event,
-    PutRevision, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
+    OpClosureRefusal, PutRevision, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
 };
 use crate::{Backend, BackendError};
 
@@ -44,6 +44,9 @@ async fn delete_unchecked<B: Backend>(
         ContractDeletion::Decided(put) => Ok(put),
         ContractDeletion::InUse { .. } => Err(ConformanceError::Setup {
             what: "a deletion that names no op was refused as in use",
+        }),
+        ContractDeletion::TooManyOps { .. } => Err(ConformanceError::Setup {
+            what: "a deletion that names no op was refused as naming too many",
         }),
     }
 }
@@ -770,6 +773,27 @@ enum Rival {
     Call,
 }
 
+/// Whether the call rival was refused for the closure of its op, which is an outcome of the race: the call was not
+/// written. Any other failure of the rival is the test's.
+fn refused_for_the_closure(
+    rival: Rival,
+    done: Result<(), BackendError>,
+) -> Result<bool, BackendError> {
+    match done {
+        Ok(()) => Ok(false),
+        Err(error)
+            if matches!(rival, Rival::Call)
+                && matches!(
+                    OpClosureRefusal::of(&error),
+                    Some(OpClosureRefusal::Closed { .. })
+                ) =>
+        {
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// A consistency check, not a proof that the deletion is atomic: the two run together and whichever order they took
 /// leaves one of two outcomes. That the check and the write are one step is structural (one script on Redis, one lock
 /// on memory) and F412 to F414 pin what the check sees.
@@ -812,10 +836,14 @@ pub async fn f421_a_deletion_and_a_use_that_run_together_leave_one_of_the_two_co
                 }
             }
         );
-        rival_done?;
+        let refused_while_closed = refused_for_the_closure(rival, rival_done)?;
 
         match deletion? {
             ContractDeletion::InUse { ops: named } => {
+                assert!(
+                    !refused_while_closed,
+                    "round {round} ({rival:?}): a call refused for the closure of its op was not written, so the deletion cannot have seen it"
+                );
                 assert_eq!(
                     named, ops,
                     "round {round} ({rival:?}): a deletion that saw the use names the op"
@@ -856,8 +884,15 @@ pub async fn f421_a_deletion_and_a_use_that_run_together_leave_one_of_the_two_co
                     backend.revisions(&orders).await?.is_empty(),
                     "round {round} ({rival:?}): a deletion that did not see the use deleted the contract whole, and the use came after it"
                 );
+                if refused_while_closed {
+                    assert_eq!(
+                        backend.call(&call.call_id).await?,
+                        None,
+                        "round {round} ({rival:?}): a call refused for the closure of its op was not written"
+                    );
+                }
             }
-            ContractDeletion::Decided(_) => {
+            ContractDeletion::Decided(_) | ContractDeletion::TooManyOps { .. } => {
                 return Err(ConformanceError::Setup {
                     what: "the deletion of a contract at its sequence is decided by a use that is neither written nor refused",
                 });

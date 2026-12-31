@@ -49,6 +49,12 @@ impl ClientAuthentication {
     }
 }
 
+/// How many tokens a node keeps. The conversion cannot fail on a supported target; `unwrap_or_default` is a
+/// formality that would yield a cache that keeps nothing.
+pub fn verified_cache_entries(config: &ClusterConfig) -> usize {
+    usize::try_from(config.auth.token_cache.capacity).unwrap_or_default()
+}
+
 /// Reads the signing keys and the client registry, which is what makes a node able to issue and validate
 /// access tokens. A cluster that configured no client auth gets none, and its Listeners accept no Client. Its
 /// token limits tell `throttled` of each request they refuse.
@@ -83,8 +89,13 @@ pub fn client_auth(
     )?;
     Ok(Some(ClientAuthentication {
         auth: Arc::new(
-            ClientAuth::new(registry, AccessTokens::new(settings, keys), federation)
-                .with_private_key_jwt(private_key_jwt),
+            ClientAuth::new(
+                registry,
+                AccessTokens::new(settings, keys)
+                    .with_verified_cache(verified_cache_entries(config)),
+                federation,
+            )
+            .with_private_key_jwt(private_key_jwt),
         ),
         limits: Arc::new(limits),
     }))

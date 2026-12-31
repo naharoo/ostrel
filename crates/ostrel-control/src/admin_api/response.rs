@@ -275,6 +275,9 @@ pub(super) fn write_problem(error: &WriteError) -> ProblemResponse {
             StatusCode::SERVICE_UNAVAILABLE,
             detail,
         ),
+        WriteError::Invalid(_) => {
+            ProblemResponse::new(BAD_REQUEST, "Bad request", StatusCode::BAD_REQUEST, detail)
+        }
         WriteError::Internal(_) => ProblemResponse::new(
             INTERNAL,
             "Internal error",

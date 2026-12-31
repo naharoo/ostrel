@@ -5,7 +5,7 @@
 
 ## Context
 
-The review of the remote rig found that three decisions of [M11](../milestones/M11.md) were recorded as kept when the code does something else, and that the in-process benchmarks wrote outside the key prefix the environment limits its users to. A departure written down as compliance is the one thing a record cannot carry.
+The review of the remote rig found that three decisions of [M11](https://github.com/naharoo/ostrel/blob/76bd2d6a4/docs/milestones/M11.md) were recorded as kept when the code does something else, and that the in-process benchmarks wrote outside the key prefix the environment limits its users to. A departure written down as compliance is the one thing a record cannot carry.
 
 ## Decision
 

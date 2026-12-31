@@ -89,9 +89,7 @@ impl<const SHARDS: u16> BackendFactory for ShardedRedisFactory<SHARDS> {
         let count = ShardCount::new(SHARDS)?;
         let mut running = self.running.lock().await;
         if running.is_empty() {
-            for _ in 0..SHARDS {
-                running.push(self.server.start().await?);
-            }
+            running.extend(self.server.start_many(SHARDS).await?);
         }
         let key_prefix = format!("conformance-{}:", uuid::Uuid::now_v7());
         let mut clocks = Vec::new();
@@ -169,6 +167,19 @@ impl<const SHARDS: u16> BackendFactory for ShardedRedisFactory<SHARDS> {
             backend
                 .shard(ShardIndex::new(shard))
                 .map(|held| held.faults().hold_limited_steps())
+                .ok_or_else(|| "the vehicle has no such shard".into()),
+        )
+    }
+
+    fn hold_contract_deletions_of(
+        &self,
+        backend: &Self::Backend,
+        shard: u16,
+    ) -> impl Future<Output = Result<Arc<Hold>, BoxError>> + Send {
+        std::future::ready(
+            backend
+                .shard(ShardIndex::new(shard))
+                .map(|held| held.faults().hold_contract_deletions())
                 .ok_or_else(|| "the vehicle has no such shard".into()),
         )
     }

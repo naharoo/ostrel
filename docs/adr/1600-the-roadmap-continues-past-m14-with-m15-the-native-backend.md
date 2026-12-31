@@ -1,6 +1,6 @@
 # 1600. The roadmap continues past M14 with M15, the native Backend
 
-- Status: Accepted. Amends [0040](0040-delivery-workflow.md) and [1500](1500-the-roadmap-continues-past-m13-with-m14-sharding-the-backend.md): `docs/milestones/` lives until M15 is delivered
+- Status: Accepted. Amends [0040](0040-delivery-workflow.md) and [1500](1500-the-roadmap-continues-past-m13-with-m14-sharding-the-backend.md): `docs/milestones/` lives until M15 is delivered; amended by [1580](1580-the-control-plane-of-the-native-backend-is-kept-in-a-control-store-in-postgres-and-not-in-an-object-store.md) where it keeps the control plane's durability in an object store
 - Date: 2026-12-27
 
 ## Context

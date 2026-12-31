@@ -1,5 +1,6 @@
 //! The scripted node and the runner of the protocol conformance scenarios every SDK is proven against.
 
+pub mod deprecation_warnings;
 pub mod driver;
 pub mod frames;
 pub mod grpc;

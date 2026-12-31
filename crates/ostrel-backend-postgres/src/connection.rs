@@ -83,7 +83,7 @@ impl CommandPool {
 
     /// How long a command may take on the client before it is called unanswered: twice the command timeout, so
     /// that a server that is alive cancels the statement itself first and its own error is the one reported.
-    fn silence_bound(&self) -> Duration {
+    pub(crate) fn silence_bound(&self) -> Duration {
         self.timeout.saturating_mul(2)
     }
 

@@ -2,7 +2,8 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::{FutureExt as _, StreamExt as _};
 use ostrel_backend::types::{
-    CallState, Channel, ClaimRequest, DispatchSpec, Event, StreamDirection, StreamRef, Target,
+    CallFilter, CallState, Channel, ClaimRequest, DispatchSpec, Event, Page, StreamDirection,
+    StreamRef, Target,
 };
 use std::time::Duration;
 
@@ -241,6 +242,13 @@ async fn a_call_of_any_backend_method_the_interference_holds_never_answers() {
     };
 
     assert_held!("now", |backend| backend.now());
+    assert_held!("calls", |backend| backend.calls_shown(
+        CallFilter::default(),
+        Page {
+            after: None,
+            limit: std::num::NonZeroU32::MIN,
+        }
+    ));
     assert_held!("layout_version", |backend| backend.layout_version());
     assert_held!("nodes", |backend| backend.nodes());
     assert_held!("node_leave", |backend| backend
@@ -1039,4 +1047,43 @@ async fn a_claim_whose_answer_is_paused_asks_after_the_backend_answered_and_answ
         ),
         "the answer is the refusal the Backend gave the claim, whole"
     );
+}
+
+#[tokio::test]
+async fn a_listing_for_display_reaches_the_backend_it_decorates_and_names_the_shard_that_did_not_answer()
+ {
+    use ostrel_backend::conformance::FaultyBackend;
+    use ostrel_backend::types::CallsShown;
+    use ostrel_backend::{ShardCount, ShardIndex, ShardedBackend, SlotMap};
+
+    let clock = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000_i64).expect("a time"),
+    ));
+    let shards = (0..2)
+        .map(|_| FaultyBackend::new(MemoryBackend::new(Arc::<ManualClock>::clone(&clock))))
+        .collect();
+    let sharded = ShardedBackend::new(SlotMap::new(ShardCount::new(2).unwrap()), shards).unwrap();
+    sharded
+        .shard(ShardIndex::new(1))
+        .unwrap()
+        .faults()
+        .make_unavailable(u32::MAX);
+    let backend = ChaosBackend::new(
+        Box::new(sharded),
+        Arc::new(Scripted::default()) as Arc<dyn Interference>,
+    );
+
+    let shown = backend
+        .calls_shown(
+            CallFilter::default(),
+            Page {
+                after: None,
+                limit: std::num::NonZeroU32::MIN,
+            },
+        )
+        .await
+        .expect("the listing for display answers");
+
+    assert!(matches!(shown, CallsShown::Partial { .. }), "{shown:?}");
+    assert_eq!(shown.unanswered(), [ShardIndex::new(1)]);
 }

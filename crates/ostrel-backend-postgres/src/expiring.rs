@@ -132,8 +132,9 @@ impl PostgresBackend {
 
     pub(crate) async fn sweep_calls(&self, batch: u32) -> Result<u64> {
         let function = "sweep_calls";
-        let replay_window = i64::try_from(CLAIM_REPLAY_WINDOW.as_micros())
-            .map_err(|_beyond| unexpected(function, "a replay window in range"))?;
+        let replay_window =
+            i64::try_from((CLAIM_REPLAY_WINDOW + self.pool.silence_bound()).as_micros())
+                .map_err(|_beyond| unexpected(function, "a replay window in range"))?;
         let rows = self
             .mutate(
                 function,
@@ -151,7 +152,16 @@ impl PostgresBackend {
     }
 
     pub(crate) async fn sweep_dedup(&self, batch: u32) -> Result<u64> {
-        self.sweep_batch("sweep_dedup", batch).await
+        let function = "sweep_dedup";
+        let margin = i64::try_from(self.pool.silence_bound().as_micros())
+            .map_err(|_beyond| unexpected(function, "a margin in range"))?;
+        let rows = self
+            .mutate(
+                function,
+                &[(&i64::from(batch), Type::INT8), (&margin, Type::INT8)],
+            )
+            .await?;
+        within(column(only_row(&rows, function)?, 0)?, function)
     }
 
     pub(crate) async fn sweep_quotas(&self, batch: u32) -> Result<u64> {

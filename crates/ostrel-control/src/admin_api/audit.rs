@@ -205,10 +205,13 @@ pub(super) fn record_bulk_cancelled(log: &AuditLog, actor: &Actor, done: &BulkDo
     details.push(("reason", done.reason.to_owned()));
     let outcome = match done.stopped_by {
         Some(WriteError::Unconfirmed(_)) => AuditOutcome::Unconfirmed,
-        Some(WriteError::Unavailable(_) | WriteError::Internal(_)) if done.cancelled == 0 => {
+        Some(WriteError::Unavailable(_) | WriteError::Invalid(_) | WriteError::Internal(_))
+            if done.cancelled == 0 =>
+        {
             AuditOutcome::Denied
         }
-        Some(WriteError::Unavailable(_) | WriteError::Internal(_)) | None => AuditOutcome::Accepted,
+        Some(WriteError::Unavailable(_) | WriteError::Invalid(_) | WriteError::Internal(_))
+        | None => AuditOutcome::Accepted,
     };
     record_named(
         log,
@@ -374,7 +377,9 @@ pub(super) fn record_failed_write(
 ) {
     let outcome = match error {
         WriteError::Unconfirmed(_) => AuditOutcome::Unconfirmed,
-        WriteError::Unavailable(_) | WriteError::Internal(_) => AuditOutcome::Denied,
+        WriteError::Unavailable(_) | WriteError::Invalid(_) | WriteError::Internal(_) => {
+            AuditOutcome::Denied
+        }
     };
     record(log, action, outcome, actor, target, &error.to_string());
 }

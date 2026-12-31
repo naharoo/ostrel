@@ -256,6 +256,55 @@ pub(crate) async fn accepted(client: &Client, call: Call) -> Result<CallHandle, 
     }
 }
 
+/// Answers once the watch of `call_id` held for the one caller that waits on it is open on `node`. A watch the
+/// Backend has not subscribed by the time the node's manual clock passes its bound polls instead, and a poll on a
+/// clock nobody moves again never comes: a scenario that moves the clock and then reads the end of a call waits
+/// for the watch of that call first.
+pub(crate) async fn until_call_watched(
+    cluster: &Cluster,
+    node: usize,
+    call_id: CallId,
+) -> Result<(), Box<dyn Error>> {
+    until_call_watched_by(cluster, node, call_id, 1).await
+}
+
+/// The id of the one call the Backend holds a record of, for a scenario whose SDK caller never shows it.
+pub(crate) async fn the_only_call(cluster: &Cluster) -> Result<CallId, Box<dyn Error>> {
+    let mut ids: Vec<CallId> = cluster
+        .redis
+        .call_record_keys()
+        .await?
+        .iter()
+        .filter_map(|key| key.rsplit_once("call:"))
+        .filter_map(|(_, id)| id.parse().ok())
+        .collect();
+    ids.dedup();
+    match ids.as_slice() {
+        [only] => Ok(*only),
+        other => Err(format!("the Backend holds {other:?} as calls, not one").into()),
+    }
+}
+
+/// [`until_call_watched`] for a call that `parties` wait on at `node`, each with a watch of its own.
+pub(crate) async fn until_call_watched_by(
+    cluster: &Cluster,
+    node: usize,
+    call_id: CallId,
+    parties: usize,
+) -> Result<(), Box<dyn Error>> {
+    cluster
+        .until_exactly_instances_live(
+            node,
+            &ostrel_core::armed_waits::instance_label(
+                ostrel_core::armed_waits::CALL_WATCH_LABEL,
+                &call_id,
+            ),
+            parties,
+        )
+        .await?;
+    Ok(())
+}
+
 /// The dispatches `node` has asked its Backend for so far, which a scenario reads before it starts the responder
 /// whose registration wakes the calls waiting for it, to read after the wake that the wake asked for none.
 pub(crate) async fn dispatches_of(cluster: &Cluster, node: usize) -> Result<f64, Box<dyn Error>> {

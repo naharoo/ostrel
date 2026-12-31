@@ -466,7 +466,7 @@ impl Redis {
         self.command(&["SET", key, "held"]).await
     }
 
-    /// The keys that match `pattern`, sorted.
+    /// The keys that match `pattern`, sorted, each once.
     pub async fn keys(&self, pattern: &str) -> Result<Vec<String>, RedisUnavailable> {
         let mut scanned = self
             .container
@@ -483,6 +483,8 @@ impl Redis {
             .map(str::to_owned)
             .collect();
         keys.sort();
+        // SCAN returns each key at least once, not exactly once: rehashing after a shrink repeats keys.
+        keys.dedup();
         Ok(keys)
     }
 

@@ -24,7 +24,7 @@ use crate::quotas::{
 };
 use crate::support::{
     LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, create_call, failed,
-    past_the_avoiding_of_the_retry, retry_policy, retrying, until_backing_off,
+    past_the_avoiding_of_the_retry, retry_policy, retrying, until_backing_off, until_call_watched,
     until_the_retry_timers_sleep,
 };
 
@@ -203,6 +203,7 @@ pub(crate) async fn run_the_known_workload(
     let failing = Behaviour::PanicOnFirstAttempt("boom".to_owned()).order_id("failing");
     let retried = accepted(first, create_call(&failing, LONGEST_CALL)?).await?;
     until_backing_off(cluster, retried.call_id()).await?;
+    until_call_watched(cluster, 0, retried.call_id()).await?;
     until_the_retry_timers_sleep(cluster).await?;
     cluster
         .advance_clock_renewing(PAST_THE_FIRST_BACKOFF, Orders::CREATE, 1)
@@ -220,6 +221,7 @@ pub(crate) async fn run_the_known_workload(
     let session = cluster.session_serving(Orders::CREATE, GROUP).await?;
     let mut standby = cluster.responder(0, GROUP, 1)?;
     standby.until_ready(GRACE).await?;
+    until_call_watched(cluster, 0, redelivered.call_id()).await?;
     let killed = cluster.kill_responder(responder, None, &session).await?;
     let call = redelivered.call_id().to_string();
     cluster

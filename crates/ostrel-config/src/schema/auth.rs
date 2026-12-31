@@ -18,6 +18,7 @@ pub struct AuthConfig {
     pub control: Option<ControlAuthConfig>,
     pub authz: AuthzDefaults,
     pub cel: CelLimitsConfig,
+    pub token_cache: TokenCacheConfig,
 }
 
 /// `auth.authz`: rules for ops whose contract defines none.
@@ -69,6 +70,20 @@ impl Default for CelLimitsConfig {
             max_cost: 100_000,
             eval_timeout: ConfigDuration::from_millis(10),
         }
+    }
+}
+
+/// `auth.token_cache`: the tokens whose signature a node verified and does not verify again.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TokenCacheConfig {
+    /// How many tokens are kept, each no longer than its `exp`; zero verifies every token on every request.
+    pub capacity: u32,
+}
+
+impl Default for TokenCacheConfig {
+    fn default() -> Self {
+        Self { capacity: 1024 }
     }
 }
 

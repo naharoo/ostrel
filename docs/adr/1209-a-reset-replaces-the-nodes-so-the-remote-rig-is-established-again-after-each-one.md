@@ -5,7 +5,7 @@
 
 ## Context
 
-Decision 37 of [M11](../milestones/M11.md) resets the Backend by taking the service to zero tasks, unlinking the keys, migrating and taking it back to three. The tasks that come back are new processes at new addresses (decision 12 finds them by a Cloud Map name). The first build of the remote rig resolved the name once, did the version check, took the control token and connected one caller per node before the first reset, and so after it polled addresses that no longer answered, held clients of processes that no longer existed, and measured nodes decision 36 had never checked. The review of that build found it ([ADR 1203](1203-the-reset-command-runs-once-before-each-benchmark-and-a-node-that-is-not-ready-after-it-is-named.md) amended).
+Decision 37 of [M11](https://github.com/naharoo/ostrel/blob/76bd2d6a4/docs/milestones/M11.md) resets the Backend by taking the service to zero tasks, unlinking the keys, migrating and taking it back to three. The tasks that come back are new processes at new addresses (decision 12 finds them by a Cloud Map name). The first build of the remote rig resolved the name once, did the version check, took the control token and connected one caller per node before the first reset, and so after it polled addresses that no longer answered, held clients of processes that no longer existed, and measured nodes decision 36 had never checked. The review of that build found it ([ADR 1203](1203-the-reset-command-runs-once-before-each-benchmark-and-a-node-that-is-not-ready-after-it-is-named.md) amended).
 
 ## Decision
 

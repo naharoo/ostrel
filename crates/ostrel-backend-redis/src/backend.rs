@@ -8,7 +8,7 @@ use ostrel_backend::Clock;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClosureOwner, ClusterCounts, Completion,
     ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
     Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
     Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
@@ -56,6 +56,8 @@ use crate::resolution::Resolving;
 use crate::sampler::{Acquiring, release_args};
 use crate::scripts::{ScriptArgs, ScriptName, Scripts};
 use crate::settings::RedisSettings;
+#[cfg(feature = "step-log")]
+use crate::settings::RedisTarget;
 use crate::stored_result::{stored_branch_results, stored_result};
 use crate::streams;
 use crate::sweeping::Sweeping;
@@ -80,9 +82,30 @@ pub struct RedisBackend {
     keys: Keys,
     time: NonDecreasing,
     retention: Retention,
+    #[cfg(feature = "step-log")]
+    shard_label: String,
 }
 
 impl RedisBackend {
+    /// Deletes the contract as the port does; with an `owner`, only if the ops are closed for it within its lease,
+    /// checked in the step that writes.
+    pub(crate) async fn delete_contract_under(
+        &self,
+        owner: Option<&ClosureOwner>,
+        package: &ContractPackage,
+        expect_seq: Seq,
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
+        let channel = self.keys.channel(&Channel::Contracts);
+        let reply = self
+            .run(
+                ScriptName::DeleteContract,
+                &delete_contract_args(package, expect_seq, &channel, owner, ops),
+            )
+            .await?;
+        deletion_outcome(package, reply)
+    }
+
     /// Connects, refuses a Redis that evicts keys, and loads every script.
     ///
     /// Logs a warning when the eviction policy cannot be read, as on managed Redis that forbids `CONFIG`.
@@ -104,6 +127,11 @@ impl RedisBackend {
         settings: RedisSettings,
         time: TimeSource,
     ) -> Result<Self, ConnectError> {
+        #[cfg(feature = "step-log")]
+        let shard_label = match &settings.target {
+            RedisTarget::Standalone(info) => info.addr().to_string(),
+            RedisTarget::Sentinel { master_name, .. } => master_name.clone(),
+        };
         let pool = CommandPool::open(
             settings.target,
             settings.pool_size,
@@ -127,6 +155,8 @@ impl RedisBackend {
             keys,
             time: NonDecreasing::default(),
             retention: settings.retention,
+            #[cfg(feature = "step-log")]
+            shard_label,
         })
     }
 
@@ -169,11 +199,26 @@ impl RedisBackend {
         keys: &[String],
         args: &ScriptArgs,
     ) -> Result<T> {
+        #[cfg(feature = "step-log")]
+        let (began, asked) = (crate::step_log::now(), std::time::Instant::now());
         let mut connection = self.pool.connection().await?;
-        self.scripts
+        #[cfg(feature = "step-log")]
+        let (waited, ran_from) = (asked.elapsed(), std::time::Instant::now());
+        let outcome = self
+            .scripts
             .run(&mut connection, name, keys, args)
             .await
-            .map_err(command_failed)
+            .map_err(command_failed);
+        #[cfg(feature = "step-log")]
+        crate::step_log::record(
+            &self.shard_label,
+            name.as_str(),
+            began,
+            waited,
+            ran_from.elapsed(),
+            args.step_ids(),
+        );
+        outcome
     }
 
     /// Runs a script that names its keys itself and replies with a value its caller decodes.
@@ -244,14 +289,8 @@ impl Backend for RedisBackend {
         expect_seq: Seq,
         ops: &BTreeSet<OpId>,
     ) -> Result<ContractDeletion> {
-        let channel = self.keys.channel(&Channel::Contracts);
-        let reply = self
-            .run(
-                ScriptName::DeleteContract,
-                &delete_contract_args(package, expect_seq, &channel, ops),
-            )
-            .await?;
-        deletion_outcome(package, reply)
+        self.delete_contract_under(None, package, expect_seq, ops)
+            .await
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
@@ -360,7 +399,10 @@ impl Backend for RedisBackend {
 
     async fn admit(&self, c: NewCall) -> Result<Admission> {
         let admitting = Admitting::new(&c)?;
-        admitting.outcome(self.run(ScriptName::Admit, &admitting.args()).await?)
+        admitting.outcome(
+            self.run(ScriptName::Admit, &admitting.args().traced(&c.call_id))
+                .await?,
+        )
     }
 
     async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
@@ -371,7 +413,10 @@ impl Backend for RedisBackend {
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
         let dispatching = Dispatching::new(*call, &d)?;
-        dispatching.transition(self.run(ScriptName::Dispatch, &dispatching.args()).await?)
+        dispatching.transition(
+            self.run(ScriptName::Dispatch, &dispatching.args().traced(call))
+                .await?,
+        )
     }
 
     async fn dispatch_and_claim(
@@ -381,17 +426,29 @@ impl Backend for RedisBackend {
         claim: LocalClaim,
     ) -> Result<DispatchedClaim> {
         let step = DispatchClaiming::new(*call, &d, &claim)?;
-        step.outcome(self.run(ScriptName::DispatchAndClaim, &step.args()).await?)
+        step.outcome(
+            self.run(
+                ScriptName::DispatchAndClaim,
+                &step.args().traced(call).traced(&claim.claim_id),
+            )
+            .await?,
+        )
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         let claiming = Claiming::new(&c)?;
-        claiming.claimed(self.run(ScriptName::Claim, &claiming.args()).await?)
+        claiming.claimed(
+            self.run(ScriptName::Claim, &claiming.args().traced(&c.claim_id))
+                .await?,
+        )
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
         let completing = Completing::new(a, &r, &next)?;
-        completing.completion(self.run(ScriptName::Complete, &completing.args()).await?)
+        completing.completion(
+            self.run(ScriptName::Complete, &completing.args().traced(&a.call_id))
+                .await?,
+        )
     }
 
     async fn resolve(&self, r: Resolve) -> Result<Transition> {
@@ -411,7 +468,7 @@ impl Backend for RedisBackend {
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
         stored_call(
-            self.run(ScriptName::Call, &ScriptArgs::new().text(id))
+            self.run(ScriptName::Call, &ScriptArgs::new().text(id).traced(id))
                 .await?,
         )
     }
@@ -419,8 +476,11 @@ impl Backend for RedisBackend {
     async fn call_status(&self, id: &CallId) -> Result<Option<CallStatus>> {
         let read = stored_status(
             id,
-            self.run(ScriptName::CallStatus, &ScriptArgs::new().text(id))
-                .await?,
+            self.run(
+                ScriptName::CallStatus,
+                &ScriptArgs::new().text(id).traced(id),
+            )
+            .await?,
         )?;
         match read {
             StatusRead::Absent => Ok(None),
@@ -439,7 +499,7 @@ impl Backend for RedisBackend {
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
         stored_result(
             id,
-            self.run(ScriptName::Result, &ScriptArgs::new().text(id))
+            self.run(ScriptName::Result, &ScriptArgs::new().text(id).traced(id))
                 .await?,
         )
     }
@@ -501,13 +561,16 @@ impl Backend for RedisBackend {
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
         let claim = ExpiryClaim::new(kind, batch, claim_ttl, &claim_id)?;
-        claim.claimed(self.run(ScriptName::ClaimExpired, &claim.args()).await?)
+        claim.claimed(
+            self.run(ScriptName::ClaimExpired, &claim.args().traced(&claim_id))
+                .await?,
+        )
     }
 
     async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
         let release = ExpiryRelease::new(kind, claim_id);
         released(
-            self.run(ScriptName::ReleaseExpired, &release.args())
+            self.run(ScriptName::ReleaseExpired, &release.args().traced(claim_id))
                 .await?,
         )
     }
@@ -521,7 +584,10 @@ impl Backend for RedisBackend {
         let Some(ack) = ExpiryAck::new(kind, claim_id, ids) else {
             return Ok(());
         };
-        acknowledged(self.run(ScriptName::AckExpired, &ack.args()).await?)
+        acknowledged(
+            self.run(ScriptName::AckExpired, &ack.args().traced(claim_id))
+                .await?,
+        )
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {

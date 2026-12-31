@@ -18,7 +18,7 @@ use crate::broadcast::{
     CALL_TIMEOUT_ON_THE_CLOCK, Responders, branch_record, branches_of, cluster_of_groups_with,
     on_a_manual_clock, raw_notice, seen, sorted, until_started,
 };
-use crate::support::{Test, broadcast_final_of, recorded, triple};
+use crate::support::{Test, broadcast_final_of, recorded, triple, until_call_watched};
 
 const PAST_THE_DEADLINE: Duration = Duration::from_secs(1);
 
@@ -88,6 +88,7 @@ async fn an_all_broadcast_with_a_group_dead_ends_incomplete_at_its_deadline_with
         until_branch_completed(&cluster, call.call_id, group).await?;
     }
 
+    until_call_watched(&cluster, 0, call.call_id).await?;
     cluster
         .advance_clock_once_reapers_sleep(
             ExpiryKind::CallDeadline,
@@ -155,6 +156,7 @@ async fn a_first_ok_broadcast_with_a_group_dead_and_no_branch_ok_ends_incomplete
     responders[0].release("east-held").await?;
     until_branch_completed(&cluster, call.call_id, "east").await?;
 
+    until_call_watched(&cluster, 0, call.call_id).await?;
     cluster
         .advance_clock_once_reapers_sleep(
             ExpiryKind::CallDeadline,
@@ -232,6 +234,7 @@ async fn a_quorum_broadcast_one_answer_short_with_a_group_dead_ends_incomplete_a
     .await?;
     until_branch_completed(&cluster, call.call_id, "east").await?;
 
+    until_call_watched(&cluster, 0, call.call_id).await?;
     cluster
         .advance_clock_once_reapers_sleep(
             ExpiryKind::CallDeadline,

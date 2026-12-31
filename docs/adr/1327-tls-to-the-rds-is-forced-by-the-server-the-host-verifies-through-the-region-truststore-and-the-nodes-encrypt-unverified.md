@@ -5,7 +5,7 @@
 
 ## Context
 
-Decision 32 of [M12](../milestones/M12.md) says TLS is forced (`rds.force_ssl`). RDS serves a certificate signed by
+Decision 32 of [M12](https://github.com/naharoo/ostrel/blob/b6fb74620/docs/milestones/M12.md) says TLS is forced (`rds.force_ssl`). RDS serves a certificate signed by
 Amazon's RDS CA, which no public root program carries: a client that verifies against its system roots refuses it.
 ElastiCache never had this problem, because its certificates chain to a publicly trusted Amazon CA. The adapter asks
 for TLS by the URL's `sslmode` or the `tls` section, and verifies against the native roots unless a `ca_file` is given

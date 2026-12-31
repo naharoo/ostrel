@@ -24,8 +24,15 @@ mod notifications_wiring_test;
 pub mod ops_port;
 mod payload_seal;
 pub mod readiness;
+mod seats;
+#[cfg(test)]
+mod seats_test;
 pub mod serving;
+pub mod shard_metered;
 pub mod shard_view;
+#[cfg(test)]
+#[path = "sharded_dispatch_test.rs"]
+mod sharded_dispatch_test;
 mod start;
 mod startup;
 pub mod tls;
@@ -292,7 +299,12 @@ async fn starting(
     unless_asked_to_stop!(checkpoints, StartStep::Backend);
 
     let opened = start
-        .open_backend(&config.backend, node_started::retention(&config), secrets)
+        .open_backend(
+            &config.backend,
+            node_started::retention(&config),
+            secrets,
+            &metrics,
+        )
         .await?;
     let opened_shards = opened.shards;
     let unmeasured: &'static dyn Backend = Box::leak(decorate(opened.backend));
@@ -570,7 +582,7 @@ async fn starting(
 
     if let (Some(client), Some(caller_auth)) = (client.as_ref(), caller_auth) {
         let waiters: &'static Waiters = Box::leak(Box::new(Waiters::new(WAITER_CAP)));
-        let seats = LocalSeats::new();
+        let seats = seats::counted_in(&metrics);
         let claim_lease = config.responders.lease_ttl.as_duration();
         let pacing = AdmissionPacing::new(
             config.node.admission_queue_bound,

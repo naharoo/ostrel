@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use ostrel_gateway_proto::identifiers::CallId;
 
@@ -31,11 +32,11 @@ pub trait BackendFactory: Sync {
         true
     }
 
-    /// The catalogue tests, by their test names, this factory does not run yet: each is a known gap with a cause
-    /// the factory's owner has recorded, and leaves the list when the cause is gone. A test that is listed counts
-    /// as run in the suite's totals, so the list stays short and is read in review.
-    fn deferred(&self) -> &'static [&'static str] {
-        &[]
+    /// How long past its time to live the Backends this makes keep a Dedup Record or an admit answer from a sweep.
+    /// The sweeps of dedup are read past the window and this, which must stay within the ceiling the catalogue
+    /// allows.
+    fn dedup_sweep_margin(&self) -> Duration {
+        Duration::ZERO
     }
 
     /// A new Backend like [`Self::create`]'s whose layout was never set up, for the one test that sets it up
@@ -132,6 +133,19 @@ pub trait BackendFactory: Sync {
     ) -> impl Future<Output = Result<Arc<Hold>, BoxError>> + Send {
         let _ = (backend, shard);
         std::future::ready(Err("this factory cannot hold the steps of a shard".into()))
+    }
+
+    /// Closes a gate in front of every later `delete_contract` of `shard` of `backend`: each waits there until the
+    /// returned [`Hold`] is released.
+    fn hold_contract_deletions_of(
+        &self,
+        backend: &Self::Backend,
+        shard: u16,
+    ) -> impl Future<Output = Result<Arc<Hold>, BoxError>> + Send {
+        let _ = (backend, shard);
+        std::future::ready(Err(
+            "this factory cannot hold the deletions of a shard".into()
+        ))
     }
 
     /// Sets the clock of `shard` of `backend` `micros` ahead of the clock the tests move, or behind it when

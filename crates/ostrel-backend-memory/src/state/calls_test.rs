@@ -486,6 +486,28 @@ fn a_call_is_in_flight_by_its_op_from_admission_until_it_is_terminal_or_expired(
 }
 
 #[test]
+fn a_call_of_the_op_that_has_not_ended_is_found_by_the_look_for_a_live_call_and_nothing_else_is() {
+    let mut calls = CallsState::default();
+    let ended = admitted(&mut calls, ts(500));
+    calls.complete_at_deadline(&ended.call_id, ts(500));
+    let other = new_call(&op("acme.orders.v1.Orders/Ship"), ts(500));
+    admit_in(&mut calls, other, ts(0)).unwrap();
+
+    assert_eq!(
+        calls.look_for_live_call(&create(), ts(500)),
+        LiveCallLook::Clear,
+        "the only call of the op ended, and a call of another op is no call of this one"
+    );
+
+    admitted(&mut calls, ts(500));
+
+    assert_eq!(
+        calls.look_for_live_call(&create(), ts(500)),
+        LiveCallLook::Found
+    );
+}
+
+#[test]
 fn the_deadline_completes_an_admitted_call_after_no_attempt() {
     let mut calls = CallsState::default();
     let call = admitted(&mut calls, ts(500));

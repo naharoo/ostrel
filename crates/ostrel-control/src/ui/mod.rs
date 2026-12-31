@@ -473,12 +473,18 @@ mod login_test;
 #[cfg(test)]
 mod pages_test;
 #[cfg(test)]
+mod partial_calls_test;
+#[cfg(test)]
 mod review_test;
 #[cfg(test)]
 mod routes_test;
 #[cfg(test)]
 mod session_test;
 #[cfg(test)]
+mod shards_test;
+#[cfg(test)]
 mod templates_test;
 #[cfg(test)]
 mod tokens_test;
+#[cfg(test)]
+mod unread_test;

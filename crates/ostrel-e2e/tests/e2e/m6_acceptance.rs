@@ -34,8 +34,8 @@ use crate::otlp_trace::{
 use crate::support::{
     BILLING_PACKAGE, LONG_CALL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, cluster_with,
     create_call, failed, invoice_of, issue_call, on_a_manual_clock, options, outcome_of,
-    retry_policy, retrying, triple, until_backing_off, until_the_retry_timers_sleep,
-    with_contracts,
+    retry_policy, retrying, triple, until_backing_off, until_call_watched,
+    until_the_retry_timers_sleep, with_contracts,
 };
 use crate::user_support::{user_auth_lines, user_token};
 use ostrel_contract_fixtures::billing_contract::DESCRIPTOR_SET;
@@ -742,6 +742,7 @@ async fn one_call_through_3_nodes_exports_a_single_trace_over_otlp_with_the_call
     until_backing_off(&cluster, call_id).await?;
     first_responder.stop().await?;
     let second_responder = Responding::start(&cluster.client(2).await?, "warehouse").await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     until_the_retry_timers_sleep(&cluster).await?;
     cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;

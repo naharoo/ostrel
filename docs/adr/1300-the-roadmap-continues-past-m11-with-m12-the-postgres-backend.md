@@ -1,6 +1,6 @@
 # 1300. The roadmap continues past M11 with M12, the Postgres Backend
 
-- Status: Accepted. Amends [0001](0001-product-scope.md): the Backends in scope are in-memory, Redis and Postgres. Amends [1200](1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md): `docs/milestones/` lives until M12 is delivered
+- Status: Accepted. Amends [0001](0001-product-scope.md): the Backends in scope are in-memory, Redis and Postgres. Amends [1200](1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md): `docs/milestones/` lives until M12 is delivered. Amended by [1578](1578-the-postgres-backend-prepares-each-function-once-per-session-and-the-pooler-must-be-pgbouncer-1-21-or-later-with-prepared-statement-tracking.md): the adapter keeps no session state apart from one prepared statement for each function
 - Date: 2026-12-23
 
 ## Context
@@ -20,14 +20,14 @@ The roadmap continues past M11 with **M12, "Postgres Backend"**, decided by the 
 
 - full conformance parity: every test of the catalogue, no subset, run in six variants (plain on two Postgres majors, TLS, a least-privilege role, and two through PgBouncer);
 - local benchmarks of it beside memory and Redis;
-- an optional RDS for PostgreSQL in the bench environment of [M11](../milestones/M11.md);
+- an optional RDS for PostgreSQL in the bench environment of [M11](https://github.com/naharoo/ostrel/blob/76bd2d6a4/docs/milestones/M11.md);
 - one branch (`wp/m12`) and one pull request for the whole milestone.
 
-[`docs/milestones/M12.md`](../milestones/M12.md) is the plan, with every decision taken in the planning session. [§21a](../spec/21a-backend-postgres.md) is the Backend's normative section and [Appendix G](../spec/g-postgres-schema.md) its schema. §31 carries M12's scope and acceptance. M12's implementation ADRs start at 1301.
+[`docs/milestones/M12.md`](https://github.com/naharoo/ostrel/blob/b6fb74620/docs/milestones/M12.md) is the plan, with every decision taken in the planning session. [§21a](../spec/21a-backend-postgres.md) is the Backend's normative section and [Appendix G](../spec/g-postgres-schema.md) its schema. §31 carries M12's scope and acceptance. M12's implementation ADRs start at 1301.
 
-**This amends [0001](0001-product-scope.md) L4.** "Backends in scope now: in-memory and Redis only" becomes: in-memory, Redis and Postgres. NATS stays out of scope. [`docs/milestones/`](../milestones/README.md) is deleted when the roadmap is delivered, as [0040](0040-delivery-workflow.md) says, and **the roadmap now ends with M12**, where [1200](1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md) ended it with M11.
+**This amends [0001](0001-product-scope.md) L4.** "Backends in scope now: in-memory and Redis only" becomes: in-memory, Redis and Postgres. NATS stays out of scope. [`docs/milestones/`](https://github.com/naharoo/ostrel/blob/012eb0985/docs/milestones/README.md) is deleted when the roadmap is delivered, as [0040](0040-delivery-workflow.md) says, and **the roadmap now ends with M12**, where [1200](1200-the-roadmap-continues-past-m10-with-m11-the-milestone-that-measures-ostrel-on-aws.md) ended it with M11.
 
-The headline design choices, each with its reason. The tables of [M12.md](../milestones/M12.md) hold the rest.
+The headline design choices, each with its reason. The tables of [M12.md](https://github.com/naharoo/ostrel/blob/b6fb74620/docs/milestones/M12.md) hold the rest.
 
 - **One PL/pgSQL function per mutating trait method**, installed by `migrate`, called in one round trip, with `pg_notify` inside it. This is the Postgres counterpart of a Redis Lua script: the transition is atomic with its notification, and a notice is delivered at commit in commit order. A client-side transaction of several statements would pay a round trip for each and would hold row locks across the network.
 - **READ COMMITTED with a written lock order, and `FOR UPDATE SKIP LOCKED` for queues.** A stronger isolation level would turn every conflict into a serialization failure that nodes then retry; a written order of locks (call row first) lets concurrent transitions wait for each other instead. A queue is read with `SKIP LOCKED`, so competing claimers pass over what another holds. A rollback by a serialization failure or a deadlock, which leaves nothing written, is `BackendError::NotExecuted`. The order itself is recorded by the ADR of the dispatch and claim stage.
@@ -41,7 +41,7 @@ The headline design choices, each with its reason. The tables of [M12.md](../mil
 
 Operators who run Postgres get a durable Backend with the semantics of the other two, proved by the same suite. The Backend port is exercised by a third, very different implementation, which is the reason the suite exists.
 
-Costs follow. The conformance suite runs six more times, which CI splits into shards of its own so that the existing gate does not grow ([M12.md](../milestones/M12.md), the testing decisions). A Postgres Backend holds its logic in SQL, which no Rust compiler checks; the suite is the only guard. `native_expiry` is false on Postgres, which has no TTL, so the sweepers do all the cleanup. Polling-only operation is slower to notice a change than notifications are, at a poll cost the operations guide states.
+Costs follow. The conformance suite runs six more times, which CI splits into shards of its own so that the existing gate does not grow ([M12.md](https://github.com/naharoo/ostrel/blob/b6fb74620/docs/milestones/M12.md), the testing decisions). A Postgres Backend holds its logic in SQL, which no Rust compiler checks; the suite is the only guard. `native_expiry` is false on Postgres, which has no TTL, so the sweepers do all the cleanup. Polling-only operation is slower to notice a change than notifications are, at a poll cost the operations guide states.
 
 A release of M12 needs nothing special of the repository: the pull request does not bump the version, and the maintainer runs `just release 0.3.0` after the merge.
 

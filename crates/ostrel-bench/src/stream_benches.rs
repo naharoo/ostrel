@@ -30,6 +30,10 @@ const SLOW_PACE: Duration = Duration::from_millis(5);
 /// The calls and the round trips each row of `slow-backend` times.
 const BEHIND_SAMPLES: usize = 50;
 
+/// The round trips one channel carries before the next opens: a channel call ends at the deadline of its op, which
+/// the trips of a slow Backend (about 0.65 s each at 5 ms on Postgres) would outlast if one channel carried them all.
+const MAX_TRIPS_PER_CHANNEL: usize = 10;
+
 /// The streams that are saturated beside the calls of a row: one, and as many as hold the slots of a Session and
 /// leave frames parked behind them.
 const SATURATED_STREAMS: [usize; 2] = [1, 8];
@@ -278,21 +282,34 @@ async fn unary_calls(client: &Client, label: &str) -> Result<Vec<Duration>, Benc
     Ok(took)
 }
 
+fn trips_per_channel() -> Vec<usize> {
+    let mut left = BEHIND_SAMPLES;
+    let mut per_channel = Vec::new();
+    while left > 0 {
+        let trips = left.min(MAX_TRIPS_PER_CHANNEL);
+        per_channel.push(trips);
+        left -= trips;
+    }
+    per_channel
+}
+
 async fn round_trips(client: &Client) -> Result<Vec<Duration>, BenchError> {
     let feed = FeedClient::new(client);
-    let (mut tx, mut answers) = feed.chat().open().await?;
     let mut trips = Vec::with_capacity(BEHIND_SAMPLES);
-    for _trip in 0..BEHIND_SAMPLES {
-        let began = Instant::now();
-        tx.send(event("one")).await?;
-        next(&mut answers)
-            .await
-            .ok_or("the channel ended before it answered")??;
-        trips.push(began.elapsed());
-    }
-    tx.close()?;
-    while let Some(answer) = next(&mut answers).await {
-        answer?;
+    for on_this_channel in trips_per_channel() {
+        let (mut tx, mut answers) = feed.chat().open().await?;
+        for _trip in 0..on_this_channel {
+            let began = Instant::now();
+            tx.send(event("one")).await?;
+            next(&mut answers)
+                .await
+                .ok_or("the channel ended before it answered")??;
+            trips.push(began.elapsed());
+        }
+        tx.close()?;
+        while let Some(answer) = next(&mut answers).await {
+            answer?;
+        }
     }
     Ok(trips)
 }

@@ -3,6 +3,9 @@
 
 use std::fmt;
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use ostrel_config::TokenIssuer;
@@ -13,8 +16,11 @@ use crate::cel::{
     CompiledExpression, Variables,
 };
 use crate::client::{FetchKeySet, JwksCache, JwksCacheError, JwksRefreshPolicy};
-use crate::jwt::{ClaimError, ClaimRules, JwsAlgorithm, JwsError, UnverifiedJws, VerifiedJws};
+use crate::jwt::{
+    ClaimError, ClaimRules, JwsAlgorithm, JwsError, KeySet, UnverifiedJws, VerifiedJws,
+};
 use crate::untrusted::Untrusted;
+use crate::verified_cache::VerifiedCache;
 
 /// The validated `iss`, set on every token's attributes.
 pub const ISSUER_ATTRIBUTE: &str = "issuer";
@@ -27,6 +33,10 @@ pub struct BearerToken(String);
 /// The trusted issuers of one surface, each verifying its own tokens with its own keys.
 pub struct TokenIssuers {
     issuers: Vec<TrustedTokenIssuer>,
+    verified: VerifiedCache<Attributes>,
+    key_changes: Arc<AtomicU64>,
+    #[cfg(test)]
+    signature_checks: AtomicUsize,
 }
 
 struct TrustedTokenIssuer {
@@ -103,6 +113,7 @@ impl TokenIssuers {
         compiler: &CelCompiler,
         refresh_policy: JwksRefreshPolicy,
     ) -> Result<Self, TokenIssuersSetupError> {
+        let key_changes = Arc::new(AtomicU64::new(0));
         let mut trusted: Vec<TrustedTokenIssuer> = Vec::with_capacity(issuers.len());
         for (issuer, fetch) in issuers {
             if trusted.iter().any(|known| known.issuer == issuer.issuer) {
@@ -115,16 +126,38 @@ impl TokenIssuers {
                 fetch,
                 compiler,
                 refresh_policy,
+                &key_changes,
             )?);
         }
-        Ok(Self { issuers: trusted })
+        Ok(Self::of(trusted, key_changes))
     }
 
     /// Issuers that trust nobody: every token is refused as from an unknown issuer.
     pub fn none() -> Self {
+        Self::of(Vec::new(), Arc::default())
+    }
+
+    fn of(issuers: Vec<TrustedTokenIssuer>, key_changes: Arc<AtomicU64>) -> Self {
         Self {
-            issuers: Vec::new(),
+            issuers,
+            verified: VerifiedCache::new(0),
+            key_changes,
+            #[cfg(test)]
+            signature_checks: AtomicUsize::new(0),
         }
+    }
+
+    /// Keeps the attributes of the tokens whose signature verified, at most `capacity` of them, each no longer
+    /// than its token lives and only while the keys it was verified under are the keys held.
+    #[must_use]
+    pub fn with_verified_cache(mut self, capacity: usize) -> Self {
+        self.verified = VerifiedCache::new(capacity);
+        self
+    }
+
+    #[cfg(test)]
+    fn signature_checks(&self) -> usize {
+        self.signature_checks.load(Ordering::SeqCst)
     }
 
     /// The key-set caches of every issuer, named by the issuer, for a warm-up.
@@ -165,6 +198,10 @@ impl TokenIssuers {
         token: &BearerToken,
         now: SystemTime,
     ) -> Result<Attributes, IssuedTokenError> {
+        let generation = self.key_generation();
+        if let Some(kept) = self.verified.get(token.expose(), generation, now) {
+            return Ok(kept);
+        }
         let jws = UnverifiedJws::parse(token.expose())?;
         let iss = jws.issuer().ok_or(IssuedTokenError::MissingIssuer)?;
         let issuer = self
@@ -174,9 +211,22 @@ impl TokenIssuers {
             .ok_or_else(|| IssuedTokenError::UnknownIssuer {
                 issuer: iss.to_owned(),
             })?;
-        let verified = issuer.signed(jws, now).await?;
-        issuer.check_claims(&verified, now)?;
-        issuer.attributes(verified.claims)
+        #[cfg(test)]
+        self.signature_checks.fetch_add(1, Ordering::SeqCst);
+        let (verified, keys) = issuer.signed(jws, now).await?;
+        let expires_at = issuer.check_claims(&verified, now)?;
+        let attributes = issuer.attributes(verified.claims)?;
+        if let Some(held) = issuer.keys.generation_if_held(&keys) {
+            self.verified
+                .insert(token.expose(), attributes.clone(), held, expires_at, now);
+        }
+        Ok(attributes)
+    }
+
+    /// Moves whenever the keys of any issuer change, read once, so an entry verified under an earlier value is
+    /// dropped.
+    fn key_generation(&self) -> u64 {
+        self.key_changes.load(Ordering::SeqCst)
     }
 
     /// Verifies the ID token a login got from the issuer configured as `issuer_name`: signed by its keys, issued
@@ -198,7 +248,7 @@ impl TokenIssuers {
                 issuer: issuer_name.to_owned(),
             })?;
         let jws = UnverifiedJws::parse(token.expose())?;
-        let verified = issuer.signed(jws, now).await?;
+        let (verified, _keys) = issuer.signed(jws, now).await?;
         ClaimRules {
             issuer: &issuer.issuer,
             audience,
@@ -232,6 +282,7 @@ impl TrustedTokenIssuer {
         fetch: FetchKeySet,
         compiler: &CelCompiler,
         refresh_policy: JwksRefreshPolicy,
+        key_changes: &Arc<AtomicU64>,
     ) -> Result<Self, TokenIssuersSetupError> {
         let issuer_name = issuer.name;
         if issuer.audiences.is_empty() {
@@ -273,7 +324,10 @@ impl TrustedTokenIssuer {
             clock_skew: issuer.clock_skew.into(),
             attributes,
             required_attributes: issuer.required_attributes,
-            keys: Arc::new(JwksCache::new(fetch, refresh_policy)),
+            keys: Arc::new(
+                JwksCache::new(fetch, refresh_policy)
+                    .counting_changes_into(Arc::clone(key_changes)),
+            ),
         })
     }
 
@@ -282,14 +336,15 @@ impl TrustedTokenIssuer {
         &self,
         jws: UnverifiedJws,
         now: SystemTime,
-    ) -> Result<VerifiedJws, IssuedTokenError> {
+    ) -> Result<(VerifiedJws, Arc<KeySet>), IssuedTokenError> {
         jws.algorithm(&self.algorithms)?;
         let keys = self
             .keys
             .key_set(jws.key_id(), now)
             .await
             .map_err(IssuedTokenError::Keys)?;
-        Ok(jws.verify(&self.algorithms, &keys)?)
+        let verified = jws.verify(&self.algorithms, &keys)?;
+        Ok((verified, keys))
     }
 
     /// The registered claims must hold for at least one of the issuer's audiences.
@@ -297,7 +352,7 @@ impl TrustedTokenIssuer {
         &self,
         verified: &VerifiedJws,
         now: SystemTime,
-    ) -> Result<(), IssuedTokenError> {
+    ) -> Result<SystemTime, IssuedTokenError> {
         let mut outcome = Err(ClaimError::AudienceMismatch);
         for audience in &self.audiences {
             outcome = ClaimRules {
@@ -306,8 +361,7 @@ impl TrustedTokenIssuer {
                 clock_skew: self.clock_skew,
                 issued_at_leeway: Duration::ZERO,
             }
-            .check(&verified.claims, now)
-            .map(|_expires_at| ());
+            .check(&verified.claims, now);
             if outcome != Err(ClaimError::AudienceMismatch) {
                 break;
             }

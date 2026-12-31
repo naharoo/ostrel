@@ -18,13 +18,16 @@ fail() { echo "image-test: $*" >&2; exit 1; }
 # `docker run` as the platform the image was built for, when one is named.
 run() { docker run ${IMAGE_PLATFORM:+--platform "$IMAGE_PLATFORM"} "$@"; }
 
-container=""
+container=ostrel-image-test-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 workdir=$(mktemp -d)
 cleanup() {
-    [ -z "$container" ] || docker rm -f "$container" >/dev/null 2>&1 || true
+    trap '' EXIT INT TERM HUP
+    docker rm -f "$container" >/dev/null 2>&1 || true
     rm -rf "$workdir"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 [ "$(docker image inspect --format '{{.Config.User}}' "$image")" = "65532:65532" ] \
     || fail "the image's user is not 65532:65532"
@@ -57,9 +60,11 @@ auth:
 YAML
 chmod 0644 "$workdir/ostrel.yaml"
 
-container=$(run -d --read-only -p 127.0.0.1::9090 -e OSTREL_SIGNING_KEYS="$keys" \
-    -v "$workdir/ostrel.yaml:/etc/ostrel/ostrel.yaml:ro" "$image")
-ops=$(docker port "$container" 9090/tcp | head -n 1 | sed 's/.*://')
+run -d --name "$container" --read-only -p 127.0.0.1::9090 -e OSTREL_SIGNING_KEYS="$keys" \
+    -v "$workdir/ostrel.yaml:/etc/ostrel/ostrel.yaml:ro" "$image" >/dev/null
+published=$(docker port "$container" 9090/tcp) || fail "docker port could not read the published ops port of $container"
+ops=$(printf '%s\n' "$published" | head -n 1 | sed 's/.*://')
+[ -n "$ops" ] || fail "docker port names no port for the ops port of $container"
 
 polls=0
 until [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$ops/readyz" || true)" = "200" ]; do

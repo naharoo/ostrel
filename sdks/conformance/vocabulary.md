@@ -130,7 +130,7 @@ streaming commands share:
 
 ## The responder
 
-`serve`, `ready`, `shutdown`, `served`, `release` and `reports` drive a responder. The contract a responder serves is
+`serve`, `ready`, `shutdown`, `served`, `release` and `reports` drive a responder, and `warned` reads what the SDK logged about it. The contract a responder serves is
 the example contract `acme.orders.v1` (`crates/ostrel-codegen/contracts/acme/orders/v1/orders.proto`), with the ops
 `acme.orders.v1.Orders/Create` and the streaming ops `acme.orders.v1.Feed/Watch` (request-stream), `Feed/Sync`
 (stream-request) and `Feed/Chat` (channel). A port serves it with the handlers its own code generation makes for that contract, the way a user of the
@@ -144,6 +144,7 @@ SDK does, and never by writing the frames by hand. Every `serve` of every scenar
 | `served` | `serve` | answers when the responder ended on its own: `{"ended": true}`, or `err` kind `serve` |
 | `release` | `gate` | `{"released": true}`: opens the gate of that name. A gate stays open: a handler that reaches it later passes at once |
 | `reports` | `count?` (1) | `{"reports": [report]}` once at least `count` reports were made: **all** the reports made since the driver started, in order, never consumed (a later `reports` answers them again, with the new ones after) |
+| `warned` | | `{"deprecated": n}`: the number of warnings the SDK has logged since the driver started that say the node serves its release as deprecated, which an SDK logs when a `Welcome` carries `sdk_status` `DEPRECATED` and for no other status. The driver counts the warnings of its SDK's own log (the SDK's logger, whatever the port's runtime calls it) at warning level or above; the answer is read after `ready`, when the `Welcome` has been handled |
 
 ### The handlers
 
@@ -217,7 +218,7 @@ gives the reasons, and the ADRs beside it the rest.
 | `CallState` of a `CallStatus` | the `status` command is refused as a protocol violation (`err` kind `rpc`) | [1074](../../docs/adr/1074-an-outcome-code-or-a-call-state-the-sdk-cannot-name-is-a-protocol-violation-of-the-frame-that-carries-it-wherever-the-frame-is-read.md), [1079](../../docs/adr/1079-a-status-whose-outcome-or-branch-the-sdk-cannot-read-is-a-snapshot-of-a-call-that-ended-internal-with-the-execution-unknown-and-a-status-whose-state-it-cannot-read-is-refused.md) |
 | `ExchangePattern` of an `Invocation` | that attempt fails with the failure of every unreadable invocation; the handler never runs and the next invocation is served | [1076](../../docs/adr/1076-an-invocation-whose-exchange-pattern-is-unspecified-or-unknown-fails-that-attempt-and-a-heartbeat-ack-attempt-state-the-sdk-cannot-name-ends-the-session.md) |
 | `AttemptState.State` of a `HeartbeatAck` attempt | a violation of the session: it ends, whichever position of the list holds the number. That no attempt of the list is acted on is **not** asserted: acting leaves no effect a driver can report once the session is gone, see 1076 | [1076](../../docs/adr/1076-an-invocation-whose-exchange-pattern-is-unspecified-or-unknown-fails-that-attempt-and-a-heartbeat-ack-attempt-state-the-sdk-cannot-name-ends-the-session.md) |
-| `SdkStatus` of a `Welcome` | read as supported: the session registers and serves. **Only that is asserted**: that no deprecation warning is logged is not observable here, so a reading as `DEPRECATED` would pass | [1077](../../docs/adr/1077-an-sdk-status-a-register-refusal-reason-and-a-stream-end-code-the-sdk-cannot-name-never-change-what-the-responder-does.md) |
+| `SdkStatus` of a `Welcome` | read as supported: the session registers and serves, logs no deprecation warning (`warned` answers 0), and a reading as `DEPRECATED` fails that | [1077](../../docs/adr/1077-an-sdk-status-a-register-refusal-reason-and-a-stream-end-code-the-sdk-cannot-name-never-change-what-the-responder-does.md) |
 | `RejectReason` of a `RegisterFailed` | the responder ends with the refusal as for a named reason, reported with `reject_reason` `UNSPECIFIED` and no other | [1077](../../docs/adr/1077-an-sdk-status-a-register-refusal-reason-and-a-stream-end-code-the-sdk-cannot-name-never-change-what-the-responder-does.md) |
 | `OutcomeCode` of a `StreamEnd` | the handler is stopped and told `STREAM_INTERRUPTED` | [1077](../../docs/adr/1077-an-sdk-status-a-register-refusal-reason-and-a-stream-end-code-the-sdk-cannot-name-never-change-what-the-responder-does.md) |
 

@@ -60,11 +60,12 @@ Call metrics use **only** the labels `op`, `group`, `exchange_pattern`, `outcome
 | `ostrel_deprecated_calls_total` | counter | op, node |
 | `ostrel_dispatch_local_total` | counter | op, node |
 | `ostrel_dispatch_remote_total` | counter | op, node |
+| `ostrel_dispatch_local_refusals_total` | counter | reason (`no_seat`, `no_room`, `no_credit`), node ([SD]: exposed from the start, at zero) |
 | `ostrel_connections` | gauge | listener, node |
 | `ostrel_sessions` | gauge | node |
 | `ostrel_auth_failures_total` | counter | surface, reason, node |
 | `ostrel_token_requests_throttled_total` | counter | limit (`source`, `client`), client, node |
-| `ostrel_backend_requests_seconds` | histogram | shard, method, node ([SD]: `shard` is `all` for a Backend request as the node makes it and the index of the shard for the probe of that shard) |
+| `ostrel_backend_requests_seconds` | histogram | shard, method, node ([SD]: `shard` is `all` for a Backend request as the node makes it, and for a Backend of several shards also the index of each shard a request reached, so that one node-level request is counted under `all` and once under each shard it touched) |
 | `ostrel_backend_errors_total` | counter | shard, method, kind, node ([SD]: as above) |
 | `ostrel_backend_shard_up` | gauge | shard, node ([SD]: 1 while the shard answered the node's last probe, 0 when it did not; present only for a Backend of several shards) |
 | `ostrel_unconfirmed_admissions_total` | counter | node ([SD]: exposed from the start, at zero) |
@@ -95,6 +96,8 @@ A call's duration (`ostrel_call_duration_seconds`) ends when the node read the a
 `ostrel_retries_total` counts each retry the Backend scheduled, under the outcome code of the attempt that is retried: its own outcome when it ended, the outcome of the failure the core decided for an attempt no responder claimed, and the outcome of its timer for an attempt stopped for the retry [SD]. `ostrel_redeliveries_total` counts each redelivery under the op and the group the redelivered attempt was claimed in [SD]. Both are counted from the answer of the transition that made them, never from a replay ([ADR 0174](../adr/0174-a-move-names-what-the-end-of-an-attempt-led-to-so-that-retries-and-redeliveries-are-counted-from-the-answer-of-a-transition.md)).
 
 `ostrel_dispatch_local_total` counts each call that this node queued and claimed for a registration of its own in one Backend step, and `ostrel_dispatch_remote_total` each call it queued in a group's queue for a claim, including a call the combined step degraded to a plain dispatch, so the first over their sum is the hit rate of the node's steering [SD]. A dispatch that queued nothing (no group to take the attempt, a call that moved on, a Broadcast or an unassigned queue) is counted by neither [SD].
+
+`ostrel_dispatch_local_refusals_total` counts each reservation of a seat of this node that found none, once, under the reason that decided it: `no_seat` where no seat of the group serves the op, `no_room` where seats serve it and none could take a delivery (each was full or its Session stopped reading), `no_credit` where a seat could take a delivery and its registration had no credit for one, whatever other seats lacked [SD] ([ADR 1576](../adr/1576-the-node-counts-why-a-local-seat-was-refused-by-reason.md)).
 
 `op` and `group` are bounded by registered contracts/groups; operators with very many groups can disable the `group` label via config `observability.metrics.group_label: false` [SD].
 

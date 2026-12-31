@@ -115,6 +115,7 @@ fn delete_contract_sends_the_package_the_expected_seq_the_channel_and_the_ops_in
             &orders(),
             Seq::from(3),
             "ostrel:contracts",
+            None,
             &BTreeSet::from([
                 op_of("acme.orders.v1.Orders/Ship"),
                 op_of("acme.orders.v1.Orders/Create")
@@ -124,6 +125,7 @@ fn delete_contract_sends_the_package_the_expected_seq_the_channel_and_the_ops_in
             .text("acme.orders.v1")
             .text("3")
             .text("ostrel:contracts")
+            .text("")
             .text("acme.orders.v1.Orders/Create")
             .text("acme.orders.v1.Orders/Ship")
     );

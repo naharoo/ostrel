@@ -21,7 +21,7 @@
 
 ## Consequences
 
-A call reaches its responder in the time of one Backend round trip, not one dispatch grace. A call nobody serves ends `NO_RESPONDERS` as soon as it is admitted. A scenario that starts a responder and calls right away is refused for want of it until the responder's registrations are accepted; [`Serve` gives no signal for that](../milestones/M2.md) and the scenarios ask an op of the responder until it answers.
+A call reaches its responder in the time of one Backend round trip, not one dispatch grace. A call nobody serves ends `NO_RESPONDERS` as soon as it is admitted. A scenario that starts a responder and calls right away is refused for want of it until the responder's registrations are accepted; [`Serve` gives no signal for that](https://github.com/naharoo/ostrel/blob/305a5155d/docs/milestones/M2.md) and the scenarios ask an op of the responder until it answers.
 
 A node that dies between its `admit` and its `dispatch` is not a window any client can order: the dispatch follows the admit within one task, so the end-to-end suite asserts what a client can order (a call whose node died right after accepting it runs once and ends `OK`) and the watchdog is pinned by the core tests of a dispatch that fails after the admission.
 

@@ -29,7 +29,7 @@ use prost::Message as _;
 use crate::support::{
     LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, cluster_with, create_call, outcome_of,
     recorded, responder_binary, retry_policy, retrying, summed, triple, until_backing_off,
-    until_the_retry_timers_sleep,
+    until_call_watched, until_the_retry_timers_sleep,
 };
 
 const GROUP: &str = "warehouse";
@@ -132,6 +132,7 @@ async fn redelivered_to_a_cluster_with_zone_a_alone() -> Result<Redelivered, Box
             GRACE,
         )
         .await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     let killed = cluster
         .kill_responder(&mut zone_b, None, &session_b)
         .await?;
@@ -287,6 +288,8 @@ async fn retried_while_zone_b_is_busy() -> Result<Retried, Box<dyn Error>> {
             GRACE,
         )
         .await?;
+    until_call_watched(&cluster, 0, call_id).await?;
+    until_call_watched(&cluster, 0, occupied.call_id()).await?;
     until_the_retry_timers_sleep(&cluster).await?;
     let ticks = cluster
         .until_every_instance_asleep_after(0, SESSION_CLAIM_LABEL, &BTreeMap::new())

@@ -21,6 +21,8 @@ use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 
 #[path = "../../src/container_name.rs"]
 mod container_name;
+#[path = "../../src/container_start.rs"]
+pub(crate) mod container_start;
 #[path = "../../src/published_port.rs"]
 mod published_port;
 
@@ -58,6 +60,25 @@ impl Server {
 
     /// Starts the server in a container that is removed when the returned value is dropped.
     pub(crate) async fn start(self) -> Result<RunningServer, BoxError> {
+        let mut started = self.start_many(1).await?;
+        started.pop().ok_or_else(|| "no server was started".into())
+    }
+
+    /// `count` servers, started one after the other in the one slot a test takes for all of them: a slot taken per
+    /// container would put every test of a run back in the queue between its containers, behind the tests that
+    /// have not started one yet.
+    pub(crate) async fn start_many(self, count: u16) -> Result<Vec<RunningServer>, BoxError> {
+        container_start::started_in_one_slot(
+            &std::env::temp_dir(),
+            container_start::SLOTS,
+            container_start::QUEUE,
+            count,
+            || self.start_with_slot(),
+        )
+        .await
+    }
+
+    async fn start_with_slot(self) -> Result<RunningServer, BoxError> {
         let container = self
             .base_image()
             .with_wait_for(WaitFor::message_on_stdout(READY))
@@ -82,6 +103,7 @@ impl Server {
         certificate: impl FnOnce(&[String]) -> Result<Issued, BoxError>,
         client_ca: Option<&Pki>,
     ) -> Result<RunningServer, BoxError> {
+        let _starting = container_start::permit().await?;
         let auth_clients = if client_ca.is_some() { "yes" } else { "no" };
         let launch = format!(
             "docker-entrypoint.sh {binary} --port 0 --tls-port {PORT} \

@@ -13,3 +13,4 @@ mod test_support;
 pub mod token_issuers;
 pub mod untrusted;
 pub mod user_auth;
+pub mod verified_cache;

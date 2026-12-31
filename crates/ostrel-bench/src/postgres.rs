@@ -8,9 +8,6 @@ pub use ostrel_e2e::postgres::Durability;
 /// the statistics the record may read.
 pub const SERVER_CONFIG: &str = include_str!("../postgresql.conf");
 
-pub(crate) const DECOMPOSITION: &str =
-    "it counts what Redis ran and used, and what it would read from Postgres is not designed";
-
 pub(crate) const REDIS_SCRIPTS: &str =
     "it counts the commands and the time of Redis scripts, which Postgres has none of";
 
@@ -79,7 +76,6 @@ pub struct PostgresRig {
 #[must_use]
 pub fn skipped(name: &str) -> Option<&'static str> {
     match name {
-        "decomposition" => Some(DECOMPOSITION),
         "claim-cost" | "members-share" => Some(REDIS_SCRIPTS),
         _runs => None,
     }

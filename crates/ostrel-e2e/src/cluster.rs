@@ -120,6 +120,26 @@ fn settled_lines(lines: &[String], reg_id: &str) -> Vec<Option<u64>> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClaimsSettled(BTreeMap<String, usize>);
 
+/// What the last ask of a node's probe, during a wait for its live instances of a loop, came to.
+#[derive(Debug)]
+pub enum LastProbe {
+    NotAsked,
+    /// The probe answered; these are the instances of the loop it listed.
+    Held(Vec<String>),
+    /// The probe gave no answer, for this reason.
+    Unanswered(String),
+}
+
+impl std::fmt::Display for LastProbe {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAsked => write!(formatter, "never asked"),
+            Self::Held(instances) => write!(formatter, "answered, holding {instances:?}"),
+            Self::Unanswered(reason) => write!(formatter, "gave no answer ({reason})"),
+        }
+    }
+}
+
 /// Why a cluster did not come up, or a step of a scenario did not hold.
 #[derive(Debug, thiserror::Error)]
 pub enum ClusterError {
@@ -178,6 +198,16 @@ pub enum ClusterError {
     Migrate(String),
     #[error(transparent)]
     Stalled(#[from] Stalled),
+    #[error(
+        "the node {node} did not come to hold exactly {wanted} live instances of `{label}`: {stalled}; the last ask of its probe: {last}"
+    )]
+    InstancesNotLive {
+        node: usize,
+        label: String,
+        wanted: usize,
+        last: LastProbe,
+        stalled: Stalled,
+    },
     #[error(transparent)]
     Exit(#[from] ExitError),
     #[error(transparent)]
@@ -905,19 +935,44 @@ impl Deployment {
     ) -> Result<(), ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         let token = self.node(node).launch_token();
-        Ok(until(
+        let last = std::sync::Mutex::new(LastProbe::NotAsked);
+        let last_ref = &last;
+        let stalled = match until(
             "the wanted number of instances live on a node",
             GRACE,
             || async move {
-                exactly_present(
-                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
-                    label,
-                    count,
-                )
-                .then_some(())
+                let answered = clock.answer_off_the_runtime(token).await;
+                let probed = match &answered {
+                    Ok(answer) => LastProbe::Held(
+                        answer
+                            .loops
+                            .keys()
+                            .filter(|slot| slot.label == label)
+                            .map(|slot| format!("{}#{}", slot.label, slot.id))
+                            .collect(),
+                    ),
+                    Err(unanswered) => LastProbe::Unanswered(unanswered.to_string()),
+                };
+                *last_ref
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = probed;
+                exactly_present(&answered.ok()?.loops, label, count).then_some(())
             },
         )
-        .await?)
+        .await
+        {
+            Ok(()) => return Ok(()),
+            Err(stalled) => stalled,
+        };
+        Err(ClusterError::InstancesNotLive {
+            node,
+            label: label.to_owned(),
+            wanted: count,
+            last: last
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            stalled,
+        })
     }
 
     /// Answers once at least one instance of the loop `kind` lives on some running node and every instance of it

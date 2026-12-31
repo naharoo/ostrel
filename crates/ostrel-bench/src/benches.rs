@@ -4,7 +4,10 @@ use std::io::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ostrel_bench::added_latency::{UNARY_IN_FLIGHT, names};
+use ostrel_bench::added_latency::{
+    STORM_IN_FLIGHT_VARIABLE, UNARY_IN_FLIGHT, names, storm_in_flight,
+};
+use ostrel_bench::command_lines::command_lines;
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::ticks_per_second;
 use ostrel_bench::per_call::node_cpu_line;
@@ -186,14 +189,18 @@ fn durations_of(served: &[(String, Duration)]) -> Vec<Duration> {
     served.iter().map(|(_order, took)| *took).collect()
 }
 
-/// The second half of [`unary`] alone: [`CALLS_IN_FLIGHT`] calls in flight and none before them, so that a profile of
+/// The second half of [`unary`] alone: [`CALLS_IN_FLIGHT`] calls in flight, or the number the environment names, and none before them, so that a profile of
 /// the node is a profile of that load.
 pub(crate) async fn storm(rig: &impl Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
+    let in_flight = storm_in_flight(
+        std::env::var(STORM_IN_FLIGHT_VARIABLE).ok().as_deref(),
+        CALLS_IN_FLIGHT,
+    )?;
     warm_up_every_node(rig).await?;
     let (row, _served) = windowed(
         rig,
-        &format!("unary call, {CALLS_IN_FLIGHT} in flight"),
-        calls_in_flight(rig, calls, CALLS_IN_FLIGHT, plain_order),
+        &format!("unary call, {in_flight} in flight"),
+        calls_in_flight(rig, calls, in_flight, plain_order),
     )
     .await?;
     Ok(vec![row])
@@ -285,13 +292,13 @@ async fn warm_up(client: &Client) -> Result<(), BenchError> {
 }
 
 /// The order id of a call that answers at once and reports nothing.
-fn plain_order(tag: &str) -> String {
+pub(crate) fn plain_order(tag: &str) -> String {
     Behaviour::Answer.order_id(tag)
 }
 
 /// `calls` calls with at most `limit` of them in flight, each with the order id `order_of` makes of its tag: the row
 /// of their times, and each call's order with the time it took.
-async fn calls_in_flight(
+pub(crate) async fn calls_in_flight(
     rig: &impl Rig,
     calls: usize,
     limit: usize,
@@ -327,7 +334,7 @@ async fn calls_in_flight(
         )?;
     }
     if let (Some(before), Some(after)) = (counters_before, rig.redis_command_stats().await?) {
-        report_commands(&before, &after, storm_took)?;
+        report_commands(limit, &before, &after, storm_took)?;
     }
     if let (Some(before), Some(after)) = (dispatches_before, dispatches_of(rig).await?) {
         report_dispatches(&format!("{limit} in flight"), before, after)?;
@@ -522,30 +529,18 @@ fn report_saturation(
     Ok(())
 }
 
-/// What Redis ran while the calls were in flight, printed beside the table: the scripts it ran per second and the
-/// time they took in all, as a share of the run.
+/// What Redis ran while `in_flight` calls were in flight, printed beside the table: the scripts it ran per second and
+/// the time they took in all, as a share of the run.
 fn report_commands(
+    in_flight: usize,
     before: &CommandStats,
     after: &CommandStats,
     took: Duration,
 ) -> Result<(), BenchError> {
     let between = after.since(before)?;
     let mut out = std::io::stdout();
-    for command in ["evalsha", "eval", "publish"] {
-        let stat = between.get(command);
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "counts far below 2^52 are exact as floats"
-        )]
-        let (per_second, busy) = (
-            stat.calls as f64 / took.as_secs_f64(),
-            stat.usec as f64 / 1e6 / took.as_secs_f64() * 100.0,
-        );
-        writeln!(
-            out,
-            "redis during 64 in flight: {command} {} calls, {per_second:.0}/s, {} us in all ({busy:.1}% of the run)",
-            stat.calls, stat.usec
-        )?;
+    for line in command_lines(in_flight, &between, took) {
+        writeln!(out, "{line}")?;
     }
     Ok(())
 }

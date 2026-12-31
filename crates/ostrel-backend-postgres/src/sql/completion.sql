@@ -2,8 +2,18 @@
 -- a branch and a call. Every function here runs under the call row its entry function holds `FOR UPDATE`, and
 -- writes the rows of the queues, attempts, entries and dedup records after it, in the order the ADR "Locks are
 -- taken in one written order, and a claim never waits for a call row" gives: an invocation is deleted before its
--- Queue entry, as the claim that finds one stale does; the other rows are written under the call row, which orders
--- their writers, so no order is written among them.
+-- Queue entry, as the claim that finds one stale does.
+--
+-- The call row does not order every writer of an attempt row: the heartbeat batch that only renews leases takes
+-- attempt rows and no call row. So a function that decides an attempt's fate from what it reads (`resolve_call`,
+-- `stop_one`, `supersede_live_attempts`) reads the attempt `FOR UPDATE`, which waits for such a batch and then
+-- reads the lease and the node the batch left; `end_attempt_and_call` is only called with such a read made and
+-- the row held. The writers of an attempt row are `start_attempt`, `supersede_live_attempts`, `stop_one`,
+-- `end_attempt_and_call` and the batch, all but the batch under the call row; `purge_call` deletes the expiry
+-- entries of its attempts before the attempts, which cannot meet a batch because a call that expires has no live
+-- attempt and the batch locks live ones only. `complete_attempt` reads its attempt unlocked and decides only on
+-- `accepted`, `ended_at` and `stop_since`, which a renewal never writes (it writes `session_id`, `node_id` and
+-- `lease_expires_at`), so the rule does not reach it.
 
 CREATE OR REPLACE FUNCTION {schema}.attempt_subject(p_call_id text, p_branch text, p_attempt integer) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$
@@ -126,7 +136,7 @@ DECLARE
 BEGIN
     FOR v_attempt IN
         SELECT attempt, node_id FROM {schema}.attempts
-        WHERE call_id = p_call_id AND branch = p_branch AND ended_at IS NULL ORDER BY attempt
+        WHERE call_id = p_call_id AND branch = p_branch AND ended_at IS NULL ORDER BY attempt FOR UPDATE
     LOOP
         UPDATE {schema}.attempts
         SET outcome = ROW('CANCELLED', 'UNKNOWN', 0, '\x'::bytea)::{schema}.outcome_t, ended_at = p_now
@@ -313,7 +323,7 @@ DECLARE
     v_due bigint;
 BEGIN
     SELECT * INTO v_attempt FROM {schema}.attempts
-    WHERE call_id = p_call_id AND branch = p_branch AND attempt = p_attempt;
+    WHERE call_id = p_call_id AND branch = p_branch AND attempt = p_attempt FOR UPDATE;
     IF v_attempt.stop_since IS NOT NULL THEN
         UPDATE {schema}.attempts SET stop_reason = p_reason
         WHERE call_id = p_call_id AND branch = p_branch AND attempt = p_attempt;
@@ -1075,7 +1085,7 @@ BEGIN
         INSERT INTO {schema}.invocations (
             op, grp, call_id, branch, attempt, enqueued_at, expires_at, avoid_session, allowed_groups, prefer_labels,
             prefer_wait
-        ) VALUES (v_call.op, p_group, p_call_id, p_branch, p_attempt, v_now, p_queue_expires, '', NULL,
+        ) VALUES (v_call.op, p_group, p_call_id, p_branch, p_attempt, {schema}.backend_instant(), p_queue_expires, '', NULL,
                   v_call.prefer_labels, v_call.prefer_wait);
         PERFORM {schema}.schedule_expiry('Queue', {schema}.attempt_subject(p_call_id, p_branch, p_attempt),
             p_queue_expires);
@@ -1106,7 +1116,7 @@ BEGIN
     END IF;
 
     SELECT * INTO v_live FROM {schema}.attempts
-    WHERE call_id = p_call_id AND branch = p_branch AND attempt = p_attempt AND ended_at IS NULL;
+    WHERE call_id = p_call_id AND branch = p_branch AND attempt = p_attempt AND ended_at IS NULL FOR UPDATE;
     IF NOT FOUND THEN
         RETURN NEXT {schema}.non_move('stale');
         RETURN;
@@ -1274,6 +1284,13 @@ $$;
 -- Renews the leases of attempts and records the progress they report. One row for each entry in the order given: its
 -- state, and for a stopping attempt the reason it stops; or the position of the entry whose lease reaches beyond the
 -- time range.
+--
+-- The call rows are locked only of the calls an entry reports for or that the batch names twice, in the order of
+-- their ids, so that a batch that only renews leases does not make a claim pass a call over. The attempt rows
+-- follow in the order of their call, branch and attempt. Every other writer of an attempt row holds the call row
+-- of that attempt and no other call's attempt, and takes the attempt row before the expiry entries of the attempt
+-- as this batch does; the batch holds at most one attempt of a call whose row it does not hold, so none waits for
+-- a row the other holds.
 CREATE OR REPLACE FUNCTION {schema}.progress_attempts(
     p_call_ids text[], p_branches text[], p_attempts integer[], p_sessions text[], p_nodes text[], p_ttls bigint[],
     p_reported boolean[], p_percents integer[], p_messages text[], p_report_ids text[]
@@ -1296,7 +1313,14 @@ BEGIN
             RETURN;
         END IF;
     END LOOP;
-    PERFORM 1 FROM {schema}.calls WHERE call_id = ANY (p_call_ids) ORDER BY call_id FOR UPDATE;
+    PERFORM 1 FROM {schema}.calls WHERE call_id IN (
+        SELECT e.call_id FROM unnest(p_call_ids, p_reported) AS e (call_id, reported)
+        GROUP BY e.call_id HAVING bool_or(e.reported) OR count(*) > 1
+    ) ORDER BY call_id FOR UPDATE;
+    PERFORM 1 FROM {schema}.attempts a
+    JOIN unnest(p_call_ids, p_branches, p_attempts) AS e (call_id, branch, attempt)
+        ON a.call_id = e.call_id AND a.branch = e.branch AND a.attempt = e.attempt
+    WHERE a.ended_at IS NULL ORDER BY a.call_id, a.branch, a.attempt FOR UPDATE OF a;
     FOR v_index IN 1 .. coalesce(cardinality(p_call_ids), 0) LOOP
         SELECT * INTO v_call FROM {schema}.calls
         WHERE call_id = p_call_ids[v_index] AND (expires_at IS NULL OR expires_at > v_now);

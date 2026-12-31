@@ -1,22 +1,25 @@
 //! The steps that make a [`RedisBackend`] one shard of a sharded Backend: each is one script, so each is one atomic
 //! step of the shard, and each reads the time of the shard it runs on.
 
+use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::types::{
     AdmissionPeek, AnchorOpening, AnchorOwner, AnchoredClaim, ClaimAnchor, ClaimId, ClaimRequest,
-    Claimed, Confirmation, CreditDecision, CreditTaken, DispatchSpec, Expired, ExpiryKind, Fence,
-    GatedClaim, GatedDispatch, GroupRoom, HoldState, LocalClaim, NewCall, PlacedAdmission,
-    Placement, QuotaReservation, QuotaTerms, ReservationRequestId, Reserved, SessionId, SlotHold,
-    SlotHoldCursor,
+    Claimed, ClosureOwner, Confirmation, ContractDeletion, CreditDecision, CreditTaken,
+    DispatchSpec, Expired, ExpiryKind, Fence, GatedClaim, GatedDispatch, GroupRoom, HoldState,
+    LiveCallLook, LocalClaim, NewCall, OpsClosing, PlacedAdmission, Placement, QuotaReservation,
+    QuotaTerms, ReservationRequestId, Reserved, Seq, SessionId, SlotHold, SlotHoldCursor,
 };
 use ostrel_backend::{BackendError, Result, ShardIndex, ShardableBackend};
-use ostrel_gateway_proto::identifiers::{CallId, GroupName, OpId, RegId};
+use ostrel_gateway_proto::identifiers::{CallId, ContractPackage, GroupName, OpId, RegId};
 use redis::Value;
 
 use crate::admission::Admitting;
 use crate::backend::RedisBackend;
 use crate::claim::Claiming;
+use crate::closure_replies;
 use crate::dedup::hex;
 use crate::dispatch_claim::DispatchClaiming;
 use crate::expiry::ExpiryClaim;
@@ -24,7 +27,7 @@ use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
 use crate::ttl::ttl;
 
-fn unusable(what: &str) -> BackendError {
+pub(crate) fn unusable(what: &str) -> BackendError {
     BackendError::Invalid {
         detail: format!(
             "the {what} is unusable: it ends beyond the times the Backend holds exactly"
@@ -62,7 +65,10 @@ impl RedisBackend {
     async fn admitted_as<'c>(&self, c: &'c NewCall, mode: &str) -> Result<(Admitting<'c>, Value)> {
         let admitting = Admitting::new(c)?;
         let reply = self
-            .run(ScriptName::Admit, &admitting.args_in(mode))
+            .run(
+                ScriptName::Admit,
+                &admitting.args_in(mode).traced(&c.call_id),
+            )
             .await?;
         Ok((admitting, reply))
     }
@@ -95,6 +101,7 @@ impl ShardableBackend for RedisBackend {
             .text(first)
             .text(second)
             .text(r.holder)
+            .traced(&r.holder)
             .text(r.request.as_str())
             .text(lease.micros());
         let mut reply = self.step(ScriptName::ReserveQuota, args).await?;
@@ -126,7 +133,10 @@ impl ShardableBackend for RedisBackend {
     }
 
     async fn confirm_quota(&self, key_hash: [u8; 32], holder: &CallId) -> Result<Confirmation> {
-        let args = ScriptArgs::new().text(hex(&key_hash)).text(holder);
+        let args = ScriptArgs::new()
+            .text(hex(&key_hash))
+            .text(holder)
+            .traced(holder);
         let mut reply = self.step(ScriptName::ConfirmQuota, args).await?;
         let tag = reply.text()?;
         reply.finish()?;
@@ -148,6 +158,7 @@ impl ShardableBackend for RedisBackend {
         let args = ScriptArgs::new()
             .text(hex(&key_hash))
             .text(holder)
+            .traced(holder)
             .text(request.as_str());
         let mut reply = self.step(ScriptName::ReleaseQuota, args).await?;
         let gone = reply.int()? == 1;
@@ -155,7 +166,10 @@ impl ShardableBackend for RedisBackend {
     }
 
     async fn free_place(&self, key_hash: [u8; 32], holder: &CallId) -> Result<bool> {
-        let args = ScriptArgs::new().text(hex(&key_hash)).text(holder);
+        let args = ScriptArgs::new()
+            .text(hex(&key_hash))
+            .text(holder)
+            .traced(holder);
         let mut reply = self.step(ScriptName::FreePlace, args).await?;
         let held = reply.int()? == 1;
         reply.finish().map(|()| held)
@@ -223,9 +237,81 @@ impl ShardableBackend for RedisBackend {
         }
     }
 
+    async fn close_ops(
+        &self,
+        owner: &ClosureOwner,
+        ops: &BTreeSet<OpId>,
+        lease: Duration,
+    ) -> Result<OpsClosing> {
+        let lease = ttl(lease)?;
+        let args = ops.iter().fold(
+            ScriptArgs::new().text(owner.as_str()).text(lease.micros()),
+            ScriptArgs::text,
+        );
+        closure_replies::ops_closing(self.step(ScriptName::CloseOps, args).await?)
+    }
+
+    async fn ops_closed_for(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<bool> {
+        let args = ops
+            .iter()
+            .fold(ScriptArgs::new().text(owner.as_str()), |args, op| {
+                args.text(op)
+            });
+        closure_replies::ops_closed(self.step(ScriptName::OpsClosedFor, args).await?)
+    }
+
+    async fn reclaim_ops(&self, package: &ContractPackage, ops: &BTreeSet<OpId>) -> Result<bool> {
+        let args = ops
+            .iter()
+            .fold(ScriptArgs::new().text(package), ScriptArgs::text);
+        closure_replies::contract_stands(self.step(ScriptName::ReclaimOps, args).await?)
+    }
+
+    async fn look_for_live_call(
+        &self,
+        op: &OpId,
+        after: Option<&CallId>,
+        limit: NonZeroU32,
+    ) -> Result<LiveCallLook> {
+        let args = ScriptArgs::new()
+            .text(op)
+            .text(after.map_or_else(String::new, ToString::to_string))
+            .text(limit);
+        closure_replies::live_call_look(self.step(ScriptName::LookForLiveCall, args).await?)
+    }
+
+    async fn clear_lapsed_op_closures(&self, ops: &BTreeSet<OpId>) -> Result<()> {
+        let args = ops.iter().fold(ScriptArgs::new(), ScriptArgs::text);
+        self.acknowledged(ScriptName::ClearLapsedOpClosures, args)
+            .await
+    }
+
+    async fn delete_contract_closed(
+        &self,
+        owner: &ClosureOwner,
+        package: &ContractPackage,
+        expect_seq: Seq,
+        ops: &BTreeSet<OpId>,
+    ) -> Result<ContractDeletion> {
+        self.delete_contract_under(Some(owner), package, expect_seq, ops)
+            .await
+    }
+
+    async fn reopen_ops(&self, owner: &ClosureOwner, ops: &BTreeSet<OpId>) -> Result<()> {
+        let args = ops
+            .iter()
+            .fold(ScriptArgs::new().text(owner.as_str()), |args, op| {
+                args.text(op)
+            });
+        self.acknowledged(ScriptName::ReopenOps, args).await
+    }
+
     async fn fence_admission(&self, call_id: &CallId, retention: Duration) -> Result<Fence> {
         let retention = ttl(retention)?;
-        let args = ScriptArgs::new().text(call_id).text(retention.micros());
+        let args = ScriptArgs::new()
+            .text(call_id)
+            .traced(call_id)
+            .text(retention.micros());
         let mut reply = self.step(ScriptName::FenceAdmission, args).await?;
         let tag = reply.text()?;
         reply.finish()?;
@@ -245,7 +331,11 @@ impl ShardableBackend for RedisBackend {
         session: &SessionId,
         claim_id: &ClaimId,
     ) -> Result<CreditTaken> {
-        let args = ScriptArgs::new().text(reg_id).text(session).text(claim_id);
+        let args = ScriptArgs::new()
+            .text(reg_id)
+            .text(session)
+            .text(claim_id)
+            .traced(claim_id);
         let mut reply = self.step(ScriptName::TakeCredit, args).await?;
         let tag = reply.text()?;
         reply.finish()?;
@@ -261,7 +351,10 @@ impl ShardableBackend for RedisBackend {
     }
 
     async fn give_credit(&self, reg_id: &RegId, claim_id: &ClaimId) -> Result<()> {
-        let args = ScriptArgs::new().text(reg_id).text(claim_id);
+        let args = ScriptArgs::new()
+            .text(reg_id)
+            .text(claim_id)
+            .traced(claim_id);
         self.acknowledged(ScriptName::GiveCredit, args).await
     }
 
@@ -274,6 +367,7 @@ impl ShardableBackend for RedisBackend {
         let args = ScriptArgs::new()
             .text(reg_id)
             .text(claim_id)
+            .traced(claim_id)
             .text(invocations);
         self.acknowledged(ScriptName::SpendCredits, args).await
     }
@@ -287,6 +381,7 @@ impl ShardableBackend for RedisBackend {
         let args = ScriptArgs::new()
             .text(reg_id)
             .text(claim_id)
+            .traced(claim_id)
             .text(invocations);
         self.acknowledged(ScriptName::SettleCredits, args).await
     }
@@ -313,7 +408,10 @@ impl ShardableBackend for RedisBackend {
         let reply = self
             .run(
                 ScriptName::DispatchAndClaim,
-                &step.args_gated(credit, Some(room)),
+                &step
+                    .args_gated(credit, Some(room))
+                    .traced(call)
+                    .traced(&claim.claim_id),
             )
             .await?;
         step.gated(reply)
@@ -326,7 +424,10 @@ impl ShardableBackend for RedisBackend {
     ) -> Result<GatedClaim> {
         let claiming = Claiming::new(&c)?;
         let reply = self
-            .run(ScriptName::Claim, &claiming.args_in("claim", Some(room)))
+            .run(
+                ScriptName::Claim,
+                &claiming.args_in("claim", Some(room)).traced(&c.claim_id),
+            )
             .await?;
         claiming.gated(reply)
     }
@@ -349,6 +450,7 @@ impl ShardableBackend for RedisBackend {
             .text(op)
             .text(group)
             .text(holder)
+            .traced(holder)
             .text(lease.micros());
         let mut reply = self.step(ScriptName::LockGroup, args).await?;
         let tag = reply.text()?;
@@ -364,7 +466,11 @@ impl ShardableBackend for RedisBackend {
     }
 
     async fn unlock_group(&self, op: &OpId, group: &GroupName, holder: &ClaimId) -> Result<()> {
-        let args = ScriptArgs::new().text(op).text(group).text(holder);
+        let args = ScriptArgs::new()
+            .text(op)
+            .text(group)
+            .text(holder)
+            .traced(holder);
         self.acknowledged(ScriptName::UnlockGroup, args).await
     }
 
@@ -379,6 +485,7 @@ impl ShardableBackend for RedisBackend {
         let retention = ttl(retention)?;
         let args = ScriptArgs::new()
             .text(claim.key())
+            .traced(claim.claim_id())
             .text(owner.as_str())
             .text(lease.micros())
             .text(retention.micros());
@@ -410,6 +517,7 @@ impl ShardableBackend for RedisBackend {
         };
         let args = ScriptArgs::new()
             .text(claim.key())
+            .traced(claim.claim_id())
             .text(owner.as_str())
             .text(state)
             .text(shard)
@@ -426,7 +534,10 @@ impl ShardableBackend for RedisBackend {
     async fn replay_claim(&self, c: &ClaimRequest) -> Result<Option<Claimed>> {
         let claiming = Claiming::new(c)?;
         let reply = self
-            .run(ScriptName::Claim, &claiming.args_in("replay", None))
+            .run(
+                ScriptName::Claim,
+                &claiming.args_in("replay", None).traced(&c.claim_id),
+            )
             .await?;
         claiming.replayed(reply)
     }
@@ -440,7 +551,10 @@ impl ShardableBackend for RedisBackend {
     ) -> Result<Option<Vec<Expired>>> {
         let claim = ExpiryClaim::new(kind, batch, claim_ttl, claim_id)?;
         let reply = self
-            .run(ScriptName::ClaimExpired, &claim.args_replaying(true))
+            .run(
+                ScriptName::ClaimExpired,
+                &claim.args_replaying(true).traced(claim_id),
+            )
             .await?;
         claim.replayed(reply)
     }

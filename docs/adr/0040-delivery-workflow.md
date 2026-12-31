@@ -11,7 +11,7 @@ Milestones M1–M5 (L137) are large. Coding agents work within limited context w
 
 - Milestones M1–M5 are delivered as work packages sized for a fresh agent context window. An implementing agent orchestrates subagents per package to keep its own context small.
 - Each work package has a self-contained brief: spec section links, glossary terms, crates touched, test obligations and acceptance criteria. Independent packages run in parallel.
-- M1 is decomposed up front in `docs/milestones/M1.md`; later milestones are decomposed when they start.
+- M1 is decomposed up front in [`docs/milestones/M1.md`](https://github.com/naharoo/ostrel/blob/07f281b12/docs/milestones/M1.md); later milestones are decomposed when they start.
 - A milestone starts only after the previous milestone's acceptance criteria pass.
 - One branch per work package, a PR to `master`, human review and merge, Conventional Commits.
 - `docs/milestones/` is transient and is deleted once the roadmap is delivered.

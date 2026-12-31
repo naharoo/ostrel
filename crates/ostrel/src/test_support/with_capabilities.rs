@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    CallFilter, CallRecord, CallSelector, CallStatus, CallSummary, CallsShown, CancelRequest,
+    CancelResult, Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
     ContractChanges, ContractDeletion, DedupRecord, Deregistration, DispatchSpec, DispatchedClaim,
     Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall,
     Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
@@ -176,6 +176,10 @@ impl<B: Backend> Backend for WithCapabilities<B> {
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
         self.inner.calls(f, page).await
+    }
+
+    async fn calls_shown(&self, f: CallFilter, page: Page) -> Result<CallsShown> {
+        self.inner.calls_shown(f, page).await
     }
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {

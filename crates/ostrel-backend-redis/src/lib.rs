@@ -9,12 +9,17 @@ mod call_record;
 mod call_status;
 mod cancellation;
 mod claim;
+mod closure_replies;
 mod completion;
 mod connection;
 #[cfg(test)]
 mod container_name;
 #[cfg(test)]
 mod container_name_test;
+#[cfg(test)]
+mod container_start;
+#[cfg(test)]
+mod container_start_test;
 mod continuation;
 mod contracts;
 mod counts;
@@ -45,6 +50,8 @@ mod script_assembly;
 mod scripts;
 mod settings;
 mod shard;
+#[cfg(feature = "step-log")]
+mod step_log;
 mod stored_result;
 mod streams;
 mod sweeping;

@@ -6,56 +6,32 @@ This file stays as the stable address the ADRs and older documents cite. The reg
 
 ## Proving a published package, not only an installed one
 
-The published test kits are run, not only loaded: [#111](https://github.com/naharoo/ostrel/issues/111).
+Built: after every tag the published test kits start a node and `ostrel serve` runs on the image the registry serves ([ADR 1571](adr/1571-the-post-tag-checks-run-ostrel-serve-on-the-image-the-registry-serves-and-start-a-node-through-each-test-kit-as-its-registry-serves-it.md)). The issues [#111](https://github.com/naharoo/ostrel/issues/111) and [#112](https://github.com/naharoo/ostrel/issues/112) close when the first tag after it has run both.
 
 ## The released image as a node
 
-`ostrel serve` on the image the registry serves: [#112](https://github.com/naharoo/ostrel/issues/112). A consumer on a host that is not Linux: [#113](https://github.com/naharoo/ostrel/issues/113).
+A consumer on a host that is not Linux: [#113](https://github.com/naharoo/ostrel/issues/113).
 
 ## The Java build resolves Maven Central with no mirror
 
 [#114](https://github.com/naharoo/ostrel/issues/114).
 
-## The deprecation warning is not observed in the conformance vocabulary
+## What waits for one AWS run
 
-[#115](https://github.com/naharoo/ostrel/issues/115).
-
-## Deleting `docs/milestones/` when the roadmap is delivered
-
-[#116](https://github.com/naharoo/ostrel/issues/116).
-
-## The reset and the in-process benchmarks on the deployed environment (M11a)
-
-A reset that really replaces the nodes, run against real nodes: [#117](https://github.com/naharoo/ostrel/issues/117). The four in-process benchmarks under the `bench-runner` ACL on a real Valkey: [#118](https://github.com/naharoo/ostrel/issues/118).
-
-## A node container a failed run leaves behind
-
-[#119](https://github.com/naharoo/ostrel/issues/119).
+One benchmark run on the deployed environment, at the first tag after this delivery: the reset against real nodes, the four in-process benchmarks under the `bench-runner` ACL on a real Valkey, and the PgBouncer deployment on AWS for the Postgres bench record ([#163](https://github.com/naharoo/ostrel/issues/163)).
 
 ## The contract options as a buf module
 
 [#120](https://github.com/naharoo/ostrel/issues/120).
 
-## What the Postgres Backend leaves out (M12)
+## What the closing of the adapter's windows leaves out
 
-[M12](milestones/M12.md) measured and tested the Postgres Backend without these, one issue each.
-
-The bench record: a PgBouncer deployment on AWS: [#123](https://github.com/naharoo/ostrel/issues/123). The `decomposition` benchmark on Postgres: [#124](https://github.com/naharoo/ostrel/issues/124). The `slow-backend` benchmark at `--backend-latency-ms 5` on Postgres: [#125](https://github.com/naharoo/ostrel/issues/125).
-
-The adapter's windows, each the length of one transaction: the branches of one Broadcast claimed over several polls: [#128](https://github.com/naharoo/ostrel/issues/128). A heartbeat batch's lock window passes a queued attempt over: [#129](https://github.com/naharoo/ostrel/issues/129). An invocation queued late can be missed by a chain of claims: [#130](https://github.com/naharoo/ostrel/issues/130). A claim row pruned at the edge of the replay window: [#131](https://github.com/naharoo/ostrel/issues/131). An audit listing's oldest edge while appends overlap: [#133](https://github.com/naharoo/ostrel/issues/133).
-
-The rest: A Postgres primary-failover end-to-end scenario: [#127](https://github.com/naharoo/ostrel/issues/127). A Postgres restart in the middle of a call as a scenario: [#135](https://github.com/naharoo/ostrel/issues/135). No index serves the quota sweep: [#132](https://github.com/naharoo/ostrel/issues/132). The notification inbox is written three times: [#134](https://github.com/naharoo/ostrel/issues/134).
-
-## More than one Backend engine thread
-
-[#121](https://github.com/naharoo/ostrel/issues/121).
+The Postgres adapter's window of one transaction that the closing of four of them left: a claimer that passes a queued sibling branch while a dispatch, completion, resolution, cancel, progress report or wait holds the call row, or while a claim that held it rolls back, is woken only by its poll, because only a committed claim sends the wake ([#160](https://github.com/naharoo/ostrel/issues/160)).
 
 ## What M14 leaves out
 
 [M14](milestones/M14.md) measured and built the sharded Backend without these, one issue each.
 
-The sweep's findings: the node's CPU per call, which keeps 5 000 unary calls/s out of reach on 2 CPUs ([#144](https://github.com/naharoo/ostrel/issues/144)). The p99 added latency of a lone call, whose rise with the shards has no identified cause ([#145](https://github.com/naharoo/ostrel/issues/145)). What held the rate at N=2 and N=4 ([#146](https://github.com/naharoo/ostrel/issues/146)). Whether the one-shard path regressed against the M13 record ([#148](https://github.com/naharoo/ostrel/issues/148)). The harness's label of the 256-in-flight line ([#147](https://github.com/naharoo/ostrel/issues/147)).
+The sweep's findings: the p99 added latency of a lone call, whose rise with the shards has no identified cause ([#145](https://github.com/naharoo/ostrel/issues/145)). What held the rate at N=2 and N=4 is recorded as hypotheses in [`deferrals-research.md`](benchmarks/deferrals-research.md); reading the seat-refusal metric against them is [#166](https://github.com/naharoo/ostrel/issues/166).
 
-The Backend: a contract deletion can leave a live call of its contract, [ADR 1514](adr/1514-a-contract-deletion-is-decided-by-the-home-shard-before-the-use-of-its-ops-is-looked-at.md) ([#149](https://github.com/naharoo/ostrel/issues/149)). Eleven keyed-call catalogue tests on the shards-apart run, and a per-shard clock offset in the node, [ADR 1515](adr/1515-the-catalogue-runs-on-shards-whose-clocks-are-apart-with-the-keyed-calls-listed-as-deferred.md) ([#150](https://github.com/naharoo/ostrel/issues/150)). Router tests of a claim continuation and of the sweep rotation ([#151](https://github.com/naharoo/ostrel/issues/151)). Resharding ([#154](https://github.com/naharoo/ostrel/issues/154)). Per-shard options and Sentinel per shard ([#156](https://github.com/naharoo/ostrel/issues/156)).
-
-The node and its tests: per-shard series for the calls of a node ([#152](https://github.com/naharoo/ostrel/issues/152)). Probing the shards concurrently ([#155](https://github.com/naharoo/ostrel/issues/155)). A node-level end-to-end of N Redis shards ([#153](https://github.com/naharoo/ostrel/issues/153)). A core dispatch test with one shard down ([#157](https://github.com/naharoo/ostrel/issues/157)). The e2e scenarios that advance the clock before a watch is live ([#158](https://github.com/naharoo/ostrel/issues/158)).
+The Backend: a per-shard clock offset in the node, so that its timers compare the times of a call with the time of the call's shard ([ADR 1577](adr/1577-a-test-of-the-catalogue-sets-the-clock-of-the-shard-that-holds-its-call-and-the-node-keeps-the-clock-of-the-home-shard-until-m15.md), [#150](https://github.com/naharoo/ostrel/issues/150)); the eleven keyed-call catalogue tests of the shards-apart run are closed.

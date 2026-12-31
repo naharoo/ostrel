@@ -42,13 +42,8 @@ fn a_synchronous_commit_setting_is_on_or_off_and_any_other_is_refused_by_name() 
 }
 
 #[test]
-fn decomposition_is_not_run_on_postgres_and_says_why() {
-    assert_eq!(
-        skipped("decomposition"),
-        Some(
-            "it counts what Redis ran and used, and what it would read from Postgres is not designed"
-        )
-    );
+fn decomposition_is_run_on_postgres() {
+    assert_eq!(skipped("decomposition"), None);
 }
 
 #[test]

@@ -23,8 +23,8 @@ use prost::Message as _;
 use crate::support::{
     LONG_CALL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test,
     accepted, accepted_call_id, accepted_frame, cancel_frame, cluster_with, failed, final_of,
-    options, outcome_of, recorded, retry_policy, retrying, triple, until_the_retry_timers_sleep,
-    written,
+    options, outcome_of, recorded, retry_policy, retrying, triple, until_call_watched_by,
+    until_the_retry_timers_sleep, written,
 };
 
 const OTHER_CLIENT: &str = "e2e-other";
@@ -718,6 +718,7 @@ async fn an_attached_duplicate_whose_own_deadline_passes_ends_deadline_exceeded_
     let duplicate = accepted(&caller, create_call_within(&order, "A-1", TEN_MINUTES)?).await?;
     let duplicate_id = duplicate.call_id();
 
+    until_call_watched_by(&cluster, 0, first_id, 2).await?;
     cluster
         .advance_clock(TEN_MINUTES + Duration::from_secs(1))
         .await?;
@@ -766,6 +767,7 @@ async fn a_duplicate_of_a_call_waiting_in_backoff_attaches_and_the_call_is_retri
     let calls_after = written(&cluster).await?.call_keys;
     let responder = cluster.responder(1, "warehouse", 1)?;
     responder.until_ready(GRACE).await?;
+    until_call_watched_by(&cluster, 0, first_id, 2).await?;
     until_the_retry_timers_sleep(&cluster).await?;
     cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
     let first_result = bounded("the first call ending", GRACE, first.result()).await?;

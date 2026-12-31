@@ -5,7 +5,7 @@
 
 ## Context
 
-[§25.4](../spec/25-auth.md) has `ostrel ctl login` use the device authorization grant (RFC 8628) or loopback PKCE where the IdP lacks it; [decision 13 of M6](../milestones/M6.md) builds the device grant and defers loopback PKCE. The spec leaves the scope, the polling, the secure-transport rule and the discovery parsing open. The node's own issuer discovery in `ostrel-auth` reads a JWKS location and lives in a crate the CLI's login has no business in.
+[§25.4](../spec/25-auth.md) has `ostrel ctl login` use the device authorization grant (RFC 8628) or loopback PKCE where the IdP lacks it; [decision 13 of M6](https://github.com/naharoo/ostrel/blob/ed92c607d/docs/milestones/M6.md) builds the device grant and defers loopback PKCE. The spec leaves the scope, the polling, the secure-transport rule and the discovery parsing open. The node's own issuer discovery in `ostrel-auth` reads a JWKS location and lives in a crate the CLI's login has no business in.
 
 ## Decision
 

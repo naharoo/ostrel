@@ -2,8 +2,8 @@ use ostrel_backend::BackendError;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    Admission, AdmissionPeek, DedupSpec, ExpiryKind, Fence, Made, NewCall, PlacedAdmission,
-    Placement, check_time_range,
+    Admission, AdmissionPeek, DedupSpec, ExpiryKind, Fence, Made, NewCall, OpClosureRefusal,
+    PlacedAdmission, Placement, check_time_range,
 };
 use ostrel_gateway_proto::identifiers::CallId;
 use ostrel_values::Ts;
@@ -13,6 +13,7 @@ use super::call_snapshot::CallSnapshot;
 use super::calls::AdmitCallError;
 use super::dedup::RecordKey;
 use super::expiry::call_entry;
+use super::op_closures::OpClosureState;
 use super::time::{TtlError, expires_at};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -27,6 +28,8 @@ pub(crate) enum AdmitError {
     DedupWindow(TtlError),
     #[error("the admission of call {call_id} was fenced: the place reserved for it was taken back")]
     Fenced { call_id: CallId },
+    #[error(transparent)]
+    OpClosed(OpClosureRefusal),
 }
 
 impl From<AdmitError> for BackendError {
@@ -36,6 +39,7 @@ impl From<AdmitError> for BackendError {
             AdmitError::Fenced { .. } => Self::Conflict {
                 detail: error.to_string(),
             },
+            AdmitError::OpClosed(refusal) => refusal.into_error(),
             AdmitError::Timeout(_) | AdmitError::DispatchGrace(_) | AdmitError::DedupWindow(_) => {
                 Self::Invalid {
                     detail: error.to_string(),
@@ -74,6 +78,19 @@ impl State {
         }
         if let Some(answer) = self.dedup.answer(&call, now)? {
             return Ok(answer);
+        }
+        match self.op_closures.state_of(&call.op, now) {
+            OpClosureState::Open => {}
+            OpClosureState::Closed => {
+                return Err(AdmitError::OpClosed(OpClosureRefusal::Closed {
+                    op: call.op,
+                }));
+            }
+            OpClosureState::Lapsed => {
+                return Err(AdmitError::OpClosed(OpClosureRefusal::Lapsed {
+                    op: call.op,
+                }));
+            }
         }
         let snapshot = CallSnapshot::parse(&call).map_err(AdmitCallError::Snapshot)?;
         let rates = match self.quotas.check_rates(&snapshot.quotas, now) {

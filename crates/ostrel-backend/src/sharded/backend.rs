@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::num::NonZeroU32;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -13,28 +12,27 @@ use super::claim_start::start_shard;
 use super::counts::merge_counts;
 use super::events::MergedEvents;
 use super::layout_agreement::agreed_layout;
-use super::listing::{Fetched, merge};
+use super::listing::{Answered, Fetched, answered, cursor_of, merge, resumed};
 use super::routes::{
     all_placed, notify_shard, place, positions_by_shard, slot_of_key, slot_of_selector,
     subscribe_shards,
 };
 use super::tagged::{tag, untag};
+use super::unanswered::traced_to;
 use crate::types::quota_terms;
 use crate::types::{
     Admission, AnchoredClaim, AppendResult, AttemptProgress, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, CallFilter, CallRecord, CallSelector, CallStatus, CallSummary,
-    CancelRequest, CancelResult, Capabilities, Channel, ClaimAnchor, ClaimId, ClaimRequest,
-    Claimed, ClusterCounts, Completion, ContractChanges, ContractDeletion, DedupRecord,
-    Deregistration, DispatchSpec, DispatchedClaim, Event, EventStream, Expired, ExpiryId,
-    ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall, Next, NodeInfo, Page, Paged,
+    CallsShown, CancelRequest, CancelResult, Capabilities, Channel, ClaimAnchor, ClaimId,
+    ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges, ContractDeletion,
+    DedupRecord, Deregistration, DispatchSpec, DispatchedClaim, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, GroupInfo, LeaseState, LocalClaim, NewCall, Next, NodeInfo, Page, Paged,
     PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, ResolveTarget,
     Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId,
     StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WaitAnswer, WaitEntry,
     WrappedDek, check_wait_batch,
 };
 use crate::{Backend, BackendError, Result, ShardIndex, ShardableBackend};
-
-const CALLS_SCANNED_PER_PAGE: u32 = 256;
 
 fn refused(detail: impl Into<String>) -> BackendError {
     BackendError::Invalid {
@@ -62,6 +60,71 @@ fn resolve_call(target: &ResolveTarget) -> CallId {
 }
 
 impl<B: ShardableBackend> ShardedBackend<B> {
+    /// The calls of every shard merged by call id. With `skip_unreachable` a shard out of reach is named in the
+    /// answer; without it any shard that fails fails the listing.
+    async fn calls_shown_of(
+        &self,
+        f: CallFilter,
+        page: Page,
+        skip_unreachable: bool,
+    ) -> Result<CallsShown> {
+        if self.only_shard() {
+            return self.home()?.calls(f, page).await.map(CallsShown::Complete);
+        }
+        let resumed = resumed(page.after, self.shards.len())?;
+        let page = Page {
+            after: resumed.after,
+            limit: page.limit,
+        };
+        let mut answers = Vec::with_capacity(self.shards.len());
+        for (index, shard) in self.map.shards().zip(self.shards.iter()) {
+            answers.push(
+                shard
+                    .calls(f.clone(), page.clone())
+                    .await
+                    .map_err(|error| traced_to(index, error))
+                    .map(|paged| Fetched {
+                        items: paged.items,
+                        more: paged.next.is_some(),
+                    }),
+            );
+        }
+        let answered = if skip_unreachable {
+            answered(answers, self.map.home_shard())?
+        } else {
+            Answered {
+                fetched: answers.into_iter().collect::<Result<Vec<_>>>()?,
+                unanswered: Vec::new(),
+            }
+        };
+        let limit = usize::try_from(page.limit.get()).unwrap_or(usize::MAX);
+        let merged = merge(answered.fetched, limit, |call: &CallSummary| call.call_id);
+        let mut missed = if skip_unreachable {
+            resumed.skipped
+        } else {
+            Vec::new()
+        };
+        missed.extend(answered.unanswered);
+        missed.sort();
+        missed.dedup();
+        let next = match merged.items.last() {
+            Some(last) if merged.more => Some(cursor_of(&last.call_id.to_string(), &missed)?),
+            _ => None,
+        };
+        let shown = Paged {
+            items: merged.items,
+            next,
+        };
+        Ok(if missed.is_empty() {
+            CallsShown::Complete(shown)
+        } else {
+            CallsShown::Partial {
+                shown,
+                unanswered: missed,
+            }
+        })
+    }
+
     /// The shards in the order a call of `claim_id` visits them.
     fn visit_order(&self, claim_id: &ClaimId) -> Vec<ShardIndex> {
         let first = usize::from(start_shard(claim_id, self.map.shard_count()).get());
@@ -74,40 +137,27 @@ impl<B: ShardableBackend> ShardedBackend<B> {
             .collect()
     }
 
-    /// The ops of `ops` that have a call, on any shard, that is not terminal.
     /// Whether `package` has revisions at `expect_seq`: only then is the use of its ops what decides a deletion,
     /// as a moved sequence, a contract deleted already and an unknown one are answered by the home shard first.
-    async fn contract_stands_at(&self, package: &ContractPackage, expect_seq: Seq) -> Result<bool> {
+    pub(super) async fn contract_stands_at(
+        &self,
+        package: &ContractPackage,
+        expect_seq: Seq,
+    ) -> Result<bool> {
         let home = self.home()?;
         Ok(home.contracts(expect_seq).await?.seq == expect_seq
             && !home.revisions(package).await?.is_empty())
     }
 
-    async fn ops_with_live_calls(&self, ops: &BTreeSet<OpId>) -> Result<BTreeSet<OpId>> {
-        let mut busy = BTreeSet::new();
-        for op in ops {
-            let filter = CallFilter {
-                op: Some(op.clone()),
-                ..CallFilter::default()
-            };
-            let mut after = None;
-            loop {
-                let page = Page {
-                    after: after.take(),
-                    limit: NonZeroU32::MIN.saturating_add(CALLS_SCANNED_PER_PAGE - 1),
-                };
-                let listed = self.calls(filter.clone(), page).await?;
-                if listed.items.iter().any(|call| !call.state.is_terminal()) {
-                    busy.insert(op.clone());
-                    break;
-                }
-                match listed.next {
-                    Some(next) => after = Some(next),
-                    None => break,
-                }
-            }
+    /// The call admitted by the shard that stores it, or under the quotas other shards enforce.
+    pub(super) async fn admit_on_its_shard(&self, c: NewCall) -> Result<Admission> {
+        if !self.only_shard()
+            && !c.quotas.is_empty()
+            && let Ok(quotas) = quota_terms(&c)
+        {
+            return self.admit_under_quotas(c, quotas).await;
         }
-        Ok(busy)
+        self.of_call(&c.call_id)?.admit(c).await
     }
 
     /// The answer a shard of `order` already holds for the claim, if any does, whatever the shards before it hold
@@ -404,13 +454,13 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
         expect_seq: Seq,
         ops: &BTreeSet<OpId>,
     ) -> Result<ContractDeletion> {
-        if !self.only_shard() {
-            let busy = self.ops_with_live_calls(ops).await?;
-            if !busy.is_empty() && self.contract_stands_at(package, expect_seq).await? {
-                return Ok(ContractDeletion::InUse { ops: busy });
-            }
+        if self.only_shard()
+            || ops.is_empty()
+            || !self.contract_stands_at(package, expect_seq).await?
+        {
+            return self.home()?.delete_contract(package, expect_seq, ops).await;
         }
-        self.home()?.delete_contract(package, expect_seq, ops).await
+        self.delete_with_ops_closed(package, expect_seq, ops).await
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
@@ -451,8 +501,13 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
 
     async fn cluster_counts(&self) -> Result<ClusterCounts> {
         let mut per_shard = Vec::with_capacity(self.shards.len());
-        for shard in self.shards.iter() {
-            per_shard.push(shard.cluster_counts().await?);
+        for (index, shard) in self.map.shards().zip(self.shards.iter()) {
+            per_shard.push(
+                shard
+                    .cluster_counts()
+                    .await
+                    .map_err(|error| traced_to(index, error))?,
+            );
         }
         let merged = merge_counts(per_shard);
         if self.only_shard() {
@@ -538,13 +593,7 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                 c.call_id
             )));
         }
-        if !self.only_shard()
-            && !c.quotas.is_empty()
-            && let Ok(quotas) = quota_terms(&c)
-        {
-            return self.admit_under_quotas(c, quotas).await;
-        }
-        self.of_call(&c.call_id)?.admit(c).await
+        self.admit_past_lapsed_closure(c).await
     }
 
     async fn wait(&self, entries: &[WaitEntry]) -> Result<Vec<WaitAnswer>> {
@@ -582,10 +631,8 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
                         ))
                     })?,
                 );
-                self.at(shard).map_err(|error| {
-                    refused(format!(
-                        "the claim continuation names a shard there is not: {error}"
-                    ))
+                self.at(shard).map_err(|_not_a_shard| {
+                    refused("the claim continuation names a shard there is not")
                 })?;
                 shard
             }
@@ -639,33 +686,16 @@ impl<B: ShardableBackend> Backend for ShardedBackend<B> {
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
-        if self.only_shard() {
-            return self.home()?.calls(f, page).await;
+        match self.calls_shown_of(f, page, false).await? {
+            CallsShown::Complete(paged) => Ok(paged),
+            CallsShown::Partial { .. } => Err(BackendError::Internal {
+                source: "a listing that is acted on came back partial".into(),
+            }),
         }
-        let mut fetched = Vec::with_capacity(self.shards.len());
-        for shard in self.shards.iter() {
-            let paged = shard.calls(f.clone(), page.clone()).await?;
-            fetched.push(Fetched {
-                items: paged.items,
-                more: paged.next.is_some(),
-            });
-        }
-        let limit = usize::try_from(page.limit.get()).unwrap_or(usize::MAX);
-        let merged = merge(fetched, limit, |call: &CallSummary| call.call_id);
-        let next = match merged.items.last() {
-            Some(last) if merged.more => Some(
-                crate::types::Cursor::try_from(last.call_id.to_string()).map_err(|error| {
-                    BackendError::Internal {
-                        source: error.into(),
-                    }
-                })?,
-            ),
-            _ => None,
-        };
-        Ok(Paged {
-            items: merged.items,
-            next,
-        })
+    }
+
+    async fn calls_shown(&self, f: CallFilter, page: Page) -> Result<CallsShown> {
+        self.calls_shown_of(f, page, true).await
     }
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {

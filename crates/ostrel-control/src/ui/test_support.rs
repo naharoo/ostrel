@@ -203,6 +203,14 @@ pub(crate) fn quiet_reads() -> crate::admin_api::AdminReads {
             })
         })
         .0,
+        calls_shown: scripted_read(|| {
+            Ok(ostrel_core::call_listing::CallsShown::Complete(Paged {
+                items: Vec::new(),
+                next: None,
+            }))
+        })
+        .0,
+        shards: scripted_read(|| Ok(Vec::new())).0,
         ..unreachable_reads()
     }
 }

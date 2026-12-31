@@ -27,7 +27,7 @@ use prost::Message as _;
 use crate::support::{
     LEASE_TTL, LONGEST_CALL, Test, accepted_call_id, accepted_frame, cancel_frame,
     cluster_serving_shipping_with, cluster_with, final_of, options, outcome_of, recorded, triple,
-    written,
+    until_call_watched, written,
 };
 
 /// How long a call waits for a responder, in a cluster of this module.
@@ -206,6 +206,7 @@ async fn an_at_most_once_call_no_responder_registers_for_ends_no_responders_at_t
     let mut call = move_order(&cluster, 0, "moved-2", LONGEST_CALL).await?;
     until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
 
+    until_call_watched(&cluster, 0, call.call_id).await?;
     cluster.advance_clock(UNDER_THE_WAIT).await?;
     cluster.until_reapers_passed(ExpiryKind::Wait).await?;
     let before = recorded(&cluster, 0, call.call_id).await?.state();
@@ -293,6 +294,7 @@ async fn an_at_least_once_call_no_responder_claims_ends_no_responders_at_the_end
     let mut call = create(&cluster, 0, &order, LONGEST_CALL).await?;
     until_in(&cluster, 0, call.call_id, WireState::Queued).await?;
 
+    until_call_watched(&cluster, 0, call.call_id).await?;
     cluster.advance_clock(WAIT + PAST_THE_WAIT).await?;
     let ended = ending(&mut call.stream).await?;
 
@@ -314,6 +316,7 @@ async fn the_deadline_outranks_the_wait_of_a_call() -> Test {
     let mut call = move_order(&cluster, 0, "moved-5", Duration::from_mins(5)).await?;
     until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
 
+    until_call_watched(&cluster, 0, call.call_id).await?;
     cluster.advance_clock(Duration::from_mins(6)).await?;
     let ended = ending(&mut call.stream).await?;
 

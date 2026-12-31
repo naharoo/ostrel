@@ -13,7 +13,7 @@ That left the normative document asserting a verification method nobody performs
 
 The sentence names what the branch does: "by building the image of the commit, by dry runs of each publication and by **installing each artefact into a clean consumer that loads it**".
 
-**Clause (6) itself is unchanged.** It still asks that all four packages install from their registries at one version and run M1's first acceptance criterion, and the criterion half is deferred rather than quietly dropped: `docs/milestones/M9.md`'s acceptance table says what is proven and what is not, and `DEFERRED.md` carries the two rows with their owners and sizes.
+**Clause (6) itself is unchanged.** It still asks that all four packages install from their registries at one version and run M1's first acceptance criterion, and the criterion half is deferred rather than quietly dropped: [`docs/milestones/M9.md`](https://github.com/naharoo/ostrel/blob/74220eb99/docs/milestones/M9.md)'s acceptance table says what is proven and what is not, and `DEFERRED.md` carries the two rows with their owners and sizes.
 
 The replacement is exact about what each consumer does, which is more than the struck sentence claimed in one respect and less in another: the npm tarballs are imported, the wheel is imported in a fresh virtual environment, the Maven artefacts are resolved by a Gradle project that must find both Ostrel jars on its runtime classpath, and `npm publish --dry-run` reports what publishing each tarball would do; no consumer calls an operation, and no crate is installed from an index.
 
@@ -27,4 +27,4 @@ The replacement is exact about what each consumer does, which is more than the s
 
 ## Consequences
 
-The spec, ADR 0904, ADR 1021 and `docs/milestones/M9.md` now say the same true thing, and the gap between the clause and what proves it is a deferral with an owner rather than a sentence that reads like coverage. Building the local crates registry, or the consumer that makes a call, deletes the matching `DEFERRED.md` row and lets this sentence grow back.
+The spec, ADR 0904, ADR 1021 and [`docs/milestones/M9.md`](https://github.com/naharoo/ostrel/blob/74220eb99/docs/milestones/M9.md) now say the same true thing, and the gap between the clause and what proves it is a deferral with an owner rather than a sentence that reads like coverage. Building the local crates registry, or the consumer that makes a call, deletes the matching `DEFERRED.md` row and lets this sentence grow back.

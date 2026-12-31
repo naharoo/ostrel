@@ -531,3 +531,79 @@ fn validate_unregistered_rejects_garbage() {
         )))
     );
 }
+
+fn cached_tokens(capacity: usize) -> AccessTokens {
+    AccessTokens::new(settings(), first_keys()).with_verified_cache(capacity)
+}
+
+#[test]
+fn a_token_verified_is_not_verified_again_while_it_lives() {
+    let tokens = cached_tokens(8);
+    let registry = billing_registry();
+    let issued = issue_at(&tokens, &registry, at(NOW));
+    let token = issued.token.expose();
+
+    let first = tokens.validate(token, &registry, at(NOW + 1)).unwrap();
+    let second = tokens.validate(token, &registry, at(NOW + 2)).unwrap();
+
+    assert_eq!((first, tokens.signature_checks()), (second, 1));
+}
+
+#[test]
+fn a_token_is_verified_again_from_the_instant_it_expires() {
+    let tokens = cached_tokens(8);
+    let registry = billing_registry();
+    let issued = issue_at(&tokens, &registry, at(NOW));
+    let token = issued.token.expose();
+    tokens.validate(token, &registry, at(NOW + 1)).unwrap();
+
+    let _within_the_skew = tokens.validate(token, &registry, issued.expires_at);
+
+    assert_eq!(tokens.signature_checks(), 2);
+}
+
+#[test]
+fn a_full_cache_verifies_again_the_token_used_least_recently() {
+    let tokens = cached_tokens(2);
+    let registry = billing_registry();
+    let [a, b, c] = [(); 3].map(|()| issue_at(&tokens, &registry, at(NOW)));
+    for token in [&a, &b, &c] {
+        tokens
+            .validate(token.token.expose(), &registry, at(NOW + 1))
+            .unwrap();
+    }
+    let before = tokens.signature_checks();
+
+    tokens
+        .validate(c.token.expose(), &registry, at(NOW + 2))
+        .unwrap();
+    tokens
+        .validate(a.token.expose(), &registry, at(NOW + 2))
+        .unwrap();
+
+    assert_eq!(tokens.signature_checks() - before, 1);
+}
+
+#[test]
+fn tokens_that_fail_verification_take_no_place_and_push_no_token_out() {
+    let tokens = cached_tokens(1);
+    let registry = billing_registry();
+    let good = issue_at(&tokens, &registry, at(NOW));
+    tokens
+        .validate(good.token.expose(), &registry, at(NOW + 1))
+        .unwrap();
+    let before = tokens.signature_checks();
+
+    for forged in 0..20 {
+        let _refused = tokens.validate(
+            &format!("{}x{forged}", good.token.expose()),
+            &registry,
+            at(NOW + 1),
+        );
+    }
+    tokens
+        .validate(good.token.expose(), &registry, at(NOW + 2))
+        .unwrap();
+
+    assert_eq!(tokens.signature_checks() - before, 20);
+}

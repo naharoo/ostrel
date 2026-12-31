@@ -5,7 +5,7 @@
 
 ## Context
 
-The first proof of [ADR 1209](1209-a-reset-replaces-the-nodes-so-the-remote-rig-is-established-again-after-each-one.md) built a new rig from a counter, which shows only that the cadence uses what the reset returns. And the cleanup of the end-to-end tests ran `kill -0 -- -N` through `sh`, which on Linux is dash, whose builtin rejects `--`: the check always said the group was empty and the kill never ran. The leak is the class [M10](../milestones/M10.md) already paid for.
+The first proof of [ADR 1209](1209-a-reset-replaces-the-nodes-so-the-remote-rig-is-established-again-after-each-one.md) built a new rig from a counter, which shows only that the cadence uses what the reset returns. And the cleanup of the end-to-end tests ran `kill -0 -- -N` through `sh`, which on Linux is dash, whose builtin rejects `--`: the check always said the group was empty and the kill never ran. The leak is the class [M10](https://github.com/naharoo/ostrel/blob/2d0968ab6/docs/milestones/M10.md) already paid for.
 
 ## Decision
 

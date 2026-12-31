@@ -15,4 +15,4 @@ On a pull request the continuous integration builds the image of the commit (`ju
 
 ## Consequences
 
-A kit's default is the one a user's CI gets, and the commit's own image is tested before a release exists. The clause "against the released image" is fully proven only after the first tag, and [`docs/milestones/M9.md`](../milestones/M9.md) says so beside the clause.
+A kit's default is the one a user's CI gets, and the commit's own image is tested before a release exists. The clause "against the released image" is fully proven only after the first tag, and [`docs/milestones/M9.md`](https://github.com/naharoo/ostrel/blob/74220eb99/docs/milestones/M9.md) says so beside the clause.

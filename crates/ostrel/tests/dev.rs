@@ -807,7 +807,7 @@ async fn a_serve_config_cannot_ask_for_dev_mode() -> Ok {
         let message = aborted.err().map(|abort| abort.to_string());
         let expected = if name == "auth" {
             format!(
-                "invalid config file `{}`: line 14, column 3: unknown field `dev`, expected one of client, user, control, authz, cel",
+                "invalid config file `{}`: line 14, column 3: unknown field `dev`, expected one of client, user, control, authz, cel, token_cache",
                 path.display()
             )
         } else {

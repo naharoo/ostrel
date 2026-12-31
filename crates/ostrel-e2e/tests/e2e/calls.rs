@@ -22,6 +22,7 @@ use prost::Message as _;
 use crate::support::{
     Test, accepted, accepted_call_id, cluster_serving_contracts, cluster_with, failed, invoice_of,
     issue_call, move_call, on_a_manual_clock, options, outcome_of, recorded, triple,
+    until_call_watched,
 };
 
 const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
@@ -148,6 +149,7 @@ async fn a_caller_waiting_on_a_call_whose_handler_outlives_the_deadline_is_answe
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
+    until_call_watched(&cluster, 0, call_id).await?;
 
     cluster.advance_clock(FIRST_MOVE).await?;
     cluster

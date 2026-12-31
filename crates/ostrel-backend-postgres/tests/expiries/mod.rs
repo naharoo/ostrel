@@ -25,7 +25,20 @@ const PAST_THE_DISPATCH_GRACE: Duration = Duration::from_secs(6);
 const PAST_THE_RESULT_RETENTION: Duration = Duration::from_secs(86_401);
 const ONE_SECOND_BEFORE_THE_RESULT_EXPIRES: Duration = Duration::from_secs(86_399);
 const REPLAY_WINDOW: Duration = Duration::from_secs(60);
+/// The command timeout the rigs of the claim-row sweeps run on.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+/// The replay window and, past it, twice the command timeout: what a sweep keeps a claim row for.
+const END_OF_THE_CLAIM_ROWS: Duration =
+    REPLAY_WINDOW.saturating_add(COMMAND_TIMEOUT.saturating_mul(2));
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
+/// The deadline of the call an admit answer answers, and, past it, twice the command timeout: what a sweep keeps
+/// the answer for.
+const END_OF_THE_ANSWER: Duration =
+    Duration::from_secs(60).saturating_add(COMMAND_TIMEOUT.saturating_mul(2));
+/// The Dedup Window of the calls of the rigs, and, past it, twice the command timeout: what a sweep keeps a
+/// Dedup Record for.
+const END_OF_THE_RECORD: Duration =
+    Duration::from_secs(600).saturating_add(COMMAND_TIMEOUT.saturating_mul(2));
 
 fn claim_id(text: &str) -> Result<ClaimId, BoxError> {
     Ok(ClaimId::try_from(text)?)
@@ -443,6 +456,62 @@ async fn a_claim_sent_again_while_the_first_is_in_flight_waits_for_it_and_answer
 }
 
 #[tokio::test]
+async fn a_sweep_of_dedup_keeps_a_record_and_an_answer_for_two_command_timeouts_past_their_time_to_live()
+ {
+    let rig = rig(COMMAND_TIMEOUT).await.unwrap();
+    completed(
+        &rig,
+        Some(DedupSpec::of("client-a", "key-1", [1; 32])),
+        "claim-1",
+    )
+    .await
+    .unwrap();
+    let mut attaching = call(None).unwrap();
+    attaching.dedup = Some(DedupSpec::of("client-a", "key-1", [1; 32]));
+    rig.backend.admit(attaching).await.unwrap();
+    rig.clock
+        .advance(END_OF_THE_ANSWER.checked_sub(ONE_MICROSECOND).unwrap())
+        .unwrap();
+
+    let answer_within = rig.backend.sweep(SweepKind::Dedup, 10).await.unwrap();
+    let answer_kept = rows(&rig, "admit_answers").await.unwrap();
+    rig.clock.advance(ONE_MICROSECOND).unwrap();
+    let answer_past = rig.backend.sweep(SweepKind::Dedup, 10).await.unwrap();
+    let record_kept = rows(&rig, "dedup_records").await.unwrap();
+    rig.clock
+        .advance(
+            END_OF_THE_RECORD
+                .checked_sub(END_OF_THE_ANSWER + ONE_MICROSECOND)
+                .unwrap(),
+        )
+        .unwrap();
+    let record_within = rig.backend.sweep(SweepKind::Dedup, 10).await.unwrap();
+    let record_still_kept = rows(&rig, "dedup_records").await.unwrap();
+    rig.clock.advance(ONE_MICROSECOND).unwrap();
+    let record_past = rig.backend.sweep(SweepKind::Dedup, 10).await.unwrap();
+
+    assert_eq!(
+        (answer_within, answer_kept),
+        (0, 1),
+        "a resend whose transaction read the clock a command earlier still finds the answer"
+    );
+    assert_eq!(
+        (answer_past, rows(&rig, "admit_answers").await.unwrap()),
+        (1, 0)
+    );
+    assert_eq!(record_kept, 1);
+    assert_eq!(
+        (record_within, record_still_kept),
+        (0, 1),
+        "and the record the same way"
+    );
+    assert_eq!(
+        (record_past, rows(&rig, "dedup_records").await.unwrap()),
+        (1, 0)
+    );
+}
+
+#[tokio::test]
 async fn a_sweep_of_dedup_passes_a_record_another_transaction_holds_and_takes_it_once_released() {
     let rig = rig(Duration::from_secs(5)).await.unwrap();
     completed(
@@ -490,10 +559,10 @@ async fn three_claims(rig: &Rig) -> Result<(), BoxError> {
 
 #[tokio::test]
 async fn a_sweep_of_calls_deletes_the_claim_rows_past_the_replay_window_and_counts_calls_only() {
-    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    let rig = rig(COMMAND_TIMEOUT).await.unwrap();
     three_claims(&rig).await.unwrap();
     rig.clock
-        .advance(REPLAY_WINDOW.checked_sub(ONE_MICROSECOND).unwrap())
+        .advance(END_OF_THE_CLAIM_ROWS.checked_sub(ONE_MICROSECOND).unwrap())
         .unwrap();
 
     let within = rig.backend.sweep(SweepKind::Calls, 10).await.unwrap();
@@ -507,7 +576,7 @@ async fn a_sweep_of_calls_deletes_the_claim_rows_past_the_replay_window_and_coun
     assert_eq!(
         (within, kept),
         (0, 3),
-        "a claim can still be sent again at the last instant of its window"
+        "a claim can still be sent again at the last instant of its window, and a claim in flight a command timeout twice over after it"
     );
     assert_eq!(
         (first, after_first),
@@ -893,9 +962,9 @@ async fn a_sweep_of_quotas_passes_a_slot_another_transaction_holds_and_takes_it_
 #[tokio::test]
 async fn a_sweep_of_calls_passes_the_claim_rows_another_transaction_holds_and_deletes_them_once_released()
  {
-    let rig = rig(Duration::from_secs(5)).await.unwrap();
+    let rig = rig(COMMAND_TIMEOUT).await.unwrap();
     three_claims(&rig).await.unwrap();
-    rig.clock.advance(REPLAY_WINDOW).unwrap();
+    rig.clock.advance(END_OF_THE_CLAIM_ROWS).unwrap();
     let gate = rig.gate().await.unwrap();
     lock_rows(&gate, &rig, "claims", "true").await.unwrap();
 

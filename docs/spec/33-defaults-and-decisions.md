@@ -12,7 +12,7 @@
 - Collect `QUORUM` early exit.
 - AMO waiting in node memory backed by a `WAIT` expiry for node death; ALO `ANY` waiting via an unassigned queue; `claim_grace` 5 s.
 - Redis queues as sorted sets + per-invocation hashes (lease tracking lives in call records); stream channels as Redis Streams; `noeviction` required.
-- Postgres: one PL/pgSQL function per mutating method; READ COMMITTED with a written lock order and `SKIP LOCKED` claims; a schema for each deployment; pooler-safe by `SET LOCAL` and transaction-scoped advisory locks only; notifications over a fixed set of hashed channels, opt-out ([§21a](21a-backend-postgres.md), ADR 1300).
+- Postgres: one PL/pgSQL function per mutating method; READ COMMITTED with a written lock order and `SKIP LOCKED` claims; a schema for each deployment; pooler-safe by `SET LOCAL`, transaction-scoped advisory locks only and one prepared statement for each function, behind PgBouncer 1.21 or later with `max_prepared_statements` above zero (ADR 1578); notifications over a fixed set of hashed channels, opt-out ([§21a](21a-backend-postgres.md), ADR 1300).
 - HTTP: 422 for APP_ERROR, 409 for CANCELLED, 502 for INCOMPLETE, auto-async after `max_sync_wait`.
 - `Dispatch` watchdog `dispatch_grace` 5 s; ALO waits re-checked every 2 s; application `Keepalive` frames every 30 s; `progress_interval ≥ 5 s`.
 - Default dedup scope is per end user (issuer-qualified) when a user identity exists, then tenant, then client; scope expressions cannot reference `request`.

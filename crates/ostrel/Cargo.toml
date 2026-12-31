@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [features]
 aws-kms = ["ostrel-crypto/aws-kms"]
-profiling = ["dep:pprof"]
+profiling = ["dep:pprof", "ostrel-backend-redis/step-log"]
 
 [dependencies]
 async-trait = { workspace = true }
@@ -24,6 +24,7 @@ axum = { workspace = true, features = ["http1", "http2", "json", "tokio"] }
 base64 = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }
+futures-util = { workspace = true }
 hyper = { workspace = true, features = ["http1", "http2", "server"] }
 hyper-util = { workspace = true, features = ["server-auto", "server-graceful", "tokio"] }
 ostrel-auth = { path = "../ostrel-auth" }

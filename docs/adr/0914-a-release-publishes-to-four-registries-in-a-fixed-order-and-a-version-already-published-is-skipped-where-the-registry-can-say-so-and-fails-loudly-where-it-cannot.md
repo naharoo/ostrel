@@ -15,4 +15,4 @@ How a failed release is repaired is written once, in [`docs/guide/operations.md`
 
 ## Consequences
 
-A split release is either completed by re-running its failed jobs, which skip what is done, or stopped with a message that says what differs. The maintainer is told, before the first tag, that a release always costs a version number across all five targets ([`docs/milestones/M9.md`](../milestones/M9.md)).
+A split release is either completed by re-running its failed jobs, which skip what is done, or stopped with a message that says what differs. The maintainer is told, before the first tag, that a release always costs a version number across all five targets ([`docs/milestones/M9.md`](https://github.com/naharoo/ostrel/blob/74220eb99/docs/milestones/M9.md)).

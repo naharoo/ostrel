@@ -54,18 +54,18 @@ node:
   shutdown_grace: duration           # [SD] 5s ; after drain_timeout, how long the cut connections, the housekeeping's stop and the giving up of the node's lease are waited for; > 0
   ready_grace: duration              # [SD] 0s ; after the node marks itself not ready, how long it goes on accepting connections before it stops accepting (§6.5)
   admission_queue_bound: int         # [SD] 8192 ; how many admissions of this node may wait for a place under the cap; one more is refused UNAVAILABLE/ADMISSION_QUEUE_FULL; >= 1 (§11.1)
-  admission_max_in_flight: int       # [SD] 128 ; how many admission tries of this node are in flight to the Backend; renewals, completions and claims are not counted, nor does it divide the Backend's transport; keep it under the Backend's pool_size; >= 1 (§11.1)
+  admission_max_in_flight: int       # [SD] 128 ; how many admission tries of this node are in flight to the Backend; renewals, completions and claims are not counted, nor does it divide the Backend's transport; keep it under the Postgres Backend's pool_size, whose connections run one command at a time; a Redis connection carries many commands at once, so the Redis pool_size is no bound on it; >= 1 (§11.1)
 
 backend:
   kind: memory | redis | postgres    # REQUIRED
   redis:
     url_env | url_file: string       # redis[s]://user:pass@host:port/db  (secret)
-    shards: [{ url_env | url_file }] # [SD] instead of the url_* key: one endpoint per shard, in the order of the shard indices (1 to 1024, no two alike, not with `mode: sentinel`); one entry is the same as the plain key (ADR 1523)
+    shards: [{ url_env | url_file, mode, sentinel, tls, pool_size }] # [SD] instead of the url_* key: one endpoint per shard, in the order of the shard indices (1 to 1024, no two alike); one entry with none of the options is the same as the plain key (ADR 1523). An entry may set the options that identify and connect to its server (`mode`, `sentinel`, `tls`, `pool_size`), each replacing the section's whole where it is set, so that shards may follow Sentinel masters of their own (two shards that name the same master on sentinels that share a node are one keyspace and refused; a standalone shard beside Sentinel ones needs a standalone section, each Sentinel shard setting its own `mode` and `sentinel`); `command_timeout`, `key_prefix` and `pubsub_connections` are the section's on every shard and are refused on an entry by name (ADR 1575)
     mode: standalone | sentinel      # [SD] standalone
     sentinel: { master_name: string, nodes: [host:port], password_env|password_file }
     tls: { enabled: bool, ca_file: path, client_cert: { cert_file: path, key_env|key_file }, insecure_skip_verify: false }   # [SD] client_cert; TLS when enabled or the URL is rediss:// / valkeys:// (ADR 0065)
     key_prefix: string               # [SD] "ostrel:"
-    pool_size: int                   # [SD] 16 command connections per node
+    pool_size: int                   # [SD] 4 multiplexed command connections per node
     pubsub_connections: int          # [SD] 1
     command_timeout: duration        # [SD] 2s ; node retry budget for backend calls = 3 tries, capped by the call deadline (§19.5)
   postgres:                          # read when kind is postgres (§21a, ADR 1300)
@@ -169,6 +169,8 @@ auth:
     max_expression_length: int       # [SD] 4096
     max_cost: int                    # [SD] 100000 evaluation cost units
     eval_timeout: duration           # [SD] 10ms
+  token_cache:
+    capacity: int                    # [SD] 1024 verified tokens kept per node, at most 1000000; 0 verifies every token every time
 
 registry:
   retained_revisions: int            # [SD] 20

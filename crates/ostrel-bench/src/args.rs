@@ -52,6 +52,12 @@ pub enum ArgsError {
     NoConnectionsToOpen,
     #[error("`--responders` is zero: a call needs a Responder to serve it")]
     NoResponders,
+    #[error("`--group-limit` is zero: no attempt of the op could run in a group")]
+    NoGroupLimit,
+    #[error(
+        "`--group-limit` is not honoured by `{benchmark}`: it calls the Backend in process, against no node to give the limit to"
+    )]
+    GroupLimitInProcess { benchmark: String },
     #[error(transparent)]
     RunningAttempts(#[from] crate::claim_cost::CountError),
     #[error(transparent)]
@@ -62,13 +68,10 @@ pub enum ArgsError {
     UnknownPostgresSetting(#[from] crate::postgres::UnknownSetting),
     #[error("`{flag}` belongs to a run on Postgres: give `--backend postgres` or `--backend all`")]
     PostgresFlagWithoutPostgres { flag: &'static str },
-    #[error(
-        "`decomposition` is not run on Postgres: {}",
-        crate::postgres::DECOMPOSITION
-    )]
-    DecompositionOnPostgres,
     #[error(transparent)]
     Remote(#[from] crate::remote::RemoteRefusal),
+    #[error("{0}")]
+    PoolSize(String),
 }
 
 /// The Backends the benchmarks run on.
@@ -122,6 +125,11 @@ pub struct Options {
     pub shards: u16,
     /// The vCPUs each shard server may use when the run does not leave them at the size of the baseline's Redis.
     pub shard_vcpus: Option<u32>,
+    /// The `group_max_in_flight` the node gives every op, so that its claims take the group lock; unset leaves the ops
+    /// without a group limit.
+    pub group_limit: Option<u32>,
+    /// The command connections each node opens to Redis, from `OSTREL_BENCH_REDIS_POOL_SIZE`; unset leaves the nodes' own.
+    pub redis_pool_size: Option<u32>,
 }
 
 impl Options {
@@ -157,6 +165,11 @@ impl Options {
             remote: None,
             shards: 1,
             shard_vcpus: None,
+            group_limit: None,
+            redis_pool_size: crate::pool_size::pool_size(
+                env(crate::pool_size::POOL_SIZE_VARIABLE).as_deref(),
+            )
+            .map_err(ArgsError::PoolSize)?,
         };
         let args: Vec<String> = args.into_iter().collect();
         if args.first().is_some_and(|first| first == "remote") {
@@ -205,6 +218,7 @@ impl Options {
                 "--running-attempts" => {
                     options.running_attempts = crate::claim_cost::counts_of(&value)?;
                 }
+                "--group-limit" => options.group_limit = Some(group_limit(&value)?),
                 "--profile" => options.profile = Some(value.into()),
                 "--shards" => {
                     options.shards = shards(&value)?;
@@ -223,8 +237,8 @@ impl Options {
         }
         crate::selection::check(&options.only)?;
         options.backends = with_postgres_rig(options.backends, route, synchronous_commit)?;
-        refuse_on_postgres(&options)?;
         refuse_shards_beside_no_redis(&options, &shard_flags)?;
+        refuse_group_limit_beside_in_process(&options)?;
         if remote.is_some() && !matches!(options.backends, Backends::Postgres(_)) {
             options.backends = Backends::Redis;
         }
@@ -258,17 +272,6 @@ fn with_postgres_rig(
     Err(ArgsError::PostgresFlagWithoutPostgres { flag })
 }
 
-/// The benchmark Postgres is not asked, refused where a run names it.
-fn refuse_on_postgres(options: &Options) -> Result<(), ArgsError> {
-    if !matches!(options.backends, Backends::Postgres(_)) {
-        return Ok(());
-    }
-    if options.only.iter().any(|name| name == "decomposition") {
-        return Err(ArgsError::DecompositionOnPostgres);
-    }
-    Ok(())
-}
-
 /// Which flags of the shards the command line gave.
 #[derive(Default)]
 struct ShardFlags {
@@ -291,6 +294,21 @@ fn refuse_shards_beside_no_redis(options: &Options, given: &ShardFlags) -> Resul
         });
     }
     Ok(())
+}
+
+fn refuse_group_limit_beside_in_process(options: &Options) -> Result<(), ArgsError> {
+    if options.group_limit.is_none() {
+        return Ok(());
+    }
+    match crate::selection::to_run(&options.only)
+        .into_iter()
+        .find(|name| crate::selection::runs_in_process(name))
+    {
+        Some(name) => Err(ArgsError::GroupLimitInProcess {
+            benchmark: name.to_owned(),
+        }),
+        None => Ok(()),
+    }
 }
 
 fn shards(value: &str) -> Result<u16, ArgsError> {
@@ -399,6 +417,17 @@ fn responders(value: &str) -> Result<usize, ArgsError> {
         Ok(responders) => Ok(responders),
         Err(_not_a_number) => Err(ArgsError::NotANumber {
             flag: "--responders",
+            value: value.to_owned(),
+        }),
+    }
+}
+
+fn group_limit(value: &str) -> Result<u32, ArgsError> {
+    match value.parse::<u32>() {
+        Ok(0) => Err(ArgsError::NoGroupLimit),
+        Ok(limit) => Ok(limit),
+        Err(_not_a_number) => Err(ArgsError::NotANumber {
+            flag: "--group-limit",
             value: value.to_owned(),
         }),
     }

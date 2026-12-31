@@ -33,6 +33,25 @@ fn internal(error: &BackendError) -> &RedisBackendError {
     source.downcast_ref::<RedisBackendError>().unwrap()
 }
 
+#[cfg(feature = "step-log")]
+#[test]
+fn a_cancel_of_a_call_is_traced_by_the_call_and_a_cancel_by_idempotency_key_by_none() {
+    let request = request("caller gave up");
+    let by_call = Cancelling::new(&CallSelector::CallId(call_id()), &request).unwrap();
+    let by_key = Cancelling::new(
+        &CallSelector::IdempotencyKey {
+            op: "acme.orders.v1.Orders/Create".parse().unwrap(),
+            scope: "tenant-a".to_owned(),
+            key: "k-1".to_owned(),
+        },
+        &request,
+    )
+    .unwrap();
+
+    assert_eq!(by_call.args().step_ids(), [CALL]);
+    assert_eq!(by_key.args().step_ids(), Vec::<String>::new());
+}
+
 fn result_of(reply: Value) -> Result<CancelResult> {
     Cancelling::result(reply)
 }

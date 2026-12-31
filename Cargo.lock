@@ -2771,6 +2771,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "clap",
+ "futures-util",
  "hyper",
  "hyper-util",
  "mimalloc",
@@ -2858,6 +2859,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -3288,6 +3290,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
  "uuid",
 ]
 

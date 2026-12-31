@@ -104,6 +104,12 @@ fn every_script_has_a_distinct_name() {
             "free_place",
             "slot_holds",
             "fence_admission",
+            "close_ops",
+            "ops_closed_for",
+            "reopen_ops",
+            "reclaim_ops",
+            "look_for_live_call",
+            "clear_lapsed_op_closures",
             "take_credit",
             "give_credit",
             "spend_credits",
@@ -257,6 +263,22 @@ fn a_lua_string_literal_escapes_every_byte() {
         "\"\\97\\34\\92\\10\\93\\93\""
     );
     assert_eq!(lua_string_literal("é"), "\"\\195\\169\"");
+}
+
+#[cfg(feature = "step-log")]
+#[test]
+fn the_ids_a_step_is_traced_with_are_not_sent_and_do_not_make_arguments_differ() {
+    let plain = ScriptArgs::new().text("a").bytes(&[0, 255]).text(2);
+
+    let traced = ScriptArgs::new()
+        .text("a")
+        .traced(&"call-1")
+        .bytes(&[0, 255])
+        .text(2)
+        .traced(&"claim-9");
+
+    assert_eq!(traced.0, plain.0, "what the script is invoked with");
+    assert_eq!(traced, plain);
 }
 
 #[test]

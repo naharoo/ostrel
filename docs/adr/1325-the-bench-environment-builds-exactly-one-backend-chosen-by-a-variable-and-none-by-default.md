@@ -5,7 +5,7 @@
 
 ## Context
 
-Decision 32 of [M12](../milestones/M12.md) gives the bench environment an optional RDS for PostgreSQL and says Valkey
+Decision 32 of [M12](https://github.com/naharoo/ostrel/blob/b6fb74620/docs/milestones/M12.md) gives the bench environment an optional RDS for PostgreSQL and says Valkey
 and RDS are each optional by a variable, but not what a plan with both, or with neither, means. The nodes read one
 `backend` section; the environment exists to measure one Backend at a time; and everything in it is paid for by the
 hour whether or not it runs.

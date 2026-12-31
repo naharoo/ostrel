@@ -17,7 +17,7 @@ use ostrel_sdk::{Executed, OutcomeCode};
 use crate::session::{claimed_by_raw_responder, frame, next_frame, result_frame};
 use crate::support::{
     HEARTBEAT_THAT_RENEWS, LONG_CALL, Test, accepted, cluster_with, failed, invoice_of, issue_call,
-    on_a_manual_clock, options, outcome_of, recorded, triple,
+    on_a_manual_clock, options, outcome_of, recorded, triple, until_call_watched,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -160,6 +160,7 @@ async fn a_result_that_comes_after_the_reaper_ended_the_lease_is_refused_gone_an
     let (mut session, handle, attempt) =
         claimed_by_raw_responder(&cluster, &caller, "after-the-reaper").await?;
     let call_id = handle.call_id();
+    until_call_watched(&cluster, 0, call_id).await?;
 
     cluster
         .advance_clock(LEASE_SHORTER_THAN_A_CALL + Duration::from_secs(1))

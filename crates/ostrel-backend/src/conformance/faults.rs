@@ -21,6 +21,7 @@ pub struct Faults {
 struct FaultPlan {
     unavailable_calls: u32,
     duplicated_calls: u32,
+    unfinished_looks: u32,
     dropped_claims: u32,
     notifications: NotificationDelivery,
     hold: Option<Arc<Hold>>,
@@ -28,6 +29,7 @@ struct FaultPlan {
     audit_hold: Option<Arc<Hold>>,
     record_read_hold: Option<Arc<Hold>>,
     admission_hold: Option<Arc<Hold>>,
+    contract_deletion_hold: Option<Arc<Hold>>,
     group_count_hold: Option<Arc<Hold>>,
     limited_step_hold: Option<Arc<Hold>>,
     failed_admissions: u32,
@@ -253,6 +255,16 @@ impl Faults {
         self.plan().unavailable_calls = calls;
     }
 
+    /// The next `looks` looks for a live call answer that more calls follow, without reaching the wrapped Backend,
+    /// as a shard whose index of calls in flight holds many calls that ended would.
+    pub fn page_looks(&self, looks: u32) {
+        self.plan().unfinished_looks = looks;
+    }
+
+    pub(crate) fn take_unfinished_look(&self) -> bool {
+        take_one(&mut self.plan().unfinished_looks)
+    }
+
     /// The next `calls` calls that reach the wrapped Backend execute twice, as a network retry would.
     pub fn duplicate(&self, calls: u32) {
         self.plan().duplicated_calls = calls;
@@ -312,6 +324,14 @@ impl Faults {
     pub fn hold_admissions(&self) -> Arc<Hold> {
         let hold = Arc::new(Hold::closed());
         self.plan().admission_hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    /// Closes a gate in front of every later `delete_contract`, which alone waits there until the returned [`Hold`]
+    /// is released; every other call passes. A deletion held there has done everything but write.
+    pub fn hold_contract_deletions(&self) -> Arc<Hold> {
+        let hold = Arc::new(Hold::closed());
+        self.plan().contract_deletion_hold = Some(Arc::clone(&hold));
         hold
     }
 
@@ -450,6 +470,10 @@ impl Faults {
 
     pub(crate) fn admission_hold(&self) -> Option<Arc<Hold>> {
         self.plan().admission_hold.clone()
+    }
+
+    pub(crate) fn contract_deletion_hold(&self) -> Option<Arc<Hold>> {
+        self.plan().contract_deletion_hold.clone()
     }
 
     pub(crate) fn group_count_hold(&self) -> Option<Arc<Hold>> {

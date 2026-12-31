@@ -713,6 +713,8 @@ impl Logs {
 }
 
 mod read_failure {
+    use ostrel_backend::{ShardIndex, ShardUnanswered};
+
     use super::*;
 
     fn source() -> Box<dyn std::error::Error + Send + Sync> {
@@ -740,6 +742,23 @@ mod read_failure {
             assert_eq!(
                 read_failure(&error, "the calls"),
                 ReadError::Unavailable("the Backend did not answer".to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn a_shard_that_did_not_answer_is_named_instead_of_the_backend() {
+        for error in [
+            BackendError::NotExecuted {
+                source: ShardUnanswered::new(ShardIndex::new(1), source()).into(),
+            },
+            BackendError::Ambiguous {
+                source: ShardUnanswered::new(ShardIndex::new(1), source()).into(),
+            },
+        ] {
+            assert_eq!(
+                read_failure(&error, "the counts"),
+                ReadError::Unavailable("shard 1 did not answer".to_owned())
             );
         }
     }
@@ -1116,6 +1135,48 @@ mod cancel_write {
 
 mod delete_contract_write {
     use super::*;
+
+    #[test]
+    fn a_deletion_the_backend_finds_invalid_is_a_fault_of_the_node_and_keeps_its_cause_from_the_caller()
+     {
+        let invalid = BackendError::Invalid {
+            detail: "a deletion of 4 ops across 4 shards at a command timeout of 1s cannot be bounded by a lease"
+                .to_owned(),
+        };
+
+        assert_eq!(
+            deletion_error(DeleteError::Backend(invalid)),
+            Err(WriteError::Internal(
+                "the deletion could not be made".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_deletion_of_too_many_ops_is_invalid_and_says_how_many_and_how_many_are_taken() {
+        assert_eq!(
+            deletion_error(DeleteError::TooManyOps {
+                ops: 33,
+                budget: 32
+            }),
+            Err(WriteError::Invalid(
+                "a deletion of 33 ops is more than the 32 that its closures are bounded for"
+                    .to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn any_other_failure_of_a_deletion_is_told_as_every_write_failure_is() {
+        let conflict = || BackendError::Conflict {
+            detail: "a rival".to_owned(),
+        };
+
+        assert_eq!(
+            deletion_error(DeleteError::Backend(conflict())),
+            Err(write_failure(&conflict(), "the deletion"))
+        );
+    }
 
     #[tokio::test]
     async fn a_package_the_node_does_not_hold_is_not_found() {

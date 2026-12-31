@@ -14,7 +14,7 @@ const OP: &str = "acme.orders.v1.Orders/Create";
 
 /// The table of the metrics spec, row by row: name, type, labels, and whether a node of this release
 /// exposes it. A metric that is not shipped must not be exposed at all, so that nothing is half there.
-const TABLE: [(&str, &str, &[&str], bool); 35] = [
+const TABLE: [(&str, &str, &[&str], bool); 36] = [
     (
         "ostrel_calls_total",
         "counter",
@@ -138,6 +138,12 @@ const TABLE: [(&str, &str, &[&str], bool); 35] = [
     ),
     (
         "ostrel_admission_refusals_total",
+        "counter",
+        &["reason", "node"],
+        true,
+    ),
+    (
+        "ostrel_dispatch_local_refusals_total",
         "counter",
         &["reason", "node"],
         true,
@@ -1653,5 +1659,86 @@ fn a_shard_is_up_while_it_answers_and_down_from_the_probe_that_it_did_not() {
             &[("shard", "1"), ("node", &node)]
         ),
         Some(0.0)
+    );
+}
+
+#[test]
+fn the_three_reasons_a_local_seat_was_refused_show_from_the_start_at_zero() {
+    let node = node();
+    let read = exposed(&metrics_of(node).render());
+
+    for reason in ["no_seat", "no_room", "no_credit"] {
+        assert_eq!(
+            read.value(
+                "ostrel_dispatch_local_refusals_total",
+                &[("reason", reason), ("node", &node.to_string())]
+            ),
+            Some(0.0),
+            "{reason}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_refusals_of_the_seats_a_node_counts_are_read_when_the_endpoint_is_scraped() {
+    use crate::local_seats::{LocalSeats, SeatTerms, UnpromisedCredits};
+    use ostrel_backend::types::SessionId;
+    use ostrel_gateway_proto::identifiers::RegId;
+
+    let node = node();
+    let metrics = metrics_of(node);
+    let seats = LocalSeats::new();
+    metrics.counting_seat_refusals_of(Arc::clone(&seats));
+    let group: GroupName = "eu".parse().expect("a group");
+    assert!(seats.reserve(&op(), &group).is_none());
+    assert!(seats.reserve(&op(), &group).is_none());
+    let (sender, _deliveries) = tokio::sync::mpsc::channel(1);
+    let _spent = seats.enrol(
+        SeatTerms {
+            reg_id: RegId::generate(),
+            session_id: SessionId::try_from("s-1").expect("a session id"),
+            group: group.clone(),
+            ops: vec![op()],
+            credits: UnpromisedCredits::granted(0),
+        },
+        sender,
+    );
+    assert!(seats.reserve(&op(), &group).is_none());
+
+    let read = exposed(&metrics.render());
+
+    let value = |reason: &str| {
+        read.value(
+            "ostrel_dispatch_local_refusals_total",
+            &[("reason", reason), ("node", &node.to_string())],
+        )
+    };
+    assert_eq!(value("no_seat"), Some(2.0));
+    assert_eq!(value("no_room"), Some(0.0));
+    assert_eq!(value("no_credit"), Some(1.0));
+}
+
+#[tokio::test]
+async fn the_seats_counted_first_stay_the_ones_the_endpoint_shows() {
+    let node = node();
+    let metrics = metrics_of(node);
+    let first = LocalSeats::new();
+    let second = LocalSeats::new();
+    metrics.counting_seat_refusals_of(Arc::clone(&first));
+    metrics.counting_seat_refusals_of(Arc::clone(&second));
+    let group: GroupName = "eu".parse().expect("a group");
+    assert!(first.reserve(&op(), &group).is_none());
+    assert!(second.reserve(&op(), &group).is_none());
+    assert!(second.reserve(&op(), &group).is_none());
+
+    let read = exposed(&metrics.render());
+
+    assert_eq!(
+        read.value(
+            "ostrel_dispatch_local_refusals_total",
+            &[("reason", "no_seat"), ("node", &node.to_string())]
+        ),
+        Some(1.0),
+        "the second seats were not counted"
     );
 }

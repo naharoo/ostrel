@@ -73,6 +73,16 @@ fn fail(code: OutcomeCode, detail_code: &str) -> ResolveReason {
     }
 }
 
+#[cfg(feature = "step-log")]
+#[test]
+fn a_resolution_is_traced_by_the_call_it_resolves_whatever_its_target() {
+    let of_call = of_call(fail(OutcomeCode::Internal, "x"), Next::Final);
+    let of_attempt = of_attempt(fail(OutcomeCode::Internal, "x"), Next::Final);
+
+    assert_eq!(args_of(&of_call).step_ids(), [CALL]);
+    assert_eq!(args_of(&of_attempt).step_ids(), [CALL]);
+}
+
 fn args_of(resolve: &Resolve) -> ScriptArgs {
     Resolving::new(resolve).unwrap().args()
 }

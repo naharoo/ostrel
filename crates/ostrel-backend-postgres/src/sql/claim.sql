@@ -445,6 +445,9 @@ BEGIN
                 DELETE FROM {schema}.expiry
                 WHERE kind = 'Queue' AND subject = v_row.call_id || '|' || v_row.branch || '|' || v_row.attempt;
                 PERFORM {schema}.start_attempt(v_call, v_row.branch, v_row.attempt, v_reg, p_node, v_now, v_lease);
+                PERFORM {schema}.publish_enqueued(v_call.op, s.queued_group)
+                FROM {schema}.call_branches s
+                WHERE s.call_id = v_row.call_id AND s.branch <> v_row.branch AND s.state = 'QUEUED';
                 v_claimed_calls := v_claimed_calls || v_row.call_id;
                 v_claimed_branches := v_claimed_branches || v_row.branch;
                 v_claimed_attempts := v_claimed_attempts || v_row.attempt;

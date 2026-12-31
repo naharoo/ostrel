@@ -29,6 +29,20 @@ use crate::{Backend, BackendError};
 pub(super) const SCOPE: &str = "user:https://issuer.example|alice";
 pub(super) const KEY: &str = "order-17";
 pub(super) const WINDOW: Duration = Duration::from_secs(3600);
+/// How far past its time to live an adapter may keep a record or an answer from a sweep, so that a resend that
+/// read an earlier clock still finds it: a command timeout twice over.
+const SWEEP_MARGIN_CEILING: Duration = Duration::from_secs(300);
+
+/// How far past the window the sweeps of dedup are read, after checking that the factory's margin is within what
+/// the catalogue allows.
+pub(super) fn past_the_dedup_window<F: BackendFactory>(factory: &F) -> Duration {
+    let margin = factory.dedup_sweep_margin();
+    assert!(
+        margin <= SWEEP_MARGIN_CEILING,
+        "the factory keeps dedup rows {margin:?} past their time to live, beyond the {SWEEP_MARGIN_CEILING:?} ceiling the sweep conformance reads past the window: lower the command timeout of the harness or raise the ceiling"
+    );
+    WINDOW + SWEEP_MARGIN_CEILING
+}
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 
 /// A cached result may not be larger than this many bytes, unless a test says otherwise.
@@ -254,7 +268,7 @@ pub async fn f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts
         call_id: original.call_id,
         request_hash: request_hash("request-a"),
         state: in_flight(),
-        admitted_at: conformance_start(),
+        admitted_at: original.admitted_at(),
         expires_at: None,
     };
     assert_eq!(
@@ -336,7 +350,7 @@ async fn assert_separate_records<B: Backend>(
     );
     fixture
         .clock()
-        .set(earlier(original.deadline(), ONE_MICROSECOND))?;
+        .set(original.test_time_at(earlier(original.deadline(), ONE_MICROSECOND)))?;
     fixture.clock().advance(ONE_MICROSECOND)?;
     let due = backend
         .claim_expired(
@@ -385,8 +399,11 @@ async fn completed_rows<F: BackendFactory>(
             call_id: original.call_id,
             request_hash: request_hash("request-a"),
             state: completed(cached),
-            admitted_at: conformance_start(),
-            expires_at: Some(later(conformance_start(), terms.window).max(completed_at)),
+            admitted_at: original.admitted_at(),
+            expires_at: Some(
+                later(original.admitted_at(), terms.window)
+                    .max(original.shard_time_at(completed_at))
+            ),
         }),
         "{what}: the record is COMPLETED, expires at the later of the window and the completion, and is cached only within the limit"
     );
@@ -469,9 +486,11 @@ pub async fn f24_an_expired_dedup_record_is_treated_absent<F: BackendFactory>(
     backend
         .complete(&running.attempt(), ok_result("ok"), Next::Final)
         .await?;
-    let expires_at = later(conformance_start(), WINDOW);
+    let expires_at = later(original.admitted_at(), WINDOW);
 
-    fixture.clock().set(earlier(expires_at, ONE_MICROSECOND))?;
+    fixture
+        .clock()
+        .set(original.test_time_at(earlier(expires_at, ONE_MICROSECOND)))?;
     assert_eq!(
         state_of(backend, &create()).await?,
         Some(completed(true)),
@@ -484,13 +503,13 @@ pub async fn f24_an_expired_dedup_record_is_treated_absent<F: BackendFactory>(
         "a duplicate just before the end of the window attaches"
     );
 
-    fixture.clock().set(expires_at)?;
+    fixture.clock().set(original.test_time_at(expires_at))?;
     assert_eq!(
         record(backend, &create()).await?,
         None,
         "a record is absent exactly at its expiry, without a sweep"
     );
-    let late = idempotent(expires_at, "request-a");
+    let late = idempotent(original.test_time_at(expires_at), "request-a");
     assert_eq!(
         backend.admit(late.clone()).await?,
         admitted(&late),
@@ -502,7 +521,7 @@ pub async fn f24_an_expired_dedup_record_is_treated_absent<F: BackendFactory>(
             call_id: late.call_id,
             request_hash: request_hash("request-a"),
             state: in_flight(),
-            admitted_at: expires_at,
+            admitted_at: late.admitted_at(),
             expires_at: None,
         }),
         "the new call owns a fresh record"
@@ -516,7 +535,7 @@ pub async fn f24_an_expired_dedup_record_is_treated_absent<F: BackendFactory>(
     let backend = fixture.backend();
     let slow = idempotent(conformance_start(), "request-a");
     let running = run(&fixture, slow.clone()).await?;
-    let completed_at = later(conformance_start(), WINDOW * 2);
+    let completed_at = slow.test_time_at(later(slow.admitted_at(), WINDOW * 2));
     fixture.clock().set(completed_at)?;
     let waiting = idempotent(completed_at, "request-a");
     assert_eq!(
@@ -564,7 +583,6 @@ async fn end<F: BackendFactory>(
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = idempotent(conformance_start(), "request-a");
-    let unclaimed_expiry = later(conformance_start(), Duration::from_secs(5));
     match ending {
         Ending::Result(result) => {
             let running = run(&fixture, call.clone()).await?;
@@ -587,10 +605,11 @@ async fn end<F: BackendFactory>(
         }
         Ending::QueueExpired(code) => {
             backend.admit(call.clone()).await?;
+            let unclaimed_expiry = later(call.admitted_at(), Duration::from_secs(5));
             backend
                 .dispatch(&call.call_id, dispatch_to(&group(GROUP), unclaimed_expiry))
                 .await?;
-            fixture.clock().set(unclaimed_expiry)?;
+            fixture.clock().set(call.test_time_at(unclaimed_expiry))?;
             backend
                 .resolve(Resolve {
                     reason: ResolveReason::QueueExpired {
@@ -616,7 +635,7 @@ async fn end<F: BackendFactory>(
         }
         Ending::Deadline => {
             backend.admit(call.clone()).await?;
-            fixture.clock().set(call.deadline())?;
+            fixture.clock().set(call.test_time_at(call.deadline()))?;
             backend
                 .resolve(Resolve {
                     reason: ResolveReason::Deadline,
@@ -731,7 +750,7 @@ async fn stopped_call<F: BackendFactory>(
     let running = run(&fixture, call.clone()).await?;
     match how {
         Stop::Deadline => {
-            fixture.clock().set(call.deadline())?;
+            fixture.clock().set(call.test_time_at(call.deadline()))?;
             backend
                 .resolve(Resolve {
                     reason: ResolveReason::Deadline,
@@ -824,7 +843,7 @@ pub async fn f49_the_deadline_of_a_running_call_keeps_the_dedup_record_in_flight
     let backend = fixture.backend();
     fixture
         .clock()
-        .set(later(call.deadline(), Duration::from_secs(60)))?;
+        .set(call.test_time_at(later(call.deadline(), Duration::from_secs(60))))?;
     backend
         .resolve(Resolve {
             reason: ResolveReason::AttemptLost,
@@ -923,9 +942,9 @@ pub async fn f139_a_completed_idempotent_call_keeps_its_result_until_its_record_
     backend
         .complete(&running.attempt(), ok_result("ok"), Next::Final)
         .await?;
-    let record_ends = later(conformance_start(), longer_than_retention.window);
+    let record_ends = later(call.admitted_at(), longer_than_retention.window);
     assert!(
-        record_ends > later(completed_at, RESULT_RETENTION),
+        record_ends > later(call.shard_time_at(completed_at), RESULT_RETENTION),
         "the window outlasts the result retention in this scenario"
     );
 
@@ -934,12 +953,14 @@ pub async fn f139_a_completed_idempotent_call_keeps_its_result_until_its_record_
         Some(record_ends),
         "the call is kept until the later of its result retention and its record's expiry"
     );
-    fixture.clock().set(earlier(record_ends, ONE_MICROSECOND))?;
+    fixture
+        .clock()
+        .set(call.test_time_at(earlier(record_ends, ONE_MICROSECOND)))?;
     assert!(
         backend.result(&call.call_id).await?.is_some(),
         "the result is still there after the retention, while the record is live"
     );
-    fixture.clock().set(record_ends)?;
+    fixture.clock().set(call.test_time_at(record_ends))?;
     assert_eq!(
         (
             backend.result(&call.call_id).await?,
@@ -959,12 +980,12 @@ pub async fn f139_a_completed_idempotent_call_keeps_its_result_until_its_record_
         .await?;
     assert_eq!(
         record_of(backend, &call.call_id).await?.expires_at,
-        Some(later(completed_at, RESULT_RETENTION)),
+        Some(later(call.shard_time_at(completed_at), RESULT_RETENTION)),
         "a window shorter than the retention leaves the retention alone"
     );
     fixture
         .clock()
-        .set(later(conformance_start(), WINDOW * 2))?;
+        .set(call.test_time_at(later(call.admitted_at(), WINDOW * 2)))?;
     assert_eq!(
         record(backend, &create()).await?,
         None,
@@ -1074,7 +1095,7 @@ pub async fn f144_a_lost_answer_and_a_duplicated_admit_make_one_call<F: BackendF
             call_id: call.call_id,
             request_hash: request_hash("request-a"),
             state: in_flight(),
-            admitted_at: conformance_start(),
+            admitted_at: call.admitted_at(),
             expires_at: None,
         }),
         "one record"
@@ -1282,7 +1303,9 @@ pub async fn f143_dedup_record_reads_the_record_of_an_op_scope_and_key_and_sweep
         "nothing has expired yet"
     );
 
-    fixture.clock().set(later(conformance_start(), WINDOW))?;
+    fixture
+        .clock()
+        .set(later(conformance_start(), past_the_dedup_window(factory)))?;
     assert_eq!(
         backend.sweep(SweepKind::Dedup, 10).await?,
         2,
@@ -1330,16 +1353,17 @@ async fn a_duplicate_of_a_held_call<F: BackendFactory>(
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = idempotent(conformance_start(), "request-a");
-    let until = later(conformance_start(), Duration::from_secs(60));
     match held {
         Held::Backoff => {
             let running = run(&fixture, call.clone()).await?;
+            let until = later(call.admitted_at(), Duration::from_secs(60));
             backend
                 .complete(&running.attempt(), app_error(true), Next::RetryAt(until))
                 .await?;
         }
         Held::Waiting => {
             backend.admit(call.clone()).await?;
+            let until = later(call.admitted_at(), Duration::from_secs(60));
             backend.wait_one(&call.call_id, until, None).await?;
         }
     }

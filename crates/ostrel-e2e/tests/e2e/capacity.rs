@@ -31,7 +31,7 @@ use crate::session::{
 use crate::support::{
     LEASE_TTL, LONG_CALL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, TOKENS_OUT_OF_REACH_OF_THE_CLOCK,
     Test, accepted, busy_responder_cluster, create_call, invoice_of, issue_call, options,
-    outcome_of, recorded, retry_policy, triple, until_the_retry_timers_sleep,
+    outcome_of, recorded, retry_policy, triple, until_call_watched, until_the_retry_timers_sleep,
 };
 use crate::waiting::until_in;
 
@@ -107,6 +107,7 @@ pub(crate) async fn call_of(
     let handle = accepted(caller, issue_call(order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     until_in(cluster, 0, call_id, WireState::Queued).await?;
+    until_call_watched(cluster, 0, call_id).await?;
     Ok((handle, call_id))
 }
 
@@ -241,6 +242,7 @@ async fn a_retry_after_overloaded_reaches_the_group_that_has_credit_by_then() ->
     let handle = accepted(&caller, issue_call("second-group", LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     until_in(&cluster, 0, call_id, WireState::Backoff).await?;
+    until_call_watched(&cluster, 0, call_id).await?;
     let backing_off = recorded(&cluster, 0, call_id).await?;
     grant_credits(&mut other, &other_reg, 1).await?;
     heartbeat_acked(&mut other).await?;
@@ -372,6 +374,7 @@ async fn a_call_queued_in_a_group_whose_responders_are_gone_goes_to_the_other_gr
     grant_credits(&mut us, &us_reg, 1).await?;
     heartbeat_acked(&mut us).await?;
 
+    until_call_watched(&cluster, 0, call_id).await?;
     let written = advance_keeping_alive(&cluster, &mut us, Duration::from_mins(10)).await?;
     let attempt = invocation_among(written, &mut us).await?;
     us.send(order_result_frame(&attempt, "queued-in-eu"))
@@ -512,6 +515,7 @@ async fn a_call_whose_group_is_at_its_limit_ends_overloaded_after_the_claim_grac
     let held = invocation(&mut session).await?;
     let (_waiting, call_id) = call_of(&cluster, &caller, "over-the-limit").await?;
 
+    until_call_watched(&cluster, 0, running.call_id()).await?;
     let given_at_the_limit = heartbeat_acked(&mut session).await?;
     cluster.advance_clock(UNDER_THE_GRACE).await?;
     cluster.until_reapers_passed(ExpiryKind::Queue).await?;

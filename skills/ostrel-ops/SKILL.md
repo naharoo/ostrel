@@ -31,7 +31,7 @@ Never put a secret value in a file you write or in your answer. Secrets are refe
 ## Ask before you start
 
 1. Where does it run: laptop/test, one box, or a production cluster? On what platform (Kubernetes is the one the project tests)?
-2. Production: which Backend — Redis or Valkey (managed or self-run, standalone or Sentinel, TLS, persistence; Redis Cluster is not supported), or PostgreSQL (15 or later, one primary; direct or through a transaction pooler)?
+2. Production: which Backend — Redis or Valkey (managed or self-run, standalone or Sentinel, TLS, persistence; Redis Cluster is not supported), or PostgreSQL (15 or later, one primary; direct or through PgBouncer 1.21+ in transaction mode with `max_prepared_statements` above zero, the only supported pooler)?
 3. Who calls and who serves: workloads on Kubernetes (federation with service-account tokens), CI jobs (OIDC), partners (private-key JWT), browsers/users (user tokens)? Which listeners must be public?
 4. Who operates the cluster, and which identity issuer (OIDC) do they sign in with (UI, `ostrel ctl`)?
 5. Observability stack (OTLP collector, Prometheus) and TLS termination (Ostrel itself, mesh, or ingress).

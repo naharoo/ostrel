@@ -2,6 +2,7 @@
 //! handed to without a queue and a claim race, which the Backend still decides (`dispatch_and_claim`).
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 
@@ -238,6 +239,19 @@ impl ReservedSeat {
     }
 }
 
+/// Why `LocalSeats::reserve` found no seat, counted since the node started: each refusal is counted once, under
+/// the reason that decided it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SeatRefusals {
+    /// No seat of the group serves the op.
+    pub no_seat: u64,
+    /// Seats serve it and none of them could take a delivery: each was full, or its Session stopped reading.
+    pub no_room: u64,
+    /// A seat could take a delivery and its registration had no credit for one, which a claim of its Session may
+    /// be holding. Counted before `no_room` where both held for different seats.
+    pub no_credit: u64,
+}
+
 /// The seats of a node, shared by its dispatch and every Session.
 #[derive(Default)]
 pub struct LocalSeats {
@@ -251,6 +265,7 @@ struct State {
     issued: u64,
     /// The seat picked last for an op in a group, after which the next pick for it starts.
     last_picked: HashMap<(OpId, GroupName), RegId>,
+    refusals: SeatRefusals,
 }
 
 struct Seat {
@@ -269,6 +284,14 @@ pub struct Enrolment {
     seats: Arc<LocalSeats>,
     reg_id: RegId,
     owner: u64,
+}
+
+impl fmt::Debug for LocalSeats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocalSeats")
+            .field("refusals", &self.refusals())
+            .finish_non_exhaustive()
+    }
 }
 
 impl LocalSeats {
@@ -322,7 +345,10 @@ impl LocalSeats {
         let (earlier, later): (Vec<RegId>, Vec<RegId>) = serving
             .into_iter()
             .partition(|reg_id| after.is_some_and(|last| *reg_id <= last));
+        let mut seats_serving = false;
+        let mut credit_missing = false;
         for reg_id in later.into_iter().chain(earlier) {
+            seats_serving = true;
             let Some(seat) = state.seats.get(&reg_id) else {
                 continue;
             };
@@ -331,6 +357,7 @@ impl LocalSeats {
                 continue;
             };
             if !seat.credits.take_for_seat() {
+                credit_missing = true;
                 continue;
             }
             let credit = SeatCredit {
@@ -345,7 +372,17 @@ impl LocalSeats {
                 credit,
             });
         }
+        match (seats_serving, credit_missing) {
+            (false, _) => state.refusals.no_seat += 1,
+            (true, false) => state.refusals.no_room += 1,
+            (true, true) => state.refusals.no_credit += 1,
+        }
         None
+    }
+
+    /// Why reservations were refused so far.
+    pub fn refusals(&self) -> SeatRefusals {
+        self.state().refusals
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

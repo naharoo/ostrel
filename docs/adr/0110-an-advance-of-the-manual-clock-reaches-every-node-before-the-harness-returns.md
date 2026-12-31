@@ -19,7 +19,7 @@ Two ways out were open: make the node's own clock the manual one, or force the r
 
 ## Consequences
 
-The row of [M2.md](../milestones/M2.md) is closed. A scenario that admits a call right after an advance needs no wait. The wait of `advance_clock` is a few milliseconds per node and is bounded by the suite's grace, not by the refresh interval.
+The row of [M2.md](https://github.com/naharoo/ostrel/blob/305a5155d/docs/milestones/M2.md) is closed. A scenario that admits a call right after an advance needs no wait. The wait of `advance_clock` is a few milliseconds per node and is bounded by the suite's grace, not by the refresh interval.
 
 `ostrel-e2e` depends on `ostrel-core` for the hook, which `dependency-rules.toml` allows. The harness's own thread polls a file: it is in the node process under test, and nothing a scenario orders depends on its interval, only on its acknowledgement.
 

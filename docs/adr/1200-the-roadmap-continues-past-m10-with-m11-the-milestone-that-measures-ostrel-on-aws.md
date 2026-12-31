@@ -20,7 +20,7 @@ The roadmap continues past M10 with **M11, "Measured on AWS"**, decided by the m
 
 M11 then runs a fixed matrix on the bench environment and commits the record. It adds no protocol, frame, capability or product behaviour, and the performance targets stay as ADR 0028 states them.
 
-- [`docs/milestones/M11.md`](../milestones/M11.md) is the plan, with every decision taken in the planning session.
+- [`docs/milestones/M11.md`](https://github.com/naharoo/ostrel/blob/76bd2d6a4/docs/milestones/M11.md) is the plan, with every decision taken in the planning session.
 - §31 carries M11's scope and acceptance, as it does for every milestone.
 - M11 starts after M10 is delivered, which is the ordinary rule for a milestone. Its measurement package also waits for the maintainer to apply the bench environment, because only the maintainer applies infrastructure to an AWS account.
 - **`docs/milestones/` is deleted when the roadmap is delivered, as [0040](0040-delivery-workflow.md) says, and the roadmap now ends with M11.**
