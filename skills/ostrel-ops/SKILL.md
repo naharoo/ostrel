@@ -3,7 +3,7 @@ name: ostrel-ops
 description: "Deploy, configure, upgrade and operate an Ostrel RPC gateway cluster: Kubernetes or any platform (ECS, EC2, VMs), node YAML configuration, Redis/Valkey or Postgres Backend requirements, auth and federation setup, TLS, observability, migrations, day-2 operations with ostrel ctl. Use when installing Ostrel, writing its config, choosing its Backend, or troubleshooting a running cluster."
 license: Apache-2.0
 metadata:
-  version: "0.3.0"
+  version: "0.4.0"
   author: naharoo
 ---
 
@@ -11,10 +11,10 @@ metadata:
 
 Ostrel is an RPC gateway. **Callers** invoke operations (**ops**) by name; **Responders** serve them; Ostrel sits between them, enforces the contract and policy, and keeps every piece of shared state in a pluggable **Backend**. It ships as one stateless binary, `ostrel`: every node of a cluster is identical (data listeners, control port, ops port, housekeeping), so capacity is added by adding replicas and any node can die without losing a unary call, because call state lives in the Backend.
 
-**Written for Ostrel v0.3.0.**
+**Written for Ostrel v0.4.0.**
 
 Before you advise, check what is deployed: `ostrel version` (binary version, Gateway protocol versions, SDK window, build features), or the image tag. On a mismatch the docs of the version the cluster runs NOW (the deployed one, not an upgrade target) win over this skill: fetch `docs/spec/07-configuration.md`, `docs/guide/deployment.md` and `docs/guide/operations.md` from github.com/naharoo/ostrel at the tag of that deployed version. The pinned tag note: the files of the version this skill was written for are at
-`https://raw.githubusercontent.com/naharoo/ostrel/v0.3.0/docs/guide/deployment.md`
+`https://raw.githubusercontent.com/naharoo/ostrel/v0.4.0/docs/guide/deployment.md`
 (and likewise for the other paths); replace the tag for another version. A key or default in the references may differ in another version.
 
 ## Safety rule (read first)

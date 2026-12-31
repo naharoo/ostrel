@@ -17,7 +17,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: ostrel
-          image: ghcr.io/naharoo/ostrel:0.3.0
+          image: ghcr.io/naharoo/ostrel:0.4.0
           imagePullPolicy: IfNotPresent
           args: ["migrate", "--config", "/etc/ostrel/ostrel.yaml"]
           envFrom:
