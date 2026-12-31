@@ -120,7 +120,6 @@ fn settled_lines(lines: &[String], reg_id: &str) -> Vec<Option<u64>> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClaimsSettled(BTreeMap<String, usize>);
 
-/// Why a cluster did not come up, or a step of a scenario did not hold.
 /// What the last ask of a node's probe, during a wait for its live instances of a loop, came to.
 #[derive(Debug)]
 pub enum LastProbe {
@@ -141,6 +140,7 @@ impl std::fmt::Display for LastProbe {
     }
 }
 
+/// Why a cluster did not come up, or a step of a scenario did not hold.
 #[derive(Debug, thiserror::Error)]
 pub enum ClusterError {
     #[error(transparent)]
